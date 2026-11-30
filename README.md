@@ -1412,7 +1412,8 @@ node.
   `b_offset` frames.
 - **Views:** A, B, wipe (vertical / horizontal / diagonal), difference with gain, onion, flicker, side by side, and
   a 2 x 2 grid of A / B / C / D (`image_c` / `image_d`, `file_c` / `file_d`, with labels). Zoom, pan, 1:1 and a
-  loupe with pixel values.
+  loupe with pixel values. The wipe divider also works from the keyboard (2026-12-01; also in Save Video's A/B):
+  click or Tab to it, then arrows move it 1 % (Shift = 10 %), Home / End go to the edges.
 - **Metrics:** after a run, per-frame PSNR, SSIM (on luma) and colour difference (CIEDE2000, checked against Sharma
   et al. 2005) appear as a strip under the scrubber. Hover to read a frame's values, click to go to it; the worst
   frame of each is marked. `metrics` turns it off.
