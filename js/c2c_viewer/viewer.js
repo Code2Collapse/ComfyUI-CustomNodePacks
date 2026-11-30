@@ -27,7 +27,7 @@
 
 import { button, ensureStyles, pillBar } from "../c2c_ui/index.js";
 import { canvasBackingScale, onZoomChange } from "../c2c_ui/nodes2.js";
-import { parseFrameInput, rulerTicks } from "../_c2c_player_core.js";
+import { timeline } from "../c2c_ui/timeline.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
     hitTest, maskFromRGBA, nearestFrame, previewRange, qcLevel, qcTooltip, qcValueText, removeNearest,
@@ -77,10 +77,11 @@ const CSS = `
 .c2cv-tag { position:absolute; left:6px; top:6px; font-size:10px; padding:2px 7px; border-radius:8px;
   background:color-mix(in srgb, var(--cu-ground) 78%, transparent); color:var(--cu-ink-soft); pointer-events:none;
   white-space:nowrap; max-width:calc(100% - 12px); overflow:hidden; text-overflow:ellipsis; }
-.c2cv-scrub { display:flex; align-items:center; gap:4px; height:${ROWS[1]}px; flex:none; }
-.c2cv-scrub input[type=range] { flex:1 1 auto; min-width:0; accent-color:var(--cu-accent); }
+/* L9.390: the shared c2c_ui timeline, sized to the old scrub + gap + ruler rows so FIXED stays exact */
+.c2cv .c2c-ui-tl { gap:${GAP}px; flex:none; }
+.c2cv .c2c-ui-tl__row { height:${ROWS[1]}px; }
+.c2cv .c2c-ui-tl__ruler { height:${ROWS[2]}px; }
 .c2cv-icon { width:26px; height:22px; padding:0 !important; flex:none; }
-.c2cv-ruler { height:${ROWS[2]}px; flex:none; width:100%; display:block; }
 .c2cv-row { display:flex; gap:4px; align-items:center; flex:none; min-width:0; }
 .c2cv-input { flex:1 1 auto; min-width:0; height:24px; box-sizing:border-box; border-radius:5px;
   border:1px solid var(--cu-edge-strong); background:var(--cu-sunken); color:var(--cu-ink); padding:0 8px;
@@ -298,25 +299,8 @@ export function createViewer(node, opts) {
     tag.hidden = true;
     view.append(canvas, msg, tag);
 
-    const scrub = el("div", "c2cv-scrub");
-    const prevBtn = button("◀", { onClick: () => setFrame(st.frame - stepSize()) });
-    prevBtn.classList.add("c2cv-icon");
-    prevBtn.title = "Previous frame (←)";
-    const slider = el("input");
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "0";
-    slider.value = "0";
-    slider.setAttribute("aria-label", "Frame");
-    const nextBtn = button("▶", { onClick: () => setFrame(st.frame + stepSize()) });
-    nextBtn.classList.add("c2cv-icon");
-    nextBtn.title = "Next frame (→)";
-    const frameBox = el("input", "c2cv-input c2cv-frame");
-    frameBox.type = "text";
-    frameBox.title = "Frame number (or timecode)";
-    frameBox.setAttribute("aria-label", "Frame number");
-    scrub.append(prevBtn, slider, nextBtn, frameBox);
-    const ruler = el("canvas", "c2cv-ruler");
+    // L9.390: the shared timeline (step buttons, slider, frame / timecode box, clickable ruler, Home / End keys)
+    const tl = timeline({ label: "Plate frames", onSeek: (f) => setFrame(f), paintExtra: paintRulerExtra });
 
     const findRow = el("div", "c2cv-row");
     findRow.style.height = `${ROWS[3]}px`;
@@ -375,7 +359,7 @@ export function createViewer(node, opts) {
     advBtn.title = "Show every setting of the node (they stay saved either way)";
     advRow.append(advLabel, el("span", "c2cv-spacer"), advBtn);
 
-    root.append(head, view, scrub, ruler, findRow, actions, status, tools, qcRow, advRow);
+    root.append(head, view, tl.el, findRow, actions, status, tools, qcRow, advRow);
     if (qcMode) {                                     // L7.124: no pick step, no helper prompts, no settings fold
         st.tab = "result";
         modelSel.hidden = true;
@@ -388,7 +372,6 @@ export function createViewer(node, opts) {
 
     // ── small state helpers ─────────────────────────────────────────────────────────────────────────────────────
     const plateFrames = () => st.plate?.count || 0;
-    const stepSize = () => 1;
     const previewN = () => {
         const v = Number(node.properties?.[PROP_PREVIEW]);
         return Number.isFinite(v) && v >= 1 ? Math.min(999, Math.round(v)) : DEFAULT_PREVIEW_FRAMES;
@@ -669,12 +652,6 @@ export function createViewer(node, opts) {
         st.frame = Math.min(n - 1, Math.max(0, Math.round(f)));
         update();
     }
-    slider.addEventListener("input", () => setFrame(Number(slider.value)));
-    frameBox.addEventListener("change", () => {
-        const f = parseFrameInput(frameBox.value, 24);
-        if (f === null) { frameBox.value = String(st.frame); return; }
-        setFrame(f);
-    });
     findBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } });
     nBox.addEventListener("change", () => {
         const v = Math.min(999, Math.max(1, Math.round(Number(nBox.value) || DEFAULT_PREVIEW_FRAMES)));
@@ -942,16 +919,10 @@ export function createViewer(node, opts) {
         return g.createPattern(checker, "repeat");
     }
 
-    function paintRuler() {
-        const { cw, ch, s } = sizeCanvas(ruler);
-        const g = ruler.getContext("2d");
-        const T = colours();
-        g.setTransform(s, 0, 0, s, 0, 0);
-        g.clearRect(0, 0, cw, ch);
-        const n = plateFrames();
-        if (!n) return;
-        const x0 = 4, x1 = cw - 4;
-        const xOf = (f) => x0 + (n > 1 ? f / (n - 1) : 0) * (x1 - x0);
+    function paintRuler() { tl.repaint(); }
+
+    /** L9.390: viewer-only marks on the shared timeline's ruler (ticks + playhead are the timeline's). */
+    function paintRulerExtra(g, { xOf, colours: T }) {
         const res = st.result;
         if (res) {                                         // the rendered range (and the empty part of it)
             g.fillStyle = T.accent;
@@ -963,14 +934,6 @@ export function createViewer(node, opts) {
             }
             g.globalAlpha = 1;
         }
-        g.fillStyle = T.dim;
-        g.font = "9px system-ui, sans-serif";
-        g.textBaseline = "bottom";
-        for (const t of rulerTicks(n, 24, x1 - x0)) {
-            const x = xOf(t.frame);
-            g.fillRect(Math.round(x), t.major ? 4 : 6, 1, t.major ? 4 : 2);
-            if (t.label) g.fillText(t.label, Math.min(x + 2, cw - 24), ch);
-        }
         if (st.sel?.subject) {                             // the pick frame
             const x = xOf(st.sel.frame);
             g.fillStyle = T.accent;
@@ -978,8 +941,6 @@ export function createViewer(node, opts) {
             g.moveTo(x - 4, 3); g.lineTo(x + 4, 3); g.lineTo(x, 9); g.closePath();
             g.fill();
         }
-        g.fillStyle = T.ink;                               // the current frame
-        g.fillRect(Math.round(xOf(st.frame)) - 1, 0, 2, 10);
     }
 
     // ── the rest of the panel ───────────────────────────────────────────────────────────────────────────────────
@@ -1024,13 +985,8 @@ export function createViewer(node, opts) {
             return chip;
         }));
         const n = plateFrames();
-        slider.max = String(Math.max(0, n - 1));
-        slider.value = String(st.frame);
-        slider.disabled = !n;
-        prevBtn.disabled = !n || st.frame <= 0;
-        nextBtn.disabled = !n || st.frame >= n - 1;
-        frameBox.value = n ? String(st.frame) : "";
-        frameBox.disabled = !n;
+        tl.setFrames(n, st.plate?.fps);
+        tl.setFrame(st.frame);
         msg.hidden = !!p;
         if (!p) msg.textContent = opts.emptyText || "Run the workflow: the plate and this node's matte show here, with QC.";
         setPill(viewBar, st.view);
@@ -1114,13 +1070,8 @@ export function createViewer(node, opts) {
         nBox.disabled = st.busy;
         // scrubber
         const n = plateFrames();
-        slider.max = String(Math.max(0, n - 1));
-        slider.value = String(st.frame);
-        slider.disabled = !n;
-        prevBtn.disabled = !n || st.frame <= 0;
-        nextBtn.disabled = !n || st.frame >= n - 1;
-        frameBox.value = n ? String(st.frame) : "";
-        frameBox.disabled = !n;
+        tl.setFrames(n, st.plate?.fps);
+        tl.setFrame(st.frame);
         // find
         findRow.hidden = false;
         findBox.disabled = !p || !pick || st.busy;

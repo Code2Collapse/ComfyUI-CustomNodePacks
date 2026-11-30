@@ -1010,6 +1010,21 @@ const CSS = `
   font-size: 12px;
   color: var(--cu-ink-soft);
 }
+
+/* L9.390 shared timeline (c2c_ui/timeline.js) */
+.c2c-ui-tl { display: flex; flex-direction: column; gap: 2px; min-width: 0; outline: none; border-radius: 6px; }
+.c2c-ui-tl:focus-visible { box-shadow: 0 0 0 1px var(--cu-accent); }
+.c2c-ui-tl__row { display: flex; align-items: center; gap: 4px; height: 26px; min-width: 0; }
+.c2c-ui-tl .c2c-ui-tl__icon { width: 26px; height: 22px; padding: 0 !important; flex: none; }
+.c2c-ui-tl__slider { flex: 1 1 auto; min-width: 0; accent-color: var(--cu-accent); }
+.c2c-ui-tl__frame { flex: none; width: 58px; height: 24px; box-sizing: border-box; text-align: center;
+  border-radius: 5px; border: 1px solid var(--cu-edge-strong); background: var(--cu-sunken); color: var(--cu-ink);
+  font: inherit; font-size: 12px; padding: 0 4px; user-select: text; }
+.c2c-ui-tl__frame:focus { outline: none; border-color: var(--cu-accent); }
+.c2c-ui-tl__frame:disabled { opacity: .55; }
+.c2c-ui-tl__tc { flex: none; font-size: 10.5px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
+.c2c-ui-tl__tc[hidden] { display: none; }
+.c2c-ui-tl__ruler { display: block; width: 100%; height: 18px; flex: none; cursor: ew-resize; touch-action: none; }
 `;
 
 /** Inject scoped C2C UI styles once per page. */

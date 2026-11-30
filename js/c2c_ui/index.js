@@ -34,4 +34,9 @@ export {
 export { lineChart, niceTicks, nearestIndex, seriesToCSV } from "./chart.js";
 export { mountPanel } from "./node_panel.js";
 export { openEditor } from "./editor.js";
+export { timeline } from "./timeline.js";
+export {
+    xOfFrame, frameAtX, markerFrames, markerRuns, nextMarker, navKey, rulerTicks, parseFrameInput, timecode,
+    dragRect, fitAspect, cropPixels, presetRatio, CROP_PRESETS,
+} from "./media_core.js";
 export { collapsible, modeToggle, loadingState, errorState, toast, undoStep, pointerDrag, hotkeyOverlay } from "./kit.js";
