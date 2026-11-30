@@ -47,6 +47,8 @@
 
 ## Overview
 
+> **Recent changes (2026-11-30).** New Varanasi pipeline nodes: **Foot-Anchored Pose & Mask Scale** (scale one person's pose, e.g. 1.15x taller, around the planted foot; mask grows to match, other people untouched), **Sharpest Frame + Tracking Proxy** (pick the cleanest seed frame for SeC / MatAnyone) and **Sectional Split Mask** (patch-grid latent mask + feathered composite mask that keeps beads and the other actor original). New house palette: midnight navy ground with an icy wolf-eye blue accent. Tested on synthetic data and live in both renderers; not yet run on production footage.
+>
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
