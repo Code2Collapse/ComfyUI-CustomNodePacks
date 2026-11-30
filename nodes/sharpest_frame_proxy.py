@@ -97,6 +97,10 @@ class SharpestFrameProxyMEC:
 
     RETURN_TYPES = ("IMAGE", "INT", "IMAGE", "STRING")
     RETURN_NAMES = ("tracking_proxy", "best_frame_idx", "best_frame", "sharpness_json")
+    OUTPUT_TOOLTIPS = ("A sharpened copy of the clip for the TRACKER only (SeC / SAM / MatAnyone) - never feed it to the generator.",
+                       "Index of the sharpest frame - wire it to SeC's annotation_frame_idx.",
+                       "That sharpest frame, to draw the seed mask / points on.",
+                       "JSON: per-frame sharpness scores, the search range and the pick.")
     FUNCTION = "execute"
     CATEGORY = "MEC/Masking"
 

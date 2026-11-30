@@ -404,6 +404,11 @@ class FootAnchoredPoseAndMaskScaleMEC:
 
     RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING")
     RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report")
+    OUTPUT_TOOLTIPS = ("The pose with the chosen person scaled (other people unchanged) - wire to a pose-driven model.",
+                       "The scaled pose re-drawn as a crisp OpenPose skeleton (native line width).",
+                       "Where the model may regenerate: original + scaled body, grown, minus the occluder.",
+                       "The chosen person's mask after the same scale (empty when no target_mask).",
+                       "JSON: frames, how each anchor was found (feet / mask / floor), coordinate space, canvas.")
     FUNCTION = "execute"
     CATEGORY = "MEC/Pose"
 

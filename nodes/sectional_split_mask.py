@@ -108,6 +108,10 @@ class SectionalSplitMaskMEC:
 
     RETURN_TYPES = ("MASK", "MASK", "MASK", "STRING")
     RETURN_NAMES = ("latent_regen_mask", "pixel_comp_mask", "holdout_mask", "report")
+    OUTPUT_TOOLTIPS = ("Mask for the model's regeneration (latent): body grown, large regions cut, snapped to the patch grid.",
+                       "Mask for the final composite / uncrop: body minus every protected region, feathered on the body side only.",
+                       "Everything that keeps its original pixels (large + fine regions).",
+                       "JSON: areas of each mask and how much of the fine detail sits on the body.")
     FUNCTION = "execute"
     CATEGORY = "MEC/Masking"
 

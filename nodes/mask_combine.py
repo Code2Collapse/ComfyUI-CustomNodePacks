@@ -127,7 +127,9 @@ class MaskCombineMEC(io.ComfyNode):
                     io.Mask.Input("mask", optional=True,
                                   tooltip="A mask to combine. Masks are used in socket order (it matters for subtract "
                                           "and difference). Empty sockets are skipped."),
-                    prefix=PREFIX, min=2, max=MAX_MASKS)),
+                    prefix=PREFIX, min=2, max=MAX_MASKS),
+                    tooltip="The masks to combine: a new socket appears each time you connect the last one "
+                            "(up to 100)."),
                 io.Combo.Input("operation", options=list(OPERATIONS), default="union (max)",
                                tooltip="\n".join(f"{k}: {v}" for k, v in OPERATIONS.items())),
                 io.Combo.Input("size_mismatch", options=list(SIZE_MODES), default=SIZE_MODES[0],
