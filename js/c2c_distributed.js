@@ -13,6 +13,22 @@ function paint(el) {
     el.style.borderLeft = `3px solid ${warn ? "var(--c2c-warning, #f5c26b)" : "var(--c2c-accent, #5fb3a1)"}`;
 }
 
+const EMPTY_HEIGHT = 44;
+
+function reportHeight(el, spec) {
+    if (el.textContent === spec.empty) return Math.min(EMPTY_HEIGHT, spec.height);
+    // Fit the report (11 px mono, 1.35 line height ~ 15 px; wrapped lines estimated at ~44 chars), capped.
+    const lines = el.textContent.split(/\r?\n/).reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 44)), 0);
+    return Math.max(EMPTY_HEIGHT, Math.min(spec.height, lines * 15 + 14));
+}
+
+function refit(node) {
+    // Nodes 2.0 lays the node out from the widget heights itself (setSize there only adds blank space).
+    if (app.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled", false)) return;
+    try { node.setSize([node.size[0], node.computeSize()[1]]); } catch { /* */ }
+    node.setDirtyCanvas?.(true, true);
+}
+
 function ensureReport(node, spec) {
     if (node.__c2cDistReport) return node.__c2cDistReport;
     const el = document.createElement("div");
@@ -21,7 +37,9 @@ function ensureReport(node, spec) {
         + "background:var(--c2c-bg3, rgba(0,0,0,.25));color:var(--c2c-fg, #ccc);";
     el.textContent = node.properties?.[spec.key] || spec.empty;
     paint(el);
-    node.addDOMWidget(spec.key, "report", el, { serialize: false, hideOnZoom: false, getHeight: () => spec.height });
+    // Placeholder = one short line, so an unrun node is compact; a real report gets the full height (UI pass
+    // 2026-11-30: the 240 px empty box was most of the GPU Inventory node).
+    node.addDOMWidget(spec.key, "report", el, { serialize: false, hideOnZoom: false, getHeight: () => reportHeight(el, spec) });
     node.__c2cDistReport = el;
     return el;
 }
@@ -45,6 +63,7 @@ app.registerExtension({
             if (this.properties?.[spec.key]) {
                 el.textContent = this.properties[spec.key];
                 paint(el);
+                refit(this);
             }
             return r;
         };
@@ -58,6 +77,7 @@ app.registerExtension({
             paint(el);
             this.properties = this.properties || {};
             this.properties[spec.key] = el.textContent;
+            refit(this);
             return r;
         };
     },
