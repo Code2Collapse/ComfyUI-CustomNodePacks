@@ -171,10 +171,69 @@ function hideWidget(w) {
   w.options = { ...(w.options || {}), hidden: true };
 }
 
+// 2026-11-30: a promoted file control of a media loader (Load Video / Image / Audio of any pack) is a "media" control:
+// the vault ships no author files; the runner picks from their OWN input folder or uploads (server checks the file).
+const MEDIA_RE = {
+  video: /\.(mp4|mov|webm|mkv|avi|m4v|gif|mpg|mpeg|wmv|flv)$/i,
+  audio: /\.(wav|mp3|flac|ogg|m4a|aac|opus)$/i,
+};
+const MEDIA_ACCEPT = { video: "video/*,.mkv,.avi,.gif", image: "image/*,.exr", audio: "audio/*" };
+
+/** "video" | "image" | "audio" when input `name` of inner node `n` is a loader's file picker, else null. */
+function mediaKindOf(n, name, w) {
+  const def = globalThis.LiteGraph?.registered_node_types?.[n?.type]?.nodeData?.input;
+  const spec = def?.required?.[name] ?? def?.optional?.[name];
+  const o = Array.isArray(spec) && spec[1] && typeof spec[1] === "object" ? spec[1] : {};
+  if (o.video_upload) return "video";
+  if (o.audio_upload) return "audio";
+  if (o.image_upload) return "image";
+  const choices = [w?.value, ...(Array.isArray(spec?.[0]) ? spec[0] : (o.options || w?.options?.values || []))]
+    .filter((v) => typeof v === "string");
+  if (choices.some((v) => MEDIA_RE.video.test(v) || /#{2,9}\.[a-z0-9]+$/i.test(v))) return "video";
+  if (choices.some((v) => MEDIA_RE.audio.test(v))) return "audio";
+  return null;
+}
+
+function mediaWidget(node, p) {
+  const name = `p_${p.key}`;
+  const w = node.addWidget("combo", name, p.value || "", () => {}, { values: [] });
+  w.label = p.name || name;
+  const fill = async (pick) => {
+    try {
+      const r = await api.fetchApi("/c2c_vault/sg/media", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: p.media }) });
+      const files = (await r.json()).files || [];
+      w.options.values = files;
+      if (pick) w.value = pick;
+      else if (!files.includes(w.value)) w.value = files[0] ?? "";
+      node.setDirtyCanvas?.(true, true);
+    } catch (_) { /* the run reports a missing file in words */ }
+  };
+  const btn = node.addWidget("button", `${name}__upload`, null, () => {
+    const pickFile = Object.assign(document.createElement("input"), { type: "file", accept: MEDIA_ACCEPT[p.media] || "" });
+    pickFile.onchange = async () => {
+      const f = pickFile.files?.[0];
+      if (!f) return;
+      const body = new FormData();
+      body.append("image", f);                       // core's upload field name, for every kind of file
+      try {
+        const d = await (await api.fetchApi("/upload/image", { method: "POST", body })).json();
+        await fill(d.subfolder ? `${d.subfolder}/${d.name}` : d.name);
+      } catch (_) { /* upload refused: the list is unchanged */ }
+    };
+    pickFile.click();
+  });
+  btn.label = `Upload ${p.media}…`;
+  btn.serialize = false;                             // fe 1.53 restores widgets by position: no slot for a button
+  fill();
+  return w;
+}
+
 function promotedWidget(node, p) {
   const name = `p_${p.key}`;
   let w = node.widgets?.find((x) => x.name === name);
   if (w) return w;
+  if (p.media) return mediaWidget(node, p);
   const t = String(p.type || "").toUpperCase();
   const v = p.value;
   if (Array.isArray(p.options) && p.options.length) w = node.addWidget("combo", name, v ?? p.options[0], () => {}, { values: p.options });
@@ -333,8 +392,12 @@ function promotedOf(sg) {
       const name = n?.inputs?.[l.target_slot]?.widget?.name ?? n?.inputs?.[l.target_slot]?.name;
       if (n && name) targets.push({ node: String(n.id), input: name });
     }
-    if (targets.length) out.push({ key: `i${i}`, name: inp.label || inp.name, type: inp.type, value: w.value,
-      options: w.options?.values, targets, index: i });
+    if (targets.length) {
+      const first = targets[0];
+      const media = mediaKindOf(sg.subgraph.getNodeById(first.node), first.input, w);
+      out.push({ key: `i${i}`, name: inp.label || inp.name, type: inp.type, value: media ? "" : w.value,
+        options: media ? undefined : w.options?.values, media: media || undefined, targets, index: i });
+    }
   });
   return out;
 }
@@ -420,7 +483,9 @@ async function buildApi(sg, extraParams = []) {
   const interface_ = {
     in: inputs.filter((_, i) => !promotedIdx.has(i)).map((s) => s),
     out: outputs.map((o) => ({ name: o.name, type: o.type })),
-    params: [...promoted.map((p) => ({ key: p.key, name: p.name, type: p.type, value: p.value, options: p.options })),
+    params: [...promoted.map((p) => (p.media
+      ? { key: p.key, name: p.name, type: p.type, value: "", media: p.media }      // no author files in the manifest
+      : { key: p.key, name: p.name, type: p.type, value: p.value, options: p.options })),
       ...carried],
   };
   // vault inputs are numbered without the promoted ones
@@ -1856,6 +1921,8 @@ app.registerExtension({
 globalThis.__c2cVaultNative = { lockSelection: (profile) => lockSelection(app.canvas, profile),
   // browser tests (A26 L9.203): protect given nodes without the dialog
   protectNodes: (nodes, opts) => protectWithFeedback(nodes, opts), protectTransaction,
+  // browser tests (2026-11-30): media-control detection on real node defs, and rendering interface params
+  mediaKindOf, renderParams: (node, params) => (params || []).map((p) => promotedWidget(node, p)),
   // V6-A (js/c2c_lock_params.js): parameter values are never locked inside a vault being edited
   inOpenVault: (graph) => [...OPEN.keys()].some((sg) => contains(sg.subgraph, graph)) };
 

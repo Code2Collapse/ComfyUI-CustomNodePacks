@@ -423,6 +423,11 @@ class C2C_SecureSubgraph:
         me = dynprompt.get_node(unique_id) if dynprompt is not None else {}
         my_inputs = dict((me or {}).get("inputs") or {})
         params = {k[len(PARAM_PREFIX):]: v for k, v in kw.items() if k.startswith(PARAM_PREFIX)}
+        try:                                                   # 2026-11-30: media pickers take the runner's own files
+            from . import vault_media
+            params = vault_media.check_params(plain, params)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
         from comfy_execution.graph_utils import GraphBuilder
         prefix = GraphBuilder.alloc_prefix()
         graph, result = build_expansion(api, my_inputs, params, prefix, str(unique_id))

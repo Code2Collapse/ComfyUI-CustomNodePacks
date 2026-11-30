@@ -660,6 +660,15 @@ def register_routes(server) -> None:
                 return web.json_response({"ok": False, "error": str(exc)}, status=429)
         return handler
 
+    def media_files(body: dict) -> dict:
+        """2026-11-30: the runner's own input files of one kind, for a vault's media picker."""
+        from .vault_media import KINDS, list_media
+        kind = str(body.get("kind") or "")
+        if kind not in KINDS:
+            return {"ok": False, "error": "Unknown file kind."}
+        return {"ok": True, "files": list_media(kind)}
+
+    routes.post("/c2c_vault/sg/media")(wrap(media_files))
     routes.post("/c2c_vault/sg/protect")(wrap(protect, 400))
     routes.post("/c2c_vault/sg/protect/abort")(wrap(protect_abort))
     routes.post("/c2c_vault/sg/unlock_run")(wrap(unlock_run, offload=True))
