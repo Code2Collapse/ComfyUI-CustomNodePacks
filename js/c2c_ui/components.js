@@ -441,3 +441,21 @@ export function statusLine() {
         },
     };
 }
+
+
+/**
+ * Save text as a file the user downloads (L9.395, 2026-11-30: promoted from the two copies in c2c_group_presets.js).
+ * The file name is made safe (anything outside [A-Za-z0-9._-] becomes "_"); the object URL is released afterwards.
+ * @param {string} name   file name, e.g. "preset.c2cpreset.json"
+ * @param {string} text   file content
+ * @param {string} [mime] content type, default application/json
+ */
+export function downloadText(name, text, mime = "application/json") {
+    const safe = String(name || "download").replace(/[^a-z0-9._\-]+/gi, "_");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+    a.download = safe;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return safe;
+}

@@ -18,6 +18,7 @@
  */
 
 import { app } from "../../scripts/app.js";
+import { downloadText } from "./c2c_ui/components.js";
 import { linksOf } from "./_subgraph_walk.js";
 import { api } from "../../scripts/api.js";
 import { attachWindowChrome } from "./_c2c_window.js";
@@ -359,12 +360,7 @@ async function _exportOne(id) {
         const text = JSON.stringify(blob, null, 2);
         await navigator.clipboard.writeText(text);
         // Also offer a download
-        const f = new Blob([text], { type: "application/json" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(f);
-        a.download = `${(d.name || id).replace(/[^a-z0-9_\-]+/gi, "_")}.c2cpreset.json`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        downloadText(`${(d.name || id).replace(/[^a-z0-9_\-]+/gi, "_")}.c2cpreset.json`, text);
         console.log("[C2C.GroupPresets] Exported preset (civitai-format) & copied to clipboard.");
     } catch (e) {
         console.warn("[C2C.GroupPresets] export failed:", e);
@@ -382,12 +378,7 @@ async function _exportAll() {
     }
     const pack = { _schema: "c2c.preset.pack/1", count: detailed.length, presets: detailed, exportedAt: new Date().toISOString() };
     const text = JSON.stringify(pack, null, 2);
-    const f = new Blob([text], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(f);
-    a.download = `c2c_presets_pack_${Date.now()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    downloadText(`c2c_presets_pack_${Date.now()}.json`, text);
 }
 
 async function _importJson(text) {
