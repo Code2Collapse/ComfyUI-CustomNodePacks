@@ -254,6 +254,28 @@ except Exception as _exc:  # pragma: no cover
     )
     _MASKPLACE_MAPPINGS, _MASKPLACE_DISPLAY = {}, {}
 
+# Foot-Anchored Pose & Mask Scale (owner 2026-11-30, Varanasi doc section 2): one person 1.15x around the planted foot
+try:
+    from .nodes.foot_anchor_scale import (NODE_CLASS_MAPPINGS as _FOOTSCALE_MAPPINGS,
+                                          NODE_DISPLAY_NAME_MAPPINGS as _FOOTSCALE_DISPLAY)
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail("FootAnchoredPoseScale", _exc, hint="Requires opencv-python and numpy.", group="nodes")
+    _FOOTSCALE_MAPPINGS, _FOOTSCALE_DISPLAY = {}, {}
+
+# Varanasi doc A1/A3/A5 (owner 2026-11-30): sharpest seed frame + tracking proxy, sectional latent/comp mask split
+try:
+    from .nodes.sharpest_frame_proxy import (NODE_CLASS_MAPPINGS as _SHARPEST_MAPPINGS,
+                                             NODE_DISPLAY_NAME_MAPPINGS as _SHARPEST_DISPLAY)
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail("SharpestFrameProxy", _exc, hint="Requires opencv-python and numpy.", group="nodes")
+    _SHARPEST_MAPPINGS, _SHARPEST_DISPLAY = {}, {}
+try:
+    from .nodes.sectional_split_mask import (NODE_CLASS_MAPPINGS as _SECTIONAL_MAPPINGS,
+                                             NODE_DISPLAY_NAME_MAPPINGS as _SECTIONAL_DISPLAY)
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail("SectionalSplitMask", _exc, hint="Requires opencv-python and torch.", group="nodes")
+    _SECTIONAL_MAPPINGS, _SECTIONAL_DISPLAY = {}, {}
+
 # Mask Combine: any number of masks, growing inputs (core Autogrow; owner request 2026-11-27)
 _MASKCOMBINE_MAPPINGS, _MASKCOMBINE_DISPLAY = (m or {} for m in _c2c_try_import(
     ".nodes.mask_combine", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"))
@@ -850,6 +872,9 @@ _C2C_FAMILIES = [
     ("SAM Multi-Mask Picker", _SAMPICKER_MAPPINGS, _SAMPICKER_DISPLAY),
     ("SAM Loader/Generator", _SAM_MAPPINGS, _SAM_DISPLAY),
     ("Mask Placement", _MASKPLACE_MAPPINGS, _MASKPLACE_DISPLAY),
+    ("Foot-Anchored Pose Scale", _FOOTSCALE_MAPPINGS, _FOOTSCALE_DISPLAY),
+    ("Sharpest Frame Proxy", _SHARPEST_MAPPINGS, _SHARPEST_DISPLAY),
+    ("Sectional Split Mask", _SECTIONAL_MAPPINGS, _SECTIONAL_DISPLAY),
     ("Mask Combine", _MASKCOMBINE_MAPPINGS, _MASKCOMBINE_DISPLAY),
     ("Matte (legacy)", _LEGACY_MATTE_MAPPINGS, _LEGACY_MATTE_DISPLAY),
     ("Mask editors (legacy)", _LEGACY_EDITOR_MAPPINGS, _LEGACY_EDITOR_DISPLAY),

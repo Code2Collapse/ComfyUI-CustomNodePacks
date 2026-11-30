@@ -1,0 +1,480 @@
+"""Foot-Anchored Pose & Mask Scale (owner 2026-11-30, Varanasi R&D doc section 2).
+
+Scale ONE person's pose by a factor (e.g. Hanuman 1.15x taller than the plate) around the point where they stand,
+frame by frame, so the feet stay planted, other people keep their size, the skeleton is re-drawn crisp (never an
+upscaled picture of thin bones), and the regeneration mask grows with the body.
+
+Per frame t, the anchor (x_f, y_f) is:
+  feet     the PLANTED (lowest) ankle: y_f = max(y_RAnkle, y_LAnkle), x_f = mean ankle x (one lifted foot while
+           walking does not make the height bounce); with only ONE ankle visible and a mask that reaches lower, the
+           mask bottom is used (the hidden ankle is the planted one);
+  mask     the bottom of the person's mask, unless it touches the bottom edge of the frame (then the feet are below
+           the frame and the mask bottom is not the floor);
+  floor    a virtual floor from the torso when the feet are below the frame:
+           y_f = y_hip + 1.85 * (y_hip - y_neck), x_f = hip x;
+and the anchor track is gap-filled by linear interpolation and smoothed with an edge-padded Gaussian (the first and
+last frames are not pulled inward, so the feet do not slide at the ends). Every keypoint of the chosen person becomes
+  p' = anchor + s * (p - anchor).
+The mask gets the same per-frame transform; regen = dilate(original U scaled) minus the occluder (a person in front).
+
+Keypoints: OpenPose JSON (POSE_KEYPOINT from DWPose / OpenPose preprocessors), COCO-18 body. Coordinates may be pixels
+or 0..1 (auto-detected from the canvas size, or set with coord_space). BODY_25 input is refused in words.
+The drawing follows the public OpenPose / ControlNet convention (limb table, colours, 0.4/0.6 limb blend).
+Reviewed adversarially by agy (Neon) 2026-11-30; every finding fixed and covered by a test.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+import torch
+
+# OpenPose COCO-18 body indices
+NECK, R_HIP, L_HIP, R_ANKLE, L_ANKLE = 1, 8, 11, 10, 13
+CONF_MIN = 0.3                # body joints
+CONF_MIN_FINE = 0.05          # hands / face: DWPose reports them with low confidence
+FLOOR_RATIO = 1.85            # virtual floor: hip + 1.85 * (hip - neck), Varanasi doc section 2
+MAX_JUMP = 0.25               # person tracking: a centroid may move at most 25% of the canvas between found frames
+KEYS = ("pose_keypoints_2d", "face_keypoints_2d", "hand_left_keypoints_2d", "hand_right_keypoints_2d")
+
+# OpenPose body limbs (1-based pairs, as published with OpenPose / ControlNet) and their colours
+LIMBS = [(2, 3), (2, 6), (3, 4), (4, 5), (6, 7), (7, 8), (2, 9), (9, 10), (10, 11), (2, 12), (12, 13), (13, 14),
+         (2, 1), (1, 15), (15, 17), (1, 16), (16, 18)]
+COLORS = [(255, 0, 0), (255, 85, 0), (255, 170, 0), (255, 255, 0), (170, 255, 0), (85, 255, 0), (0, 255, 0),
+          (0, 255, 85), (0, 255, 170), (0, 255, 255), (0, 170, 255), (0, 85, 255), (0, 0, 255), (85, 0, 255),
+          (170, 0, 255), (255, 0, 255), (255, 0, 170), (255, 0, 85)]
+HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (0, 9), (9, 10), (10, 11), (11, 12),
+              (0, 13), (13, 14), (14, 15), (15, 16), (0, 17), (17, 18), (18, 19), (19, 20)]
+
+
+# ── keypoint helpers ──────────────────────────────────────────────────────────────────────────────────────────
+
+def _arr(flat) -> Optional[np.ndarray]:
+    if not flat or len(flat) < 3:
+        return None
+    a = np.asarray(flat, np.float64)
+    return a[: (len(a) // 3) * 3].reshape(-1, 3)
+
+
+def _present(a: np.ndarray, i: int, conf: float) -> bool:
+    """A joint is there when it is confident, finite and not the (0, 0) 'missing' marker."""
+    x, y, c = a[i]
+    return bool(c > conf and math.isfinite(x) and math.isfinite(y) and (abs(x) > 1e-2 or abs(y) > 1e-2))
+
+
+def canvas_of(frames: list, fallback: Tuple[int, int]) -> Tuple[int, int]:
+    """The first frame that states its canvas size wins (frame 0 may be empty)."""
+    for f in frames:
+        if isinstance(f, dict):
+            w, h = int(f.get("canvas_width") or 0), int(f.get("canvas_height") or 0)
+            if w > 0 and h > 0:
+                return w, h
+    return fallback
+
+
+def is_normalized(frames: list, canvas: Tuple[int, int], coord_space: str = "auto") -> bool:
+    """normalized | pixel | auto. auto: the 95th percentile of confident coordinates is <= 1.5 (a 0..1 pose may poke a
+    little outside the frame; a pixel pose on any canvas of >= 32 px has most points far above 1.5)."""
+    if coord_space in ("normalized", "pixel"):
+        return coord_space == "normalized"
+    vals = []
+    for f in frames:
+        for p in (f or {}).get("people") or []:
+            for k in KEYS:
+                a = _arr(p.get(k))
+                if a is None:
+                    continue
+                ok = (a[:, 2] > 0) & np.isfinite(a[:, 0]) & np.isfinite(a[:, 1])
+                vals.extend(np.abs(a[ok, :2]).reshape(-1).tolist())
+    if not vals:
+        return False
+    if min(canvas) < 32:
+        return float(np.max(vals)) <= 1.0 + 1e-6
+    return float(np.percentile(vals, 95)) <= 1.5
+
+
+def _body(person: dict) -> Optional[np.ndarray]:
+    b = _arr(person.get("pose_keypoints_2d"))
+    if b is not None and len(b) == 25:
+        raise ValueError("This pose is OpenPose BODY_25 (25 body points); this node reads COCO-18 (18 points) as "
+                         "DWPose / ControlNet preprocessors give. Use a COCO-18 pose estimator.")
+    return b
+
+
+def _centroid(person: dict) -> Optional[np.ndarray]:
+    b = _body(person)
+    if b is None:
+        return None
+    ok = [i for i in range(len(b)) if _present(b, i, CONF_MIN)]
+    return b[ok, :2].mean(0) if ok else None
+
+
+def _bbox_height(person: dict) -> float:
+    b = _body(person)
+    if b is None:
+        return 0.0
+    ok = [i for i in range(len(b)) if _present(b, i, CONF_MIN)]
+    return float(np.ptp(b[ok, 1])) if len(ok) >= 2 else 0.0
+
+
+def _mask_share(person: dict, mask: np.ndarray, to_mask: Tuple[float, float]) -> float:
+    """Share of the person's confident body joints that fall inside the mask (mask resolution)."""
+    b = _body(person)
+    if b is None:
+        return 0.0
+    h, w = mask.shape
+    hits = tot = 0
+    for i in range(len(b)):
+        if _present(b, i, CONF_MIN):
+            x, y = int(b[i, 0] * to_mask[0]), int(b[i, 1] * to_mask[1])
+            tot += 1
+            hits += int(0 <= x < w and 0 <= y < h and mask[y, x] > 0.5)
+    return hits / tot if tot else 0.0
+
+
+def pick_people(frames: list, mode: str, index: int, extent: float, masks: Optional[np.ndarray] = None,
+                to_mask: Tuple[float, float] = (1.0, 1.0)) -> List[Optional[int]]:
+    """Index of the chosen person in every frame (None = not found this frame).
+    mask: the person most inside target_mask, every frame (the safest choice in a two-shot).
+    largest / leftmost / rightmost / index: picked on the first frame with people, then followed by nearest body
+    centroid - but never across a jump larger than MAX_JUMP of the canvas (so a one-frame dropout of the chosen
+    person does not hand the scale to the other actor); the last good position is kept for the next frames."""
+    out: List[Optional[int]] = [None] * len(frames)
+    prev = None
+    gate = MAX_JUMP * extent
+    for t, f in enumerate(frames):
+        people = (f or {}).get("people") or []
+        if mode == "mask" and masks is not None:
+            scored = [(i, _mask_share(p, masks[t], to_mask)) for i, p in enumerate(people)]
+            scored = [(i, s) for i, s in scored if s > 0.5]
+            out[t] = max(scored, key=lambda x: x[1])[0] if scored else None
+            continue
+        cands = [(i, _centroid(p)) for i, p in enumerate(people)]
+        cands = [(i, c) for i, c in cands if c is not None]
+        if not cands:
+            continue
+        if prev is None:
+            if mode == "index":
+                hit = [i for i, _c in cands if i == index]
+                if not hit:
+                    continue
+                i = hit[0]
+            elif mode == "leftmost":
+                i = min(cands, key=lambda ic: ic[1][0])[0]
+            elif mode == "rightmost":
+                i = max(cands, key=lambda ic: ic[1][0])[0]
+            else:                                               # largest: the tallest skeleton
+                i = max(cands, key=lambda ic: _bbox_height(people[ic[0]]))[0]
+        else:
+            i, c = min(cands, key=lambda ic: float(np.linalg.norm(ic[1] - prev)))
+            if float(np.linalg.norm(c - prev)) > gate:
+                continue                                        # nobody near the last position: not found
+        out[t] = i
+        prev = dict(cands)[i]
+    return out
+
+
+# ── anchors ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _mask_anchor(mask: np.ndarray) -> Optional[Tuple[float, float, bool]]:
+    """(x, y, touches_bottom): y = lowest mask row, x = mean x over the lowest 3% of the mask's height."""
+    ys, xs = np.nonzero(mask > 0.5)
+    if len(ys) == 0:
+        return None
+    y_max = int(ys.max())
+    band = max(1, int(round(0.03 * (y_max - int(ys.min()) + 1))))
+    sel = ys >= y_max - band + 1
+    return float(xs[sel].mean()), float(y_max), y_max >= mask.shape[0] - 2
+
+
+def frame_anchor(body: Optional[np.ndarray], mask: Optional[np.ndarray], mode: str,
+                 mask_scale: Tuple[float, float]) -> Tuple[Optional[Tuple[float, float]], str]:
+    """(anchor in pose units, how it was found). mode: auto | feet | mask | floor. mask_scale = pose units per mask px."""
+    m = _mask_anchor(mask) if mask is not None else None
+    m_pose = (m[0] * mask_scale[0], m[1] * mask_scale[1]) if m is not None else None
+    usable_mask = m_pose is not None and (mode == "mask" or not m[2])   # auto: a mask cut by the frame edge is no floor
+    order = {"auto": ("feet", "mask", "floor"), "feet": ("feet",), "mask": ("mask",), "floor": ("floor",)}[mode]
+    for how in order:
+        if how == "feet" and body is not None and len(body) > L_ANKLE:
+            ank = [body[i] for i in (R_ANKLE, L_ANKLE) if _present(body, i, CONF_MIN)]
+            if len(ank) == 2:
+                return (float((ank[0][0] + ank[1][0]) / 2), float(max(ank[0][1], ank[1][1]))), "feet"
+            if len(ank) == 1:
+                # one ankle hidden: if the mask reaches lower, the hidden one is the planted foot
+                if usable_mask and m_pose[1] > ank[0][1]:
+                    return (float(ank[0][0]), float(m_pose[1])), "feet+mask"
+                return (float(ank[0][0]), float(ank[0][1])), "feet"
+        if how == "mask" and usable_mask:
+            return m_pose, "mask"
+        if how == "floor" and body is not None and len(body) > L_HIP:
+            hips = [body[i] for i in (R_HIP, L_HIP) if _present(body, i, CONF_MIN)]
+            if hips and _present(body, NECK, CONF_MIN):
+                hx = float(np.mean([h[0] for h in hips]))
+                hy = float(np.mean([h[1] for h in hips]))
+                torso = hy - float(body[NECK, 1])
+                if torso > 1e-4:                                # an upright torso: hips below the neck
+                    return (hx, hy + FLOOR_RATIO * torso), "floor"
+    return None, "none"
+
+
+def smooth_track(points: List[Optional[Tuple[float, float]]], window: int) -> List[Optional[Tuple[float, float]]]:
+    """Linear interpolation across gaps (held flat before the first / after the last found frame), then an
+    edge-padded Gaussian of odd width `window` (sigma = window / 3; 1 = off). Edge padding repeats the first / last
+    value, so the ends are not pulled toward the middle."""
+    n = len(points)
+    known = [i for i, p in enumerate(points) if p is not None]
+    if not known:
+        return [None] * n
+    kx = np.asarray([points[i][0] for i in known])
+    ky = np.asarray([points[i][1] for i in known])
+    idx = np.arange(n)
+    arr = np.stack([np.interp(idx, known, kx), np.interp(idx, known, ky)], 1)
+    w = max(1, int(window))
+    if w % 2 == 0:
+        w += 1
+    if w == 1 or n < 2:
+        return [tuple(map(float, p)) for p in arr]
+    half = w // 2
+    sigma = w / 3.0
+    k = np.exp(-0.5 * (np.arange(-half, half + 1) / sigma) ** 2)
+    k /= k.sum()
+    padded = np.pad(arr, ((half, half), (0, 0)), mode="edge")
+    out = np.stack([np.convolve(padded[:, c], k, mode="valid") for c in range(2)], 1)
+    return [tuple(map(float, p)) for p in out]
+
+
+# ── transform + draw ──────────────────────────────────────────────────────────────────────────────────────────
+
+def scale_person(person: dict, anchor: Tuple[float, float], s: float) -> dict:
+    """Every present point of every key set: p' = anchor + s * (p - anchor). Missing (0,0)/zero-confidence points stay."""
+    out = dict(person)
+    ax, ay = anchor
+    for k in KEYS:
+        a = _arr(person.get(k))
+        if a is None:
+            continue
+        a = a.copy()
+        for i in range(len(a)):
+            if _present(a, i, 0.0):
+                a[i, 0] = ax + s * (a[i, 0] - ax)
+                a[i, 1] = ay + s * (a[i, 1] - ay)
+        out[k] = [float(v) for v in a.reshape(-1)]
+    return out
+
+
+def draw_pose(frame: dict, w: int, h: int, norm: bool, stick: int = 4) -> np.ndarray:
+    """OpenPose-style RGB uint8 [h,w,3]: body limbs (blended 0.4/0.6 like ControlNet's renderer) + joints, hands,
+    face dots. Line width is in OUTPUT pixels, so a scaled body keeps the native stroke."""
+    canvas = np.zeros((h, w, 3), np.uint8)
+    sx, sy = (w, h) if norm else (1.0, 1.0)
+
+    def pt(a, i):
+        return (float(a[i, 0]) * sx, float(a[i, 1]) * sy)
+
+    for p in (frame or {}).get("people") or []:
+        b = _body(p)
+        if b is not None and len(b) >= 18:
+            for li, (i, j) in enumerate(LIMBS):
+                i, j = i - 1, j - 1
+                if not (_present(b, i, CONF_MIN) and _present(b, j, CONF_MIN)):
+                    continue
+                (x1, y1), (x2, y2) = pt(b, i), pt(b, j)
+                length = math.hypot(x1 - x2, y1 - y2)
+                if length < 1.0:                                # coincident joints: nothing to draw
+                    continue
+                angle = math.degrees(math.atan2(y1 - y2, x1 - x2))
+                layer = canvas.copy()
+                poly = cv2.ellipse2Poly((int((x1 + x2) / 2), int((y1 + y2) / 2)), (int(length / 2), stick),
+                                        int(angle), 0, 360, 1)
+                cv2.fillConvexPoly(layer, poly, COLORS[li])
+                canvas = cv2.addWeighted(canvas, 0.4, layer, 0.6, 0)
+            for i in range(18):
+                if _present(b, i, CONF_MIN):
+                    x, y = pt(b, i)
+                    cv2.circle(canvas, (int(x), int(y)), stick, COLORS[i], -1)
+        for key in ("hand_left_keypoints_2d", "hand_right_keypoints_2d"):
+            hnd = _arr(p.get(key))
+            if hnd is None or len(hnd) < 21:
+                continue
+            for ei, (i, j) in enumerate(HAND_EDGES):
+                if _present(hnd, i, CONF_MIN_FINE) and _present(hnd, j, CONF_MIN_FINE):
+                    hsv = np.uint8([[[int(180 * ei / len(HAND_EDGES)), 255, 255]]])
+                    col = tuple(int(c) for c in cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)[0, 0])
+                    (x1, y1), (x2, y2) = pt(hnd, i), pt(hnd, j)
+                    cv2.line(canvas, (int(x1), int(y1)), (int(x2), int(y2)), col, 2)
+            for i in range(21):
+                if _present(hnd, i, CONF_MIN_FINE):
+                    x, y = pt(hnd, i)
+                    cv2.circle(canvas, (int(x), int(y)), 3, (0, 0, 255), -1)
+        face = _arr(p.get("face_keypoints_2d"))
+        if face is not None:
+            for i in range(len(face)):
+                if _present(face, i, CONF_MIN_FINE):
+                    x, y = pt(face, i)
+                    cv2.circle(canvas, (int(x), int(y)), 2, (255, 255, 255), -1)
+    return canvas
+
+
+def warp_mask(mask: np.ndarray, anchor_px: Tuple[float, float], s: float) -> np.ndarray:
+    """The same scale about the anchor (in mask pixels), linear sampling, outside = 0, result in 0..1."""
+    ax, ay = anchor_px
+    m = np.float32([[s, 0, (1 - s) * ax], [0, s, (1 - s) * ay]])
+    h, w = mask.shape
+    out = cv2.warpAffine(mask.astype(np.float32), m, (w, h), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    return np.clip(out, 0.0, 1.0)
+
+
+# ── node ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _frames(pose) -> list:
+    if isinstance(pose, str):                                  # some pose editors pass the JSON as text
+        try:
+            pose = json.loads(pose)
+        except ValueError:
+            raise ValueError("pose_keypoint is text but not OpenPose JSON.") from None
+    if isinstance(pose, dict):
+        return [pose]
+    if isinstance(pose, (list, tuple)):
+        return [f if isinstance(f, dict) else {} for f in pose]
+    raise ValueError("pose_keypoint must be a POSE_KEYPOINT (OpenPose JSON frames), e.g. from DWPose Estimator.")
+
+
+def _mask_frames(mask, n: int) -> Optional[np.ndarray]:
+    if mask is None:
+        return None
+    m = mask.detach().float().cpu().numpy()
+    if m.ndim == 4 and m.shape[1] == 1:                        # [B,1,H,W]
+        m = m[:, 0]
+    if m.ndim == 2:
+        m = m[None]
+    if m.ndim != 3:
+        raise ValueError(f"A mask must be [frames, height, width]; this one has shape {tuple(mask.shape)}.")
+    if m.shape[0] == 1 and n > 1:
+        m = np.repeat(m, n, 0)
+    if m.shape[0] != n:
+        raise ValueError(f"The mask has {m.shape[0]} frames but the pose has {n}; give both the same frame count "
+                         "(or a single-frame mask).")
+    return m
+
+
+class FootAnchoredPoseAndMaskScaleMEC:
+    DESCRIPTION = ("Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet "
+                   "stay planted, other people keep their size, the skeleton is re-drawn crisp, and the "
+                   "regeneration mask grows with the body (original + scaled, minus an occluder in front).")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "OpenPose JSON frames (COCO-18), e.g. DWPose "
+                                                               "Estimator's POSE_KEYPOINT output."}),
+                "scale": ("FLOAT", {"default": 1.15, "min": 0.5, "max": 2.0, "step": 0.01,
+                                    "tooltip": "Size of the chosen person relative to the plate (1.15 = 15% taller)."}),
+                "person": (["largest", "leftmost", "rightmost", "index", "mask"], {"default": "largest",
+                           "tooltip": "Which person to scale. mask = the one inside target_mask on every frame "
+                                      "(safest in a two-shot). The others are picked on the first frame, then "
+                                      "followed (never jumping to another actor)."}),
+                "person_index": ("INT", {"default": 0, "min": 0, "max": 32,
+                                         "tooltip": "Used when person = index (order in the first frame).",
+                                         "c2c_show_if": {"person": ["index"]}}),     # A28: only when relevant
+                "anchor": (["auto", "feet", "mask", "floor"], {"default": "auto",
+                           "tooltip": "auto: planted ankle, else the bottom of target_mask (unless it is cut by the "
+                                      "frame edge), else a virtual floor from hips and neck (waist-up shots)."}),
+                "smoothing": ("INT", {"default": 5, "min": 1, "max": 31, "step": 2,
+                                      "tooltip": "Frames in the Gaussian smoothing of the anchor (1 = off)."}),
+                "mask_dilate": ("INT", {"default": 8, "min": 0, "max": 128,
+                                        "tooltip": "Pixels the union mask grows before the occluder is removed."}),
+                "line_width": ("INT", {"default": 4, "min": 1, "max": 16,
+                                       "tooltip": "Skeleton stroke in output pixels (not scaled with the body)."}),
+            },
+            "optional": {
+                "target_mask": ("MASK", {"tooltip": "The chosen person's mask (e.g. from SeC / SAM). Enables "
+                                                    "regen_mask, the mask anchor and person = mask."}),
+                "occluder_mask": ("MASK", {"tooltip": "Anyone in FRONT of the chosen person (e.g. Babu); removed "
+                                                      "from regen_mask so nothing bleeds onto them."}),
+                "coord_space": (["auto", "pixel", "normalized"], {"default": "auto",
+                                "tooltip": "Keypoint units. auto detects 0..1 vs pixels from the canvas size."}),
+            },
+        }
+
+    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING")
+    RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report")
+    FUNCTION = "execute"
+    CATEGORY = "MEC/Pose"
+
+    def execute(self, pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
+                target_mask=None, occluder_mask=None, coord_space="auto"):
+        frames = _frames(pose_keypoint)
+        n = len(frames)
+        if n == 0:
+            raise ValueError("The pose has no frames.")
+        tm = _mask_frames(target_mask, n)
+        om = _mask_frames(occluder_mask, n)
+        if person == "mask" and tm is None:
+            raise ValueError("person = mask needs target_mask wired (the chosen actor's mask).")
+        fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
+        w, h = canvas_of(frames, fallback)
+        norm = is_normalized(frames, (w, h), coord_space)
+        pose_w, pose_h = (1.0, 1.0) if norm else (float(w), float(h))      # pose units per frame width / height
+        to_mask = ((tm.shape[2] / pose_w, tm.shape[1] / pose_h) if tm is not None else (1.0, 1.0))
+        picks = pick_people(frames, person, int(person_index), max(pose_w, pose_h), tm, to_mask)
+
+        raw, how = [], []
+        for t, f in enumerate(frames):
+            people = (f or {}).get("people") or []
+            body = _body(people[picks[t]]) if picks[t] is not None else None
+            mframe = tm[t] if tm is not None else None
+            mscale = (pose_w / tm.shape[2], pose_h / tm.shape[1]) if tm is not None else (1.0, 1.0)
+            a, kind = frame_anchor(body, mframe, anchor, mscale)
+            raw.append(a if picks[t] is not None else None)
+            how.append(kind if picks[t] is not None else "person not found")
+        track = smooth_track(raw, smoothing)
+        if all(a is None for a in track):
+            raise ValueError("No anchor could be found in any frame: the chosen person has no confident ankles, hips "
+                             "or neck, and no usable target_mask was given. Wire target_mask or pick another person.")
+
+        out_frames, images = [], []
+        for t, f in enumerate(frames):
+            nf = copy.deepcopy(f) if isinstance(f, dict) else {}
+            if picks[t] is not None:
+                nf["people"][picks[t]] = scale_person(nf["people"][picks[t]], track[t], float(scale))
+            out_frames.append(nf)
+            images.append(draw_pose(nf, w, h, norm, int(line_width)))
+        pose_image = torch.from_numpy(np.stack(images).astype(np.float32) / 255.0)
+
+        if tm is not None:
+            mh, mw = tm.shape[1], tm.shape[2]
+            scaled, regen = np.zeros_like(tm), np.zeros_like(tm)
+            k = int(mask_dilate)
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)) if k > 0 else None
+            for t in range(n):
+                apx = (track[t][0] * mw / pose_w, track[t][1] * mh / pose_h)
+                scaled[t] = warp_mask(tm[t], apx, float(scale)) if picks[t] is not None else np.clip(tm[t], 0, 1)
+                u = np.maximum(np.clip(tm[t], 0.0, 1.0), scaled[t])
+                if kernel is not None:
+                    u = cv2.dilate(u.astype(np.float32), kernel)
+                if om is not None:
+                    o = om[t]
+                    if o.shape != u.shape:
+                        o = cv2.resize(o, (u.shape[1], u.shape[0]), interpolation=cv2.INTER_LINEAR)
+                    u = u * (1.0 - np.clip(o, 0.0, 1.0))
+                regen[t] = np.clip(u, 0.0, 1.0)
+            regen_mask, scaled_mask = torch.from_numpy(regen), torch.from_numpy(scaled)
+        else:
+            regen_mask = torch.zeros((n, h, w), dtype=torch.float32)
+            scaled_mask = torch.zeros((n, h, w), dtype=torch.float32)
+
+        counts = {k2: how.count(k2) for k2 in ("feet", "feet+mask", "mask", "floor", "none", "person not found")}
+        report = json.dumps({"frames": n, "scale": float(scale), "person_found": sum(p is not None for p in picks),
+                             "anchor_from": counts, "coord_space": "normalized" if norm else "pixel",
+                             "canvas": [w, h], "mask": "yes" if tm is not None else "no target_mask: regen_mask is empty"})
+        return (out_frames, pose_image, regen_mask, scaled_mask, report)
+
+
+NODE_CLASS_MAPPINGS = {"FootAnchoredPoseAndMaskScaleMEC": FootAnchoredPoseAndMaskScaleMEC}
+NODE_DISPLAY_NAME_MAPPINGS = {"FootAnchoredPoseAndMaskScaleMEC": "Foot-Anchored Pose & Mask Scale"}
