@@ -420,8 +420,36 @@ def _speck_removal(m: np.ndarray, min_area: int = 32,
     return out.clip(0.0, 1.0)
 
 
+def _flow_warpers(images: torch.Tensor):
+    """L9.377: per adjacent pair, a function that pulls a (H,W) map from frame s onto frame t, plus the per-pixel
+    photometric error of that pull (occlusions / bad flow show up as large error). DIS flow on CPU (cv2) - no
+    weights. Flow is computed AT t (t -> s), which is the direction a backward warp needs."""
+    import cv2
+    T, H, W = images.shape[:3]
+    gray = (images[..., :3].float().mean(-1).clamp(0, 1) * 255).byte().cpu().numpy()
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    cache = {}
+
+    def get(t, s):
+        if (t, s) not in cache:
+            f = dis.calc(gray[t], gray[s], None)
+            mx, my = gx + f[..., 0], gy + f[..., 1]
+            pulled = cv2.remap(gray[s], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            err = np.abs(pulled.astype(np.float32) - gray[t].astype(np.float32)) / 255.0
+            cache[(t, s)] = (mx, my, torch.from_numpy(err))
+        return cache[(t, s)]
+
+    def warp(m_s: torch.Tensor, t: int, s: int):
+        mx, my, err = get(t, s)
+        out = cv2.remap(m_s.detach().cpu().numpy().astype(np.float32), mx, my, cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+        return torch.from_numpy(out).to(m_s.device, m_s.dtype), err.to(m_s.device, m_s.dtype)
+    return warp
+
+
 def _temporal_smooth(stack: torch.Tensor, alpha_ema: float = 0.7,
-                      bidirectional: bool = True) -> torch.Tensor:
+                      bidirectional: bool = True, images: torch.Tensor = None) -> torch.Tensor:
     """Per-pixel EMA across the batch dimension. Use only for video.
     stack: (B,H,W). When bidirectional, runs forward then backward and
     averages — kills high-freq flicker without lagging the mask."""
@@ -434,6 +462,8 @@ def _temporal_smooth(stack: torch.Tensor, alpha_ema: float = 0.7,
     # comes back) and MOTION when they differ (the edge really moved on). Flicker is smoothed as before; at moving
     # pixels the blend weight is 0, so they are never trailed.
     T = stack.shape[0]
+    if images is not None and tuple(images.shape[:3]) == tuple(stack.shape):
+        return _temporal_smooth_flow(stack, a, bidirectional, _flow_warpers(images))
     prev = torch.cat([stack[:1], stack[:-1]], 0)
     nxt = torch.cat([stack[1:], stack[-1:]], 0)
     agree = (prev - nxt).abs()
@@ -451,6 +481,41 @@ def _temporal_smooth(stack: torch.Tensor, alpha_ema: float = 0.7,
     for t in range(stack.shape[0] - 2, -1, -1):
         g = _gate(t + 1, t)
         bwd[t] = g * bwd[t + 1] + (1.0 - g) * stack[t]
+    return ((fwd + bwd) * 0.5).clamp(0.0, 1.0)
+
+
+def _temporal_smooth_flow(stack, a, bidirectional, warp, occl_err: float = 0.08):
+    """L9.377: the same flicker-vs-motion EMA, but each neighbour is first warped onto frame t along the optical
+    flow, so a MOVING edge is smoothed too (the plain version must give up at moving pixels to avoid ghosts).
+    Where the warp is unreliable (photometric error > occl_err: occlusion, new content) the blend is 0."""
+    T = stack.shape[0]
+
+    def weight_at(t):
+        nb = []
+        if t > 0:
+            nb.append(warp(stack[t - 1], t, t - 1))
+        if t < T - 1:
+            nb.append(warp(stack[t + 1], t, t + 1))
+        if len(nb) == 2:
+            agree = (nb[0][0] - nb[1][0]).abs()
+            err = torch.maximum(nb[0][1], nb[1][1])
+        else:
+            agree = (nb[0][0] - stack[t]).abs() * 0.0
+            err = nb[0][1]
+        w = a * ((0.3 - agree) / 0.2).clamp(0.0, 1.0)
+        return w * (err <= occl_err).to(w.dtype)
+
+    weights = [weight_at(t) for t in range(T)]
+    fwd = stack.clone()
+    for t in range(1, T):
+        prev_w, _ = warp(fwd[t - 1], t, t - 1)
+        fwd[t] = weights[t] * prev_w + (1.0 - weights[t]) * stack[t]
+    if not bidirectional:
+        return fwd.clamp(0.0, 1.0)
+    bwd = stack.clone()
+    for t in range(T - 2, -1, -1):
+        nxt_w, _ = warp(bwd[t + 1], t, t + 1)
+        bwd[t] = weights[t] * nxt_w + (1.0 - weights[t]) * stack[t]
     return ((fwd + bwd) * 0.5).clamp(0.0, 1.0)
 
 
@@ -675,7 +740,8 @@ class MaskRefineMEC:
                         "dt_sigma_s, dt_sigma_r, decontam_band, decontam_strength, "
                         "unsharp_sigma, unsharp_amount, anti_alias_strength, "
                         "chroma_lock_strength, chroma_lock_band, speck_min_area, "
-                        "speck_fill_holes_below, temporal_alpha, temporal_bidi."
+                        "speck_fill_holes_below, temporal_alpha, temporal_bidi, "
+                        "temporal_flow (experimental: follow motion with optical flow)."
                     ),
                 }),
                 "enable_integrity_check": ("BOOLEAN", {
@@ -725,6 +791,7 @@ class MaskRefineMEC:
         "chroma_lock_strength": 0.5, "chroma_lock_band": 5,
         "speck_min_area": 32, "speck_fill_holes_below": 32,
         "temporal_alpha": 0.7, "temporal_bidi": True,
+        "temporal_flow": False,        # L9.377 experimental: motion-compensate the EMA with optical flow
     }
     _PRESETS = {
         "balanced": {
@@ -1216,10 +1283,17 @@ class MaskRefineMEC:
 
         # 8g. NEW: temporal EMA across batch (video flicker)
         if enable_temporal_smooth and out_t.shape[0] > 1:
-            out_t = _temporal_smooth(out_t,
-                                      float(cfg["temporal_alpha"]),
-                                      bool(cfg["temporal_bidi"]))
-            ran.append(f"temporal_smooth(a={float(cfg['temporal_alpha']):.2f})")
+            _flow_on = bool(cfg.get("temporal_flow", False))
+            try:
+                out_t = _temporal_smooth(out_t,
+                                          float(cfg["temporal_alpha"]),
+                                          bool(cfg["temporal_bidi"]),
+                                          images=img_t if _flow_on else None)
+            except ImportError:                                   # no cv2: say so, smooth without flow
+                _flow_on = False
+                out_t = _temporal_smooth(out_t, float(cfg["temporal_alpha"]), bool(cfg["temporal_bidi"]))
+            ran.append(f"temporal_smooth(a={float(cfg['temporal_alpha']):.2f}"
+                       f"{', flow' if _flow_on else ''})")
 
         # 9. feather (torch, batched)
         if feather_sigma > 0:
