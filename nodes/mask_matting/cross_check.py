@@ -43,3 +43,27 @@ def cross_check(a: torch.Tensor, b: torch.Tensor, threshold: float = DEFAULT_THR
     worst = min(flagged, key=lambda t: float(iou[t])) if flagged else None
     return {"mask": fused, "iou": [round(float(v), 4) for v in iou], "flagged": flagged,
             "suggested_anchor": worst, "agreement": round(float(iou.mean()), 4)}
+
+
+def sec_against(primary_mask, sec_cls, image, *, init_kwargs, segment_kwargs, anchor=None, threshold=0.85):
+    """ONYX path (owner 2026-11-30): run SeC on the same clip + prompts and compare it with the pipeline's own
+    SAM 3.1 mask. REPORT ONLY - ONYX matted from its own mask, so swapping the mask afterwards would desync the
+    matte. Returns (report_or_None, reason)."""
+    if sec_cls is None or getattr(sec_cls, "STATUS", "") != "ready":
+        return None, "cross_check: skipped (SeC not installed)"
+    try:
+        out = sec_cls(**init_kwargs).segment(image, **segment_kwargs)
+    except Exception as exc:                       # a missing model surfaces at segment time
+        return None, f"cross_check: skipped (SeC failed: {type(exc).__name__}: {exc})"
+    sec_mask = out.get("mask") if isinstance(out, dict) else None
+    pm = primary_mask
+    if sec_mask is None or pm is None or tuple(sec_mask.shape[-2:]) != tuple(pm.shape[-2:]) \
+            or sec_mask.shape[0] != pm.shape[0]:
+        return None, "cross_check: skipped (SeC gave no clip-length mask)"
+    xr = cross_check(pm.float().cpu().reshape(sec_mask.shape), sec_mask.float().cpu(), threshold=threshold,
+                     anchor=anchor)
+    rep = {k: v for k, v in xr.items() if k != "mask"}
+    rep["applied"] = False
+    flagged = rep["flagged"]
+    return rep, (f"cross_check (onyx, report only): agreement {rep['agreement']:.2f}, flagged frames "
+                 f"{flagged[:12]}{'...' if len(flagged) > 12 else ''}, suggested re-anchor {rep['suggested_anchor']}")

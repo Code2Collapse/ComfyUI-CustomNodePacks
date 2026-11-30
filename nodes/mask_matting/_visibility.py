@@ -112,6 +112,7 @@ ONYX_KEEPS = (
     "frame_annotation", "tracking_direction", "start_frame", "max_frames_to_track",
     "text_prompt", "positive_coords", "negative_coords",
     "anchor_frame_auto",              # 2026-11-30: ONYX reads frame_annotation, so the auto anchor applies too
+    "video_cross_check",              # 2026-11-30 owner: ONYX runs SeC alongside and reports disagreement
 )
 _ONYX_ONLY = ("scene_prompts", "band_scale", "temporal_stabilise")
 
@@ -198,7 +199,7 @@ VIDEO_WINDOW = (
     "frame_annotation", "object_id", "memory_size", "max_frames_to_track",
     "start_frame", "end_frame", "tracking_direction", "individual_objects",
     "robust_propagation",
-    "anchor_frame_auto", "video_cross_check",    # 2026-11-30 appends (L9.375 / L9.376); cross-check is cascade-only
+    "anchor_frame_auto", "video_cross_check",    # 2026-11-30 appends (L9.375 / L9.376); cascade swaps, ONYX reports
 )
 
 #: The prompt widgets, and which mode each belongs to. A backend that cannot

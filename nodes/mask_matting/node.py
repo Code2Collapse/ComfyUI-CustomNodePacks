@@ -1513,6 +1513,35 @@ class MaskOpsMEC:
                     mat_key = "guided_filter"
                     _model_free["matter"] = dict(onyx_pipeline_info["matter_fallback"])
                 onyx_objects_meta = onyx.objects_meta
+                # L9.376 (owner 2026-11-30): SeC on the same clip + prompts vs ONYX's SAM 3.1 mask - report only
+                if getattr(self, "_xcheck", "off") != "off" and B > 1:
+                    from .cross_check import sec_against as _sec_against
+                    _sec_cls = get_segmenter_cls("sec")
+                    _pp, _ = parse_points(pos_points)
+                    _na, _nb = parse_points(neg_points)
+                    _xb = parse_bbox(pos_bbox) or parse_bbox(normal_bbox)
+                    _sec_mode = "auto"
+                    if _sec_cls is not None:
+                        _sec_mode = self._resolve_mode(
+                            "auto", B, has_pts=bool(_pp or _na or _nb), has_bbox=_xb is not None,
+                            has_text=bool(str(text_prompt or "").strip()),
+                            supports=getattr(_sec_cls, "SUPPORTS_MODES", set()))
+                    self._xcheck_report, _xreason = _sec_against(
+                        mask_t, _sec_cls, img_bhwc, anchor=int(frame_annotation),
+                        init_kwargs=dict(
+                            model_name=_resolve_model_choice(
+                                "(auto)", getattr(_sec_cls, "MODELS_KEY", "sec"),
+                                auto_download=bool(auto_download)) if _sec_cls is not None else None,
+                            device=device, precision=precision, attention=attention, offload=offload),
+                        segment_kwargs=dict(
+                            mode=_sec_mode, positive_points=_pp, negative_points=_na + _nb,
+                            bbox=_xb, neg_bbox=parse_bbox(neg_bbox), text_prompt=str(text_prompt or ""),
+                            frame_annotation=int(frame_annotation), object_id=int(object_id),
+                            max_frames=int(max_frames_to_track), memory_size=int(memory_size),
+                            start_frame=int(start_frame), end_frame=int(end_frame),
+                            individual_objects=bool(individual_objects),
+                            tracking_direction=tracking_direction, seed=int(seed)))
+                    _auto_route_reasons.append(_xreason)
                 d, e, edge = apply_subject_preset(
                     subject_preset, int(trimap_dilate), int(trimap_erode), int(edge_radius),
                 )
