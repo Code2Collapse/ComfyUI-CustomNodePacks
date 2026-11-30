@@ -172,6 +172,9 @@ class DINORelocator:
             self._ref_desc = patches[flat].mean(dim=0)
         self._ref_desc = F.normalize(self._ref_desc, dim=-1)
         self._ref_shape = (H, W)
+        # L9.378: how strongly the object's own patches match its descriptor - the yardstick for "is it here?"
+        own = patches[flat] if flat.sum().item() >= 1 else patches
+        self.ref_score = float((own @ self._ref_desc).mean().item())
 
     def find_best_region(self,
                          query_hwc: torch.Tensor,
@@ -193,6 +196,7 @@ class DINORelocator:
         sim_pooled = F.avg_pool2d(sim_4d, kernel_size=window, stride=1,
                                   padding=pad)[0, 0]
         flat_idx = int(torch.argmax(sim_pooled).item())
+        self.last_score = float(sim_pooled.reshape(-1)[flat_idx].item())   # L9.378: read by is_absent()
         cy_p = flat_idx // n_w
         cx_p = flat_idx % n_w
         # Convert patch grid coords back to original pixel coords.
@@ -211,6 +215,32 @@ class DINORelocator:
         if y1 <= y0:
             y1 = min(H, y0 + 1)
         return x0, y0, x1, y1
+
+
+def visit_order(n: int, src: int):
+    """L9.378: frames in temporal-neighbour order outward from the anchor - forward src+1..n-1, then backward
+    src-1..0. Yields (t, restart): restart=True on the first backward frame, where 'last good' must go back to the
+    anchor (the old loop walked 0..n-1, so frames before a mid-clip anchor were compared with the far anchor)."""
+    for t in range(src + 1, n):
+        yield t, False
+    for i, t in enumerate(range(src - 1, -1, -1)):
+        yield t, i == 0
+
+
+#: L9.378: the relocated region must match at least this share of the object's own self-similarity, else the
+#: object is judged ABSENT (left frame / fully hidden) and the frame stays empty instead of a hallucinated mask.
+ABSENT_RATIO = 0.6
+
+
+def is_absent(current_mask: torch.Tensor, best_score, ref_score, ratio: float = ABSENT_RATIO,
+              empty_area: float = 0.001) -> bool:
+    """Absent = the segmenter found (almost) nothing AND the best DINO match is weak. Either signal alone is not
+    enough: a strong match with an empty mask is a tracker loss to repair; a weak match with a real mask is a
+    pose/lighting change."""
+    if best_score is None or ref_score is None or ref_score <= 0:
+        return False
+    nearly_empty = float((current_mask > 0.5).float().mean().item()) < empty_area
+    return nearly_empty and float(best_score) < ratio * float(ref_score)
 
 
 # ─────────────────────────────────────────────────────────────────────

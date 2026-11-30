@@ -1919,9 +1919,11 @@ class MaskOpsMEC:
                                 except Exception as _e:
                                     logger.warning("[MaskOps] dino init failed: %s — falling back to flow", _e)
                                     method = "flow"
-                            for t in range(mask_t.shape[0]):
-                                if t == src_idx:
-                                    continue
+                            from ._reanchor import visit_order as _visit_order, is_absent as _is_absent
+                            for t, _restart in _visit_order(mask_t.shape[0], src_idx):
+                                if _restart:                       # L9.378: backward pass starts from the anchor
+                                    last_good = mask_t[src_idx].clone()
+                                    last_good_idx = src_idx
                                 conf = compute_confidence(mask_t[t], last_good)
                                 confidences[t] = conf
                                 if conf >= conf_thr:
@@ -1953,6 +1955,13 @@ class MaskOpsMEC:
                                 elif method == "dino" and dino is not None:
                                     try:
                                         x0, y0, x1, y1 = dino.find_best_region(seg_image[t])
+                                        if _is_absent(mask_t[t], getattr(dino, "last_score", None),
+                                                      getattr(dino, "ref_score", None)):
+                                            mask_t[t] = torch.zeros_like(mask_t[t])   # gone: no invented mask
+                                            events.append({"frame": t, "conf": conf, "action": "absent",
+                                                           "match": round(float(dino.last_score), 4),
+                                                           "ref": round(float(dino.ref_score), 4)})
+                                            continue
                                         # Re-prompt SAM2 single-frame on this region
                                         alt_out = seg_inst.segment(
                                             seg_image[t:t+1], mode="bbox",
