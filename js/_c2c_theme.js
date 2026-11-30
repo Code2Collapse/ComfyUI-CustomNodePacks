@@ -85,31 +85,32 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 // from 23 to 2. Adding a palette is now 75 considered colours, not 183.
 
 const CORE = {
-    // NIGHTCALL (owner-approved 2026-11-28, docs/agy_review/PALETTE_NIGHTCALL.md sections 2-4 + 7): a cold 222-deg
-    // blue-black ground (wet asphalt, mercury streetlight, dark car cabin) and moonlight-silver text; the house
-    // accent is Glacier Steel. Every other pack accent lives in _c2c_brand.js. Only these 75 keys are authored - the
+    // NIGHTCALL (owner-approved 2026-11-28, docs/agy_review/PALETTE_NIGHTCALL.md sections 2-4 + 7): owner correction 2026-11-30
+    // (Kavinsky Nightcall + lone wolf night sky): near-black navy ground, cobalt -> indigo surfaces, violet only in
+    // high overlays, magenta only in the pink family, Kavinsky hot red on danger/red; the house accent is Icy
+    // Wolf-Eye Blue. Every other pack accent lives in _c2c_brand.js. Only these 75 keys are authored - the
     // other 108 are DERIVED by buildPalette (never paste them here).
     nightcall: {
-        bg: "#10141d", bg2: "#0c0f16", bg3: "#07090d", surface0: "#1a1f2b",
-        surface1: "#232938", surface2: "#2f374a", overlay0: "#434c61", overlay1: "#5b657d",
-        overlay2: "#788299", fg: "#e6e9f0", sub: "#b0b8c7", subtext1: "#ced4e0",
-        // #8b94a8 is >= 4.77:1 on every nightcall ground up to surface1
-        dim: "#8b94a8", border: "#232938", highlightBase: "#ffffff", shadowBase: "#000000",
-        mauve: "#78aec9", blue: "#6f89c4", sky: "#7ea8bf", sapphire: "#6495ad",
-        teal: "#5da39d", green: "#79a37b", yellow: "#b5a05e", peach: "#c28352",
-        red: "#c9666c", pink: "#b87896", lavender: "#9b7eb8", rosewater: "#d9ccca",
-        flamingo: "#cca7a7", maroon: "#b06874", panelBg: "#151923", panelBgAlt: "#181d28",
-        panelTint: "#121620", panelHi: "#10141d", panelHi2: "#0e121a", scrimDark: "#080a0f",
-        scrimDark2: "#06080c", accentSoft: "#659bb6", accentSoft2: "#5285a0", accentLink: "#93c2d9",
-        accentLight: "#b8d7e8", accentLight2: "#b6c9d6", accentBright: "#dcebf2", accentText: "#d2e4ee",
-        accentNeutral: "#dde1e8", accentMuted: "#5e7d8f", accentMuted2: "#547082", ok: "#6ba888",
-        okBright: "#5db882", okSoft: "#7eb396", okSoft2: "#67ad93", okMute: "#3f7559",
-        warn: "#c9a65b", warnSoft: "#d4b777", warnBright: "#d4ad4e", warnTint: "#e3cf9f",
-        danger: "#cc6670", dangerSoft: "#d68189", dangerTint: "#e0a2a8", dangerStrong: "#c45a65",
-        violet: "#9b7eb8", violetSoft: "#ac92c7", violetTint: "#c4b2d9", white: "#ffffff",
-        black: "#000000", gray100: "#dee2ea", gray200: "#c4cad6", gray300: "#a2aab8",
-        gray400: "#818a9c", gray500: "#636c7d", gray600: "#515a6b", gray700: "#404857",
-        gray800: "#303642", gray900: "#222730", gray950: "#161a21",
+        bg: "#0c1021", bg2: "#080b17", bg3: "#050710", surface0: "#151e3f",
+        surface1: "#1f2654", surface2: "#2c2f68", overlay0: "#443f7a", overlay1: "#5d5794",
+        overlay2: "#7c78ad", fg: "#e8edf7", sub: "#b3bdd4", subtext1: "#cfd7e8",
+        // #8a95b0 is >= 4.79:1 on every nightcall ground up to surface1
+        dim: "#8a95b0", border: "#1f2654", highlightBase: "#ffffff", shadowBase: "#000000",
+        mauve: "#92c6fa", blue: "#5e86f0", sky: "#7ec2f0", sapphire: "#5a9cd6",
+        teal: "#5caea8", green: "#6eb88d", yellow: "#d4b464", peach: "#d48b5c",
+        red: "#f24452", pink: "#d96cb0", lavender: "#a68ee0", rosewater: "#e8c6d8",
+        flamingo: "#e08bb8", maroon: "#c2528f", panelBg: "#111730", panelBgAlt: "#141b38",
+        panelTint: "#0e1328", panelHi: "#0c1021", panelHi2: "#0a0d1c", scrimDark: "#060813",
+        scrimDark2: "#04050c", accentSoft: "#73b0ef", accentSoft2: "#5596dd", accentLink: "#a8d4ff",
+        accentLight: "#c2e0ff", accentLight2: "#b6cbe3", accentBright: "#dfeeff", accentText: "#d4e6fa",
+        accentNeutral: "#dce4f0", accentMuted: "#5e7da6", accentMuted2: "#4d6a91", ok: "#68b88a",
+        okBright: "#55c484", okSoft: "#82c49e", okSoft2: "#65ba9e", okMute: "#387857",
+        warn: "#d4b05d", warnSoft: "#dfc27d", warnBright: "#e0b84f", warnTint: "#ebd8a6",
+        danger: "#ff3b48", dangerSoft: "#ff6672", dangerTint: "#ff99a1", dangerStrong: "#e62938",
+        violet: "#8d66cc", violetSoft: "#a380db", violetTint: "#c2a9eb", white: "#ffffff",
+        black: "#000000", gray100: "#dfe5f2", gray200: "#c5cde0", gray300: "#a3adc4",
+        gray400: "#828ca8", gray500: "#636d8a", gray600: "#4f5875", gray700: "#3d4561",
+        gray800: "#2c334d", gray900: "#1e2338", gray950: "#131729",
     },
     night: {
         bg: "#12132f", bg2: "#0c0d23", bg3: "#07081a", surface0: "#1d1e45",
@@ -816,8 +817,8 @@ textarea.comfy-multiline-input:hover {
 }
 textarea.comfy-multiline-input:focus {
     outline: none !important;
-    border-color: var(--c2c-mauve, #78aec9) !important;
-    box-shadow: 0 0 0 1px var(--c2c-mauve, #78aec9) !important;   /* crisp ring, no halo (nightcall 4.2) */
+    border-color: var(--c2c-mauve, #92c6fa) !important;
+    box-shadow: 0 0 0 1px var(--c2c-mauve, #92c6fa) !important;   /* crisp ring, no halo (nightcall 4.2) */
 }
 `;
 }
@@ -876,7 +877,7 @@ if (!_C2C_THEME_SATELLITE && !window.__C2C_THEME_REG__) { window.__C2C_THEME_REG
                 tooltip: "Palette used across every C2C panel, HUD and widget.",
                 type: "combo",
                 options: [
-                    { value: "nightcall", text: "Nightcall (default) — midnight blue-black, glacier steel" },
+                    { value: "nightcall", text: "Nightcall (default) — midnight navy, icy wolf-eye blue" },
                     { value: "night", text: "Night (legacy indigo)" },
                     { value: "mocha", text: "Mocha (Catppuccin dark)" },
                     { value: "oled",  text: "OLED (true black)" },

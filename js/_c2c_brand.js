@@ -47,17 +47,17 @@ export const BRAND = Object.freeze({
     // NIGHTCALL (owner-approved 2026-11-28, docs/agy_review/PALETTE_NIGHTCALL.md): every shade is a step of the
     // nightcall ramp in _c2c_theme.js - a cold blue-black, darker than ComfyUI's canvas. What separates a C2C node
     // is a crisp 1px rim in the pack's colour and the wolf disc; no glow, no aurora, no bloom.
-    title: "#10141d",           // nightcall bg: collapsed nodes, menus, Nodes 2.0 header
-    body: "#0c0f16",            // nightcall bg2
-    ink: "#e6e9f0",             // nightcall fg: moonlight silver
-    ink2: "#b0b8c7",            // nightcall sub
-    titleTop: "#10141d",        // flat header (top == bottom: no gradient)
-    titleBottom: "#10141d",
-    badge: "#07090d",           // nightcall bg3: wolf badge disc
-    widgetBg: "#07090d",        // nightcall bg3: fields sit below the body
-    widgetOutline: "#232938",   // nightcall surface1: a quiet NEUTRAL field rim (never pack-tinted)
-    widgetText: "#e6e9f0",      // nightcall fg
-    widgetText2: "#788299",     // nightcall overlay2
+    title: "#0c1021",           // nightcall bg: collapsed nodes, menus, Nodes 2.0 header
+    body: "#080b17",            // nightcall bg2
+    ink: "#e8edf7",             // nightcall fg: cool moon white
+    ink2: "#b3bdd4",            // nightcall sub
+    titleTop: "#0c1021",        // flat header (top == bottom: no gradient)
+    titleBottom: "#0c1021",
+    badge: "#050710",           // nightcall bg3: wolf badge disc
+    widgetBg: "#050710",        // nightcall bg3: fields sit below the body
+    widgetOutline: "#1f2654",   // nightcall surface1: a quiet NEUTRAL field rim (never pack-tinted)
+    widgetText: "#e8edf7",      // nightcall fg
+    widgetText2: "#7c78ad",     // nightcall overlay2
 });
 
 // Colours this file handed out before. A workflow saved since then stores
@@ -80,7 +80,7 @@ const PACK_STRIPE = [
     ["omniscale", "#b87896"], ["magnific", "#b87896"],            // side-mirror rose
 ];
 export const PACK_STRIPE_LIGHT = Object.freeze({
-    "#78aec9": "#285e78", "#c28352": "#8c4e1f", "#c9666c": "#9c2d35", "#5da39d": "#1f6b65", "#6f89c4": "#325299",
+    "#92c6fa": "#1d61a6", "#c28352": "#8c4e1f", "#c9666c": "#9c2d35", "#5da39d": "#1f6b65", "#6f89c4": "#325299",
     "#9b7eb8": "#65458a", "#79a37b": "#356938", "#b5a05e": "#735e19", "#b87896": "#8a3d62",
 });
 /** "#rrggbb" + alpha -> "rgba(r,g,b,a)" (canvas cannot take var(), and the
@@ -94,7 +94,7 @@ export function rgba(hex, a) {
 export function stripeFor(folder) {
     const f = String(folder || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     for (const [key, hue] of PACK_STRIPE) if (f.includes(key)) return hue;
-    return "#78aec9";   // CustomNodePacks and anything unknown: Glacier Steel, the house accent
+    return "#92c6fa";   // CustomNodePacks and anything unknown: Icy Wolf-Eye Blue, the house accent
 }
 
 // The wolf mark (same outline as c2c_ui/wolf.js), in a 48-unit box.
@@ -297,7 +297,7 @@ function drawUnderlay(node, ctx, th, scale, stripe) {   // eslint-disable-line n
 
 /** On top: a crisp, flat 1px rim in the pack's colour at 0.75 (>= 3.3:1 on the body for every pack, WCAG 1.4.11);
  *  LiteGraph draws its own selection outline over it. */
-function drawOutline(node, ctx, th, scale, stripe = "#78aec9") {
+function drawOutline(node, ctx, th, scale, stripe = "#92c6fa") {
     if (scale < 0.5 || !wearsBrand(node)) return;
     ctx.save();
     ctx.strokeStyle = rgba(stripe, node.is_selected ? 0.95 : 0.75);
@@ -374,7 +374,7 @@ export function packKey(folder) {
     return PACK_KEYS.find((k) => f.includes(k)) || "core";
 }
 
-const VUE_STRIPES = [["core", "#78aec9"], ["nukemax", "#c28352"], ["ltxenhanced", "#c9666c"],
+const VUE_STRIPES = [["core", "#92c6fa"], ["nukemax", "#c28352"], ["ltxenhanced", "#c9666c"],
     ["minimax", "#5da39d"], ["wannodeexperiments", "#6f89c4"], ["wananimatepreprocess", "#9b7eb8"],
     ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"]];
 
@@ -434,8 +434,8 @@ ${N} input:focus-visible, ${N} textarea:focus-visible, ${N} select:focus-visible
 ${N} .c2c-ui { --cu-accent: ${S}; }
 .dark-theme ${N} {
   --component-node-widget-background: ${BRAND.widgetBg};
-  --component-node-widget-background-hovered: #10141d;
-  --component-node-widget-background-selected: #1a1f2b;
+  --component-node-widget-background-hovered: #0c1021;
+  --component-node-widget-background-selected: #151e3f;
   --component-node-border: ${BRAND.widgetOutline};
   --component-node-foreground: ${BRAND.widgetText};
   --component-node-foreground-secondary: ${BRAND.widgetText2};
