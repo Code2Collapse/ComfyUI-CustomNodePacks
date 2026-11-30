@@ -138,13 +138,38 @@ export function belongsTo(nodeData, folder) {
     return _norm(own) === _norm(folder);
 }
 
+let _measureCtx = null;
+/** Width the classic title bar needs to show `node.title` whole: the text in the LiteGraph title font, plus the
+ *  title-bar inset for the C2C mark on the left and the same again on the right, plus a little padding. */
+export function titleMinWidth(node) {
+    try {
+        const LG = globalThis.LiteGraph;
+        const title = String(node?.getTitle?.() ?? node?.title ?? "");
+        if (!title || typeof document === "undefined") return 0;
+        _measureCtx ||= document.createElement("canvas").getContext("2d");
+        // the C2C title is drawn bold; measured regular it came out 12 px short and still cut (BBox Crop, 228 px)
+        _measureCtx.font = `bold ${LG?.NODE_TEXT_SIZE ?? 14}px ${LG?.NODE_FONT || "Arial"}`;
+        const th = LG?.NODE_TITLE_HEIGHT ?? 30;
+        return Math.ceil(_measureCtx.measureText(title).width + th * 2 + 8);
+    } catch { return 0; }
+}
+
 /** Grow `node` to its own minimum size; never shrink either side. Only for a
  *  node carrying a DOM widget (a plain textarea does not count). */
 export function fitToContent(node) {
     try {
         if (!node || node.isVirtualNode) return false;
         const dom = (node.widgets || []).some((w) => w?.element && w.element.tagName !== "TEXTAREA");
-        if (!dom) return false;
+        if (!dom) {
+            // UI pass 2026-11-30: widget-only nodes were never fitted, so a long title was cut in the classic canvas
+            // ("BBox Crop (MEC) (le..."). Width only, only up, only classic (Nodes 2.0 lays the header out itself).
+            if (globalThis.LiteGraph?.vueNodesMode || !node.size) return false;
+            const tw = titleMinWidth(node);
+            if (!tw || tw <= node.size[0]) return false;
+            node.setSize([tw, node.size[1]]);
+            node.setDirtyCanvas?.(true, true);
+            return true;
+        }
         const min = node.computeSize?.();
         if (!min || !node.size) return false;
         const w = Math.max(node.size[0], min[0]);
