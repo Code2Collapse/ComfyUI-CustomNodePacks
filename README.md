@@ -1117,7 +1117,9 @@ preview on the server. The preview has a keyframe every 12 frames, so seeking an
   `skip_first_frames` and `frame_load_cap`. The label under the bar says how many frames the run will load and how
   long they last (`select_every_nth` included). Typing in the widgets moves the handles. *all* selects the whole clip.
 - **Crop:** click *crop*, then drag the box or its handles on the preview. Pick a shape (Free, Original, 1:1, 4:5,
-  5:4, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2). Click *crop* again to finish; *no crop* removes it. The label shows
+  5:4, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2). Keys while cropping (2026-12-01): arrows move the box one frame
+  pixel, Alt + arrows move its right / bottom edge, Shift = 10 px, Enter or Esc finishes. Click *crop* again to
+  finish; *no crop* removes it. The label shows
   the crop in pixels. The run decodes each frame, cuts the box out, then applies `custom_width` / `custom_height`.
   The preview keeps showing the whole frame with the outside shaded. The crop is stored in four hidden widgets
   (`crop_x`, `crop_y`, `crop_w`, `crop_h`, fractions of the frame), so it is saved with the workflow.

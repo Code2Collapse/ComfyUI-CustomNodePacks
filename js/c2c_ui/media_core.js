@@ -309,3 +309,20 @@ export function navKey(key, { frame, n, shift = false, markers = [] }) {
         default: return null;
     }
 }
+
+// ── L9.391 shared crop handles: keyboard nudging ───────────────────────────────────────────────────────────────────
+
+/**
+ * One key -> the moved / resized crop rect, or null when the key is not a nudge key. Arrow keys move the rect by one
+ * frame pixel (Shift = 10); with ``resize`` (Alt held) they move the right / bottom edge instead, so the box grows or
+ * shrinks from its top-left corner. ``ratio`` (pixel aspect) keeps a locked shape. Everything stays inside the frame.
+ */
+export function nudgeRect(rect, key, { shift = false, resize = false, frameW = 1, frameH = 1, ratio = null } = {}) {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+    if (!d) return null;
+    const step = shift ? 10 : 1;
+    const dx = d[0] * step / Math.max(1, frameW), dy = d[1] * step / Math.max(1, frameH);
+    if (!resize) return dragRect(rect, "move", dx, dy);
+    const part = dx ? "e" : "s";
+    return dragRect(rect, part, dx, dy, ratio, frameW, frameH);
+}
