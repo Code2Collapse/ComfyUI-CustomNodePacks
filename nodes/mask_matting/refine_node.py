@@ -290,7 +290,7 @@ def _domain_transform(m: np.ndarray, rgb: np.ndarray,
 
 def _color_decontaminate(m: np.ndarray, rgb: np.ndarray,
                           band_radius: int = 3,
-                          strength: float = 0.5) -> np.ndarray:
+                          strength: float = 0.5, local: bool = False) -> np.ndarray:
     """Push the alpha in the thin boundary band toward 0 or 1 based on
     LAB-distance to the local fg/bg means. Boundary colour cleanup
     without modifying RGB (since this node returns mask not RGBA)."""
@@ -314,8 +314,24 @@ def _color_decontaminate(m: np.ndarray, rgb: np.ndarray,
     fg_mu = fg_pixels.mean(axis=0)
     bg_mu = bg_pixels.mean(axis=0)
     band_pix = lab[band]
-    d_fg = np.linalg.norm(band_pix - fg_mu[None], axis=1)
-    d_bg = np.linalg.norm(band_pix - bg_mu[None], axis=1)
+    if local:
+        # L9.383: compare each band pixel with the fg / bg colours NEAR it, not the image-wide means - a red shirt
+        # over blue jeans has a purple global mean that matches neither edge. Window ~8 bands; where a side has too
+        # few pixels nearby, the global mean is used.
+        k = max(9, 8 * int(band_radius) + 1)
+        fgm, bgm = eroded.astype(np.float32), (1 - dilated).astype(np.float32)
+        n_fg = cv2.boxFilter(fgm, -1, (k, k), normalize=False)
+        n_bg = cv2.boxFilter(bgm, -1, (k, k), normalize=False)
+        s_fg = cv2.boxFilter(lab * fgm[..., None], -1, (k, k), normalize=False)
+        s_bg = cv2.boxFilter(lab * bgm[..., None], -1, (k, k), normalize=False)
+        nf, nb = n_fg[band][:, None], n_bg[band][:, None]
+        loc_fg = np.where(nf >= 4, s_fg[band] / np.maximum(nf, 1e-6), fg_mu[None])
+        loc_bg = np.where(nb >= 4, s_bg[band] / np.maximum(nb, 1e-6), bg_mu[None])
+        d_fg = np.linalg.norm(band_pix - loc_fg, axis=1)
+        d_bg = np.linalg.norm(band_pix - loc_bg, axis=1)
+    else:
+        d_fg = np.linalg.norm(band_pix - fg_mu[None], axis=1)
+        d_bg = np.linalg.norm(band_pix - bg_mu[None], axis=1)
     target = (d_bg / (d_fg + d_bg + 1e-6)).astype(np.float32)
     out = m.copy()
     out[band] = (1.0 - strength) * m[band] + strength * target
@@ -779,7 +795,7 @@ class MaskRefineMEC:
                         "dt_sigma_s, dt_sigma_r, decontam_band, decontam_strength, "
                         "unsharp_sigma, unsharp_amount, anti_alias_strength, "
                         "chroma_lock_strength, chroma_lock_band, speck_min_area, "
-                        "speck_fill_holes_below, temporal_alpha, temporal_bidi, "
+                        "speck_fill_holes_below, temporal_alpha, temporal_bidi, decontam_local, "
                         "temporal_flow (experimental: follow motion with optical flow)."
                     ),
                 }),
@@ -825,6 +841,7 @@ class MaskRefineMEC:
     _NEW_STAGE_DEFAULTS = {
         "dt_sigma_s": 30.0, "dt_sigma_r": 0.10,
         "decontam_band": 3, "decontam_strength": 0.5,
+        "decontam_local": False,       # L9.383: local fg/bg colour means instead of image-wide ones
         "unsharp_sigma": 1.0, "unsharp_amount": 0.5,
         "anti_alias_strength": 0.5,
         "chroma_lock_strength": 0.5, "chroma_lock_band": 5,
@@ -1230,9 +1247,10 @@ class MaskRefineMEC:
                 if _CV2 and _HAS_SCIPY:
                     m = _color_decontaminate(m, rgb,
                                               int(cfg["decontam_band"]),
-                                              float(cfg["decontam_strength"]))
+                                              float(cfg["decontam_strength"]),
+                                              local=bool(cfg.get("decontam_local", False)))
                     if rec:
-                        ran.append("color_decontaminate")
+                        ran.append("color_decontaminate" + ("(local)" if cfg.get("decontam_local") else ""))
                 elif rec:
                     skipped.append("color_decontaminate(missing:cv2/scipy)")
 
