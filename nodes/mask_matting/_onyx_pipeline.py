@@ -648,6 +648,54 @@ def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float) -> torch.Tenso
     return (fg + unknown * 0.5).clamp(0, 1)
 
 
+def frame_motion_px(img_bhwc: torch.Tensor) -> List[np.ndarray]:
+    """L9.381: per frame, the optical-flow magnitude in pixels (DIS on CPU, the larger of the flows to the previous
+    and next frame) - how far the content moves, which is how wide its motion blur is."""
+    import cv2
+    T = int(img_bhwc.shape[0])
+    gray = (img_bhwc[..., :3].float().mean(-1).clamp(0, 1) * 255).byte().cpu().numpy()
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    mags = []
+    for t in range(T):
+        m = np.zeros(gray.shape[1:], np.float32)
+        for s in (t - 1, t + 1):
+            if 0 <= s < T:
+                f = dis.calc(gray[t], gray[s], None)
+                m = np.maximum(m, np.hypot(f[..., 0], f[..., 1]))
+        mags.append(m)
+    return mags
+
+
+def widen_band_for_motion(trimaps: torch.Tensor, coarse_obhw: torch.Tensor, img_bhwc: torch.Tensor,
+                          band_scale: float, max_extra_factor: float = 3.0):
+    """L9.381 (experimental, opt-in): a fast-moving edge is smeared over about its per-frame motion, so a fixed
+    band calls blurred pixels solid foreground or background and the matter cannot give them partial alpha. Where
+    the edge moves, the unknown band is widened by half the local motion (capped at max_extra_factor x the base
+    band); still edges keep the base band. Returns (trimaps, info)."""
+    O, B, H, W = coarse_obhw.shape
+    base = band_px(H, W, band_scale)
+    cap = int(round(base * max_extra_factor))
+    mags = frame_motion_px(img_bhwc)
+    flat = (coarse_obhw > 0.5).float()
+    out = trimaps.clone()
+    widened = []
+    for b in range(B):
+        mag = torch.from_numpy(mags[b])
+        extra = int(min(cap, round(float(torch.quantile(mag.flatten(), 0.95)) * 0.5)))
+        if extra < 1:
+            widened.append(0)
+            continue
+        moving = morph_dilate((mag > 1.0).float()[None], extra)[0]       # utils morph: (B,H,W) in and out
+        for o in range(O):
+            m = flat[o, b][None]
+            fg_w = morph_erode(m, base + extra)[0]
+            out_w = morph_dilate(m, base + extra)[0]
+            wide = (fg_w + (out_w - fg_w).clamp(0, 1) * 0.5).clamp(0, 1)
+            out[o, b] = torch.where(moving > 0.5, wide, out[o, b])   # only where the edge actually moves
+        widened.append(extra)
+    return out, {"widened_px_per_frame": widened, "base_band_px": int(base), "cap_px": cap}
+
+
 def combined_coarse_mask(coarse_obhw: torch.Tensor, objects: Sequence[ObjectSpec]) -> torch.Tensor:
     O, B, H, W = coarse_obhw.shape
     out = torch.zeros((B, H, W), dtype=torch.float32)
@@ -906,6 +954,7 @@ def run_onyx_pipeline(
     plate_fp: Optional[str] = None,
     refine_radius: int = 8,
     refine_iterations: int = 5,
+    motion_blur_band: bool = False,
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -934,7 +983,7 @@ def run_onyx_pipeline(
             "onyx.edge", track_key, mat_tag, str(matter_model or ""),
             _sc.installed(getattr(matter_cls, "MODELS_KEY", "") or ""), float(band_scale), int(matte_tile),
             bool(temporal_stabilise), str(post_refine), int(refine_radius), int(refine_iterations),
-            _sc.fingerprint(external_trimap),
+            _sc.fingerprint(external_trimap), "mb" if motion_blur_band else "",
             f"injected:{id(matter_instance)}" if matter_instance is not None else "")
         cached_edge = stage_cache.get(edge_key)
         if cached_edge is not None:
@@ -952,7 +1001,8 @@ def run_onyx_pipeline(
                 matter_cls=matter_cls, device=device, precision=precision, attention=attention, offload=offload,
                 auto_download=auto_download, band_scale=band_scale, matte_tile=matte_tile,
                 temporal_stabilise=temporal_stabilise, post_refine=post_refine, matter_instance=matter_instance,
-                external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations)
+                external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
+                motion_blur_band=motion_blur_band)
             pipeline_info.update(edge_info)
             stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
                                        "trimaps": trimaps, "alpha_o": alpha_o,
@@ -1033,7 +1083,8 @@ def run_onyx_pipeline(
         device=device, precision=precision, attention=attention, offload=offload, auto_download=auto_download,
         band_scale=band_scale, matte_tile=matte_tile, temporal_stabilise=temporal_stabilise,
         post_refine=post_refine, matter_instance=matter_instance,
-        external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations)
+        external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
+                motion_blur_band=motion_blur_band)
     pipeline_info.update(edge_info)
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
@@ -1056,11 +1107,13 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
 
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,
                auto_download, band_scale, matte_tile, temporal_stabilise, post_refine, matter_instance,
-               external_trimap=None, refine_radius=8, refine_iterations=5):
+               external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False):
     """The edge stage: per-object trimaps, the matter (tiled), temporal stabilising. Returns (alpha_o, trimaps,
     info); info carries the model-free matter note when the chosen matter is not installed."""
     info: Dict[str, Any] = {}
     trimaps = trimap_resaware(coarse, band_scale)
+    if motion_blur_band and B > 1:
+        trimaps, info["motion_blur_band"] = widen_band_for_motion(trimaps, coarse, img_bhwc, band_scale)
     if external_trimap is not None:
         trimaps = _apply_external_trimap(trimaps, external_trimap, B)
         info["trimap_source"] = "external_trimap"

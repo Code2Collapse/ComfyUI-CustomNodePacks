@@ -547,7 +547,7 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
-APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check")
+APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band")
 
 
 class MaskOpsMEC:
@@ -895,8 +895,17 @@ class MaskOpsMEC:
                     "tooltip": "Video: track with BOTH SeC and SAM 3 from the same anchor and compare them frame by "
                                "frame. Where they agree the mask is kept; where they disagree the frame is listed in "
                                "the report with the worst one suggested as the next anchor - no frame is wrong "
-                               "silently. Runs on pipeline 'cascade (legacy)' with segmenter auto_best (not yet on "
-                               "ONYX). Doubles the tracking time.",
+                               "silently. Cascade (auto_best): disagreeing frames take the steadier engine's mask. "
+                               "ONYX: SeC runs beside SAM 3.1 and the result is reported only (the matte stays in "
+                               "sync). Doubles the tracking time.",
+                }),
+                # L9.381 (2026-11-30): appended after video_cross_check; "off" = as before
+                "motion_blur_band": (["off", "on (experimental)"], {
+                    "default": "off",
+                    "tooltip": "ONYX video: where an edge moves fast its motion blur is wider than the normal edge "
+                               "band, so the matter is told those pixels are solid. On: the band widens by half the "
+                               "local motion (optical flow, capped at 3x) only where the edge moves. Experimental - "
+                               "not yet compared on real footage.",
                 }),
             },
         })
@@ -998,10 +1007,11 @@ class MaskOpsMEC:
                 keep_model_loaded=True, split_masks=True, background_plate=None,
                 # L7.114: the viewer's selection (appended input); _viewer is private (set by _execute_picks only)
                 picks="", _viewer=None, anchor_frame_auto="off (use frame_annotation)",
-                video_cross_check="off"):
+                video_cross_check="off", motion_blur_band="off"):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskOpsMEC expects IMAGE tensor [B,H,W,C]")
         self._xcheck = "off" if str(video_cross_check).startswith("off") else "on"   # read by the cascade (L9.376)
+        self._motion_band = str(motion_blur_band).startswith("on")                  # read by the ONYX call (L9.381)
         self._xcheck_report = None
         frame_annotation, tracking_direction = resolve_anchor_frame(
             anchor_frame_auto, image, frame_annotation, tracking_direction,
@@ -1484,6 +1494,7 @@ class MaskOpsMEC:
                     band_scale=float(band_scale),
                     matte_tile=int(matte_tile),
                     temporal_stabilise=bool(temporal_stabilise),
+                    motion_blur_band=bool(getattr(self, "_motion_band", False)),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),

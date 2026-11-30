@@ -81,7 +81,7 @@ FEATURE = (
     # runtime
     "precision", "attention", "offload",
     # the ONYX pipeline's own controls (gated on `pipeline` in TOGGLES)
-    "scene_prompts", "band_scale", "matte_tile", "temporal_stabilise",
+    "scene_prompts", "band_scale", "matte_tile", "temporal_stabilise", "motion_blur_band",
     # ViTMatte cascade tiling (gated on matter + pipeline in tiling_visible)
     "matte_overlap", "matte_tile_batch",
     # L7.65 P05: whether the edge / inside / outside masks are made (every backend)
@@ -114,7 +114,7 @@ ONYX_KEEPS = (
     "anchor_frame_auto",              # 2026-11-30: ONYX reads frame_annotation, so the auto anchor applies too
     "video_cross_check",              # 2026-11-30 owner: ONYX runs SeC alongside and reports disagreement
 )
-_ONYX_ONLY = ("scene_prompts", "band_scale", "temporal_stabilise")
+_ONYX_ONLY = ("scene_prompts", "band_scale", "temporal_stabilise", "motion_blur_band")
 
 #: The simple trimap pair belongs to the MATTER that builds a trimap: ViTMatte names both in its PARAMS, RVM
 #: and the salient matters name neither. Listing them in FEATURE (every pair) put them on screen for RVM,
@@ -184,6 +184,7 @@ TOGGLES: Dict[str, Any] = {
 
     # ONYX's own controls read nothing on the legacy cascade.
     "scene_prompts": ("pipeline", "cascade (legacy)"),
+    "motion_blur_band": ("pipeline", "cascade (legacy)"),     # L9.381: ONYX's trimap only
     "band_scale": ("pipeline", "cascade (legacy)"),
     "temporal_stabilise": ("pipeline", "cascade (legacy)"),
 }
