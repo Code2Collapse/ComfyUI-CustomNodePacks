@@ -504,6 +504,52 @@ def _neg_bbox_exclusion(box, alpha: torch.Tensor, coarse) -> Optional[torch.Tens
     return rect
 
 
+def _has_drawn_prompt(values) -> bool:
+    for v in values:
+        if v is None:
+            continue
+        if isinstance(v, str):
+            if v.strip() not in ("", "[]", "{}"):
+                return True
+        elif v is not False:
+            return True
+    return False
+
+
+def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, drawn_prompts=(), roi=None):
+    """2026-11-30 (owner): anchor a video track on the middle or the sharpest frame and track both ways from it.
+    -> (frame_annotation, tracking_direction). Unchanged when mode is off, the input is a single image, or the
+    prompts were drawn (points / boxes belong to the frame they were drawn on)."""
+    mode = str(mode or "")
+    if mode.startswith("off") or not isinstance(image, torch.Tensor) or image.ndim != 4 or image.shape[0] < 2:
+        return frame_annotation, tracking_direction
+    if _has_drawn_prompt(drawn_prompts):
+        logger.info("[MaskOps] anchor_frame_auto ignored: drawn points / boxes keep frame %s", frame_annotation)
+        return frame_annotation, tracking_direction
+    n = int(image.shape[0])
+    if mode.startswith("middle"):
+        anchor = n // 2
+    else:
+        from ..sharpest_frame_proxy import sharpness
+        import cv2
+        rois = None
+        if isinstance(roi, torch.Tensor) and roi.ndim in (2, 3):
+            r = roi if roi.ndim == 3 else roi.unsqueeze(0)
+            if tuple(r.shape[1:]) == tuple(image.shape[1:3]) and r.shape[0] in (1, n):
+                rois = r.detach().float().cpu().numpy()
+        scores = []
+        for t in range(n):
+            gray = cv2.cvtColor(image[t, ..., :3].detach().float().cpu().numpy(), cv2.COLOR_RGB2GRAY)
+            scores.append(sharpness(gray, None if rois is None else rois[0 if rois.shape[0] == 1 else t]))
+        anchor = int(max(range(n), key=lambda i: scores[i]))
+    logger.info("[MaskOps] anchor_frame_auto=%s -> frame %d of %d, tracking both ways", mode, anchor, n)
+    return anchor, "bidirectional"
+
+
+#: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
+APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check")
+
+
 class MaskOpsMEC:
     """Unified segmenter + matter + refine + diagnose node.
 
@@ -834,6 +880,24 @@ class MaskOpsMEC:
                                "backend. Empty = the prompt inputs as wired.",
                     "c2c_viewer": _picks.viewer_enabled(),
                 }),
+                # 2026-11-30 (owner): anchor the video track on a middle / the sharpest frame and track BOTH ways
+                # from it. APPENDED last (old saves keep their widget order); "off" = frame_annotation as before.
+                "anchor_frame_auto": (["off (use frame_annotation)", "middle frame", "sharpest frame"], {
+                    "default": "off (use frame_annotation)",
+                    "tooltip": "Video: pick the frame the prompt is read on - the middle of the clip, or the "
+                               "sharpest (least motion-blurred) one - and track backward AND forward from it. Used "
+                               "for text / mask prompts; drawn points and boxes belong to the frame they were drawn "
+                               "on, so they keep frame_annotation.",
+                }),
+                # L9.376 (2026-11-30): appended after anchor_frame_auto; "off" = as before
+                "video_cross_check": (["off", "SeC + SAM 3 (flag disagreements)"], {
+                    "default": "off",
+                    "tooltip": "Video: track with BOTH SeC and SAM 3 from the same anchor and compare them frame by "
+                               "frame. Where they agree the mask is kept; where they disagree the frame is listed in "
+                               "the report with the worst one suggested as the next anchor - no frame is wrong "
+                               "silently. Runs on pipeline 'cascade (legacy)' with segmenter auto_best (not yet on "
+                               "ONYX). Doubles the tracking time.",
+                }),
             },
         })
 
@@ -933,9 +997,16 @@ class MaskOpsMEC:
                 fill_holes_enabled=True, min_region_size=64,
                 keep_model_loaded=True, split_masks=True, background_plate=None,
                 # L7.114: the viewer's selection (appended input); _viewer is private (set by _execute_picks only)
-                picks="", _viewer=None):
+                picks="", _viewer=None, anchor_frame_auto="off (use frame_annotation)",
+                video_cross_check="off"):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskOpsMEC expects IMAGE tensor [B,H,W,C]")
+        self._xcheck = "off" if str(video_cross_check).startswith("off") else "on"   # read by the cascade (L9.376)
+        self._xcheck_report = None
+        frame_annotation, tracking_direction = resolve_anchor_frame(
+            anchor_frame_auto, image, frame_annotation, tracking_direction,
+            drawn_prompts=(positive_coords, negative_coords, pos_bbox, normal_bbox, points_json, bbox_json, picks),
+            roi=external_mask)
         # L7.114: a selection made in the viewer replaces the backend's prompt inputs; empty = everything below
         # runs exactly as before (tests/test_matte_picks.py)
         if _viewer is None and str(picks or "").strip():
@@ -1763,6 +1834,26 @@ class MaskOpsMEC:
                                 seg_key = "sec"
                                 _auto_route_reasons.append(
                                     f"cascade:video_fallback→sec({s3:.2f})")
+
+                        # L9.376 (owner 2026-11-30): SeC AND SAM 3 from the same anchor, compared per frame;
+                        # disagreeing frames are flagged (never silent) and the worst is the suggested re-anchor
+                        if (getattr(self, "_xcheck", "off") != "off" and B > 1
+                                and "sec" in _avail_c and "sam3" in _avail_c):
+                            from .cross_check import cross_check as _cross_check
+                            ma, _sa = _run_alt("sam3")
+                            mb, _sb = _run_alt("sec")
+                            if (ma is not None and mb is not None and ma.shape == mb.shape
+                                    and ma.ndim == 3 and ma.shape[0] == B):
+                                xr = _cross_check(ma.float().cpu(), mb.float().cpu(),
+                                                  anchor=int(frame_annotation))
+                                mask_t = xr["mask"].to(mask_t.device, mask_t.dtype).reshape(mask_t.shape)
+                                self._xcheck_report = {k: v for k, v in xr.items() if k != "mask"}
+                                _auto_route_reasons.append(
+                                    f"cross_check: agreement {xr['agreement']:.2f}, flagged frames "
+                                    f"{xr['flagged'][:12]}{'...' if len(xr['flagged']) > 12 else ''}, "
+                                    f"suggested re-anchor {xr['suggested_anchor']}")
+                            else:
+                                _auto_route_reasons.append("cross_check: skipped (an engine gave no clip mask)")
 
                     # Optional ensembling — fuse first pass with augmented passes.
                     if bool(multiscale) and bool(tta_flip):
