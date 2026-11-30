@@ -1212,6 +1212,7 @@ function _chime() {
 /* ════════════════════ trigger + registration ════════════════════ */
 function _play(styleOverride) {
     let style = styleOverride || _setting("style", "confetti");
+    try { window.dispatchEvent(new CustomEvent("c2c:completion_fx", { detail: { style } })); } catch { /* test hook */ }
     try {
         if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) style = "sparkles";
     } catch (_) {}
@@ -1219,8 +1220,15 @@ function _play(styleOverride) {
     _run(style);
 }
 
-function _onSuccess() {
+let _lastSuccessKey = null, _lastSuccessAt = 0;
+function _onSuccess(evt) {
     try {
+        // One celebration per run: the same prompt's execution_success can arrive twice (reconnect replay, a
+        // second listener path) and two quick runs within 400 ms read as one.
+        const key = evt?.detail?.prompt_id ?? null;
+        const now = performance.now();
+        if ((key && key === _lastSuccessKey) || now - _lastSuccessAt < 400) return;
+        _lastSuccessKey = key; _lastSuccessAt = now;
         const minMs = Number(_setting("min_runtime_ms", 0)) || 0;
         if (minMs > 0 && _lastRunStart && performance.now() - _lastRunStart < minMs) return;
         if (_setting("confetti", true)) _play();
