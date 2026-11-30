@@ -597,6 +597,45 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
         "boundary_shift_px_mean": round(float(np.mean(shifts)), 5) if shifts else None,
         "unstable_alpha_mean": round(float(np.mean([r["unstable_alpha"] for r in rows])), 5),
         "worst_frames": [r["frame"] for r in worst],
+        **qc_verdict(rows),
+    }
+
+
+#: L9.380: a frame FAILS when its change jumps well above the clip's own typical change (a pop, not steady motion)
+#: or when many of its soft pixels flip. Relative to the clip's median so fast but smooth motion is not flagged.
+QC_POP_FACTOR, QC_POP_FLOOR, QC_UNSTABLE_MAX = 3.0, 0.02, 0.20
+
+
+def qc_verdict(rows: list) -> dict:
+    """Turn the per-frame numbers into an actionable verdict: which frames fail and why, where to re-anchor (the
+    frame just before the first failure that itself passed) and a 0/1 per-frame list to drive a re-run."""
+    if not rows:
+        return {"verdict": "n/a"}
+    med = float(np.median([r["alpha_change"] for r in rows]))
+    limit = max(QC_POP_FLOOR, QC_POP_FACTOR * med)
+    failing, reasons = [], {}
+    for r in rows:
+        why = []
+        if r["alpha_change"] > limit:
+            why.append(f"pop: change {r['alpha_change']:.3f} > {limit:.3f}")
+        if r["unstable_alpha"] > QC_UNSTABLE_MAX:
+            why.append(f"soft edge unstable {r['unstable_alpha']:.2f}")
+        if why:
+            failing.append(r["frame"])
+            reasons[str(r["frame"])] = "; ".join(why)
+    n = len(rows) + 1
+    good = [t for t in range(n) if t not in failing]
+    anchor = None
+    if failing:
+        before = [t for t in good if t < failing[0]]
+        anchor = before[-1] if before else (good[0] if good else None)
+    return {
+        "verdict": "pass" if not failing else "review",
+        "failing_frames": failing,
+        "failing_reasons": reasons,
+        "rerun_frames_mask": [1 if t in failing else 0 for t in range(n)],
+        "suggested_anchor": anchor,
+        "pop_limit": round(limit, 5),
     }
 
 
