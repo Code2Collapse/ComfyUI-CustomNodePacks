@@ -7,6 +7,7 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { C } from './_c2c_theme.js';
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
+import { emptyState } from "./c2c_ui/components.js";
 
 /**
  * VideoFramePlayerMEC - frame scrubber + drag-crop + aspect-lock overlay.
@@ -270,7 +271,19 @@ app.registerExtension({
             const cvs = document.createElement("canvas");
             cvs.style.cssText = "display:block;width:100%;cursor:default;flex:1 1 auto;";
             cvs.setAttribute("tabindex", "0");
-            el.appendChild(cvs);
+            // UI pass 2026-11-30: an unrun player was a blank box. The canvas sits in its own positioned holder (the
+            // widget root's position belongs to the frontend) with the shared C2C empty state over it until frames
+            // arrive (_render hides it once S.frameCount > 0); pointer-events none keeps the canvas live.
+            const cvsHold = document.createElement("div");
+            cvsHold.className = "c2c-ui";          // the shared component styles are scoped to a .c2c-ui root
+            cvsHold.style.cssText = "position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;";
+            cvsHold.appendChild(cvs);
+            const emptyEl = emptyState({ title: "Video Frame Player",
+                hint: "Connect frames and run once to scrub, trim and crop here." });
+            emptyEl.style.cssText += ";position:absolute;inset:0;pointer-events:none;";
+            cvsHold.appendChild(emptyEl);
+            el.appendChild(cvsHold);
+            node._emptyEl = emptyEl;
 
             // displayMode persists via a hidden widget so it survives save/load.
             // white on accentVivid was 4.11:1; 85 % of it over black keeps the hue at 5.4:1 (L9.321, matrix D10)
@@ -823,6 +836,7 @@ app.registerExtension({
         nodeType.prototype._render = function () {
             const S = this._S;
             if (!S) return;
+            if (this._emptyEl) this._emptyEl.style.display = S.frameCount > 0 ? "none" : "";
             // Guard: onNodeCreated calls setDisplayMode("time") BEFORE the
             // per-instance helpers (_tlRect, etc.) are wired up, which used
             // to throw "this._tlRect is not a function" and aborted the
