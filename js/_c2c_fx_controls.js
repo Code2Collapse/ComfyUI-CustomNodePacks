@@ -319,11 +319,34 @@ export function mountParts(node, stateKey, parts, extraHeight = 8) {
         // One bad part must never blank the rest of the strip.
         try { p.paint(); } catch (_e) { /* keep going */ }
       }
+      // Classic canvas: the node keeps the size it got at creation; once the strip has laid out, fit the node to
+      // it (both ways), so neither an overlap nor a dead band remains. Nodes 2.0 lays out from the widgets itself.
+      try {
+        const appRef = globalThis.comfyAPI?.app?.app || globalThis.app;   // no import: this module stays headless-safe
+        if (!appRef?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled", false) && node.computeSize) {
+          const want = node.computeSize()[1];
+          if (Math.abs(want - node.size[1]) > 4) { node.setSize([node.size[0], want]); node.setDirtyCanvas?.(true, true); }
+        }
+      } catch (_e) { /* sizing is cosmetic */ }
     });
   };
 
   const widget = node.addDOMWidget(stateKey, "div", root, { serialize: false });
-  widget.computeSize = (width) => [width, parts.filter(shown).reduce((a, p) => a + (p.height || 18), extraHeight)];
+  // Declared heights + the 2 px flex gaps + 6 px padding; when the strip is on screen its real height wins if larger
+  // (a dial caption wraps under the dial on a narrow node - UI pass 2026-11-30: Layer Effects drew "More:" over
+  // the colour row because the reserved space was short). A hidden element measures ~1 px, so max() keeps the sum.
+  widget.computeSize = (width) => {
+    const vis = parts.filter(shown);
+    const sum = vis.reduce((a, p) => a + (p.height || 18), extraHeight) + Math.max(0, vis.length - 1) * 2 + 6;
+    // Content height from the children (not root.scrollHeight: the frontend sizes root to the reserved slot, so
+    // reading it back would only ever grow - measured 436 px for ~150 px of controls).
+    let real = 0;
+    if (root.isConnected) {
+      const kids = [...root.children].filter((k) => k.style.display !== "none" && k.offsetHeight > 1);
+      if (kids.length) real = kids.reduce((a, k) => a + k.offsetHeight, 0) + (kids.length - 1) * 2 + 6;
+    }
+    return [width, Math.max(sum, real)];
+  };
 
   // Repaint on ANY widget change: these controls read several widgets each, so
   // watching only "their own" would leave them stale.
