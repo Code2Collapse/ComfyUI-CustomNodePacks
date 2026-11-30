@@ -299,7 +299,7 @@ function applyInterface(node) {
 // false, L9.237) and it is always the LAST widget, so the saved order [vault_id, vault_payload, p_* ...] never moves.
 // It shows only public facts: profile, inner node COUNT, this tab's run state - never an inner name or type.
 const STATUS_WIDGET = "vault_status";
-const STATUS_H = 60;
+const STATUS_H = 72;   // title + detail + meta lines (60 clipped the meta line in Nodes 2.0, UI pass 2026-11-30)
 
 function ensureStatusCard(node) {
   if (typeof document === "undefined" || typeof node?.addDOMWidget !== "function") return;
