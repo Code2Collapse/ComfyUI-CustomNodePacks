@@ -393,7 +393,12 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
     n = min(int(images.shape[0]), int(PREVIEW_MAX_FRAMES))
     nw, nh = _even_scale(int(images.shape[2]), int(images.shape[1]), PREVIEW_MAX_LONG)
     rgb = images[:n, ..., :3]                                   # a view: no copy
-    stem = f"{tag}_{hashlib.sha1(f'{_time.time_ns()}|{tag}|{(n, nh, nw, 3)}'.encode()).hexdigest()[:12]}"
+    try:
+        from ._temp_retire import prefixed, retire           # L9.282 P2.4: per-node names, older ones retired
+    except ImportError:  # loaded top-level (tests)
+        from _temp_retire import prefixed, retire
+    prefix = prefixed(tag)
+    stem = f"{prefix}{hashlib.sha1(f'{_time.time_ns()}|{tag}|{(n, nh, nw, 3)}'.encode()).hexdigest()[:12]}"
     meta = {"subfolder": sub, "type": "temp", "frames": n, "fps": float(fps or 24.0)}
     if n > 1:
         name = None
@@ -426,6 +431,7 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
                     container.mux(packet)
             finally:
                 container.close()
+            retire(out_dir, prefix)
             return {**meta, "filename": name, "kind": "video"}
         except Exception:  # noqa: BLE001 - no encoder: still show the first frame
             if name:
@@ -436,6 +442,7 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
     first = _to_uint8_frames(rgb[:1], 1, PREVIEW_MAX_LONG)[0]
     name = f"{stem}.png"
     Image.fromarray(first).save(os.path.join(out_dir, name), compress_level=1)
+    retire(out_dir, prefix)
     return {**meta, "filename": name, "kind": "image", "frames": 1}
 
 
@@ -449,6 +456,12 @@ def save_preview_png(rgb01: np.ndarray, tag: str) -> Optional[dict]:
     arr = (np.clip(rgb01[..., :3].astype(np.float32), 0, 1) * 255.0 + 0.5).astype(np.uint8)
     import hashlib
     import time as _time
-    name = f"{tag}_{hashlib.sha1(f'{_time.time_ns()}|{tag}'.encode()).hexdigest()[:12]}.png"
+    try:
+        from ._temp_retire import prefixed, retire           # L9.282 P2.4: per-node names, older ones retired
+    except ImportError:  # loaded top-level (tests)
+        from _temp_retire import prefixed, retire
+    prefix = prefixed(tag)
+    name = f"{prefix}{hashlib.sha1(f'{_time.time_ns()}|{tag}'.encode()).hexdigest()[:12]}.png"
     Image.fromarray(arr).save(os.path.join(out_dir, name), compress_level=1)
+    retire(out_dir, prefix)
     return {"filename": name, "subfolder": sub, "type": "temp", "kind": "image"}

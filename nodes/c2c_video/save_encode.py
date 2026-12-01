@@ -446,7 +446,12 @@ def write_proxy(images, fps: float, tag: str) -> dict | None:
     sub = "c2c_save_video"
     out_dir = os.path.join(fp.get_temp_directory(), sub)
     os.makedirs(out_dir, exist_ok=True)
-    name = f"{tag}_{uuid.uuid4().hex[:12]}.mp4"
+    try:
+        from .._temp_retire import prefixed, retire          # L9.282 P2.4: per-node names, older ones retired
+    except ImportError:  # loaded top-level (tests)
+        from _temp_retire import prefixed, retire
+    prefix = prefixed(tag)
+    name = f"{prefix}{uuid.uuid4().hex[:12]}.mp4"
     _, h, w, _ = images.shape
     scale = min(1.0, PROXY_MAX_LONG / float(max(h, w)))
     nw, nh = max(2, int(round(w * scale / 2)) * 2), max(2, int(round(h * scale / 2)) * 2)
@@ -473,6 +478,7 @@ def write_proxy(images, fps: float, tag: str) -> dict | None:
             container.mux(packet)
     finally:
         container.close()
+    retire(out_dir, prefix)
     return {"filename": name, "subfolder": sub, "type": "temp", "frames": n, "width": nw, "height": nh}
 
 
@@ -487,10 +493,16 @@ def build_preview_from_saved(paths: list[str], spec: FormatSpec) -> dict:
     fp = _import_folder_paths()
     raw = probe_sequence(os.path.dirname(paths[0])) if spec.sequence else probe_file(paths[0])
     _codec, ext = _pick_encoder()
-    name = f"c2c_save_preview_{uuid.uuid4().hex[:12]}.{ext}"
+    try:
+        from .._temp_retire import prefixed, retire          # L9.282 P2.4: per-node names, older ones retired
+    except ImportError:  # loaded top-level (tests)
+        from _temp_retire import prefixed, retire
+    prefix = prefixed("c2c_save_preview")
+    name = f"{prefix}{uuid.uuid4().hex[:12]}.{ext}"
     temp = fp.get_temp_directory()
     os.makedirs(temp, exist_ok=True)
     _encode_preview(raw, raw, os.path.join(temp, name), _DEFAULT_MAX_FRAMES)
+    retire(temp, prefix)
     return {"filename": name, "subfolder": "", "type": "temp"}
 
 
