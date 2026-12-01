@@ -8,6 +8,7 @@ import { C } from './_c2c_theme.js';
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
 import { emptyState } from "./c2c_ui/components.js";
+import { framePixel, sampleCoord } from "./_vfp_pixel.js";
 
 /**
  * VideoFramePlayerMEC - frame scrubber + drag-crop + aspect-lock overlay.
@@ -559,6 +560,33 @@ app.registerExtension({
                 }
             });
 
+            let hoverRaf = 0;
+            const _probe = document.createElement("canvas");
+            _probe.width = _probe.height = 1;
+            const _pg = _probe.getContext("2d", { willReadFrequently: true });
+            const updateHoverPixel = (mx, my) => {
+                const fp = framePixel(mx, my, S.preview, S.width, S.height);
+                const prev = S.hoverPx;
+                if (!fp) { if (prev) { S.hoverPx = null; node._render(); } return; }
+                if (prev && prev.x === fp.x && prev.y === fp.y && prev.idx === S.idx) return;
+                const src = S.video && S.video.readyState >= 2 ? S.video : S.images?.[S.idx];
+                const natW = S.video && src === S.video ? src.videoWidth : src?.naturalWidth;
+                const natH = S.video && src === S.video ? src.videoHeight : src?.naturalHeight;
+                let rgb = null;
+                if (src && natW > 0 && natH > 0) {
+                    const sc = sampleCoord(fp.x, fp.y, S.width, S.height, natW, natH);
+                    try {
+                        _pg.clearRect(0, 0, 1, 1);
+                        _pg.drawImage(src, sc.x, sc.y, 1, 1, 0, 0, 1, 1);
+                        const d = _pg.getImageData(0, 0, 1, 1).data;
+                        rgb = [d[0], d[1], d[2]];
+                    } catch (_e) { rgb = null; }        // not readable: show the position only
+                }
+                S.hoverPx = { ...fp, rgb, idx: S.idx };
+                if (!hoverRaf) hoverRaf = requestAnimationFrame(() => { hoverRaf = 0; node._render(); });
+            };
+            cvs.addEventListener("pointerleave", () => { if (S.hoverPx) { S.hoverPx = null; node._render(); } });
+
             cvs.addEventListener("pointermove", (e) => {
                 const [mx, my] = canvasXY(e);
                 if (S.drag === "tl") {
@@ -581,6 +609,8 @@ app.registerExtension({
                     applyCropDrag(S.drag, mx, my);
                     return;
                 }
+                // L9.282 P2.5: pixel readout under the pointer (8-bit, from the preview that is drawn)
+                updateHoverPixel(mx, my);
                 // hover for cursor
                 const hit = handleHit(mx, my);
                 let cur = "default";
@@ -1062,6 +1092,28 @@ app.registerExtension({
                     ctx.fillText(label, px + pw - lw, py + ph - 18);
                     ctx.restore();
                 }
+            }
+
+            // L9.282 P2.5: the pixel under the pointer - frame position and the 8-bit value of the preview drawn
+            if (S.hoverPx && S.hoverPx.idx === S.idx) {
+                const hp = S.hoverPx;
+                const t = `${hp.x}, ${hp.y}` + (hp.rgb ? `  ·  ${hp.rgb.join("  ")}` : "");
+                ctx.save();
+                ctx.font = "11px ui-monospace, Menlo, monospace";
+                const tw = ctx.measureText(t).width + (hp.rgb ? 26 : 12);
+                ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+                ctx.fillRect(px + 4, py + ph - 22, tw, 18);
+                let tx = px + 10;
+                if (hp.rgb) {
+                    ctx.fillStyle = `rgb(${hp.rgb[0]}, ${hp.rgb[1]}, ${hp.rgb[2]})`;
+                    ctx.fillRect(px + 9, py + ph - 18, 10, 10);
+                    tx += 14;
+                }
+                ctx.fillStyle = "#e8e6f7";
+                ctx.textBaseline = "middle";
+                ctx.textAlign = "left";
+                ctx.fillText(t, tx, py + ph - 13);
+                ctx.restore();
             }
 
             // Status line (time-aware: shows "0:02 / 0:09" in time mode,
