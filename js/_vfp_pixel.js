@@ -16,3 +16,19 @@ export function sampleCoord(fx, fy, W, H, natW, natH) {
         y: Math.min(natH - 1, Math.max(0, Math.floor((fy + 0.5) / H * natH))),
     };
 }
+
+/**
+ * L9.402: exact float value on click (backend GET /c2c/vfp/pixel). pixelQuery: the query string, or null when the
+ * request would be invalid (no token, a non-integer or negative coordinate). formatFloat: the readout text.
+ */
+export function pixelQuery(token, frame, x, y) {
+    if (typeof token !== "string" || !/^[0-9a-f]{16}$/.test(token)) return null;
+    for (const v of [frame, x, y]) if (!Number.isInteger(v) || v < 0) return null;
+    return `/c2c/vfp/pixel?token=${token}&frame=${frame}&x=${x}&y=${y}`;
+}
+
+export function formatFloat(values) {
+    if (!Array.isArray(values) || !values.length) return "";
+    const tag = ["R", "G", "B", "A"];
+    return values.slice(0, 4).map((v, i) => `${tag[i]} ${Number(v).toFixed(5)}`).join("  ");
+}

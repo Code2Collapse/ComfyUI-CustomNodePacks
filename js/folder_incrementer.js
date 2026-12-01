@@ -264,6 +264,8 @@ app.registerExtension({
             "NukeMax_EXRChannelRouter", "NukeMax_ReadMultiPass",
             // NukeMax Read / EXR Pass Reader (L9.80): file or server_path, found by the live-reader check
             "NukeMax_Read", "NukeMax_EXRPassReader",
+            // NukeMax Cryptomatte (L9.400, ported from Detonate) reads exr_path -> MASK/IMAGE
+            "NukeMax_Cryptomatte",
             "EXRMetadataReaderMEC", "MiniMaxH3_DCCBridge",
             // Mocha shape imports read a .mocha/.shape file and output a MASK,
             // so they are a source too. Found by the live-reader check rather

@@ -1015,6 +1015,15 @@ try:
 except Exception:
     pass  # Server not available
 
+# L9.402: Video Frame Player float pixel readout (GET /c2c/vfp/pixel)
+try:
+    import server as _comfy_server_vfp
+    _register_vfp_pixel, = _c2c_try_import(".nodes.video_frame_player", "register_pixel_routes")
+    if _register_vfp_pixel is not None:
+        _register_vfp_pixel(_comfy_server_vfp.PromptServer.instance)
+except Exception:
+    pass  # Server not available
+
 # ── Register server routes for Image Mask Editor (C2C) ───────────────
 try:
     if _register_imemask_routes is not None:

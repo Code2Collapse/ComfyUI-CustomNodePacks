@@ -9,6 +9,7 @@ import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
 import { emptyState } from "./c2c_ui/components.js";
 import { framePixel, sampleCoord } from "./_vfp_pixel.js";
+import { pixelQuery, formatFloat } from "./_vfp_pixel.js";
 
 /**
  * VideoFramePlayerMEC - frame scrubber + drag-crop + aspect-lock overlay.
@@ -517,6 +518,8 @@ app.registerExtension({
             cvs.addEventListener("pointerdown", (e) => {
                 cvs.focus();
                 const [mx, my] = canvasXY(e);
+                // L9.402: Alt+click anywhere on the picture (or a plain click where nothing else is hit, below)
+                if (e.altKey && requestFloatPixel(mx, my)) return;
                 // crop handle / drag inside crop
                 const hit = handleHit(mx, my);
                 if (hit) {
@@ -557,8 +560,34 @@ app.registerExtension({
                     S.drag = "tl";
                     const t = (mx - r.barX) / Math.max(1, r.barW);
                     setIdx(t * (S.frameCount - 1));
+                    return;
                 }
+                requestFloatPixel(mx, my);
             });
+
+            // L9.402: exact float value of the clicked source pixel, read from the frames the node ran on
+            let floatReq = 0;
+            const requestFloatPixel = (mx, my) => {
+                const fp = framePixel(mx, my, S.preview, S.width, S.height);
+                const q = fp && pixelQuery(S.pixelToken, S.idx, fp.x, fp.y);
+                if (!q) return false;
+                const ticket = ++floatReq, idx = S.idx;
+                S.floatPx = { ...fp, idx, text: "reading…" };
+                node._render();
+                fetch(api.apiURL(q)).then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+                    .then(({ ok, j }) => {
+                        if (ticket !== floatReq) return;     // a newer click won
+                        S.floatPx = { ...fp, idx, text: ok ? `${formatFloat(j.value)}  (${j.dtype})` : String(j.error || "unavailable") };
+                        node._render();
+                    })
+                    .catch((err) => {
+                        if (ticket !== floatReq) return;
+                        S.floatPx = { ...fp, idx, text: "unavailable" };
+                        __c2cReport("video_frame_player", err);
+                        node._render();
+                    });
+                return true;
+            };
 
             let hoverRaf = 0;
             const _probe = document.createElement("canvas");
@@ -812,6 +841,8 @@ app.registerExtension({
             S.frameCount = msg.frame_count?.[0] ?? frames.length;
             S.idx = Math.max(0, Math.min(S.frameCount - 1, msg.current_index?.[0] ?? S.idx));
             S.width = msg.width?.[0] ?? 0;
+            S.pixelToken = msg.pixel_token?.[0] ?? null;   // L9.402
+            S.floatPx = null;
             S.height = msg.height?.[0] ?? 0;
             S.trimStart = msg.frame_start?.[0] ?? 0;
             S.trimEnd = msg.frame_end?.[0] ?? (S.frameCount - 1);
@@ -1113,6 +1144,21 @@ app.registerExtension({
                 ctx.textBaseline = "middle";
                 ctx.textAlign = "left";
                 ctx.fillText(t, tx, py + ph - 13);
+                ctx.restore();
+            }
+
+            // L9.402: the clicked pixel's exact float value (above the hover readout)
+            if (S.floatPx && S.floatPx.idx === S.idx) {
+                const fp = S.floatPx;
+                const t = `${fp.x}, ${fp.y}  ·  ${fp.text}`;
+                ctx.save();
+                ctx.font = "11px ui-monospace, Menlo, monospace";
+                ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+                ctx.fillRect(px + 4, py + ph - 42, ctx.measureText(t).width + 12, 18);
+                ctx.fillStyle = "#e8e6f7";
+                ctx.textBaseline = "middle";
+                ctx.textAlign = "left";
+                ctx.fillText(t, px + 10, py + ph - 33);
                 ctx.restore();
             }
 
