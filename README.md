@@ -1739,6 +1739,9 @@ read any file path. Through an SSH tunnel the page still counts as local.
   turn into Video Stabilizer on load with the method the old node ran (`C2C_LEGACY_STABILIZERS=1` keeps them).
 - **Save Video (C2C)** (2026-11-19): H.264 (NVENC) encodes at most 4096 px a side; a larger clip is now refused
   before ffmpeg starts, naming H.265 / AV1 (NVENC) or the CPU encoder (it used to fail with "NVENC could not start").
+- **Mask Refiner: protect thin structures** (2026-12-01): `protect_thin` (section Thin) puts back the input mask's
+  threads, bead strings and strands under ~4 px wide after every other stage, so an opening, guided filter, feather
+  or threshold can no longer erase them; the wide parts are refined as usual. Off by default.
 - **Mask Refiner: foreground colour** (2026-12-01): turn on `estimate_foreground` (section Foreground) and the new
   last output `foreground` gives the subject's true colour in the edge - hair, beads, threads, motion blur - with the
   old background taken out (blur fusion, Forte & Pitie 2021, written from the paper). Comp it with `alpha` over a new

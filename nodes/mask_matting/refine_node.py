@@ -174,6 +174,17 @@ def _thin_structure_recover(m: np.ndarray, thresh: float,
     return np.maximum(m, recovered).clip(0.0, 1.0)
 
 
+def _thin_parts(m_bhw: torch.Tensor, radius: int = 2) -> torch.Tensor:
+    """The parts of a mask an opening of ``radius`` removes - structures thinner than about 2 * radius px (threads,
+    bead strings, strands) - as 0/1 (L9.398 M, protect_thin). Max-pool erosion + dilation, no extra dependency."""
+    import torch.nn.functional as _F
+    b = (m_bhw > 0.5).float().unsqueeze(1)
+    k = 2 * int(radius) + 1
+    eroded = -_F.max_pool2d(-b, k, stride=1, padding=radius)
+    opened = _F.max_pool2d(eroded, k, stride=1, padding=radius)
+    return (b - opened).clamp(0.0, 1.0).squeeze(1)
+
+
 def _joint_bilateral(m: np.ndarray, rgb: np.ndarray,
                      d: int, sigma_color: float, sigma_space: float) -> np.ndarray:
     if not _CV2:
@@ -842,6 +853,12 @@ class MaskRefineMEC:
                                "edge (blur fusion, Forte & Pitie 2021): a hair or motion-blur pixel is a mix of "
                                "subject and old background; this removes the old background from it. A few box "
                                "blurs per frame (CPU)."}),
+                # L9.398 M (appended last)
+                "protect_thin": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Never let a stage erase a thin structure the input mask has: threads, bead strings, "
+                               "hair strands under about 4 px wide are put back after every other stage (guided "
+                               "filter, opening, feather, threshold). The wide parts are refined as usual."}),
             },
         }
 
@@ -979,7 +996,7 @@ class MaskRefineMEC:
                    advanced_overrides_json="", enable_integrity_check=False,
                    integrity_drop_threshold=0.40, integrity_jump_threshold=0.15,
                    refine_region="everywhere", uncertainty_band_px=6, temporal_qc=False,
-                   estimate_foreground=False, **kwargs):
+                   estimate_foreground=False, protect_thin=False, **kwargs):
         return hash_args_and_kwargs(
             image, mask, preset, auto_edge_lock, subject_class,
             enable_hole_fill, morph_op, enable_thin_recover,
@@ -995,6 +1012,7 @@ class MaskRefineMEC:
                if (refine_region, int(uncertainty_band_px), bool(temporal_qc)) != ("everywhere", 6, False) else {}),
             # L9.398 M: hashed only when on, so an old save keeps its fingerprint
             **({"estimate_foreground": True} if bool(estimate_foreground) else {}),
+            **({"protect_thin": True} if bool(protect_thin) else {}),
         )
 
     def execute(
@@ -1027,6 +1045,7 @@ class MaskRefineMEC:
         uncertainty_band_px: int = 6,
         temporal_qc: bool = False,
         estimate_foreground: bool = False,
+        protect_thin: bool = False,
     ):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskRefineMEC expects IMAGE tensor [B,H,W,C]")
@@ -1043,7 +1062,7 @@ class MaskRefineMEC:
                 enable_speck_removal, enable_temporal_smooth,
                 advanced_overrides_json, enable_integrity_check,
                 integrity_drop_threshold, integrity_jump_threshold,
-                refine_region, uncertainty_band_px, temporal_qc,
+                refine_region, uncertainty_band_px, temporal_qc, protect_thin=bool(protect_thin),
             )
             res = tuple(res) + (self._foreground(image, res[1], bool(estimate_foreground)),)
         # L7.124: the Matte viewer in QC mode (plate + refined alpha + QC chips) - ui payload only, outputs unchanged
@@ -1097,6 +1116,7 @@ class MaskRefineMEC:
         refine_region: str = "everywhere",
         uncertainty_band_px: int = 6,
         temporal_qc: bool = False,
+        protect_thin: bool = False,
     ):
         # Resolve preset → numerics, then layer JSON overrides on top.
         cfg = dict(self._PRESETS.get(preset, self._PRESETS["balanced"]))
@@ -1391,6 +1411,13 @@ class MaskRefineMEC:
             out_t = out_t.clamp(0.0, 1.0).pow(float(gamma))
             ran.append(f"gamma_{float(gamma):.2f}")
 
+        # 10b. L9.398 M: put back the input's thin structures that a stage erased
+        if protect_thin:
+            thin = _thin_parts(m_t.to(out_t.device, out_t.dtype))
+            if thin.shape == out_t.shape:
+                out_t = torch.maximum(out_t, thin)
+                ran.append("protect_thin")
+
         alpha = out_t.clone()
 
         # 11. threshold
@@ -1463,7 +1490,8 @@ class MaskRefineMEC:
 
 NODE_CLASS_MAPPINGS = {"MaskRefineMEC": MaskRefineMEC}
 # L9.172 (A25): inputs appended after the A28 pin (read by tests/test_a28_cnp_a_layout.py)
-APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc", "estimate_foreground")
+APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc", "estimate_foreground",
+                      "protect_thin")
 NODE_DISPLAY_NAME_MAPPINGS = {"MaskRefineMEC": "Mask Refiner"}
 
 
@@ -1483,7 +1511,8 @@ if declare_layout is not None:
                                "enable_temporal_smooth", "advanced_overrides_json"],
                  Integrity=["enable_integrity_check", "integrity_drop_threshold", "integrity_jump_threshold"],
                  Uncertainty_QC=["refine_region", "uncertainty_band_px", "temporal_qc"],
-                 Foreground=["estimate_foreground"]),
+                 Foreground=["estimate_foreground"],
+                 Thin=["protect_thin"]),
         {"subject_class": {"c2c_show_if": {"auto_edge_lock": [True]}},          # read only with the lock (:822-823)
          "integrity_drop_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
          "integrity_jump_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
