@@ -37,6 +37,7 @@ import { LITE } from "./_c2c_lite.js";
 import { api } from "../../scripts/api.js";
 import { getRuntime } from "./_c2c_runtime.js";
 import { graphReadable } from "./_c2c_compat.js";
+import { EXCEPTION_TEXT } from "./c2c_ui/errors_core.js";
 
 const CHIP_ID = "int";
 const CHIP_EL_ID = "c2c-int-chip";
@@ -306,25 +307,7 @@ function _plainEnglishLocal(err) {
     try {
         const t = String(err?.exc_type || "").trim();
         const m = String(err?.exc_msg  || "").toLowerCase();
-        const T = {
-            "OutOfMemoryError":       "GPU ran out of VRAM. Try a smaller batch or lower resolution.",
-            "torch.cuda.OutOfMemoryError": "GPU ran out of VRAM. Try a smaller batch or lower resolution.",
-            "RuntimeError":           "Something went wrong while a node was running.",
-            "FileNotFoundError":      "A file the workflow asked for is missing on disk.",
-            "PermissionError":        "ComfyUI is not allowed to read or write that path.",
-            "ModuleNotFoundError":    "A Python package is missing. Install it (pip install ...) and restart.",
-            "ImportError":            "A Python package failed to import \u2014 likely version mismatch.",
-            "ValueError":             "A node received an input that isn't a valid value.",
-            "TypeError":              "A node received an input of the wrong type.",
-            "KeyError":               "A dictionary lookup failed (often a missing config key).",
-            "IndexError":             "A list/tensor index is out of range.",
-            "ConnectionError":        "A network call to an external service failed.",
-            "TimeoutError":           "Something took too long and was cancelled.",
-            "JSONDecodeError":        "A JSON file is corrupt or has trailing/missing commas.",
-            "AssertionError":         "A safety check inside a node failed \u2014 see the message below.",
-            "NotImplementedError":    "This node feature is not implemented yet.",
-            "ZeroDivisionError":      "A divide-by-zero happened \u2014 likely an empty mask or zero-length input.",
-        };
+        const T = EXCEPTION_TEXT;                 // L9.169: shared c2c_ui table (same text)
         if (T[t]) {
             if ((t === "OutOfMemoryError" || t.endsWith("OutOfMemoryError")) && m.includes("gib")) {
                 return T[t] + " (saw a GiB allocation request in the error).";

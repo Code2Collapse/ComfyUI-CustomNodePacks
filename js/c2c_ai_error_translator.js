@@ -25,6 +25,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
+import { explainError } from "./c2c_ui/errors_core.js";
 
 const PANEL_ID = "c2c-ai-errtrans-panel";
 const SETTING_ENABLED = "c2c.ai.errorTranslator.enabled";
@@ -41,33 +42,9 @@ const HAIR        = "rgba(255, 255, 255, 0.09)";  // hairline borders/dividers
 const TEXT        = "var(--c2c-fg)";
 const TEXT_DIM    = "var(--c2c-sub)";
 
+// L9.169: the rule table lives in the shared c2c_ui library (same rules, same text)
 function _c2cHumanise(raw) {
-    if (!raw || typeof raw !== "string") return "Something went wrong while running this workflow.";
-    const rules = [
-        // ── Validation errors (fire BEFORE the run — the most common failures) ──
-        [/required input.*missing|required_input_missing|missing.*required input/i, "A required input on this node isn't connected or filled in. Wire something into the empty (highlighted) socket."],
-        [/value.*not in.*list|value_not_in_list|not in \[/i, "The option chosen on the node no longer exists — a model/file was renamed, moved, or isn't installed. Re-open the dropdown and pick a valid one."],
-        [/value.*smaller than.*min|value_smaller_than_min/i, "A number on the node is below its allowed minimum. Raise it."],
-        [/value.*(bigger|larger) than.*max|value_(bigger|larger)_than_max/i, "A number on the node is above its allowed maximum. Lower it."],
-        [/bad_linked_input|return type.*mismatch|does not match.*input type|type mismatch/i, "Two connected nodes don't speak the same type — a wire links an output to an input that expects something else. Connect compatible sockets (matching colours)."],
-        [/invalid prompt|prompt has no outputs|does not have outputs|cannot execute because/i, "The workflow can't run as wired — usually nothing is connected to a Save/Preview output, or a node upstream is missing an input."],
-        [/custom validation failed|VALIDATE_INPUTS|validation failed/i, "The node rejected your settings during its own check. Re-read the node's tooltips and fix the flagged field."],
-        // ── Runtime (traceback) errors ──
-        [/AttributeError.*NoneType|NoneType.*attribute/i, "A required input is not connected. Check the node that failed — one of its input sockets is empty."],
-        [/CUDA out of memory|out of memory/i, "Your GPU ran out of memory. Lower the resolution or batch size, or restart ComfyUI with --lowvram."],
-        [/FileNotFoundError|No such file|cannot find the file/i, "A model or file is missing. Check that the file the node points to actually exists."],
-        [/KeyError/i, "A setting or key the node expected is missing. Check the node's parameters and inputs."],
-        [/mat1 and mat2 shapes cannot be multiplied|size mismatch|RuntimeError.*size|shape/i, "Two things don't fit together (sizes don't match). The connected models or images are from different families — check they belong together."],
-        [/expected .* channels.*but got/i, "Wrong latent type. You connected a latent from a different model family (e.g. Flux into SD1.5). Use the matching checkpoint and VAE."],
-        [/ConnectionError|HTTPError|Max retries|Connection refused/i, "Could not reach a server or service. Make sure the service (Ollama, API, etc.) is running."],
-        [/expected .* but got|dtype|scalar type/i, "Wrong data type between two nodes. The output type doesn't match what the next node expects."],
-        [/ModuleNotFoundError|ImportError|No module named/i, "A required Python package is missing. The node pack needs something installed — check its requirements.txt."],
-        [/ValueError/i, "A value passed into the node is not allowed. Check the numbers/text you entered on the node."],
-        [/IndexError|out of range/i, "The node tried to read past the end of a list — usually an empty batch or a missing item upstream."],
-    ];
-    for (const [re, msg] of rules) if (re.test(raw)) return msg;
-    const line = raw.split("\n").reverse().find(l => l.trim() && !l.startsWith(" ") && !l.startsWith("\t")) || raw.slice(0, 140);
-    return "Error: " + line.trim();
+    return explainError(raw);
 }
 
 function _esc(s) {
