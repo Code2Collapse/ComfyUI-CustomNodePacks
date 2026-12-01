@@ -195,7 +195,11 @@ class ImageComparerMEC:
 def _save_temp(tensor: torch.Tensor, prefix: str) -> dict:
     """Save a single (H,W,C) tensor as a temp PNG and return ComfyUI file info."""
     arr = (tensor.detach().cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
-    digest = hashlib.sha256(arr.tobytes()[:8192]).hexdigest()[:10]
+    # L9.282 P3.1 (L9.176): hash ALL pixels + the shape - the first 8 KB only (a few top rows) gave two images that
+    # share their top rows the same name, and the second overwrote the first
+    h = hashlib.sha256(repr(arr.shape).encode())
+    h.update(arr.tobytes())
+    digest = h.hexdigest()[:10]
     name = f"{prefix}_{digest}.png"
     Image.fromarray(arr).save(
         os.path.join(folder_paths.get_temp_directory(), name),
