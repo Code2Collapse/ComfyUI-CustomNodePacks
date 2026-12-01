@@ -199,11 +199,18 @@ export function renderChips(infoEl, data) {
     if (colourBits) chips.push(colourBits);
     if (data.audio) chips.push(`audio ${data.audio.sample_rate} Hz`);
     if (data.rotation) chips.push(`${data.rotation}°`);
-    if (data.has_alpha || data.alpha) chips.push("alpha");
-    for (const text of chips) {
+    // L9.282 P2.1 (alpha honesty): the browser preview is an H.264 proxy with no alpha, so say what the user sees
+    if (data.has_alpha || data.alpha) {
+        chips.push(["alpha", "This clip has an alpha channel. The preview above is flattened (the browser proxy "
+            + "carries no alpha). The node keeps it: the mask output is 1 - alpha (ComfyUI's LoadImage convention), "
+            + "so invert it for a matte."]);
+    }
+    for (const item of chips) {
+        const [text, title] = Array.isArray(item) ? item : [item, ""];
         const chip = document.createElement("span");
         chip.className = "c2c-vloader__chip";
         chip.textContent = text;
+        if (title) chip.title = title;
         infoEl.appendChild(chip);
     }
 }
