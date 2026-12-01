@@ -1041,6 +1041,22 @@ const CSS = `
 .c2c-ui-deps__name { color: var(--cu-ink); font-size: 12px; }
 .c2c-ui-deps__detail { color: var(--cu-ink-dim); font-size: 11px; flex: 1 1 auto; min-width: 0; }
 .c2c-ui-deps__link { color: var(--cu-accent); font-size: 11px; }
+/* L9.394 shared object list (c2c_ui/overlay.js) */
+.c2c-ui-objlist { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.c2c-ui-objlist__empty { color: var(--cu-ink-dim); font-size: 11px; padding: 4px 2px; }
+.c2c-ui-objlist__row { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 5px;
+  cursor: pointer; min-width: 0; border: 1px solid transparent; outline: none; }
+.c2c-ui-objlist__row:hover { background: color-mix(in srgb, var(--cu-ink) 6%, transparent); }
+.c2c-ui-objlist__row:focus-visible { border-color: var(--cu-accent); }
+.c2c-ui-objlist__row[aria-selected="true"] { border-color: var(--cu-accent);
+  background: color-mix(in srgb, var(--cu-accent) 12%, transparent); }
+.c2c-ui-objlist__swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.c2c-ui-objlist__name { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--cu-ink); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.c2c-ui-objlist__cov { flex: none; font-size: 10.5px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
+.c2c-ui-objlist__eye { flex: none; width: 22px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--cu-ink-soft); cursor: pointer; }
+.c2c-ui-objlist__eye:hover { color: var(--cu-ink); background: color-mix(in srgb, var(--cu-ink) 8%, transparent); }
 `;
 
 /** Inject scoped C2C UI styles once per page. */

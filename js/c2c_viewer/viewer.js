@@ -29,6 +29,7 @@ import { button, ensureStyles, pillBar } from "../c2c_ui/index.js";
 import { canvasBackingScale, onZoomChange } from "../c2c_ui/nodes2.js";
 import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
+import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
     hitTest, maskFromRGBA, matteDiff, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
@@ -159,37 +160,7 @@ function tokens(root) {
     };
 }
 
-const _rgbCache = new Map();
-function rgbOf(color) {
-    if (_rgbCache.has(color)) return _rgbCache.get(color);
-    const c = document.createElement("canvas");
-    c.width = c.height = 1;
-    const g = c.getContext("2d");
-    g.fillStyle = "#000";
-    g.fillStyle = color;
-    g.fillRect(0, 0, 1, 1);
-    const d = g.getImageData(0, 0, 1, 1).data;
-    const rgb = [d[0], d[1], d[2]];
-    _rgbCache.set(color, rgb);
-    return rgb;
-}
-
-/** A hit map as a tinted canvas (built once per detection and colour). */
-function tintCanvas(mask, w, h, color, alpha = 1) {
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    const g = c.getContext("2d");
-    const img = g.createImageData(w, h);
-    const [r, gg, b] = rgbOf(color);
-    const a = Math.round(255 * alpha);
-    for (let i = 0; i < w * h; i += 1) {
-        if (!mask[i]) continue;
-        img.data[i * 4] = r; img.data[i * 4 + 1] = gg; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = a;
-    }
-    g.putImageData(img, 0, 0);
-    return c;
-}
+// L9.394: rgbOf + tintCanvas moved to c2c_ui/overlay.js (same code)
 
 /** Small LRU of decoded images by URL. */
 function imageCache(limit, onLoad) {
