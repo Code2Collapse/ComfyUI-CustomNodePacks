@@ -35,6 +35,7 @@ import {
     ROTO_NODES, rotoToShapes, shapesToRoto, keyframesAgree,
 } from "./_roto_format.js";
 import { claimUndo } from "./_c2c_undo_scope.js";
+import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // VectorRotoMEC joins this editor rather than getting its own.
 //
@@ -93,8 +94,7 @@ class Editor {
         this.hover = { shape: -1, point: -1 };
         this.drag = null;
 
-        this.undoStack = [];
-        this.redoStack = [];
+        this.history = new SnapshotHistory(HISTORY_LIMIT);   // L9.169: shared c2c_ui history (same behaviour)
 
         this.cursor = { x: 0, y: 0, visible: false };
 
@@ -106,9 +106,7 @@ class Editor {
 
     snapshot() { return JSON.stringify({ s: this.shapes, a: this.active }); }
     pushUndo() {
-        this.undoStack.push(this.snapshot());
-        if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
-        this.redoStack.length = 0;
+        this.history.record(this.snapshot());
     }
     restore(s) {
         // Defensive: corrupted snapshot would crash entire canvas.
@@ -120,14 +118,14 @@ class Editor {
         this.active = Number.isFinite(o.a) ? o.a : -1;
     }
     undo() {
-        if (!this.undoStack.length) return false;
-        this.redoStack.push(this.snapshot());
-        this.restore(this.undoStack.pop()); return true;
+        const s = this.history.undo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
     redo() {
-        if (!this.redoStack.length) return false;
-        this.undoStack.push(this.snapshot());
-        this.restore(this.redoStack.pop()); return true;
+        const s = this.history.redo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
 
     viewToCanvas(vx, vy) {

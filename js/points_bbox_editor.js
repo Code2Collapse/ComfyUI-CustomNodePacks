@@ -30,6 +30,7 @@ import { C } from './_c2c_theme.js';
 import { drawEditorEmptyState } from "./_editor_empty_state.js";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { claimUndo } from "./_c2c_undo_scope.js";
+import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // Targets the unified MaskEditMEC (mode=points_bbox) plus legacy classes.
 //
@@ -129,17 +130,14 @@ class Editor {
         this.hover = { kind: null, idx: -1 };
         this.drag = null;
 
-        this.undoStack = [];
-        this.redoStack = [];
+        this.history = new SnapshotHistory(HISTORY_LIMIT);   // L9.169: shared c2c_ui history (same behaviour)
 
         this.cursor = { x: 0, y: 0, visible: false };
     }
 
     snapshot() { return JSON.stringify({ p: this.points, b: this.bboxes }); }
     pushUndo() {
-        this.undoStack.push(this.snapshot());
-        if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
-        this.redoStack.length = 0;
+        this.history.record(this.snapshot());
     }
     restore(s) {
         // Defensive: corrupted snapshot would crash entire canvas.
@@ -151,14 +149,14 @@ class Editor {
         this.bboxes = Array.isArray(o.b) ? o.b : [];
     }
     undo() {
-        if (!this.undoStack.length) return false;
-        this.redoStack.push(this.snapshot());
-        this.restore(this.undoStack.pop()); return true;
+        const s = this.history.undo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
     redo() {
-        if (!this.redoStack.length) return false;
-        this.undoStack.push(this.snapshot());
-        this.restore(this.redoStack.pop()); return true;
+        const s = this.history.redo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
 
     viewToCanvas(vx, vy) {

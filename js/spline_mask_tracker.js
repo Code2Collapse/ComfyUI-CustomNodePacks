@@ -33,6 +33,7 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { c2cConfirm } from "./_c2c_dialog.js";
 import { drawEditorEmptyState } from "./_editor_empty_state.js";
 import { claimUndo } from "./_c2c_undo_scope.js";
+import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // Targets unified SplineMaskMEC (mode=track) and any legacy
 // SplineMaskTrackerMEC nodes on saved graphs.
@@ -112,8 +113,7 @@ class TrackerState {
         this.closed = true;
         this.samplesPerSegment = 24;
         // history
-        this.undoStack = [];
-        this.redoStack = [];
+        this.history = new SnapshotHistory(HISTORY_LIMIT);   // L9.169: shared c2c_ui history (same behaviour)
         // onion skin
         this.onionEnabled = true;
     }
@@ -125,9 +125,7 @@ class TrackerState {
         });
     }
     pushUndo() {
-        this.undoStack.push(this.snapshot());
-        if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
-        this.redoStack.length = 0;
+        this.history.record(this.snapshot());
     }
     restore(s) {
         // Guard: undo/redo snapshots are produced by snapshot() so they
@@ -147,14 +145,14 @@ class TrackerState {
         }
     }
     undo() {
-        if (!this.undoStack.length) return false;
-        this.redoStack.push(this.snapshot());
-        this.restore(this.undoStack.pop()); return true;
+        const s = this.history.undo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
     redo() {
-        if (!this.redoStack.length) return false;
-        this.undoStack.push(this.snapshot());
-        this.restore(this.redoStack.pop()); return true;
+        const s = this.history.redo(this.snapshot());
+        if (s === null) return false;
+        this.restore(s); return true;
     }
 
     /** Get the displayed control points for the current frame.

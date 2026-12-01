@@ -41,6 +41,7 @@ export { statusPill, depStatusList } from "./status.js";
 export { tintCanvas, rgbOf, objectList } from "./overlay.js";
 export { attachPromptKeys } from "./prompt.js";
 export { explainError, EXCEPTION_TEXT } from "./errors_core.js";
+export { SnapshotHistory } from "./history_core.js";
 export { splitPositiveNegative, tagList, dedupeTags, adjustWeight, roughTokens } from "./prompt_core.js";
 export { maskFromRGBA, countOf, containment, hitTest, coverage } from "./overlay_core.js";
 export { worstState, pipFixCommand, missingModelHint, PIP_HEAD } from "./status_core.js";
