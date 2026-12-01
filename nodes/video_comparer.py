@@ -621,7 +621,8 @@ class VideoComparerC2C:
                     for k, img in (("a", image_a), ("b", image_b), ("c", image_c), ("d", image_d))}
             if any(prev.values()):
                 ui["c2c_ab"] = [{**prev, "label_a": label_a, "label_b": label_b, "label_c": label_c,
-                                 "label_d": label_d, "b_offset": int(b_offset), "fps": float(preview_fps)}]
+                                 "label_d": label_d, "b_offset": int(b_offset), "fps": float(preview_fps),
+                                 **_pixel_refs_of(image_a, image_b)}]
             if metrics:
                 m = _metrics(image_a, image_b, file_a, file_b, int(b_offset))
                 if m:
@@ -768,6 +769,18 @@ def _preview(images, tag: str, fps: float):
             out["capped"] = True
     else:
         out = dict(out, kind="video", fps=float(fps))
+    return out
+
+
+def _pixel_refs_of(image_a, image_b) -> dict:
+    """L9.409: float readout on click. A weak-reference token (no copy) + the true size of each wired IMAGE side, so
+    the browser maps a click on the (possibly smaller) preview to the source pixel. Keys: pixel_a / pixel_b."""
+    from ._pixel_refs import _pixel_register
+    out = {}
+    for key, img in (("pixel_a", image_a), ("pixel_b", image_b)):
+        if isinstance(img, torch.Tensor) and img.ndim == 4 and img.shape[0] > 0:
+            out[key] = {"token": _pixel_register(img), "frames": int(img.shape[0]),
+                        "w": int(img.shape[2]), "h": int(img.shape[1])}
     return out
 
 

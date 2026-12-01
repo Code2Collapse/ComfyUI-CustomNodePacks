@@ -26,6 +26,8 @@ import { createComparePlayer } from "./_c2c_compare_player.js";
 import { holdPlayerWidth } from "./c2c_video_player.js";
 import { setWidgetVisible } from "./_widget_visibility.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
+import { comparerPixel, pixelQuery, readoutText } from "./_vc_pixel.js";
+import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 // Registered under both "VideoComparerC2C" (new) and "VideoComparerMEC"
 // (legacy alias) so old saved workflows load with the new widget.
@@ -339,8 +341,44 @@ app.registerExtension({
 
             const hint = document.createElement("div");
             hint.style.cssText = "position:absolute;bottom:6px;left:8px;right:8px;font:10px system-ui;color:var(--c2c-sub);pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,0.7);";
-            hint.textContent = "Upload A/B (or pick from combo). Drag canvas to wipe. ←/→ to scrub video frames. Space to play/pause.";
+            hint.textContent = "Upload A/B (or pick from combo). Drag canvas to wipe; click (Alt+click in wipe / onion) reads the float A / B pixel. ←/→ to scrub video frames. Space to play/pause.";
             wrap.appendChild(hint);
+
+            // L9.409: float readout of the clicked source pixel in A and B (+ A-B), read from the tensors the node ran on
+            const readout = document.createElement("div");
+            readout.style.cssText = "position:absolute;left:8px;top:34px;display:none;white-space:pre;font:11px ui-monospace,monospace;color:var(--c2c-text,#eee);background:rgba(0,0,0,0.72);padding:4px 6px;border-radius:4px;pointer-events:none;";
+            wrap.appendChild(readout);
+            let floatReq = 0;
+            const requestFloatPixel = (e) => {
+                const r = cvs.getBoundingClientRect();
+                const u = (e.clientX - r.left) / Math.max(1, r.width), v = (e.clientY - r.top) / Math.max(1, r.height);
+                const hit = comparerPixel(getVal(node, "mode", "wipe"), u, v, S.pixA, S.pixB,
+                                          getVal(node, "frame_index", 0) | 0, S.wipePos);
+                if (!hit) return false;
+                const ticket = ++floatReq;
+                const get = (P, ref) => {
+                    const q = P && pixelQuery(ref?.token, P.frame, P.x, P.y);
+                    if (!q) return Promise.resolve(null);
+                    return fetch(api.apiURL(q)).then((res) => res.json().then((j) => (res.ok ? j : { error: j.error })));
+                };
+                const head = (P, k) => (P ? `${k} (${P.x}, ${P.y}) f${P.frame}` : "");
+                readout.textContent = `${[head(hit.a, "A"), head(hit.b, "B")].filter(Boolean).join("  ")}
+reading…`;
+                readout.style.display = "block";
+                Promise.all([get(hit.a, S.pixA), get(hit.b, S.pixB)]).then(([ja, jb]) => {
+                    if (ticket !== floatReq) return;              // a newer click won
+                    const err = [ja, jb].find((j) => j && j.error);
+                    const body = readoutText(ja && !ja.error ? ja.value : null, jb && !jb.error ? jb.value : null);
+                    readout.textContent = `${[head(hit.a, "A"), head(hit.b, "B")].filter(Boolean).join("  ")}
+`
+                        + (body || String(err?.error || "unavailable"));
+                }).catch((err) => {
+                    if (ticket !== floatReq) return;
+                    readout.textContent = "unavailable";
+                    __c2cReport("video_comparer", err);
+                });
+                return true;
+            };
 
             // Never read back (diff modes read their own offscreen canvas), so no
             // willReadFrequently: that flag moves the canvas to the CPU and made
@@ -645,6 +683,8 @@ app.registerExtension({
             };
             cvs.addEventListener("pointerdown", (e) => {
                 const mode = getVal(node, "mode", "wipe");
+                // L9.409: click = float readout (Alt+click in wipe / onion, where a plain drag moves the divider)
+                if ((e.altKey || (mode !== "wipe" && mode !== "onion")) && requestFloatPixel(e)) { cvs.focus(); return; }
                 if (mode !== "wipe" && mode !== "onion") { cvs.focus(); return; }
                 try { cvs.setPointerCapture(e.pointerId); } catch (_) {} // pointer may already be inactive
                 cvs.focus();
@@ -788,6 +828,8 @@ app.registerExtension({
                 if (ab?.b) S.srcB = swapSource(S.srcB, await loadServerMedia(ab.b));
                 if (ab?.c) S.srcC = swapSource(S.srcC, await loadServerMedia(ab.c));
                 if (ab?.d) S.srcD = swapSource(S.srcD, await loadServerMedia(ab.d));
+                S.pixA = ab?.pixel_a || null;      // L9.409: float readout tokens + true source sizes
+                S.pixB = ab?.pixel_b || null;
                 S.metrics = msg?.c2c_metrics?.[0] || null;
                 S.cmp?.setMetrics(S.metrics);
                 if (panel) {
