@@ -4,6 +4,7 @@
 import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { resolveEditorSource } from "./image_mask_editor/source.js";
+import { thumbMax } from "./image_mask_editor/thumb.js";
 import { fetchState } from "./image_mask_editor/api.js";
 import { ensureEditorId, dedupeOnConfigure } from "./image_mask_editor/id.js";
 import { openModal } from "./image_mask_editor/modal.js";
@@ -65,7 +66,9 @@ class ThumbController {
                 let url = src.thumbUrl?.(0) ?? src.url(0);
                 if (src.kind === "plan") {
                     const m = url.match(/token=([^&]+)/);
-                    if (m) url = `/c2c/frames/thumb?token=${encodeURIComponent(m[1])}&i=${this.frame | 0}&max=384&fmt=jpeg`;
+                    // L9.282 P3.3: sized to the node as drawn (was a fixed 384)
+                    const max = thumbMax(this.node.size?.[0], app.canvas?.ds?.scale, window.devicePixelRatio);
+                    if (m) url = `/c2c/frames/thumb?token=${encodeURIComponent(m[1])}&i=${this.frame | 0}&max=${max}&fmt=jpeg`;
                 }
                 this._plateUrl = url;
                 this.plate = await _loadImg(url);
