@@ -148,7 +148,7 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
     gray = (plate[..., :3] * torch.tensor([0.299, 0.587, 0.114])).sum(-1).mul(255).clamp(0, 255)
     gray = gray.to(torch.uint8).numpy()
     a = alpha.numpy().astype(np.float32)
-    vals, worst = [], (0.0, None)
+    vals, worst, per_pair = [], (0.0, None), []
     for t in ts:
         bt = band[t].numpy()
         if not bt.any():
@@ -156,11 +156,13 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
         prev = _warp(a[t - 1], _flow(gray[t - 1], gray[t])) if have_flow else a[t - 1]
         d = float(np.abs(a[t] - prev)[bt].mean())
         vals.append(d)
+        per_pair.append([int(t), d])                  # L9.398 M: per-pair values for the timeline markers
         if d > worst[0]:
             worst = (d, t)
     if not vals:
         return {"value": None, "worst": None, "pairs": 0, "flow": "farneback" if have_flow else "none"}
     return {"value": float(np.mean(vals)), "worst": {"value": worst[0], "frame": worst[1]}, "pairs": len(vals),
+            "per_pair": per_pair,
             "flow": "farneback" if have_flow else "none (OpenCV missing: not motion-compensated)"}
 
 
@@ -192,3 +194,49 @@ def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Ten
     if fl["value"] is None:
         out["flicker"]["why"] = "one frame" if B < 2 else "no edge in the measured frames"
     return out
+
+
+# ── L9.398 batch M: one confidence score + the frames to look at ─────────────────────────────────────────────────
+_LEVEL_SCORE = {"green": 1.0, "amber": 0.5, "red": 0.0}
+
+
+def summarise(report: Dict[str, Any], frame_of) -> Dict[str, Any]:
+    """Map the measured (local) frame indices to clip frames and add one confidence score.
+
+    ``frame_of(t)`` turns an index into the measured stack into the clip frame the viewer shows. Before this, the
+    flicker tooltip named the LOCAL index, not the clip frame (found reading the code 2026-12-01; pinned by
+    tests/test_qc_confidence.py, which fails on the old behaviour).
+    Adds:
+      flagged     [{"frame", "value", "level"}] - pairs whose flicker is amber or red, worst first
+      confidence  {"value": 0..1, "level", "from": [...]} - value = mean of green 1 / amber 0.5 / red 0 over the
+                  metrics that have one; level = the worst metric's level, and at most amber when any
+                  single pair is red; n/a when no metric has a value
+    """
+    fl = report.get("flicker") or {}
+    if fl.get("worst") and fl["worst"].get("frame") is not None:
+        fl["worst"]["frame"] = int(frame_of(int(fl["worst"]["frame"])))
+    flagged = []
+    for t, d in fl.get("per_pair") or []:
+        lv = level("flicker", d)
+        if lv in ("amber", "red"):
+            flagged.append({"frame": int(frame_of(int(t))), "value": float(d), "level": lv})
+    if fl.get("per_pair") is not None:
+        fl["per_pair"] = [[int(frame_of(int(t))), float(d)] for t, d in fl["per_pair"]]
+    flagged.sort(key=lambda r: -r["value"])
+    report["flagged"] = flagged
+    scores = [(k, _LEVEL_SCORE[(report.get(k) or {}).get("level")]) for k in ("coverage", "edge_detail", "flicker")
+              if (report.get(k) or {}).get("level") in _LEVEL_SCORE]
+    if scores:
+        v = float(np.mean([sc for _, sc in scores]))
+        worst = min(sc for _, sc in scores)            # the level is the WORST metric's: one amber is never "green"
+        lv = {1.0: "green", 0.5: "amber", 0.0: "red"}[worst]
+        src = [k for k, _ in scores]
+        # one popping frame is averaged away in the clip's mean flicker (a 1-in-16 pop read green, tested); a red
+        # pair still caps the confidence at amber so the user is sent to that frame
+        if lv == "green" and any(f["level"] == "red" for f in flagged):
+            lv = "amber"
+            src.append("flicker_pairs")
+        report["confidence"] = {"value": v, "level": lv, "from": src}
+    else:
+        report["confidence"] = {"value": None, "level": "n/a", "from": []}
+    return report

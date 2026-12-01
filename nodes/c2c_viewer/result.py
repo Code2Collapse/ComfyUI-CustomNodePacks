@@ -67,6 +67,7 @@ class C2CViewerResult:
             q0 = 0
         with torch.no_grad():
             report = qc.measure(plate[q0:], a[q0:], c[q0:] if c is not None and c.shape[0] == n else c)
+        qc.summarise(report, lambda t: s + q0 + t)          # measured index -> clip frame (L9.398 M)
         report["thresholds"] = qc.THRESHOLDS
         report["qc_side"] = qc.QC_SIDE
 
@@ -149,6 +150,7 @@ def node_payload(image, alpha, coarse=None, *, source: str, max_side: int = C.NO
                if c is not None else None)
         local_ts = [j for j in range(1, len(need)) if need[j] - need[j - 1] == 1]
         report = qc.measure(p_s, a_s, c_s, ts=local_ts)
+        qc.summarise(report, lambda t: need[t])             # sampled index -> clip frame (L9.398 M)
         report["frames"] = n
         report["sampled_frames"] = len(need)
         report["thresholds"] = qc.THRESHOLDS

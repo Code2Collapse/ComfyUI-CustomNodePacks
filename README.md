@@ -1738,6 +1738,10 @@ read any file path. Through an SSH tunnel the page still counts as local.
   Since 2026-12-01 their frame bar is the shared C2C timeline (the same in every Code2Collapse pack): click or drag
   the ruler to scrub, type a frame or a timecode (hh:mm:ss:ff), arrow keys step (Shift = 10), Home / End jump to the
   ends, and [ / ] jump between markers.
+  Since 2026-12-01 the QC row starts with one overall verdict (for example "QC amber · 1 to check": the worst of
+  coverage, edge detail and flicker, and at most amber when a single frame pops even if the average is fine). Every
+  frame whose matte pops is marked on the ruler (red / amber); [ / ] jump between them and clicking the chip goes to
+  the worst one. The flicker tooltip's "worst frame" now names the real clip frame (it named a measured index).
 - **Load Video (C2C) + a Wan 2.1 / 2.2 VAE** (2026-11-19) now encodes the clip as an exact stream (the latent equals
   core's VAE Encode), with spatial tiles when a step would not fit the GPU - no more Load -> IMAGE -> VAE Encode detour.
 - **SeedVR2 preview** (2026-11-19): tiles of its tiled VAE decode appear as they finish.

@@ -341,3 +341,31 @@ export function qcTooltip(name, metric, t, qcSide = 640) {
     lines.push(`Thresholds measured on synthetic clips with a known matte at ≤ ${qcSide} px (docs/design/matte_viewer.md); not a claim about your footage.`);
     return lines.filter(Boolean).join("\n");
 }
+
+/**
+ * L9.398 batch M: the QC report's flagged frames (nodes/c2c_viewer/qc.py summarise) as shared-timeline markers -
+ * red pairs "danger", amber "warn" - so [ and ] jump between the frames to check. [] when there is nothing.
+ */
+export function qcMarkers(q) {
+    const list = Array.isArray(q?.flagged) ? q.flagged : [];
+    return list.filter((f) => Number.isFinite(f?.frame)).map((f) => ({
+        frame: f.frame, kind: f.level === "red" ? "danger" : "warn",
+        label: `flicker ${Number.isFinite(f.value) ? f.value.toFixed(3) : "?"} (${f.level})`,
+    }));
+}
+
+/** A short "· QC amber · 3 frames to check" suffix and a tooltip; empty strings before a run. */
+export function qcSummary(q) {
+    const c = q?.confidence;
+    if (!c || c.level === "n/a") return { text: "", title: "" };
+    const n = Array.isArray(q.flagged) ? q.flagged.length : 0;
+    const text = ` · QC ${c.level}` + (n ? ` · ${n} frame${n === 1 ? "" : "s"} to check` : "");
+    const names = (c.from || []).filter((k) => k !== "flicker_pairs").map((k) => QC_NAMES[k] || k);
+    const title = `Overall QC: ${c.level} (the worst of ${names.join(", ") || "the measured numbers"}`
+        + `${(c.from || []).includes("flicker_pairs") ? "; one frame pair is red even though the average is fine" : ""}).`
+        + (n ? `\n${n} flagged frame${n === 1 ? " is" : "s are"} marked on the ruler: [ and ] jump between them;`
+             + " click this chip for the worst one." : "");
+    const chip = `QC ${c.level}` + (n ? ` · ${n} to check` : "");
+    const worst = n ? q.flagged[0].frame : null;          // summarise() sorts the worst first
+    return { text, title, chip, level: c.level, worst };
+}

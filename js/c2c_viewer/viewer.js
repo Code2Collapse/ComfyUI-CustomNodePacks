@@ -30,7 +30,7 @@ import { canvasBackingScale, onZoomChange } from "../c2c_ui/nodes2.js";
 import { timeline } from "../c2c_ui/timeline.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
-    hitTest, maskFromRGBA, nearestFrame, previewRange, qcLevel, qcTooltip, qcValueText, removeNearest,
+    hitTest, maskFromRGBA, nearestFrame, previewRange, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
     selectionMask, stepper, toPicks, viewToPlate,
 } from "./core.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
@@ -106,6 +106,12 @@ const CSS = `
 .c2cv-chip { display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 8px; border-radius:10px;
   border:1px solid var(--cu-edge-strong); font-size:11px; color:var(--cu-ink-soft); white-space:nowrap; flex:none; }
 .c2cv-dot { width:7px; height:7px; border-radius:50%; background:var(--cu-ink-dim); }
+.c2cv-chip--action:focus-visible { outline:none; box-shadow:0 0 0 1px var(--cu-accent); }
+/* L9.398 M: in a narrow node the metric chips shrink with an ellipsis; the overall chip keeps its size */
+.c2cv-row > .c2cv-chip { flex:0 1 auto; min-width:0; }
+.c2cv-row > .c2cv-chip--action { flex:none; }
+.c2cv-chip > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.c2cv-chip > .c2cv-dot { flex:none; }
 .c2cv-dot--green { background:var(--cu-ok); }
 .c2cv-dot--amber { background:var(--cu-warn); }
 .c2cv-dot--red { background:var(--cu-danger); }
@@ -350,6 +356,26 @@ export function createViewer(node, opts) {
         chip.append(dot, label);
         qcChips[name] = { chip, dot, label };
         qcRow.append(chip);
+    }
+    // L9.398 M: the overall verdict, visible at any node width (the frames label ellipsises); click = worst frame
+    const overall = { chip: el("span", "c2cv-chip c2cv-chip--action"), dot: el("span", "c2cv-dot"), label: el("span", "") };
+    overall.chip.append(overall.dot, overall.label);
+    overall.chip.hidden = true;
+    overall.chip.tabIndex = 0;
+    overall.chip.setAttribute("role", "button");
+    const goWorst = () => { if (overall.worst != null) { setFrame(overall.worst); tl.focus(); } };
+    overall.chip.addEventListener("click", goWorst);
+    overall.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goWorst(); } });
+    qcRow.prepend(overall.chip);                       // first: it must never be the one that is clipped
+    function showOverall(q, on) {
+        const sum = qcSummary(q);
+        overall.chip.hidden = !on || !sum.chip;
+        if (overall.chip.hidden) return;
+        overall.dot.className = `c2cv-dot c2cv-dot--${sum.level}`;
+        overall.label.textContent = sum.chip;
+        overall.chip.title = sum.title;
+        overall.worst = sum.worst;
+        overall.chip.style.cursor = sum.worst != null ? "pointer" : "default";
     }
 
     const advRow = el("div", "c2cv-row");
@@ -992,9 +1018,11 @@ export function createViewer(node, opts) {
         setPill(viewBar, st.view);
         viewBar.style.visibility = st.peek ? "hidden" : "visible";
         const res = st.result;
+        const q = res?.qc;
         resultInfo.textContent = res ? `Frames ${res.start}–${res.start + res.count - 1}`
             + (res.step > 1 ? ` · every ${res.step}th shown` : "") : "";
-        const q = res?.qc;
+        tl.setMarkers(qcMarkers(q));                    // L9.398 M: flagged frames on the ruler, [ ] jump
+        showOverall(q, !!res);
         for (const [name, c] of Object.entries(qcChips)) {
             const metric = q?.[name];
             const t = q?.thresholds?.[name];
@@ -1096,8 +1124,10 @@ export function createViewer(node, opts) {
         setPill(viewBar, st.view);
         viewBar.style.visibility = st.tab === "result" ? "visible" : "hidden";
         const res = st.result;
-        resultInfo.textContent = res ? `${res.preview ? "Preview" : "Full shot"} ${res.start}–${res.start + res.count - 1}${st.resultStale ? " · selection changed" : ""}` : "";
         const q = res?.qc;
+        resultInfo.textContent = res ? `${res.preview ? "Preview" : "Full shot"} ${res.start}–${res.start + res.count - 1}${st.resultStale ? " · selection changed" : ""}` : "";
+        tl.setMarkers(st.tab === "result" ? qcMarkers(q) : []);   // L9.398 M: flagged frames on the ruler
+        showOverall(q, st.tab === "result" && !!res);
         for (const [name, c] of Object.entries(qcChips)) {
             const metric = q?.[name];
             const t = q?.thresholds?.[name];
