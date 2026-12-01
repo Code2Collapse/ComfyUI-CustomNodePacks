@@ -1867,6 +1867,7 @@ read any file path. Through an SSH tunnel the page still counts as local.
   wired (the next node crashed); the mask-only use is unchanged.
 - **Mask Failure Explainer (MEC)**: `ring_width`, `blur_threshold` and `brightness_threshold` now change the
   analysis (they were ignored).
+- **Video Frame Player: exact float value on click** (2026-12-02): click the picture (Alt+click inside an active crop box) to see the real float RGB(A) of that source pixel, e.g. `R 1.25000` on HDR frames, under the 8-bit hover readout. It is read from the frames the node ran on; after other prompts push them out of ComfyUI's cache, the readout asks you to run the node again. Works in both renderers and inside subgraphs.
 - **Video Frame Player (C2C)** shows the right frames when two clips of the same size share black borders (it
   could show the previous clip).
 
