@@ -1498,6 +1498,13 @@ Roto) and `video` (painted keyframes, tweened: the former Video Mask Editor). De
 [docs/image-mask-editor.md](docs/image-mask-editor.md#modes). The extra outputs (points, boxes, spline, painted
 image) come after `mask` / `preview` / `info`, so saved links keep their slots.
 
+**Correct one frame, fix the shot (2026-12-01, video mode):** wire a tracked mask into `input_mask`, set
+`video_propagate` to `flow` and paint the fix on one frame. What you added or erased on top of the tracked mask
+follows the plate's motion (optical flow) to the frames around it, fading out over `video_propagate_frames`
+(default 8). Painted and tweened frames are never touched; the nearest painted frame wins. Off by default; the two
+controls show only while `input_mask` is wired. Checked on synthetic motion only - real footage (blur, occlusion)
+is not verified yet.
+
 - **What you edit:**
   - a directly wired LoadImage or C2C/VHS loader shows its frames without a run;
   - any other source (a crop, an upscale, a generated image) shows the exact frames the node received in its last run;

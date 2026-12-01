@@ -14,7 +14,8 @@ from . import frames, store, temporal
 from .modes import MODES
 
 # L9.172 (A25 spec 5.8 item 43): appended after every mode input (saved widget values are restored by position)
-APPENDED_AFTER_A28 = ("layer_output", "spline_keyframes", "spline_keyframe_easing")
+APPENDED_AFTER_A28 = ("layer_output", "spline_keyframes", "spline_keyframe_easing", "video_propagate",
+                      "video_propagate_frames")
 
 try:
     from PIL import Image
@@ -294,6 +295,15 @@ class ImageMaskEditorC2C:
                 "spline_keyframe_easing": (temporal.EASINGS, {
                     "default": "linear",
                     "tooltip": "[spline] spline_keyframes: linear, or smooth (ease in and out between keys)."}),
+                # L9.398 M2 (appended LAST: values restore by position): correct one frame, propagate along flow
+                "video_propagate": (["off", "flow"], {
+                    "default": "off",
+                    "tooltip": "[video] With input_mask wired (a tracked mask): what you paint on top of it - added "
+                               "and removed areas - is carried along the plate's motion to the frames around each "
+                               "painted frame, fading out over video_propagate_frames. off = as before."}),
+                "video_propagate_frames": ("INT", {
+                    "default": 8, "min": 1, "max": 240, "step": 1,
+                    "tooltip": "[video] How many frames before and after a painted frame its correction reaches."}),
             },
             "hidden": {"node_id": "UNIQUE_ID"},
         }

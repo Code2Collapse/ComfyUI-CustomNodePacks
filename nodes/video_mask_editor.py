@@ -555,6 +555,7 @@ def _reconstruct_batch(
     tween_mode: str,
     fallback=None,
     outside: str = "empty",
+    sources_out: Optional[list] = None,
 ) -> Tuple[np.ndarray, str]:
     """Build the (n_frames, H, W) uint8 mask batch frame by frame. `fallback` is the input MASK tensor (per-frame
     base), a single uint8 array (old callers: one frame for all) or None. Returns (batch, source summary)."""
@@ -572,10 +573,83 @@ def _reconstruct_batch(
         arr, src = _frame_mask(i, target_hw, kfs, sorted_f, tween_mode, outside, base)
         kind = src.split(" ")[0]
         counts[kind] = counts.get(kind, 0) + 1
+        if sources_out is not None:
+            sources_out.append(kind)
         if arr is not None:
             out[i] = arr
     summary = ",".join(f"{k}={v}" for k, v in sorted(counts.items()))
     return out, f"keyframes={len(kfs)},tween={tween_mode},outside={outside}:{summary}"
+
+
+# ─── L9.398 M2: correct one frame, propagate the correction ─────────────
+PROPAGATE_MODES = ["off", "flow"]
+
+
+def _gray_u8(img: torch.Tensor, i: int) -> np.ndarray:
+    f = img[i, ..., :3].detach().float().cpu().clamp(0, 1).numpy()
+    return (f @ np.array([0.299, 0.587, 0.114], np.float32) * 255.0 + 0.5).astype(np.uint8)
+
+
+def _pull(src: np.ndarray, gray_src: np.ndarray, gray_dst: np.ndarray, dis) -> np.ndarray:
+    """``src`` (a map on the source frame) moved onto the destination frame: flow dst -> src, then sample src there
+    (backward warp; dst -> src is the direction that re-vectors src onto dst, memory flow-warp-direction)."""
+    import cv2
+    flow = dis.calc(gray_dst, gray_src, None)
+    h, w = src.shape
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    return cv2.remap(src.astype(np.float32), gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+def propagate_corrections(batch_u8: np.ndarray, sources: List[str], keyframes: Dict[int, np.ndarray],
+                          base, image: torch.Tensor, radius: int) -> Tuple[np.ndarray, int]:
+    """Carry what each painted keyframe ADDED to / REMOVED from the base (input_mask) on its frame to the base-only
+    frames around it, along the plate's optical flow, fading linearly to 0 past ``radius`` frames. Only frames whose
+    mask came from input_mask change; painted and tweened frames are never touched; the nearest keyframe wins.
+    Returns (new batch, frames changed)."""
+    import cv2
+    n = batch_u8.shape[0]
+    H, W = batch_u8.shape[1:]
+    keys = sorted(int(k) for k in keyframes if 0 <= int(k) < n and base(int(k)) is not None)
+    if not keys or radius < 1:
+        return batch_u8, 0
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    gray = {}
+
+    def g(i):
+        if i not in gray:
+            gray[i] = cv2.resize(_gray_u8(image, min(i, image.shape[0] - 1)), (W, H), interpolation=cv2.INTER_AREA)
+        return gray[i]
+
+    best = {}                                         # frame -> (distance, key)
+    for k in keys:
+        for t in range(max(0, k - radius), min(n, k + radius + 1)):
+            if t == k or sources[t] != "input":
+                continue
+            d = abs(t - k)
+            if t not in best or d < best[t][0]:
+                best[t] = (d, k)
+    out = batch_u8.astype(np.float32) / 255.0
+    changed = 0
+    for k in keys:
+        painted = _resize_to(keyframes[k], (H, W)).astype(np.float32) / 255.0
+        b = base(k).astype(np.float32) / 255.0
+        add0, rem0 = np.clip(painted - b, 0, 1), np.clip(b - painted, 0, 1)
+        if add0.max() <= 0 and rem0.max() <= 0:
+            continue
+        for step in (1, -1):                           # walk outward, one flow hop per frame (chained warp)
+            add, rem, prev = add0, rem0, k
+            t = k + step
+            while 0 <= t < n and abs(t - k) <= radius:
+                add = _pull(add, g(prev), g(t), dis)
+                rem = _pull(rem, g(prev), g(t), dis)
+                if best.get(t, (None, None))[1] == k:
+                    w = 1.0 - abs(t - k) / float(radius + 1)
+                    out[t] = np.clip(out[t] + w * add - w * rem, 0.0, 1.0)
+                    changed += 1
+                prev = t
+                t += step
+    return (out * 255.0 + 0.5).astype(np.uint8), changed
 
 
 def _gaussian_feather(mask: np.ndarray, sigma: float) -> np.ndarray:
@@ -640,6 +714,16 @@ class VideoMaskEditorMEC:
                     "tooltip": "Per-frame base mask (e.g. a tracked mask): every frame your keyframes do not "
                                "fill keeps its own frame of this mask.",
                 }),
+                "propagate": (PROPAGATE_MODES, {
+                    "default": "off",
+                    "tooltip": "With input_mask (a tracked mask): flow carries what you painted ON TOP of it (added "
+                               "and removed areas) to the frames around each painted frame, along the plate's motion, "
+                               "fading out over propagate_frames. Off = as before.",
+                }),
+                "propagate_frames": ("INT", {
+                    "default": 8, "min": 1, "max": 240, "step": 1,
+                    "tooltip": "How many frames before and after a painted frame its correction reaches.",
+                }),
                 "outside_keys": (OUTSIDE_MODES, {
                     "default": "empty",
                     "tooltip": "Frames before the first / after the last painted frame: empty (the mask stays on "
@@ -670,6 +754,8 @@ class VideoMaskEditorMEC:
         threshold: float,
         input_mask: Optional[torch.Tensor] = None,
         outside_keys: str = "empty",
+        propagate: str = "off",
+        propagate_frames: int = 8,
     ):
         if image is None or not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("VideoMaskEditorMEC: image must be IMAGE tensor [B,H,W,C]")
@@ -683,6 +769,7 @@ class VideoMaskEditorMEC:
         with torch.no_grad():
             return self._execute_impl(
                 image, session_id, tween_mode, feather, threshold, input_mask, outside_keys,
+                propagate=propagate, propagate_frames=propagate_frames,
             )
 
     def _execute_impl(
@@ -694,6 +781,8 @@ class VideoMaskEditorMEC:
         threshold: float,
         input_mask: Optional[torch.Tensor] = None,
         outside_keys: str = "empty",
+        propagate: str = "off",
+        propagate_frames: int = 8,
     ):
         B, H, W, _C = image.shape
         sid = (session_id or "").strip()
@@ -717,6 +806,7 @@ class VideoMaskEditorMEC:
         if base is not None and base.ndim > 3:
             base = base.reshape(-1, base.shape[-2], base.shape[-1])
 
+        sources: list = []
         batch_u8, src_tag = _reconstruct_batch(
             n_frames=B,
             target_hw=(H, W),
@@ -724,7 +814,12 @@ class VideoMaskEditorMEC:
             tween_mode=tween_mode,
             fallback=base,
             outside=outside_keys if outside_keys in OUTSIDE_MODES else "empty",
+            sources_out=sources,
         )
+        propagated = 0
+        if propagate == "flow" and base is not None and kfs:
+            batch_u8, propagated = propagate_corrections(batch_u8, sources, kfs, _base_getter(base, (H, W)), image,
+                                                         int(propagate_frames))
 
         # Feather + threshold + cast to float.
         mask_f = _gaussian_feather(batch_u8, float(feather))
@@ -743,6 +838,8 @@ class VideoMaskEditorMEC:
             "feather": float(feather),
             "threshold": float(threshold),
             "source": src_tag,
+            "propagate": propagate,
+            "propagated_frames": propagated,
         }, separators=(",", ":"))
         return (mask_t, info)
 

@@ -96,7 +96,9 @@ def run_video(a: dict, image: Optional[torch.Tensor], input_mask: Optional[torch
         raise ValueError("Image Mask Editor (video): connect the video frames to image.")
     mask, info = VideoMaskEditorMEC().execute(image, a["video_session_id"], a["video_tween_mode"],
                                               a["video_feather"], a["video_threshold"], input_mask,
-                                              a["video_outside_keys"])
+                                              a["video_outside_keys"],
+                                              propagate=a.get("video_propagate") or "off",            # L9.398 M2
+                                              propagate_frames=int(a.get("video_propagate_frames") or 8))
     return _as_bhw(mask), True, _outputs(), {}, info
 
 

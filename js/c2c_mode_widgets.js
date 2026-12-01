@@ -62,6 +62,12 @@ function imeVisible(v, names) {
         // L9.172: which layer of the paint editor's stack is output (alpha layers only - the colour canvas has none)
         if (n === "layer_output") { if (mode === "paint" && v.canvas_layer !== "colour") keep.push(n); continue; }
         if (imeModeOf(n) !== mode) continue;
+        // L9.398 M2: propagation only acts on a wired input_mask; its reach only matters while it is on
+        if (n === "video_propagate") { if (v["linked:input_mask"]) keep.push(n); continue; }
+        if (n === "video_propagate_frames") {
+            if (v["linked:input_mask"] && v.video_propagate === "flow") keep.push(n);
+            continue;
+        }
         if (mode === "paint") {
             if (v.canvas_layer === "colour" && !IME_CANVAS_PANEL.has(n)) keep.push(n);
         } else if (mode === "shape") {
@@ -83,7 +89,7 @@ function imeVisible(v, names) {
 // name), visible(values, names) -> the managed widgets to show }
 const RULES = {
     ImageMaskEditorC2C: {
-        watch: ["mode", "canvas_layer", "shape_input", "shape_kind", "spline_fill"],
+        watch: ["mode", "canvas_layer", "shape_input", "shape_kind", "spline_fill", "video_propagate"],
         links: ["input_mask"],             // values["linked:input_mask"]; re-applied on connect / disconnect
         managed: (name) => name !== "mode" && !["grow", "feather", "threshold", "invert"].includes(name)
             && defInputs("ImageMaskEditorC2C").has(name),
