@@ -133,6 +133,50 @@ def pairs(n: int, max_pairs: int = MAX_PAIRS) -> List[int]:
     return sorted({ts[int(round(i * (len(ts) - 1) / (max_pairs - 1)))] for i in range(max_pairs)})
 
 
+def _shift_of(prev: np.ndarray, cur: np.ndarray):
+    """(dy, dx) that moves ``prev``'s alpha-weighted centre onto ``cur``'s, or None when either is empty."""
+    sp, sc = float(prev.sum()), float(cur.sum())
+    if sp <= 1e-6 or sc <= 1e-6:
+        return None
+    h, w = prev.shape
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    return (float((ys * cur).sum() / sc - (ys * prev).sum() / sp),
+            float((xs * cur).sum() / sc - (xs * prev).sum() / sp))
+
+
+def _translate(img: np.ndarray, dy: float, dx: float) -> np.ndarray:
+    h, w = img.shape
+    try:
+        import cv2
+        m = np.float32([[1, 0, dx], [0, 1, dy]])
+        return cv2.warpAffine(img.astype(np.float32), m, (w, h), flags=cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_REPLICATE)
+    except Exception:  # noqa: BLE001 - no OpenCV: whole-pixel roll
+        return np.roll(np.roll(img, int(round(dy)), 0), int(round(dx)), 1)
+
+
+RIGID_WIN = 0.5      # the rigid shift must explain the plate at least twice as well as the flow did
+
+
+def rigid_change(prev_a, cur_a, prev_g, cur_g, band, plate_err_flow: float) -> Optional[float]:
+    """The alpha change under a rigid shift, used ONLY when that shift explains the PLATE better than the optical
+    flow did (L9.401). The motion model is chosen on the plate, never on the alpha, so genuine matte noise is not
+    talked down (calibration case 'noise 0.07' stays amber), a matte jittering over a still plate stays flicker, and
+    a flat region sliding as one piece - which flow cannot see, having no texture - is no longer read as flicker.
+    None when the shift does not win on the plate."""
+    sh = _shift_of(prev_a, cur_a)
+    if sh is None or (abs(sh[0]) < 0.25 and abs(sh[1]) < 0.25):
+        return None
+    pg, cg = prev_g.astype(np.float32), cur_g.astype(np.float32)
+    moved = float(np.abs(cg - _translate(pg, *sh))[band].mean())
+    # only where the flow clearly FAILED on the plate: measured 2026-12-01, a flat box sliding 2 px -> plate error
+    # flow 12.6 vs shift 0.0; the textured calibration clip -> flow 3.3 vs shift 2.8 (flow fine: keep it, so
+    # genuine matte noise is not measured lower than the thresholds were calibrated with)
+    if not moved < RIGID_WIN * plate_err_flow:
+        return None
+    return float(np.abs(cur_a - _translate(prev_a, *sh))[band].mean())
+
+
 def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
             ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
     """Mean motion-compensated alpha change in the edge band, and the worst pair."""
@@ -153,8 +197,16 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
         bt = band[t].numpy()
         if not bt.any():
             continue
-        prev = _warp(a[t - 1], _flow(gray[t - 1], gray[t])) if have_flow else a[t - 1]
+        fl = _flow(gray[t - 1], gray[t]) if have_flow else None
+        prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
         d = float(np.abs(a[t] - prev)[bt].mean())
+        # L9.401: when a rigid shift explains the plate better than the flow (a flat region sliding as one piece),
+        # measure the alpha change with that shift instead
+        g0 = gray[t - 1].astype(np.float32)
+        pe = float(np.abs(gray[t].astype(np.float32) - (_warp(g0, fl) if have_flow else g0))[bt].mean())
+        r = rigid_change(a[t - 1], a[t], gray[t - 1], gray[t], bt, pe)
+        if r is not None:
+            d = r
         vals.append(d)
         per_pair.append([int(t), d])                  # L9.398 M: per-pair values for the timeline markers
         if d > worst[0]:

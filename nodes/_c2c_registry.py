@@ -113,7 +113,21 @@ def _log_and_print(level: str, msg: str) -> None:
         _log.info(msg)
     else:
         _log.warning(msg)
-    print(f"[C2C registry] {msg}", flush=True)
+    # L9.401 (2026-12-01): this runs INSIDE the except blocks that guard optional imports, so it must never raise.
+    # A bare print() of a line with "→" raised UnicodeEncodeError on a cp1252 console, and that escaped the guard:
+    # one missing optional backend then unregistered MaskOpsMEC and the matte viewer helpers (reproduced).
+    line = f"[C2C registry] {msg}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        try:
+            import sys
+            enc = getattr(sys.stdout, "encoding", None) or "ascii"
+            print(line.encode(enc, "replace").decode(enc, "replace"), flush=True)
+        except Exception:  # noqa: BLE001 - reporting is best effort
+            pass
+    except Exception:  # noqa: BLE001 - a closed / missing stdout must not take the caller down
+        pass
 
 
 # ── Public API ─────────────────────────────────────────────────────────────
