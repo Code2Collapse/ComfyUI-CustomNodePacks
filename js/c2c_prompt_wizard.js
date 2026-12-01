@@ -19,6 +19,9 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { forAllNodes } from "./_subgraph_walk.js";
 import { streamAI } from "./_c2c_ai_client.js";
 import { mountOmniTool } from "./_c2c_omni_tool.js";
+// L9.395: the prompt logic lives in the shared c2c_ui library (same code); the boxes get Ctrl+Up / Ctrl+Down weights
+import { dedupeTags as _dedupe, splitPositiveNegative, tagList as _tagList } from "./c2c_ui/prompt_core.js";
+import { attachPromptKeys } from "./c2c_ui/prompt.js";
 
 const TAB_ID = "c2c.prompt";
 
@@ -64,24 +67,7 @@ function buildUserPrompt(form, presetSummary) {
     return "Build positive/negative prompts from this brief:\n\n" + parts.join("\n");
 }
 
-function splitPositiveNegative(text) {
-    // Tolerate variations: "--- POSITIVE ---", "POSITIVE:", etc.
-    const norm = text.replace(/\r/g, "");
-    const re = /(?:^|\n)\s*(?:[-—=]{1,5}\s*)?(POSITIVE|NEGATIVE)\s*(?:[-—=:]{1,5})?\s*\n/gi;
-    const indices = [];
-    let m;
-    while ((m = re.exec(norm)) !== null) indices.push({ kind: m[1].toUpperCase(), at: m.index, end: re.lastIndex });
-    if (indices.length === 0) return { positive: norm.trim(), negative: "" };
-    const out = { positive: "", negative: "" };
-    for (let i = 0; i < indices.length; i++) {
-        const cur = indices[i];
-        const next = indices[i + 1];
-        const body = norm.slice(cur.end, next ? next.at : norm.length).trim();
-        if (cur.kind === "POSITIVE" && !out.positive) out.positive = body;
-        else if (cur.kind === "NEGATIVE" && !out.negative) out.negative = body;
-    }
-    return out;
-}
+// splitPositiveNegative: c2c_ui/prompt_core.js (L9.395)
 
 // --------------------------------------------------------- selection helpers
 function findTargetEncoders() {
@@ -208,6 +194,12 @@ function buildView(root) {
          <div id="pw-msg" style="margin-top:8px;font-size:10px;color:var(--c2c-sub)"></div>
          <div id="pw-stream" style="margin-top:8px;font-size:10px;color:var(--c2c-sub);max-height:80px;overflow:auto;white-space:pre-wrap;border:1px solid var(--c2c-border);border-radius:4px;padding:4px;display:none"></div>`;
     root.appendChild(wrap);
+    // L9.395: Ctrl+Up / Ctrl+Down weight the selection or the word under the caret, "(word:1.1)"
+    attachPromptKeys(wrap.querySelector("#pw-pos"));
+    attachPromptKeys(wrap.querySelector("#pw-neg"));
+    const posTitle = "Ctrl+Up / Ctrl+Down: raise / lower the weight of the selection (Shift = finer)";
+    wrap.querySelector("#pw-pos").title = posTitle;
+    wrap.querySelector("#pw-neg").title = posTitle;
 
     // Populate presets + status
     loadPresets().then(list => {
@@ -317,14 +309,7 @@ const _NEG = {
     any:    ["low quality", "blurry", "distorted", "deformed", "watermark", "text", "jpeg artifacts"],
 };
 
-function _tagList(...items) {
-    return items.flat().map(s => String(s || "").trim()).filter(Boolean);
-}
-function _dedupe(list) {
-    const seen = new Set(); const out = [];
-    for (const t of list) { const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(t); } }
-    return out;
-}
+// _tagList / _dedupe: c2c_ui/prompt_core.js tagList / dedupeTags (L9.395)
 
 function composeOfflinePrompt(form, model, presetSummary) {
     const f = form;
