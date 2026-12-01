@@ -369,3 +369,28 @@ export function qcSummary(q) {
     const worst = n ? q.flagged[0].frame : null;          // summarise() sorts the worst first
     return { text, title, chip, level: c.level, worst };
 }
+
+/**
+ * L9.398 batch M3: the matte DIFF between two frames, per pixel, from the alpha of two RGBA buffers (the viewer's
+ * alpha PNGs keep the matte in the alpha channel). Gained coverage -> green, lost -> red, unchanged matte -> dim grey,
+ * empty in both -> transparent. A change counts when it is larger than ``tol`` (0-255). Writes ``out`` (RGBA, same
+ * length) and returns the share of the frame that gained / lost.
+ */
+export function matteDiff(cur, prev, out, { tol = 24, gain = [80, 220, 120], lose = [240, 90, 110], same = 70 } = {}) {
+    let gained = 0, lost = 0;
+    const n = Math.min(cur.length, prev.length, out.length) >> 2;
+    for (let i = 0; i < n; i++) {
+        const a = cur[i * 4 + 3], b = prev[i * 4 + 3], o = i * 4, d = a - b;
+        if (d > tol) { out[o] = gain[0]; out[o + 1] = gain[1]; out[o + 2] = gain[2]; out[o + 3] = 255; gained++; }
+        else if (d < -tol) { out[o] = lose[0]; out[o + 1] = lose[1]; out[o + 2] = lose[2]; out[o + 3] = 255; lost++; }
+        else { out[o] = out[o + 1] = out[o + 2] = same; out[o + 3] = Math.max(a, b) > tol ? 255 : 0; }
+    }
+    return { gained: n ? gained / n : 0, lost: n ? lost / n : 0 };
+}
+
+/** The sampled result frame before ``f`` in the payload's frame list (frames are sorted by index), or null. */
+export function previousSample(frames, f) {
+    if (!frames?.length || !f) return null;
+    const i = frames.indexOf(f);
+    return i > 0 ? frames[i - 1] : null;
+}

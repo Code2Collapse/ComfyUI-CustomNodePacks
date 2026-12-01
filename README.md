@@ -1749,6 +1749,9 @@ read any file path. Through an SSH tunnel the page still counts as local.
   coverage, edge detail and flicker, and at most amber when a single frame pops even if the average is fine). Every
   frame whose matte pops is marked on the ruler (red / amber); [ / ] jump between them and clicking the chip goes to
   the worst one. The flicker tooltip's "worst frame" now names the real clip frame (it named a measured index).
+  The **Diff** view shows this frame's matte against the frame before it: green where it gained, red where it lost,
+  grey where it stayed; the tag gives the share of the frame (for example "vs frame 14: +4.6% gained, -0.42% lost"),
+  so a pop or flicker shows as a shape you can see.
 - **Load Video (C2C) + a Wan 2.1 / 2.2 VAE** (2026-11-19) now encodes the clip as an exact stream (the latent equals
   core's VAE Encode), with spatial tiles when a step would not fit the GPU - no more Load -> IMAGE -> VAE Encode detour.
 - **SeedVR2 preview** (2026-11-19): tiles of its tiled VAE decode appear as they finish.

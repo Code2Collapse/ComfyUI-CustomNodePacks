@@ -30,7 +30,7 @@ import { canvasBackingScale, onZoomChange } from "../c2c_ui/nodes2.js";
 import { timeline } from "../c2c_ui/timeline.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
-    hitTest, maskFromRGBA, nearestFrame, previewRange, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
+    hitTest, maskFromRGBA, matteDiff, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
     selectionMask, stepper, toPicks, viewToPlate,
 } from "./core.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
@@ -340,9 +340,9 @@ export function createViewer(node, opts) {
     tools.style.height = `${ROWS[6]}px`;
     const tabBar = pillBar([{ value: "pick", label: "Pick" }, { value: "result", label: "Result" }],
         { value: "pick", onChange: (v) => { st.tab = v; update(); } });
-    const viewBar = pillBar(["comp", "alpha", "checker", "overlay"].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
+    const viewBar = pillBar(["comp", "alpha", "checker", "overlay", "diff"].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })),
         { value: "comp", onChange: (v) => { st.view = v; draw(); } });
-    viewBar.title = "Comp: the cut-out on the ground. Alpha: the matte. Checker: the cut-out on a checkerboard. Overlay: the matte tinted on the plate. Drag on the frame to wipe to the plate.";
+    viewBar.title = "Comp: the cut-out on the ground. Alpha: the matte. Checker: the cut-out on a checkerboard. Overlay: the matte tinted on the plate. Diff: this frame's matte against the frame before it - green gained, red lost, grey unchanged (pops and flicker show as shapes). Drag on the frame to wipe to the plate.";
     const resultInfo = el("span", "c2cv-dim");
     tools.append(tabBar, viewBar, resultInfo);
 
@@ -627,6 +627,7 @@ export function createViewer(node, opts) {
             st.result = { ...res, preview: !!preview };
             st.resultStale = false;
             resultImgs.clear();
+            diffCache.clear();                           // L9.398 M3: keyed by frame index
             if (preview) st.previewDone = true;
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
@@ -859,6 +860,7 @@ export function createViewer(node, opts) {
         const pImg = f ? resultImgs.get(viewUrl(api, f.plate)) : null;
         const aImg = f ? resultImgs.get(viewUrl(api, f.alpha)) : null;
         if (!pImg || !aImg) { if (plateImg) g.drawImage(plateImg, r.x, r.y, r.w, r.h); return; }
+        if (st.view === "diff") { paintDiff(g, r, f, aImg, pImg); return; }   // L9.398 M3
         // the cut-out: plate x alpha, at proxy size
         const cut = document.createElement("canvas");
         cut.width = pImg.naturalWidth;
@@ -916,6 +918,47 @@ export function createViewer(node, opts) {
     }
 
     const _white = new WeakMap();
+    // L9.398 M3: the matte diff against the previous shown frame; cached per frame pair
+    const diffCache = new Map();
+    function alphaData(img) {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g2 = c.getContext("2d", { willReadFrequently: true });
+        g2.drawImage(img, 0, 0);
+        return g2.getImageData(0, 0, c.width, c.height);
+    }
+    function paintDiff(g, r, f, aImg, pImg) {
+        const prev = previousSample(st.result?.frames, f);
+        const pA = prev ? resultImgs.get(viewUrl(api, prev.alpha)) : null;
+        g.fillStyle = colours().ground;
+        g.fillRect(r.x, r.y, r.w, r.h);
+        g.globalAlpha = 0.25;                              // the plate, faint, for orientation
+        g.drawImage(pImg, r.x, r.y, r.w, r.h);
+        g.globalAlpha = 1;
+        // every branch refreshes the tag (a stale "vs frame 7" stayed on frame 0, live 2026-12-01)
+        if (!prev) { st.diffNote = "first frame: nothing to compare"; updateTag(); return; }
+        if (!pA) { st.diffNote = "loading the previous frame"; updateTag(); return; }
+        const key = `${f.index}|${prev.index}`;
+        let hit = diffCache.get(key);
+        if (!hit) {
+            const cur = alphaData(aImg), pre = alphaData(pA);
+            const out = new ImageData(cur.width, cur.height);
+            const share = matteDiff(cur.data, pre.data, out.data);
+            const c = document.createElement("canvas");
+            c.width = cur.width;
+            c.height = cur.height;
+            c.getContext("2d").putImageData(out, 0, 0);
+            hit = { canvas: c, share, prev: prev.index };
+            if (diffCache.size > 64) diffCache.clear();
+            diffCache.set(key, hit);
+        }
+        g.drawImage(hit.canvas, r.x, r.y, r.w, r.h);
+        const pct = (v) => `${(v * 100).toFixed(v < 0.01 ? 2 : 1)}%`;
+        st.diffNote = `vs frame ${hit.prev}: +${pct(hit.share.gained)} gained, -${pct(hit.share.lost)} lost`;
+        updateTag();
+    }
+
     function whiteOf(aImg) {                 // the alpha PNG as white-on-transparent (its colour channels may be anything)
         let c = _white.get(aImg);
         if (c) return c;
@@ -974,6 +1017,7 @@ export function createViewer(node, opts) {
         if (st.live) { tag.hidden = false; tag.textContent = liveTagText(); return; }   // L7.73
         if (!st.plate) { tag.hidden = true; return; }
         let t = frameLabel(st.frame, st.plate.count);
+        if (st.view === "diff" && st.diffNote && !(qcMode && st.peek)) t += ` · ${st.diffNote}`;   // L9.398 M3
         if (qcMode && st.peek) t += " · plate";
         else if (st.tab === "result" && st.result) {
             const res = st.result;
@@ -1049,6 +1093,7 @@ export function createViewer(node, opts) {
         st.resultStale = false;
         plateImgs.clear();
         resultImgs.clear();
+        diffCache.clear();                           // L9.398 M3: keyed by frame index
         st.frame = Math.min(Math.max(0, st.frame), Math.max(0, payload.count - 1));
         setStatus(`${payload.width} × ${payload.height}, ${payload.count} frame${payload.count === 1 ? "" : "s"}`
             + (payload.step > 1 ? ` (every ${payload.step}th shown)` : "") + ". Drag on the frame to wipe to the plate.", "ok");
@@ -1193,6 +1238,7 @@ export function createViewer(node, opts) {
         if (rafId) cancelAnimationFrame(rafId);
         plateImgs.clear();
         resultImgs.clear();
+        diffCache.clear();                           // L9.398 M3: keyed by frame index
         tintCache.clear();
     }
 
