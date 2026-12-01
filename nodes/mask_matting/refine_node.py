@@ -693,13 +693,16 @@ class MaskRefineMEC:
     )
     CATEGORY = "C2C/Pipeline"
     FUNCTION = "execute"
-    RETURN_TYPES = ("MASK", "MASK", "IMAGE", "STRING")
-    RETURN_NAMES = ("mask", "alpha", "preview", "info")
+    RETURN_TYPES = ("MASK", "MASK", "IMAGE", "STRING", "IMAGE")
+    RETURN_NAMES = ("mask", "alpha", "preview", "info", "foreground")
     OUTPUT_TOOLTIPS = (
         "Refined mask, same (B,H,W) as input.",
         "Soft alpha (same as mask before threshold).",
         "RGB×alpha preview for quick visual diff.",
         "JSON describing which stages ran / were skipped.",
+        # L9.398 M (appended last: saved links keep their slots)
+        "With estimate_foreground on: the clean foreground COLOUR of the edge pixels (hair, beads, motion blur), "
+        "for compositing over a new background with the alpha - no old-background fringe. Off: the input image.",
     )
 
     @classmethod
@@ -832,6 +835,13 @@ class MaskRefineMEC:
                     "tooltip": "Add a temporal matte QC to info (clips): per frame the alpha change, how far the "
                                "boundary moved (px) and the share of semi-transparent pixels that changed by more "
                                "than 0.1, plus the 3 worst frames. Measured on the final soft alpha."}),
+                # L9.398 M (appended last)
+                "estimate_foreground": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Fill the foreground output with the estimated true colour of the subject in the "
+                               "edge (blur fusion, Forte & Pitie 2021): a hair or motion-blur pixel is a mix of "
+                               "subject and old background; this removes the old background from it. A few box "
+                               "blurs per frame (CPU)."}),
             },
         }
 
@@ -969,7 +979,7 @@ class MaskRefineMEC:
                    advanced_overrides_json="", enable_integrity_check=False,
                    integrity_drop_threshold=0.40, integrity_jump_threshold=0.15,
                    refine_region="everywhere", uncertainty_band_px=6, temporal_qc=False,
-                   **kwargs):
+                   estimate_foreground=False, **kwargs):
         return hash_args_and_kwargs(
             image, mask, preset, auto_edge_lock, subject_class,
             enable_hole_fill, morph_op, enable_thin_recover,
@@ -983,6 +993,8 @@ class MaskRefineMEC:
             # L9.172: hashed only when not at their defaults, so an old save keeps its fingerprint
             **({"refine_region": refine_region, "uncertainty_band_px": uncertainty_band_px, "temporal_qc": temporal_qc}
                if (refine_region, int(uncertainty_band_px), bool(temporal_qc)) != ("everywhere", 6, False) else {}),
+            # L9.398 M: hashed only when on, so an old save keeps its fingerprint
+            **({"estimate_foreground": True} if bool(estimate_foreground) else {}),
         )
 
     def execute(
@@ -1014,6 +1026,7 @@ class MaskRefineMEC:
         refine_region: str = "everywhere",
         uncertainty_band_px: int = 6,
         temporal_qc: bool = False,
+        estimate_foreground: bool = False,
     ):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskRefineMEC expects IMAGE tensor [B,H,W,C]")
@@ -1032,12 +1045,28 @@ class MaskRefineMEC:
                 integrity_drop_threshold, integrity_jump_threshold,
                 refine_region, uncertainty_band_px, temporal_qc,
             )
+            res = tuple(res) + (self._foreground(image, res[1], bool(estimate_foreground)),)
         # L7.124: the Matte viewer in QC mode (plate + refined alpha + QC chips) - ui payload only, outputs unchanged
         try:
             from ..c2c_viewer.result import with_node_viewer
         except Exception:  # noqa: BLE001 - the viewer must never take the refiner down
             return res
         return with_node_viewer(res, image, res[1], mask, source="refine")
+
+    @staticmethod
+    def _foreground(image, alpha, on: bool):
+        """The appended foreground output (L9.398 M): the estimated edge colour when on, else the input image."""
+        if not on:
+            return image
+        from ._foreground import estimate_foreground as _est
+        a = alpha if alpha.dim() == 3 else alpha.unsqueeze(0)
+        n = image.shape[0]
+        out = []
+        for i in range(n):
+            ai = a[min(i, a.shape[0] - 1)].detach().float().cpu().numpy()
+            out.append(torch.from_numpy(_est(image[i, ..., :3].detach().float().cpu().numpy(), ai)))
+        fg = torch.stack(out).to(image.dtype)
+        return fg if image.shape[-1] == 3 else torch.cat([fg, image[..., 3:]], -1)
 
     def _execute_impl(
         self,
@@ -1434,7 +1463,7 @@ class MaskRefineMEC:
 
 NODE_CLASS_MAPPINGS = {"MaskRefineMEC": MaskRefineMEC}
 # L9.172 (A25): inputs appended after the A28 pin (read by tests/test_a28_cnp_a_layout.py)
-APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc")
+APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc", "estimate_foreground")
 NODE_DISPLAY_NAME_MAPPINGS = {"MaskRefineMEC": "Mask Refiner"}
 
 
@@ -1453,7 +1482,8 @@ if declare_layout is not None:
                                "enable_anti_alias", "enable_chroma_lock", "enable_speck_removal",
                                "enable_temporal_smooth", "advanced_overrides_json"],
                  Integrity=["enable_integrity_check", "integrity_drop_threshold", "integrity_jump_threshold"],
-                 Uncertainty_QC=list(APPENDED_AFTER_A28)),
+                 Uncertainty_QC=["refine_region", "uncertainty_band_px", "temporal_qc"],
+                 Foreground=["estimate_foreground"]),
         {"subject_class": {"c2c_show_if": {"auto_edge_lock": [True]}},          # read only with the lock (:822-823)
          "integrity_drop_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
          "integrity_jump_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},

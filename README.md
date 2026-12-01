@@ -1739,6 +1739,11 @@ read any file path. Through an SSH tunnel the page still counts as local.
   turn into Video Stabilizer on load with the method the old node ran (`C2C_LEGACY_STABILIZERS=1` keeps them).
 - **Save Video (C2C)** (2026-11-19): H.264 (NVENC) encodes at most 4096 px a side; a larger clip is now refused
   before ffmpeg starts, naming H.265 / AV1 (NVENC) or the CPU encoder (it used to fail with "NVENC could not start").
+- **Mask Refiner: foreground colour** (2026-12-01): turn on `estimate_foreground` (section Foreground) and the new
+  last output `foreground` gives the subject's true colour in the edge - hair, beads, threads, motion blur - with the
+  old background taken out (blur fusion, Forte & Pitie 2021, written from the paper). Comp it with `alpha` over a new
+  background and the old-background fringe is gone. Off: the output is the input image. Synthetic test: edge colour
+  error 0.222 -> 0.028; not yet measured on real footage.
 - **Mask Refiner / Mask Track viewer** (2026-11-19): after a run both show the plate with their matte (scrub, Comp /
   Alpha / Checker / Overlay, coverage / edge detail / flicker). **Mask + Matting** shows the matte of the newest
   finished frame while it runs (setting "Live matte while running").
