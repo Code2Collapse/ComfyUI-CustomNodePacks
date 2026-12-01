@@ -37,6 +37,8 @@ export { openEditor } from "./editor.js";
 export { timeline } from "./timeline.js";
 export { attachCrop } from "./crop.js";
 export { attachABView } from "./ab_view.js";
+export { statusPill, depStatusList } from "./status.js";
+export { worstState, pipFixCommand, missingModelHint, PIP_HEAD } from "./status_core.js";
 export { AB_MODES, WIPE_SHAPES, wipeClip, wipePosAt, onBSide, zoomAt, wipeKey } from "./compare_core.js";
 export {
     xOfFrame, frameAtX, markerFrames, markerRuns, nextMarker, navKey, rulerTicks, parseFrameInput, timecode,

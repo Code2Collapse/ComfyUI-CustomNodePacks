@@ -1025,6 +1025,22 @@ const CSS = `
 .c2c-ui-tl__tc { flex: none; font-size: 10.5px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
 .c2c-ui-tl__tc[hidden] { display: none; }
 .c2c-ui-tl__ruler { display: block; width: 100%; height: 18px; flex: none; cursor: ew-resize; touch-action: none; }
+/* L9.393 shared status (c2c_ui/status.js) */
+.c2c-ui-pill-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 10px;
+  font-size: 10.5px; font-weight: 500; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere;
+  border: 1px solid transparent; }
+.c2c-ui-pill-status__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: currentColor; }
+.c2c-ui-pill-status--ready { color: var(--cu-ok); background: color-mix(in srgb, var(--cu-ok) 12%, transparent); }
+.c2c-ui-pill-status--info { color: var(--cu-accent); background: color-mix(in srgb, var(--cu-accent) 12%, transparent); }
+.c2c-ui-pill-status--warn { color: var(--cu-warn); background: color-mix(in srgb, var(--cu-warn) 12%, transparent); }
+.c2c-ui-pill-status--error { color: var(--cu-danger); background: color-mix(in srgb, var(--cu-danger) 14%, transparent); }
+.c2c-ui-pill-status--idle { color: var(--cu-ink-dim); background: color-mix(in srgb, var(--cu-ink-dim) 10%, transparent); }
+.c2c-ui-deps { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.c2c-ui-deps__head { margin-bottom: 2px; }
+.c2c-ui-deps__row { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.c2c-ui-deps__name { color: var(--cu-ink); font-size: 12px; }
+.c2c-ui-deps__detail { color: var(--cu-ink-dim); font-size: 11px; flex: 1 1 auto; min-width: 0; }
+.c2c-ui-deps__link { color: var(--cu-accent); font-size: 11px; }
 `;
 
 /** Inject scoped C2C UI styles once per page. */

@@ -19,6 +19,7 @@
 // purely advisory, so we cannot break ComfyUI-Manager itself.
 
 import { app } from "../../scripts/app.js";
+import { pipFixCommand } from "./c2c_ui/status_core.js";
 
 const STYLE_TAG_ID = "c2c-depcheck-style";
 const MODAL_ID     = "c2c-depcheck-modal";
@@ -123,20 +124,9 @@ function _closeModal() {
 }
 
 function _buildFixCommand(reports) {
-    // Collect packages whose installed version doesn't satisfy the new
-    // requirement. Suggest a `--force-reinstall` of each. Best-effort.
-    const pkgs = [];
-    for (const r of reports) {
-        if (!r.report) continue;
-        for (const e of (r.report.breaking || [])) {
-            const tok = e.required && e.required !== "(any)"
-                ? `${e.package}${e.required.replace(/\s+/g, "")}`
-                : e.package;
-            if (!pkgs.includes(tok)) pkgs.push(tok);
-        }
-    }
-    if (!pkgs.length) return null;
-    return `${SUGGESTED_PIP_HEAD} ${pkgs.join(" ")}`;
+    // L9.393: the shared c2c_ui core builds it (same command as before): every breaking package, reinstalled at the
+    // required version
+    return pipFixCommand(reports, SUGGESTED_PIP_HEAD);
 }
 
 function _showModal(reports) {

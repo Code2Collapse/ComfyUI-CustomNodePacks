@@ -28,6 +28,7 @@
 import { button, ensureStyles, pillBar } from "../c2c_ui/index.js";
 import { canvasBackingScale, onZoomChange } from "../c2c_ui/nodes2.js";
 import { timeline } from "../c2c_ui/timeline.js";
+import { missingModelHint } from "../c2c_ui/status_core.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
     hitTest, maskFromRGBA, matteDiff, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
@@ -457,7 +458,7 @@ export function createViewer(node, opts) {
         modelSel.value = st.model;
         modelSel.classList.toggle("c2cv-select--missing", st.model.startsWith(MISSING_PREFIX));
         if (st.model.startsWith(MISSING_PREFIX) && st.missing) {
-            modelSel.title = `No SAM 3 checkpoint. Put ${st.missing.file} in ${st.missing.folder} (download: ${st.missing.url}), then press R in ComfyUI.`;
+            modelSel.title = missingModelHint(st.missing);           // L9.393: shared c2c_ui wording
         }
         update();
     }
@@ -514,7 +515,7 @@ export function createViewer(node, opts) {
     function checkModel() {
         if (!st.model || st.model.startsWith(MISSING_PREFIX)) {
             const m = st.missing;
-            throw new Error(m ? `No SAM 3 checkpoint is installed: put ${m.file} in ${m.folder} (download: ${m.url}), then press R in ComfyUI.`
+            throw new Error(m ? missingModelHint(m, "SAM 3 checkpoint", "error")
                 : "No SAM 3 checkpoint is installed, so the viewer cannot find objects.");
         }
     }
