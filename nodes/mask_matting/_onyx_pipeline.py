@@ -1242,6 +1242,16 @@ def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_sca
         {"id": o.id, "shape": list(trimaps[i].shape)}
         for i, o in enumerate(enabled_objs)
     ]
+    # L9.398 M: two tracked objects that trade identities (actors crossing) - report only, the masks are unchanged
+    if coarse is not None and coarse.dim() == 4 and coarse.shape[0] >= 2:
+        try:
+            from ._id_swap import identity_swaps
+            swaps = identity_swaps(coarse)
+            ids = [o.id for o in enabled_objs]
+            pipeline_info["identity_swaps"] = [
+                {**sw, "object_ids": [ids[k] if k < len(ids) else k for k in sw["objects"]]} for sw in swaps]
+        except Exception as exc:  # noqa: BLE001 - a report must never fail the render
+            pipeline_info["identity_swaps_error"] = f"{type(exc).__name__}: {exc}"
 
     return OnyxResult(
         mask_coarse=mask_combined,
