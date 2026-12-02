@@ -11,6 +11,8 @@
  * - The frame box takes a frame number or a timecode (click it, type, Enter).
  * - Keys while the player has focus: Space play / pause, Left / Right step (Shift: 10), Home / End, I / O in / out,
  *   J / K / L shuttle (backwards / stop / forwards, press again for 2x, 4x), Up / Down speed, F fullscreen.
+ * - L9.410: dragging the playhead or a handle snaps (within a few px) to in / out, the playhead, the clip edges;
+ *   hold Shift while dragging to place freely. The selection label reads "in a · out b · n f · s".
  * - Frame numbers are exact source (or force_rate) frames. Long clips preview every k-th frame (at most 2000 in the
  *   preview); the label then says so.
  * - Cost: a frame callback runs only while the video plays; nothing polls while paused (owner's UI-load rule). The
@@ -21,7 +23,7 @@ import { fmtNum } from "./video_player_ui.js";
 import { ensureStyles as ensureUiTokens } from "./theme.js";
 import {
     LOOP_LABELS, formatSeconds, loopStep, nextLoopMode, nextSpeed, parseFrameInput, rulerTicks, shuttle, timecode,
-    selectionFromWidgets, widgetsFromSelection,
+    selectionFromWidgets, widgetsFromSelection, snapFrame, snapTargets, trimReadout,
 } from "./media_core.js";
 
 export { timecode, selectionFromWidgets, widgetsFromSelection };
@@ -73,7 +75,7 @@ function ensureStyles() {
 .c2c-vplayer__tick-label { position: absolute; top: 4px; font-size: 9px; line-height: 9px; color: var(--cu-ink-soft);
   transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .c2c-vplayer__labels { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 8px;
-  row-gap: 1px; font-size: 10px; color: var(--cu-ink-soft); font-variant-numeric: tabular-nums; }
+  row-gap: 1px; margin: 0 4px; font-size: 10px; color: var(--cu-ink-soft); font-variant-numeric: tabular-nums; }
 .c2c-vplayer__thumb { position: absolute; bottom: 100%; margin-bottom: 4px; width: 132px; padding: 3px; border-radius: 5px;
   background: var(--cu-ground); border: 1px solid var(--cu-edge-strong); box-shadow: 0 4px 12px rgba(0,0,0,0.35);
   pointer-events: none; display: none; z-index: 5; transform: translateX(-50%); }
@@ -278,11 +280,13 @@ export function attachPlayer(host, video, opts = {}) {
         sel.style.width = `${Math.max(0.4, pct(state.out) - pct(state.in))}%`;
         hIn.style.left = `${pct(state.in)}%`;
         hOut.style.left = `${pct(state.out)}%`;
+        // L9.410: trim readout in frames AND time; the old wording stays as the tooltip
+        lSel.textContent = trimReadout(state.in, state.out, state.fps);
         if (state.unit === "time") {
             const a = state.in / state.fps, b = state.out / state.fps;
-            lSel.textContent = `${formatSeconds(a)} – ${formatSeconds(b)} of ${formatSeconds((state.frames - 1) / state.fps)}`;
+            lSel.title = `${formatSeconds(a)} – ${formatSeconds(b)} of ${formatSeconds((state.frames - 1) / state.fps)}`;
         } else {
-            lSel.textContent = `frames ${fmtNum(state.in)}–${fmtNum(state.out)} of ${fmtNum(state.frames)}`;
+            lSel.title = `frames ${fmtNum(state.in)}–${fmtNum(state.out)} of ${fmtNum(state.frames)}`;
         }
         const every = state.nth > 1 ? ` (every ${state.nth}${state.nth === 2 ? "nd" : state.nth === 3 ? "rd" : "th"})` : "";
         const span = formatSeconds((state.out - state.in + 1) / state.fps);
@@ -570,16 +574,26 @@ export function attachPlayer(host, video, opts = {}) {
 
     // ── pointer: scrub the track, drag the handles ──
     let drag = null;
+    let dragHead = 0;                 // playhead at drag start: a snap target while a handle drags it along
     const frameFromEvent = (e) => {
         const r = track.getBoundingClientRect();
         const x = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
-        return clamp(x * (state.frames - 1));
+        const f = clamp(x * (state.frames - 1));
+        if (!drag || e.shiftKey || state.frames < 2) return f;          // Shift = no snapping
+        const targets = snapTargets({
+            frames: state.frames,
+            inF: drag === "in" ? null : state.in,
+            outF: drag === "out" ? null : state.out,
+            playhead: drag === "seek" ? null : dragHead,
+        });
+        return snapFrame(f, targets, Math.max(1, r.width) / (state.frames - 1));
     };
     track.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
         e.preventDefault();
         root.focus({ preventScroll: true });
         drag = e.target === hIn ? "in" : e.target === hOut ? "out" : "seek";
+        dragHead = state.frame;
         try { track.setPointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
         hideHover();
         stop();

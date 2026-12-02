@@ -5,6 +5,7 @@
  * control: step buttons, a slider, a frame / timecode box, and a ruler you can click or drag to scrub. Markers
  * (QC failures, keyframes, a pick frame) are painted on the ruler and reached with [ / ] or PageUp / PageDown.
  * Keys while the timeline has focus: Left / Right (Shift = 10), Home / End, [ / ].
+ * L9.410: dragging on the ruler snaps (a few px) to markers and the clip edges; hold Shift to scrub freely.
  * The pure logic lives in media_core.js (Node-tested); this file is DOM only.
  *
  * License: Apache-2.0
@@ -14,7 +15,7 @@ import { ensureStyles } from "./theme.js";
 import { button } from "./components.js";
 import { canvasBackingScale } from "./nodes2.js";
 import {
-    frameAtX, markerFrames, markerRuns, navKey, parseFrameInput, rulerTicks, timecode, xOfFrame,
+    frameAtX, markerFrames, markerRuns, navKey, parseFrameInput, rulerTicks, snapFrame, snapTargets, timecode, xOfFrame,
 } from "./media_core.js";
 
 const PAD = 4;           // px between the ruler edge and frame 0 / frame n-1 (matches the viewer's ruler)
@@ -81,7 +82,7 @@ export function timeline(opts = {}) {
 
     const ruler = document.createElement("canvas");
     ruler.className = "c2c-ui-tl__ruler";
-    ruler.title = "Click or drag to scrub. [ and ] jump between markers.";
+    ruler.title = "Click or drag to scrub (snaps to markers; Shift = free). [ and ] jump between markers.";
     root.append(row, ruler);
 
     // ── behaviour ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -128,12 +129,14 @@ export function timeline(opts = {}) {
         const [x0, x1] = xRange();
         // the node may be zoomed: map the client offset back to CSS pixels of the ruler
         const k = r.width > 0 ? ruler.clientWidth / r.width : 1;
-        return frameAtX((e.clientX - r.left) * k, x0, x1, st.n);
+        const f = frameAtX((e.clientX - r.left) * k, x0, x1, st.n);
+        if (!dragging || e.shiftKey || st.n < 2) return f;           // Shift = no snapping
+        return snapFrame(f, snapTargets({ frames: st.n, markers: st.markers }), (x1 - x0) / (st.n - 1));
     };
     let dragging = false;
     ruler.addEventListener("pointerdown", (e) => {
         if (!st.n || e.button !== 0) return;
-        dragging = true;
+        dragging = true;           // set before frameAt(): the first click snaps too
         ruler.setPointerCapture?.(e.pointerId);
         root.focus({ preventScroll: true });
         seek(frameAt(e));

@@ -310,6 +310,47 @@ export function navKey(key, { frame, n, shift = false, markers = [] }) {
     }
 }
 
+// ── L9.410 idea 4: trim readout + drag snapping ─────────────────────────────────────────────────────────────────
+
+/** Default snap distance in CSS pixels (a few pixels: close enough to feel magnetic, never a jump across the track). */
+export const SNAP_TOL_PX = 6;
+
+/**
+ * Sorted unique snap frames inside [0, frames-1]: the clip edges plus any given in / out / playhead frame and markers
+ * (sorted marker frames, or raw markers as markerFrames() takes them). null / undefined / non-finite values are skipped,
+ * so the caller leaves out whatever is being dragged.
+ */
+export function snapTargets({ frames = 0, inF = null, outF = null, playhead = null, markers = [] } = {}) {
+    const n = frames | 0;
+    if (!(n > 0)) return [];
+    const out = new Set([0, n - 1]);
+    for (const v of [inF, outF, playhead]) if (Number.isFinite(v) && v >= 0 && v < n) out.add(Math.round(v));
+    for (const f of markerFrames(markers, n)) out.add(f);
+    return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * The nearest target within ``tolPx`` screen pixels of ``frame`` (distance = frames * pxPerFrame), else ``frame``
+ * unchanged. Ties go to the earlier target. Never snaps when pxPerFrame is not a positive number.
+ */
+export function snapFrame(frame, targets, pxPerFrame, tolPx = SNAP_TOL_PX) {
+    if (!(pxPerFrame > 0) || !Number.isFinite(frame)) return frame;
+    let best = frame, bestD = Infinity;
+    for (const t of targets || []) {
+        const d = Math.abs(t - frame) * pxPerFrame;
+        if (d <= tolPx && d < bestD) { best = t; bestD = d; }
+    }
+    return best;
+}
+
+/** "in 12 · out 96 · 85 f · 3.54 s" (in / out inclusive); the seconds part is dropped without a usable fps. */
+export function trimReadout(inF, outF, fps) {
+    const a = Math.round(Math.min(inF, outF)), b = Math.round(Math.max(inF, outF));
+    const n = b - a + 1;
+    const sec = fps > 0 ? formatSeconds(n / fps) : "";
+    return `in ${a} · out ${b} · ${n} f${sec ? ` · ${sec}` : ""}`;
+}
+
 // ── L9.391 shared crop handles: keyboard nudging ───────────────────────────────────────────────────────────────────
 
 /**
