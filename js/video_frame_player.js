@@ -10,6 +10,8 @@ import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
 import { emptyState } from "./c2c_ui/components.js";
 import { framePixel, sampleCoord } from "./_vfp_pixel.js";
 import { pixelQuery, formatFloat } from "./_vfp_pixel.js";
+import { CHANNEL_LABELS, channelView, checkerPattern, holderHeight, nextChannelMode, normChannelMode }
+    from "./_vfp_alpha.js";
 import { FrameCache, DEFAULT_FRAME_BUDGET_BYTES, frameBytes, indexRuns } from "./c2c_ui/frame_cache.js";
 
 /**
@@ -368,6 +370,21 @@ app.registerExtension({
             };
             right.appendChild(cropBtn);
 
+            // L9.404: channel view RGBA | RGB | A (client-only; shown only when the stills carry alpha)
+            const chanBtn = document.createElement("button");
+            chanBtn.type = "button";
+            chanBtn.className = "c2ck-btn";
+            chanBtn.title = "Channel view of the preview: RGBA (over a checkerboard) | RGB (alpha ignored) | A (alpha as grey)";
+            chanBtn.style.display = "none";
+            chanBtn.onclick = (e) => {
+                e.preventDefault(); e.stopPropagation();
+                S.chanMode = nextChannelMode(S.chanMode);
+                chanBtn.textContent = CHANNEL_LABELS[S.chanMode];
+                node._render();
+            };
+            node._chanBtn = chanBtn;
+            right.appendChild(chanBtn);
+
             // Advanced ▾ — collapses all native widget rows so the player
             // view dominates ~80% of node height. Click again to expose.
             const advBtn = document.createElement("button");
@@ -395,14 +412,15 @@ app.registerExtension({
             el.appendChild(tb);
 
             const cvs = document.createElement("canvas");
-            cvs.style.cssText = "display:block;width:100%;cursor:default;flex:1 1 auto;";
+            // L9.404 bug 5: absolute in its holder - the canvas's own height can no longer hold the node open
+            cvs.style.cssText = "display:block;position:absolute;left:0;top:0;width:100%;height:100%;cursor:default;";
             cvs.setAttribute("tabindex", "0");
             // UI pass 2026-11-30: an unrun player was a blank box. The canvas sits in its own positioned holder (the
             // widget root's position belongs to the frontend) with the shared C2C empty state over it until frames
             // arrive (_render hides it once S.frameCount > 0); pointer-events none keeps the canvas live.
             const cvsHold = document.createElement("div");
             cvsHold.className = "c2c-ui";          // the shared component styles are scoped to a .c2c-ui root
-            cvsHold.style.cssText = "position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;";
+            cvsHold.style.cssText = "position:relative;display:flex;flex-direction:column;flex:1 1 0;min-height:0;";
             cvsHold.appendChild(cvs);
             const emptyEl = emptyState({ title: "Video Frame Player",
                 hint: "Connect frames and run once to scrub, trim and crop here." });
@@ -410,6 +428,16 @@ app.registerExtension({
             cvsHold.appendChild(emptyEl);
             el.appendChild(cvsHold);
             node._emptyEl = emptyEl;
+            node._cvsHold = cvsHold;
+            // re-render when the node (and so the holder) resizes - event-driven, both renderers, no polling
+            if (typeof ResizeObserver === "function") {
+                let roRaf = 0;
+                node._vfpRO = new ResizeObserver(() => {
+                    if (roRaf) return;
+                    roRaf = requestAnimationFrame(() => { roRaf = 0; node._render?.(); });
+                });
+                node._vfpRO.observe(cvsHold);
+            }
 
             // displayMode persists via a hidden widget so it survives save/load.
             // white on accentVivid was 4.11:1; 85 % of it over black keeps the hue at 5.4:1 (L9.321, matrix D10)
@@ -966,6 +994,12 @@ app.registerExtension({
             S.idx = Math.max(0, Math.min(S.frameCount - 1, msg.current_index?.[0] ?? S.idx));
             S.width = msg.width?.[0] ?? 0;
             S.pixelToken = msg.pixel_token?.[0] ?? null;   // L9.402
+            S.previewAlpha = !!msg.preview_alpha?.[0] && !msg.proxy?.length;   // L9.404
+            S._chanCache = null;
+            if (this._chanBtn) {
+                this._chanBtn.style.display = S.previewAlpha ? "" : "none";
+                this._chanBtn.textContent = CHANNEL_LABELS[normChannelMode(S.chanMode)];
+            }
             S.floatPx = null;
             S.height = msg.height?.[0] ?? 0;
             S.trimStart = msg.frame_start?.[0] ?? 0;
@@ -1028,7 +1062,8 @@ app.registerExtension({
             if (typeof this._tlRect !== "function") return;
             const cvs = S.cvs, ctx = S.ctx;
             const cw = S.el.clientWidth || 480;
-            const ch = Math.max(160, cvs.clientHeight || (S.el.clientHeight - 36) || 320);
+            // L9.404 bug 5: from the holder the node sizes, never the canvas's own last height (it only grew)
+            const ch = holderHeight(this._cvsHold?.clientHeight || 0, S.el.clientHeight || 0, 36);
             // L9.282 P1.2 (canvas half): backing = CSS size x devicePixelRatio x graph zoom (capped), drawn in CSS units
             // through the transform - sharp on HiDPI and zoomed in. The CSS height is pinned to what the old 1:1 backing
             // gave, so the layout does not change.
@@ -1038,7 +1073,6 @@ app.registerExtension({
                 cvs.width = bw;
                 cvs.height = bh;
             }
-            cvs.style.height = ch + "px";
             S.cssW = cw; S.cssH = ch;
             ctx.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
             ctx.imageSmoothingQuality = "high";
@@ -1097,7 +1131,14 @@ app.registerExtension({
                                  px + pw / 2, py + ph / 2);
                 }
             } else if (cur && cur.complete && cur.naturalWidth > 0) {
-                ctx.drawImage(cur, px, py, pw, ph);
+                const mode = S.previewAlpha ? normChannelMode(S.chanMode) : "rgba";
+                if (S.previewAlpha && mode === "rgba") {   // L9.404: checkerboard behind a still with alpha
+                    ctx.save();
+                    ctx.fillStyle = checkerPattern(ctx, C.surface2, C.surface0);
+                    ctx.fillRect(px, py, pw, ph);
+                    ctx.restore();
+                }
+                ctx.drawImage(S.previewAlpha ? channelView(S, cur, mode) : cur, px, py, pw, ph);
             } else if (!S.images || !S.images.length) {
                 // Nothing connected/queued yet → a helpful empty state (matches the
                 // spline tracker) instead of a permanent "loading..." on a black
@@ -1436,6 +1477,7 @@ app.registerExtension({
         nodeType.prototype.onRemoved = function () {
             try { this._stopPlay?.(); } catch (__c2cErr) { __c2cReport("video_frame_player", __c2cErr); }
             try { this._vfpZoomOff?.(); } catch (_e) { /* ignore */ }
+            try { this._vfpRO?.disconnect(); this._S && (this._S._chanCache = null); } catch (_e) { /* ignore */ }
             try { if (this._S) releaseProxyVideo(this._S); } catch (_e) { /* ignore */ }
             try { if (this._S) releaseStills(this._S); } catch (_e) { /* ignore */ }
             _onRemoved?.apply(this, arguments);

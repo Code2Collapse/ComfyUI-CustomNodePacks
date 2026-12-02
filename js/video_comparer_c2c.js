@@ -2,7 +2,7 @@
 // (formerly VideoComparerMEC; legacy node key kept as alias)
 //
 // Modes that render LIVE in the browser (no Queue needed):
-//   wipe, onion, diff, side_by_side, per_channel, false_color, bit_depth_crush
+//   wipe, onion, diff, side_by_side, per_channel, false_color
 //
 // Modes that require a server Queue (numpy / librosa / pyloudnorm):
 //   waveform_scope, parade_scope, vectorscope, histogram_scope,
@@ -26,7 +26,7 @@ import { createComparePlayer } from "./_c2c_compare_player.js";
 import { holdPlayerWidth } from "./c2c_video_player.js";
 import { setWidgetVisible } from "./_widget_visibility.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
-import { comparerPixel, pixelQuery, readoutText } from "./_vc_pixel.js";
+import { comparerPixel, pixelQuery, readoutText, luma709, perChannelGrid } from "./_vc_pixel.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 // Registered under both "VideoComparerC2C" (new) and "VideoComparerMEC"
@@ -35,7 +35,9 @@ const NODE_IDS = new Set(["VideoComparerC2C", "VideoComparerMEC"]);
 
 const LIVE_MODES = new Set([
     "wipe", "onion", "diff", "side_by_side",
-    "per_channel", "false_color", "bit_depth_crush",
+    "per_channel", "false_color",
+    // bit_depth_crush is server-only: an 8-bit canvas cannot show a 10/12/16/32-bit crush (the old live
+    // quantize returned the value unchanged for every offered depth, so the live view was a plain diff).
     // synced_player is technically not "canvas-rendered" — it uses two
     // real <video> elements — but it IS fully client-side, so we mark
     // it LIVE so the LIVE/Queue badge reads correctly.
@@ -355,6 +357,8 @@ app.registerExtension({
                 const hit = comparerPixel(getVal(node, "mode", "wipe"), u, v, S.pixA, S.pixB,
                                           getVal(node, "frame_index", 0) | 0, S.wipePos);
                 if (!hit) return false;
+                // nothing to read (no run yet / no pixel tokens): stay silent, no "unavailable" flash
+                if (!((hit.a && S.pixA?.token) || (hit.b && S.pixB?.token))) return false;
                 const ticket = ++floatReq;
                 const get = (P, ref) => {
                     const q = P && pixelQuery(ref?.token, P.frame, P.x, P.y);
@@ -449,12 +453,7 @@ reading…`;
             };
 
             // ── Render core ──────────────────────────────────
-            const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
-            const quantize = (v, bits) => {
-                if (bits >= 8) return v;
-                const levels = (1 << bits) - 1;
-                return Math.round((v / 255) * levels) / Math.max(1, levels) * 255;
-            };
+            const luma = luma709;   // Rec.709, same as the server's _luma
             const drawSource = (s, dx, dy, dw, dh) => {
                 if (!s || !s.el) return;
                 ctx.drawImage(s.el, dx, dy, dw, dh);
@@ -548,11 +547,11 @@ reading…`;
                     ctx.save(); ctx.beginPath(); ctx.rect(dx, 0, cw - dx, ch); ctx.clip();
                     drawSource(b, 0, 0, cw, ch);
                     ctx.restore();
-                    ctx.fillStyle = "rgba(255,230,80,0.95)";
+                    ctx.fillStyle = C.accentSoft;   // theme accent (resolved colour, never var() on canvas)
                     ctx.fillRect(dx - 1, 0, 2, ch);
                     ctx.beginPath();
                     ctx.arc(dx, ch / 2, 10, 0, Math.PI * 2);
-                    ctx.fillStyle = "rgba(255,230,80,0.95)"; ctx.fill();
+                    ctx.fillStyle = C.accentSoft; ctx.fill();
                     ctx.fillStyle = C.black; ctx.font = "bold 12px system-ui";
                     ctx.textAlign = "center"; ctx.textBaseline = "middle";
                     ctx.fillText("⇆", dx, ch / 2);
@@ -572,12 +571,12 @@ reading…`;
                     const halfW = cw / 2;
                     drawSource(a, 0, 0, halfW, ch);
                     drawSource(b, halfW, 0, halfW, ch);
-                    ctx.fillStyle = "rgba(255,230,80,0.9)";
+                    ctx.fillStyle = C.accentSoft;
                     ctx.fillRect(halfW - 1, 0, 2, ch);
                     return;
                 }
 
-                if (a && b && (mode === "diff" || mode === "per_channel" || mode === "false_color" || mode === "bit_depth_crush")) {
+                if (a && b && (mode === "diff" || mode === "per_channel" || mode === "false_color")) {
                     // One read-back canvas per node, reused every frame (was a new
                     // canvas per render: garbage at video frame rate).
                     const off = (S._diffCanvas ||= document.createElement("canvas"));
@@ -596,11 +595,11 @@ reading…`;
                     const thr = Math.max(0, +getVal(node, "diff_threshold", 0)) * 255;
                     const diffMode = getVal(node, "diff_mode", "absolute");
                     const lutName = getVal(node, "false_color_lut", "turbo");
-                    const bits = parseInt(getVal(node, "bit_depth", "32"), 10) || 32;
-                    const lut = (mode === "false_color" || mode === "bit_depth_crush") ? _lut(lutName) : null;
+                    const lut = mode === "false_color" ? _lut(lutName) : null;
                     const invG = 1 / gamma;
 
-                    for (let i = 0; i < pA.length; i += 4) {
+                    if (mode === "per_channel") perChannelGrid(pA, pB, cw, ch, gain, p);   // server's R/G/B/Luma 2 x 2
+                    else for (let i = 0; i < pA.length; i += 4) {
                         if (mode === "diff") {
                             let dr, dg, db;
                             if (diffMode === "signed") {
@@ -622,19 +621,8 @@ reading…`;
                                 db = Math.min(255, Math.pow(bb * gain / 255, invG) * 255);
                             }
                             p[i] = dr; p[i+1] = dg; p[i+2] = db; p[i+3] = 255;
-                        } else if (mode === "per_channel") {
-                            p[i]   = Math.min(255, Math.abs(pA[i]   - pB[i])   * gain);
-                            p[i+1] = Math.min(255, Math.abs(pA[i+1] - pB[i+1]) * gain);
-                            p[i+2] = Math.min(255, Math.abs(pA[i+2] - pB[i+2]) * gain);
-                            p[i+3] = 255;
                         } else if (mode === "false_color") {
                             const d = (Math.abs(pA[i] - pB[i]) + Math.abs(pA[i+1] - pB[i+1]) + Math.abs(pA[i+2] - pB[i+2])) / 3;
-                            const idx = Math.min(255, Math.max(0, Math.round(d * gain)));
-                            p[i] = lut[idx*3]; p[i+1] = lut[idx*3+1]; p[i+2] = lut[idx*3+2]; p[i+3] = 255;
-                        } else if (mode === "bit_depth_crush") {
-                            const ar = quantize(pA[i],   bits), ag = quantize(pA[i+1], bits), ab = quantize(pA[i+2], bits);
-                            const br = quantize(pB[i],   bits), bg = quantize(pB[i+1], bits), bb = quantize(pB[i+2], bits);
-                            const d = (Math.abs(ar - br) + Math.abs(ag - bg) + Math.abs(ab - bb)) / 3;
                             const idx = Math.min(255, Math.max(0, Math.round(d * gain)));
                             p[i] = lut[idx*3]; p[i+1] = lut[idx*3+1]; p[i+2] = lut[idx*3+2]; p[i+3] = 255;
                         }

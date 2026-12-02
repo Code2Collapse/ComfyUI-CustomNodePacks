@@ -51,3 +51,29 @@ export function readoutText(va, vb) {
     }
     return lines.join("\n");
 }
+
+/** Rec.709 luma (0-255 or 0-1 in, same scale out) - matches nodes/video_comparer.py _luma. */
+export const luma709 = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+/**
+ * per_channel live view, the server's 2 x 2 grid (nodes/video_comparer.py _mode_per_channel):
+ * top-left |dR|, top-right |dG|, bottom-left |dB|, bottom-right |dLuma| (Rec.709), each x gain, grey.
+ * pA / pB: RGBA bytes (w x h); out: RGBA bytes (w x h). Each quadrant shows the whole frame at half size.
+ */
+export function perChannelGrid(pA, pB, w, h, gain, out) {
+    const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
+    for (let y = 0; y < h; y++) {
+        const qy = y >= hh ? 1 : 0;
+        const sy = Math.min(h - 1, Math.floor((y - qy * hh) * h / hh));
+        for (let x = 0; x < w; x++) {
+            const qx = x >= hw ? 1 : 0;
+            const sx = Math.min(w - 1, Math.floor((x - qx * hw) * w / hw));
+            const s = (sy * w + sx) * 4, q = qy * 2 + qx;
+            const d = q < 3 ? Math.abs(pA[s + q] - pB[s + q])
+                : Math.abs(luma709(pA[s], pA[s + 1], pA[s + 2]) - luma709(pB[s], pB[s + 1], pB[s + 2]));
+            const v = Math.min(255, d * gain), o = (y * w + x) * 4;
+            out[o] = out[o + 1] = out[o + 2] = v; out[o + 3] = 255;
+        }
+    }
+    return out;
+}

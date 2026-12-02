@@ -23,17 +23,53 @@ _PIXEL_LOCK = _threading.Lock()
 _PIXEL_TOKEN_RE = _re.compile(r"^[0-9a-f]{16}$")
 
 
+# 2026-12-02 (measured live): a weak reference alone is not enough - core's cache dropped the input tensors right after
+# the run, so every click answered 410. The most recent CPU tensors are now also kept STRONGLY, newest first, up to a
+# byte budget (C2C_PIXEL_KEEP_MB, default 256; 0 = weak only). A tensor larger than the budget, or on a GPU, stays weak
+# only (never hold VRAM or a whole 4K clip for a readout).
+import os as _os
+
+_KEEP: "_OrderedDict[str, torch.Tensor]" = _OrderedDict()
+
+
+def _keep_budget() -> int:
+    try:
+        return max(0, int(float(_os.environ.get("C2C_PIXEL_KEEP_MB", "256")) * 1024 * 1024))
+    except ValueError:
+        return 256 * 1024 * 1024
+
+
+def _nbytes(t: torch.Tensor) -> int:
+    return int(t.numel()) * int(t.element_size())
+
+
+def _keep(tok: str, frames: torch.Tensor) -> None:
+    """Hold ``frames`` strongly under the budget (lock held by the caller); evict the oldest kept ones first."""
+    budget = _keep_budget()
+    if budget <= 0 or frames.device.type != "cpu" or _nbytes(frames) > budget:
+        return
+    _KEEP[tok] = frames
+    _KEEP.move_to_end(tok)
+    total = sum(_nbytes(t) for t in _KEEP.values())
+    while _KEEP and total > budget:
+        _, old = _KEEP.popitem(last=False)
+        total -= _nbytes(old)
+
+
 def _pixel_register(frames: torch.Tensor) -> str:
-    """Remember a weak reference to ``frames``; returns the token the browser sends back."""
+    """Remember ``frames`` (weakly, plus strongly within the keep budget); returns the token the browser sends back."""
     with _PIXEL_LOCK:
         for tok, ref in _PIXEL_REFS.items():          # same live tensor again (a re-run): same token, one entry
             if ref() is frames:
                 _PIXEL_REFS.move_to_end(tok)
+                _keep(tok, frames)
                 return tok
         tok = _secrets.token_hex(8)
         _PIXEL_REFS[tok] = _weakref.ref(frames)
+        _keep(tok, frames)
         while len(_PIXEL_REFS) > _PIXEL_REFS_MAX:
-            _PIXEL_REFS.popitem(last=False)
+            old, _ = _PIXEL_REFS.popitem(last=False)
+            _KEEP.pop(old, None)
     return tok
 
 

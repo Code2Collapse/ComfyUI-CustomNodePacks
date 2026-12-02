@@ -11,7 +11,8 @@ import { api } from "../../scripts/api.js";
 import { BUSY_MESSAGE, ProtectError, absSource, captureBoundary, ensureReroutes, execIdOf, outerWires, relSource,
   rerouteChain, runTransaction, verifyConversion, verifyVaultWiring } from "./_vault_protect_tx.js";
 // V1 (owner 2026-11-20): one-step "Lock selection as C2C Vault" + the Vault UI overhaul (docs/h2vault/V1_cnp_vault_ux_spec.md)
-import { protectFailureText, resolveLockSelection, stageLabel, summarizeSelection } from "./_vault_selection.js";
+import { isStaleVaultOutput, protectFailureText, resolveLockSelection, stageLabel, summarizeSelection,
+  vaultLocatorId } from "./_vault_selection.js";
 import { block, capsule, choiceCards, codeField, copyRow, disclosure, el as vel, factList, noticeEl, passwordField,
   statusCard, stepSection, switchRow, textArea, textField, vaultDialog, vbutton } from "./_vault_ui.js";
 import { tagDomWidget } from "./_vue_dom_rebind.js";
@@ -300,6 +301,30 @@ function applyInterface(node) {
 // It shows only public facts: profile, inner node COUNT, this tab's run state - never an inner name or type.
 const STATUS_WIDGET = "vault_status";
 const STATUS_H = 72;   // title + detail + meta lines (60 clipped the meta line in Nodes 2.0, UI pass 2026-11-30)
+
+function dropStaleOutputs(node) {
+  try {
+    const key = vaultLocatorId(node);
+    const outs = app.nodeOutputs;
+    if (!key || !node.graph || !outs || !(key in outs)) return;
+    const payload = node.widgets?.find((w) => w.name === "vault_payload")?.value;
+    if (!isStaleVaultOutput(outs[key], !String(payload ?? "").trim())) return;
+    // Nodes 2.0 draws previews from the Pinia "nodeOutput" store, not from app.nodeOutputs: deleting the legacy entry
+    // alone left core's "Image failed to load" panel on the vault (measured live 2026-12-02). Use the store's own API.
+    const store = nodeOutputStore();
+    if (store?.removeNodeOutputsForNode) store.removeNodeOutputsForNode(node);
+    else if (store?.removeNodeOutputs) store.removeNodeOutputs(node.id);
+    if (key in outs) delete outs[key];
+  } catch (_) { /* a missing preview store is not an error */ }
+}
+
+/** The frontend's Pinia "nodeOutput" store (Nodes 2.0 previews read it), or null on builds without it. */
+function nodeOutputStore() {
+  try {
+    const pinia = document.getElementById("vue-app")?.__vue_app__?.config?.globalProperties?.$pinia;
+    return pinia?._s?.get?.("nodeOutput") || null;
+  } catch (_) { return null; }
+}
 
 function ensureStatusCard(node) {
   if (typeof document === "undefined" || typeof node?.addDOMWidget !== "function") return;
@@ -1879,6 +1904,13 @@ app.registerExtension({
       nodeType.prototype.onConfigure = function (...a) {
         const r = configured?.apply(this, a);
         applyInterface(this);
+        return r;
+      };
+      // L9.373: drop outputs this vault inherited with a reused id (Nodes 2.0 drew them as a broken image preview)
+      const added = nodeType.prototype.onAdded;
+      nodeType.prototype.onAdded = function (...a) {
+        const r = added?.apply(this, a);
+        setTimeout(() => dropStaleOutputs(this), 0);           // after configure has set vault_payload
         return r;
       };
       nodeType.prototype.onDblClick = function () { openVault(this); return true; };

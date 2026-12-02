@@ -129,3 +129,28 @@ export function protectFailureText(err) {
   return `Not locked. ${stageLabel(err?.stage)} failed: ${why}${/[.!?]$/.test(why) ? "" : "."} ` +
     "Your nodes are back exactly as they were.";
 }
+
+// ── L9.373: a stale preview on a vault node (Nodes 2.0 "Image failed to load / Image does not exist") ──────────
+// frontend 1.53 keys node outputs by locator id (String(id) on the root graph, "<subgraph uuid>:<id>" inside one)
+// and never drops them when a node is removed or the graph is cleared (only app.clean() does). A vault that gets a
+// used id (graph.clear() resets the counter; Lock reuses the replaced node's id) inherits that node's outputs, and the
+// Vue node body draws them as its image preview. A vault never owns an INPUT preview (a loader's file), and an empty
+// vault has never run, so those outputs can only be someone else's. Real inner previews of a filled vault (temp /
+// output images filed under it, it may be an OUTPUT_NODE) are kept.
+
+/** The frontend's locator id of `node`, or null. */
+export function vaultLocatorId(node) {
+  const id = node?.id;
+  if (id == null || id === -1) return null;
+  const g = node.graph;
+  const sub = g && g.rootGraph && g !== g.rootGraph && g.id ? g.id : null;
+  return sub ? `${sub}:${id}` : String(id);
+}
+
+/** True when `output` (an entry of app.nodeOutputs) cannot belong to this vault: it is empty, or it is input-only. */
+export function isStaleVaultOutput(output, payloadEmpty) {
+  if (!output || typeof output !== "object") return false;
+  if (payloadEmpty) return true;
+  const imgs = output.images;
+  return Array.isArray(imgs) && imgs.length > 0 && imgs.every((im) => im?.type === "input");
+}

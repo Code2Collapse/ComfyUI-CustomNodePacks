@@ -730,7 +730,11 @@ class VideoFramePlayerMEC:
         # Format: PNG = lossless (production default), JPEG = fast.
         fmt = "png" if str(preview_format).lower() == "png" else "jpeg"
         ext = "png" if fmt == "png" else "jpg"
-        batch_id = _preview_batch_id(frames, f"{B}x{H}x{W}x{C}_{preview_width}_{fmt}_{preview_quality}_")
+        # L9.404 bug 8: a PNG still keeps a 4th (alpha) channel; JPEG and the proxy video stay RGB. The tag keeps an
+        # old flattened PNG of the same clip from being reused.
+        keep_alpha = fmt == "png" and int(C) == 4
+        batch_id = _preview_batch_id(frames, f"{B}x{H}x{W}x{C}_{preview_width}_{fmt}{'a' if keep_alpha else ''}_"
+                                             f"{preview_quality}_")
 
         temp_dir = folder_paths.get_temp_directory()
         thumb_h = max(1, int(round(H * preview_width / max(W, 1))))
@@ -776,7 +780,7 @@ class VideoFramePlayerMEC:
         if todo:
             # L9.282: the shared chunked encoder (area downscale on the tensor's device, a few frames at a time,
             # rounded - the old cast truncated, half a code value too dark) + parallel encoding (Pillow releases
-            # the GIL). Colour only: an RGBA batch made the JPEG save raise.
+            # the GIL). JPEG gets colour only (an RGBA batch made it raise); PNG keeps alpha (L9.404).
             try:
                 from ._c2c_preview_encode import preview_frames
             except ImportError:  # loaded top-level (tests)
@@ -798,7 +802,7 @@ class VideoFramePlayerMEC:
                 for s0 in _PB.track(starts, len(starts), "FramePlayer: previews"):
                     _IC.check()
                     chunk = todo[s0:s0 + 8]
-                    arrs, why = preview_frames(frames[..., :3], indices=chunk, size=(int(preview_width), thumb_h))
+                    arrs, why = preview_frames(frames if keep_alpha else frames[..., :3], indices=chunk, size=(int(preview_width), thumb_h))
                     if arrs is None:
                         raise RuntimeError(f"Frame Player: {why}")
                     list(pool.map(lambda ia: _save(*ia), zip(chunk, arrs)))
@@ -890,6 +894,7 @@ class VideoFramePlayerMEC:
             ui_payload["proxy"] = proxy
         if proxy_note:
             ui_payload["proxy_note"] = [proxy_note]
+        ui_payload["preview_alpha"] = [bool(keep_alpha and "frames" in ui_payload)]   # L9.404: stills carry alpha
         ui_payload["pixel_token"] = [_pixel_register(frames)]   # L9.402: float readout on click
 
         trimmed_count = int(processed.shape[0])
