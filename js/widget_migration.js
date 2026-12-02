@@ -17,31 +17,10 @@
 // logic (c2c_auto_migrate.js rewrites removed / merged nodes on load).
 
 import { app } from "../../scripts/app.js";
+import { NAMED_KEY, isPackNode, captureNamed, repairByName, positionalValues, reapplyIfReverted }
+    from "./_c2c_widget_guard.js";
 
-// Match any node whose python_module is this pack OR whose category starts
-// with one of these prefixes. Cheap & robust without a hard-coded list.
-const PACK_PREFIXES = [
-    // Every Code2Collapse node now lives under one menu root (see
-    // _c2c_menu.py). This fallback matters on installs whose folder names
-    // differ from python_module's checks above - the Linux box uses the GitHub
-    // names (ComfyUI-NukeNodePack, ...) - and without the root here the
-    // safety net would have silently switched off for them.
-    "\u{1F43A} C2C",
-    "MEC", "MaskEditControl", "GLMImage", "NukeMax",
-    "WanAnimal", "WanAnimate",
-];
-
-function isPackNode(nodeData) {
-    if (!nodeData) return false;
-    const py = nodeData.python_module || "";
-    if (py.includes("ComfyUI-CustomNodePacks")) return true;
-    if (py.includes("ComfyUI-GLM_Image")) return true;
-    if (py.includes("ComfyUI-NukeMaxNodes")) return true;
-    if (py.includes("ComfyUI-WanAnimalPreprocessor")) return true;
-    if (py.includes("ComfyUI-WanAnimatePreprocessV2")) return true;
-    const cat = nodeData.category || "";
-    return PACK_PREFIXES.some(p => cat.startsWith(p));
-}
+// isPackNode moved to _c2c_widget_guard.js (shared with the by-name guard, L9.410).
 
 // Resolve the default value for a single INPUT_TYPES entry.
 // Spec format is [type, options?] where:
@@ -217,10 +196,41 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!isPackNode(nodeData)) return;
         const expected = expectedWidgetDefaults(nodeData);
-        if (expected.length === 0) return;
+        const defaults = Object.fromEntries(expected.filter((e) => e.def !== null && e.def !== undefined)
+            .map((e) => [e.name, e.def]));
+
+        // L9.410: store a name -> value map of the saveable widgets with every save / copy / convert-to-subgraph.
+        const onSerialize = nodeType.prototype.onSerialize;
+        nodeType.prototype.onSerialize = function (o) {
+            const r = onSerialize?.apply(this, arguments);
+            try { if (o && this.widgets?.length) o[NAMED_KEY] = captureNamed(this); } catch (e) { /* keep the save */ }
+            return r;
+        };
 
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (info) {
+            // L9.410: a save that carries our map is authoritative - repair by name, align the positional array,
+            // and skip the positional heuristics below. Saves without the map take the old path unchanged.
+            let guarded = null;
+            try {
+                const named = info?.[NAMED_KEY];
+                if (named && typeof named === "object" && !Array.isArray(named)) {
+                    guarded = repairByName(this, named, defaults);
+                    if (guarded.length) {
+                        if (Array.isArray(info.widgets_values)) info.widgets_values = positionalValues(this);
+                        console.log(`[C2C widget guard] ${nodeData.name} #${this.id}: restored by name: `
+                            + guarded.map(([n]) => n).join(", "));
+                    }
+                }
+            } catch (e) { guarded = null; }
+            if (guarded) {
+                const r = onConfigure?.apply(this, arguments);
+                if (guarded.length) setTimeout(() => {
+                    try { if (reapplyIfReverted(this, guarded)) this.setDirtyCanvas?.(true, true); } catch (e) { /* gone */ }
+                }, 0);
+                return r;
+            }
+            if (expected.length === 0) return onConfigure?.apply(this, arguments);
             // agy review 2026-11-28, measured on the testbed (frontend 1.52.7): serialize() writes ONE value per widget
             // - display widgets marked serialize:false too (as null) - while configure restores only the saveable
             // widgets, by position. A node whose display widgets sit before its parameters (Mask + Matting: the

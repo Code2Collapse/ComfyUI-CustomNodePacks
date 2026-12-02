@@ -227,3 +227,7 @@ Vendored third-party packages (under third_party/):
       Source:   https://github.com/ausboss/ComfyUI-AusBoss (js/shared/*.mjs)
       License:  MIT, Copyright (c) 2026 ausboss (js/c2c_shared/LICENSE-AUSBOSS.txt)
       Usage:    one renderer-safe foundation for C2C node UIs (agy review Phase 3 item 12, 2026-11-28).
+
+  * ComfyUI-NKD-Basic-Tools widget-order guard (js/_c2c_widget_guard.js, L9.410)
+      Source:   ComfyUI-NKD-Basic-Tools src/schemaGuard.ts (re-apply a saved name->value map at configure)
+      License:  MIT (per its README); idea re-implemented with an own key, serialize:false filter and size cap.
