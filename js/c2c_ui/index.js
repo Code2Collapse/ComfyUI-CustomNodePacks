@@ -53,3 +53,6 @@ export {
     dragRect, fitAspect, cropPixels, presetRatio, nudgeRect, CROP_PRESETS,
 } from "./media_core.js";
 export { collapsible, modeToggle, loadingState, errorState, toast, undoStep, pointerDrag, hotkeyOverlay } from "./kit.js";
+export {
+    FrameCache, DEFAULT_FRAME_BUDGET_BYTES, frameBytes, cacheCapacity, cacheWindow, indexRuns,
+} from "./frame_cache.js";

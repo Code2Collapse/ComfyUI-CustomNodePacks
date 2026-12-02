@@ -10,6 +10,7 @@ import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
 import { emptyState } from "./c2c_ui/components.js";
 import { framePixel, sampleCoord } from "./_vfp_pixel.js";
 import { pixelQuery, formatFloat } from "./_vfp_pixel.js";
+import { FrameCache, DEFAULT_FRAME_BUDGET_BYTES, frameBytes, indexRuns } from "./c2c_ui/frame_cache.js";
 
 /**
  * VideoFramePlayerMEC - frame scrubber + drag-crop + aspect-lock overlay.
@@ -71,6 +72,129 @@ function releaseProxyVideo(S) {
     if (!v) return;
     try { v.pause(); } catch (_e) { /* ignore */ }
     try { v.removeAttribute("src"); v.load(); } catch (_e) { /* ignore */ }
+}
+
+// L9.410 idea 2: decoded preview stills live in a FrameCache - a byte budget (DEFAULT_FRAME_BUDGET_BYTES = 1 GiB,
+// so a 1080p 120-frame clip stays fully cached) with LRU eviction around the playhead. Unique still URLs are the
+// cache slots (the capped-stills fallback repeats files); S.images[i] holds frame i's Image only while it is cached.
+// Event-driven only: loads chain off onload, renders ask for the window around the playhead.
+const STILL_PARALLEL = 6;
+
+function freeStill(im) {
+    if (!im) return;
+    try { im.onload = null; im.onerror = null; im.src = ""; } catch (_e) { /* ignore */ }
+}
+
+function syncStillImages(S) {
+    const fc = S.fcache, slot = S.stillSlot;
+    if (!fc || !slot) return;
+    const imgs = new Array(slot.length);
+    for (let i = 0; i < slot.length; i++) {
+        const im = fc.entries.get(slot[i]);
+        if (im) imgs[i] = im;
+    }
+    S.images = imgs;
+}
+
+/** Free every decoded still. keepSource: keep the URL list so the next render refills (mute/bypass); otherwise the
+ *  preview is gone (new run, node removed). */
+function releaseStills(S, keepSource = false) {
+    if (!S) return;
+    const fc = S.fcache;
+    if (fc) {
+        S.stillGen = (S.stillGen || 0) + 1;              // in-flight loads of the old generation are dropped
+        fc.clear((_i, im) => freeStill(im));
+        for (const im of S.stillInflight?.values() || []) freeStill(im);
+        S.stillInflight = new Map();
+    }
+    if (keepSource && fc) {
+        S.images = new Array(S.stillSlot?.length || 0);  // "loading..." until refilled, not the empty state
+    } else {
+        S.fcache = null;
+        S.stillURLs = null;
+        S.stillSlot = null;
+        S.images = [];
+    }
+}
+
+function stillsPaused(node) {
+    const m = node.mode;
+    return m === 2 || m === 4;                           // muted / bypassed
+}
+
+function ensureStills(node) {
+    const S = node._S, fc = S?.fcache;
+    if (!fc || !S.stillSlot?.length || stillsPaused(node)) return;
+    const center = S.stillSlot[Math.max(0, Math.min(S.stillSlot.length - 1, S.idx | 0))] ?? 0;
+    fc.get(center);                                      // playhead = most recently used
+    if (!S.stillInflight) S.stillInflight = new Map();
+    for (const u of fc.wanted(center, (k) => S.stillInflight.has(k))) {
+        if (S.stillInflight.size >= STILL_PARALLEL) break;
+        loadStill(node, u);
+    }
+}
+
+function scheduleStillRender(node) {
+    const S = node._S;
+    if (!S || S.stillRaf) return;
+    S.stillRaf = requestAnimationFrame(() => {           // one-shot coalescer, not a loop
+        S.stillRaf = 0;
+        node._render?.();
+        app.graph?.setDirtyCanvas(true);
+    });
+}
+
+function loadStill(node, u) {
+    const S = node._S, fc = S.fcache, gen = S.stillGen || 0;
+    const im = new Image();
+    S.stillInflight.set(u, im);
+    const done = () => {
+        if (node._S !== S || S.fcache !== fc || (S.stillGen || 0) !== gen) { freeStill(im); return; }
+        S.stillInflight.delete(u);
+        if (im.naturalWidth > 0 && !S.stillMeasured) {   // real decoded size replaces the estimate
+            S.stillMeasured = true;
+            fc.setFrameBytes(frameBytes(im.naturalWidth, im.naturalHeight));
+            if (S.width > 0 && S.height > 0) {
+                // the player widget's computeSize turns the width into the clip-aspect height
+                node.setSize([Math.max(node.size[0], 360), node.size[1]]);
+                node._fitPlayer?.();                     // A28: the height follows the clip's aspect
+            }
+        }
+        fc.set(u, im);
+        fc.evict(S.stillSlot[S.idx | 0] ?? 0, (_k, old) => freeStill(old));
+        syncStillImages(S);
+        scheduleStillRender(node);
+        ensureStills(node);
+    };
+    im.onload = done;
+    im.onerror = done;
+    im.src = S.stillURLs[u];
+}
+
+/** Watch node.mode (LiteGraph has no mode-change hook): muting/bypassing frees the stills, un-muting refills. */
+function watchStillMode(node) {
+    if (node._vfpModeWatch) return;
+    node._vfpModeWatch = true;
+    // The frontend already defines `mode` as an accessor (Nodes 2.0 dims a muted node through it). WRAP that
+    // accessor - never replace it: replacing it left a muted player undimmed in Nodes 2.0 (measured 2026-12-02).
+    let desc = null;
+    for (let o = node; o && !desc; o = Object.getPrototypeOf(o)) desc = Object.getOwnPropertyDescriptor(o, "mode") || null;
+    const inner = desc && desc.get && desc.set ? desc : null;
+    let m = node.mode;
+    const read = (self) => (inner ? inner.get.call(self) : m);
+    try {
+        Object.defineProperty(node, "mode", {
+            configurable: true, enumerable: true,
+            get() { return read(this); },
+            set(v) {
+                const was = read(this);
+                if (inner) inner.set.call(this, v); else m = v;
+                if (was === v) return;
+                if (v === 2 || v === 4) releaseStills(node._S, true);
+                else if (was === 2 || was === 4) node._render?.();
+            },
+        });
+    } catch (_e) { /* non-configurable in some build: the release on new runs / removal still holds */ }
 }
 
 function proxySeek(S, i) {
@@ -863,34 +987,30 @@ app.registerExtension({
 
             const node = this;
             if (msg.proxy?.length) {                     // L9.262: ONE all-intra proxy video instead of a still per frame
-                S.images = [];
+                releaseStills(S);
                 attachProxyVideo(node, S, msg.proxy[0], mkURL(msg.proxy[0]));
                 return;
             }
-            S.images = new Array(frames.length);
-            let loaded = 0;
-            const onLoad = () => {
-                if (++loaded >= frames.length) {
-                    if (S.width > 0 && S.height > 0) {
-                        // the player widget's computeSize turns the width into the clip-aspect height
-                        node.setSize([Math.max(node.size[0], 360), node.size[1]]);
-                        node._fitPlayer?.();                     // A28: the height follows the clip's aspect
-                    }
-                    node._render();
-                    app.graph.setDirtyCanvas(true);
-                }
-            };
-            const byURL = new Map();                     // L9.262 capped-stills fallback repeats files: one Image each
-            for (let i = 0; i < frames.length; i++) {
+            releaseStills(S);                            // the preview changed: free the old run's frames
+            const urls = [], slot = new Array(frames.length), byURL = new Map();
+            for (let i = 0; i < frames.length; i++) {    // L9.262 capped-stills fallback repeats files: one slot each
                 const url = mkURL(frames[i]);
-                if (byURL.has(url)) { S.images[i] = byURL.get(url); onLoad(); continue; }
-                const im = new Image();
-                byURL.set(url, im);
-                im.onload = onLoad;
-                im.onerror = onLoad;
-                im.src = url;
-                S.images[i] = im;
+                if (!byURL.has(url)) { byURL.set(url, urls.length); urls.push(url); }
+                slot[i] = byURL.get(url);
             }
+            // first estimate from preview_width x clip aspect; the first decoded still replaces it
+            const pw = Number(node.widgets?.find((w) => w.name === "preview_width")?.value) || 480;
+            const ph = S.width > 0 && S.height > 0 ? pw * S.height / S.width : pw * 9 / 16;
+            S.stillURLs = urls;
+            S.stillSlot = slot;
+            S.stillMeasured = false;
+            S.stillInflight = new Map();
+            S.fcache = new FrameCache({ count: urls.length, bytesPerFrame: frameBytes(pw, ph),
+                                        budgetBytes: DEFAULT_FRAME_BUDGET_BYTES });
+            S.images = new Array(frames.length);
+            watchStillMode(node);
+            ensureStills(node);
+            node._render();
         };
         installPreviewRestore(nodeType, { type: nodeData?.name });   // L9.282 P1.4: preview back after a tab switch
 
@@ -963,6 +1083,7 @@ app.registerExtension({
 
             const vid = S.video;
             if (vid) proxySeek(S, S.idx);                // L9.262: the canvas shows the proxy frame of S.idx
+            if (!vid) ensureStills(this);                // L9.410: keep the window around the playhead decoded
             const cur = vid ? null : S.images?.[S.idx];
             if (vid) {
                 if (S.videoShown >= 0 && vid.readyState >= 2) {
@@ -1293,6 +1414,22 @@ app.registerExtension({
                 }
                 ctx.restore();
             }
+            // L9.410 idea 2: thin cache bar under the timeline - which preview frames are decoded right now
+            if (!vid && S.fcache && S.images?.length > 0) {
+                const n = S.images.length, by = tl.y + tl.h + 3;
+                ctx.save();
+                ctx.fillStyle = C.gray800;
+                ctx.fillRect(tl.barX, by, tl.barW, 2);
+                ctx.fillStyle = C.cyanBright;
+                const have = [];
+                for (let i = 0; i < n; i++) if (S.images[i]?.naturalWidth > 0) have.push(i);
+                for (const [f0, f1] of indexRuns(have)) {
+                    const x0 = tl.barX + (n > 1 ? f0 / n : 0) * tl.barW;
+                    const x1 = tl.barX + (n > 1 ? (f1 + 1) / n : 1) * tl.barW;
+                    ctx.fillRect(x0, by, Math.max(1, x1 - x0), 2);
+                }
+                ctx.restore();
+            }
         };
 
         const _onRemoved = nodeType.prototype.onRemoved;
@@ -1300,6 +1437,7 @@ app.registerExtension({
             try { this._stopPlay?.(); } catch (__c2cErr) { __c2cReport("video_frame_player", __c2cErr); }
             try { this._vfpZoomOff?.(); } catch (_e) { /* ignore */ }
             try { if (this._S) releaseProxyVideo(this._S); } catch (_e) { /* ignore */ }
+            try { if (this._S) releaseStills(this._S); } catch (_e) { /* ignore */ }
             _onRemoved?.apply(this, arguments);
         };
     },
