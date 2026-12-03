@@ -567,6 +567,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _ASYMFLOW_MAPPINGS, _ASYMFLOW_DISPLAY = {}, {}
 
+# Frequency-Energy CFG (experimental, L9.422) - FDG / LF-CFG / EP-CFG post-CFG patch, torch only.
+try:
+    from .nodes.c2c_freq_energy_cfg import (
+        NODE_CLASS_MAPPINGS as _FECFG_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _FECFG_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "Frequency-Energy CFG", _exc,
+        hint="C2C Frequency-Energy CFG failed to import; check nodes/c2c_freq_energy_cfg.py.",
+        group="nodes",
+    )
+    _FECFG_MAPPINGS, _FECFG_DISPLAY = {}, {}
+
 # HDR Color Science (VAE quality decode)
 try:
     from .nodes.hdr_color_science import (
@@ -885,6 +899,7 @@ _C2C_FAMILIES = [
     ("C2C helpers", _HELPERS_MAPPINGS, _HELPERS_DISPLAY),
     ("Prompt Relay", _PROMPTRELAY_MAPPINGS, _PROMPTRELAY_DISPLAY),
     ("AsymFlow sampler", _ASYMFLOW_MAPPINGS, _ASYMFLOW_DISPLAY),
+    ("Frequency-Energy CFG", _FECFG_MAPPINGS, _FECFG_DISPLAY),
     ("HDR Color Science", _HDR_MAPPINGS, _HDR_DISPLAY),
     ("LocateAnything", _LOCATE_MAPPINGS, _LOCATE_DISPLAY),
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),

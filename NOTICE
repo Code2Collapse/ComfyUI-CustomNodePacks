@@ -231,3 +231,20 @@ Vendored third-party packages (under third_party/):
   * ComfyUI-NKD-Basic-Tools widget-order guard (js/_c2c_widget_guard.js, L9.410)
       Source:   ComfyUI-NKD-Basic-Tools src/schemaGuard.ts (re-apply a saved name->value map at configure)
       License:  MIT (per its README); idea re-implemented with an own key, serialize:false filter and size cap.
+
+  * ComfyUI-AusBoss widget card, scrub input and help badge (js/c2c_ui/widget_card_core.js, widget_card.js,
+    scrub_input.js, help_card.js; L9.426 Phase 0.2, copied with js/c2c_ui/ into every C2C pack)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (js/shared/widget_card.mjs, widget_card_math.mjs,
+                scrub_input.mjs, widget_visibility.mjs, help_badge.mjs, panel_layout.mjs; js/appearance/index.js)
+      License:  MIT, Copyright (c) 2026 ausboss (js/c2c_ui/LICENSE-AUSBOSS.txt, shipped beside every copy)
+      Usage:    the shared widget-card engine; adapted (double-click editing, owner-driven visibility, C2C tokens).
+
+  * ComfyUI-AusBoss brush and stroke helpers (js/c2c_ui/brush_core.js, copied with js/c2c_ui/ into every C2C pack;
+    nodes/mask_matting/_picks.py _path / stroke_length / along_stroke / _inside / find_points;
+    js/c2c_viewer/tools_core.js grow = doubling running max, idea of _running_max; L9.428 wave 1)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (js/shared/brush.mjs; nodes/_mask_by_touch_helpers.py;
+                nodes/_mask_helpers.py)
+      License:  MIT, Copyright (c) 2026 ausboss (js/c2c_ui/LICENSE-AUSBOSS.txt)
+      Usage:    the Matte viewer's Brush / Erase / Pick-stroke tools on Mask + Matting (picks v2).

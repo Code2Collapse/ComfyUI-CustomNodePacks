@@ -56,3 +56,13 @@ export { collapsible, modeToggle, loadingState, errorState, toast, undoStep, poi
 export {
     FrameCache, DEFAULT_FRAME_BUDGET_BYTES, frameBytes, cacheCapacity, cacheWindow, indexRuns,
 } from "./frame_cache.js";
+// L9.426 Phase 0.2: widget card engine (ported in part from ComfyUI-AusBoss, MIT - LICENSE-AUSBOSS.txt)
+export { mountWidgetCard, hideWidget, showWidget, ensureCardStyles, markChanged, CARD_WIDGET } from "./widget_card.js";
+export { makeScrubInput, keepKeyInField } from "./scrub_input.js";
+export { openHelpCard, closeHelpCard, drawHelpBadge, nodeScreenRect, placeBeside } from "./help_card.js";
+export {
+    evalMath, commitEdit, quantize, scrubSteps, scrubbedValue, steppedValue, formatValue, fillFraction, unitFor,
+    visibleRows, groupCount, cardHeight, rowTops, socketWidgetY, socketMap, autoRows, normaliseRows, rowKind,
+    segmentFits, controlWidth,
+    buildHelp, helpText, tidyParagraphs, inputMeta, badgeCenter, hitsBadge, showBadge, prettyLabel, shortHint,
+} from "./widget_card_core.js";

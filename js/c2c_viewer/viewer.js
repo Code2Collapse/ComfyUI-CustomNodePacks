@@ -33,8 +33,15 @@ import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
     DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
     hitTest, maskFromRGBA, matteDiff, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
-    selectionMask, stepper, toPicks, viewToPlate,
+    selectionMask, stepper,
 } from "./core.js";
+import { SnapshotHistory } from "../c2c_ui/history_core.js";
+import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrushSize, steppedSoft } from "../c2c_ui/brush_core.js";
+import {
+    addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, lookMatte, makeStroke,
+    marksOn, panBy, pressAction, proxySize, removeNearestMark, removeObject, resizeBox, serialisePicks, setActive,
+    setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
+} from "./tools_core.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
 
 export const MATTE_CLASS = "MaskOpsMEC";
@@ -43,8 +50,8 @@ const PROP_ADVANCED = "c2c_viewer_advanced";
 const IMAGE_CACHE = 48;                      // decoded proxy images kept per viewer (plate + result each)
 const MISSING_PREFIX = "MISSING: ";
 
-// fixed rows (px): head, scrub, ruler, find, actions, status, tools, qc, settings
-const ROWS = [24, 24, 14, 26, 28, 16, 24, 22, 24];
+// fixed rows (px): head, scrub, ruler, find, actions, status, tools, qc, settings, toolbox (L9.428), object chips
+const ROWS = [24, 24, 14, 26, 28, 16, 24, 22, 24, 26, 22];
 const GAP = 6;
 const PAD = 4;
 const FIXED = ROWS.reduce((a, b) => a + b, 0) + GAP * ROWS.length + PAD * 2 + 2;   // + the view's 1 px border
@@ -119,6 +126,19 @@ const CSS = `
 .c2cv-dot--red { background:var(--cu-danger); }
 .c2cv-spacer { flex:1 1 auto; }
 .c2cv [hidden] { display:none !important; }
+/* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
+.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 7px; }
+.c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
+.c2cv-objchip--active { border-color:var(--cu-accent); color:var(--cu-ink);
+  background:color-mix(in srgb, var(--cu-accent) 18%, transparent); }
+.c2cv-objchip:focus-visible { outline:none; box-shadow:0 0 0 1px var(--cu-accent); }
+.c2cv-pol { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px;
+  border-radius:8px; border:1px solid var(--cu-edge-strong); font-size:11px; line-height:1; padding:0; margin:0;
+  background:transparent; color:inherit; cursor:pointer; }
+.c2cv-pol--pos { color:var(--cu-ok); } .c2cv-pol--neg { color:var(--cu-danger); }
+.c2cv-x { border:0; background:transparent; color:var(--cu-ink-dim); cursor:pointer; padding:0 2px; font:inherit; }
+.c2cv-chips { overflow:hidden; }
+.c2cv-range { width:64px; flex:0 1 64px; min-width:36px; accent-color:var(--cu-accent); }
 `;
 
 function ensureViewerStyles() {
@@ -256,7 +276,11 @@ export function createViewer(node, opts) {
         plate: null, frame: 0, objects: [], detFrame: null, sel: null, text: "", model: "", models: [], missing: null,
         tab: "pick", result: null, resultStale: false, previewDone: false, view: "comp", wipe: 1, busy: false,
         wrapper: "", selVer: 0, peek: false,
+        // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
+        tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
+        lastSel: null,
     };
+    const history = new SnapshotHistory(80);
 
     // ── DOM ─────────────────────────────────────────────────────────────────────────────────────────────────────
     const root = el("div", "c2c-ui c2cv");          // c2c-ui: the --cu tokens and the primitives' styles live there
@@ -357,7 +381,74 @@ export function createViewer(node, opts) {
     advBtn.title = "Show every setting of the node (they stay saved either way)";
     advRow.append(advLabel, el("span", "c2cv-spacer"), advBtn);
 
-    root.append(head, view, tl.el, findRow, actions, status, tools, qcRow, advRow);
+    // L9.428 wave 1: the tool palette (pick tab) / the live look (result tab), and the object chips
+    const toolbox = el("div", "c2cv-row c2cv-toolbox");
+    toolbox.style.height = `${ROWS[9]}px`;
+    const TOOL_TIPS = {
+        pick: "Pick (W): click the subject; Shift-click adds a part, Alt-click cuts one, Ctrl-click removes a marker; drag = find along the stroke",
+        point: "Point (P): left click = keep (+), right click = take away (-), Alt-click removes the nearest point",
+        box: "Box (R): drag = keep box, right-drag or Alt-drag = take-away box; drag a corner to resize",
+        brush: "Brush (B): paint the matte exactly. [ ] size, Shift+[ ] softness, Alt+right-drag sets both, right button or Ctrl erases",
+        erase: "Erase (E): erase from the matte. [ ] size, Shift+[ ] softness, right button or Ctrl paints",
+        lasso: "Lasso (L): draw a closed shape - left adds it, right (or Ctrl) takes it away",
+    };
+    const toolBar = pillBar([["pick", "Pick W"], ["point", "Point P"], ["box", "Box R"], ["brush", "Brush B"],
+        ["erase", "Erase E"], ["lasso", "Lasso L"]].map(([value, label]) => ({ value, label })),
+    { value: "pick", onChange: (v) => setTool(v) });
+    for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
+    const brushInfo = el("span", "c2cv-dim");
+    const undoBtn = button("↶", { onClick: () => undoRedo("undo") });
+    undoBtn.classList.add("c2cv-icon");
+    undoBtn.title = "Undo (Ctrl+Z)";
+    undoBtn.setAttribute("aria-label", "Undo");
+    const redoBtn = button("↷", { onClick: () => undoRedo("redo") });
+    redoBtn.classList.add("c2cv-icon");
+    redoBtn.title = "Redo (Ctrl+Shift+Z or Ctrl+Y)";
+    redoBtn.setAttribute("aria-label", "Redo");
+    const fitBtn = button("Fit", { onClick: () => { st.vw = fitView(); draw(); } });
+    fitBtn.title = "Fit the frame (F). Wheel zooms at the cursor; Space-drag or the middle button pans.";
+    const pickTools = el("div", "c2cv-row");
+    pickTools.style.flex = "1 1 auto";
+    pickTools.append(toolBar, brushInfo, el("span", "c2cv-spacer"), undoBtn, redoBtn, fitBtn);
+    // live look (result tab): view only, on a <= 1024 px proxy of the shown matte
+    const lookTools = el("div", "c2cv-row");
+    lookTools.style.flex = "1 1 auto";
+    const slider = (label, min, max, key, tip) => {
+        const wrap = el("label", "c2cv-dim");
+        wrap.style.display = "inline-flex";
+        wrap.style.alignItems = "center";
+        wrap.style.gap = "3px";
+        const inp = el("input", "c2cv-range");
+        inp.type = "range"; inp.min = String(min); inp.max = String(max); inp.step = "1"; inp.value = "0";
+        inp.title = tip;
+        inp.setAttribute("aria-label", label);
+        const val = el("span", "", "0");
+        inp.addEventListener("input", () => { st.look[key] = Number(inp.value); val.textContent = inp.value; lookCache.clear(); draw(); });
+        wrap.append(label, inp, val);
+        return { wrap, inp, val };
+    };
+    const growS = slider("Grow", -32, 32, "grow", "Grow (+) or shrink (-) the shown matte, in proxy pixels");
+    const featherS = slider("Feather", 0, 32, "feather", "Soften the shown matte's edge, in proxy pixels");
+    const invertBtn = button("Invert", { onClick: () => { st.look.invert = !st.look.invert; lookCache.clear(); updateLook(); draw(); } });
+    invertBtn.title = "Show the matte inverted";
+    const lookReset = button("Reset", { onClick: () => { st.look = { grow: 0, feather: 0, invert: false }; lookCache.clear(); updateLook(); draw(); } });
+    const lookNote = el("span", "c2cv-dim", "view only");
+    lookNote.title = "A live look at the rendered matte while you drag (computed in the browser on a proxy of at most 1024 px). It does not change the node's output - chain Mask Refiner (grow / feather / invert) for that.";
+    lookTools.append(growS.wrap, featherS.wrap, invertBtn, lookReset, lookNote);
+    function updateLook() {
+        growS.inp.value = String(st.look.grow); growS.val.textContent = String(st.look.grow);
+        featherS.inp.value = String(st.look.feather); featherS.val.textContent = String(st.look.feather);
+        invertBtn.setAttribute("aria-pressed", String(st.look.invert));
+        invertBtn.classList.toggle("c2c-ui-btn--primary", st.look.invert);
+    }
+    toolbox.append(pickTools, lookTools);
+
+    const chipRow = el("div", "c2cv-row c2cv-chips");
+    chipRow.style.height = `${ROWS[10]}px`;
+    chipRow.setAttribute("role", "toolbar");
+    chipRow.setAttribute("aria-label", "Objects: the marks of Point, Box, Brush and Lasso go on the active one");
+
+    root.append(head, view, toolbox, chipRow, tl.el, findRow, actions, status, tools, qcRow, advRow);
     if (qcMode) {                                     // L7.124: no pick step, no helper prompts, no settings fold
         st.tab = "result";
         modelSel.hidden = true;
@@ -365,6 +456,8 @@ export function createViewer(node, opts) {
         actions.hidden = true;
         tabBar.hidden = true;
         advRow.hidden = true;
+        toolbox.hidden = true;
+        chipRow.hidden = true;
         canvas.setAttribute("aria-label", "The plate with this node's matte. Drag to wipe to the plate; arrow keys step frames.");
     }
 
@@ -395,13 +488,15 @@ export function createViewer(node, opts) {
 
     function writePicks() {
         const p = st.plate;
-        const json = st.sel?.subject ? toPicks(st.sel, {
+        const json = hasSelection(st.sel) ? serialisePicks(st.sel, {
             text: st.text, model: st.model, plate: p ? { frames: p.count, w: p.width, h: p.height } : null,
         }) : "";
         opts.setPicks?.(json);
     }
 
-    function selectionChanged() {
+    function selectionChanged(record = true) {
+        if (record) history.record(st.lastSel);        // L9.428: undo goes back to the selection before this change
+        st.lastSel = st.sel;
         st.selVer += 1;
         st.previewDone = false;
         if (st.result) st.resultStale = true;
@@ -438,7 +533,7 @@ export function createViewer(node, opts) {
         modelSel.classList.toggle("c2cv-select--missing", st.model.startsWith(MISSING_PREFIX));
         st.objects = [];
         st.detFrame = null;
-        if (st.sel?.subject) writePicks();
+        if (hasSelection(st.sel)) writePicks();
         draw();
     });
 
@@ -542,7 +637,7 @@ export function createViewer(node, opts) {
             if (!st.sel) return;
             const r = removeNearest(st.sel, x, y, st.plate.width / st.plate.height);
             if (!r.removed) { setStatus("No marker near that point.", "warn"); return; }
-            st.sel = r.sel.subject ? r.sel : null;
+            st.sel = r.sel.subject || r.sel.objects ? r.sel : null;
             setStatus(`Removed the ${r.removed === "excluded" ? "excluded object" : r.removed} marker.`);
             selectionChanged();
             return;
@@ -578,7 +673,8 @@ export function createViewer(node, opts) {
             }
         }
         const r = clickSubject(pool, x, y, st.frame);
-        st.sel = r.sel;
+        // L9.428: the marks on the chips stay; the pick frame follows the subject click
+        st.sel = st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel;
         setStatus(fromPoint ? "Subject set from the click. A single click finds the part SAM is surest of; type what it is and press Find for the whole object, or Shift-click to add parts."
             : r.message, "ok");
         selectionChanged();
@@ -586,12 +682,12 @@ export function createViewer(node, opts) {
 
     async function render(preview) {
         if (!st.plate) { setStatus("Load the plate first.", "warn"); return; }
-        if (pickStep() && !st.sel?.subject) { setStatus("Click the subject first.", "warn"); return; }
+        if (pickStep() && !hasSelection(st.sel)) { setStatus("Click the subject (or mark it with a point, box or brush) first.", "warn"); return; }
         const p = st.plate;
         const plate = { frames: p.count, w: p.width, h: p.height };
         const range = preview ? previewRange(st.sel?.frame ?? st.frame, p.count, previewN()) : null;
-        const sel = st.sel?.subject ? st.sel : { ...emptySelection(st.frame), subject: { x: 0.5, y: 0.5, id: null } };
-        const picks = toPicks(sel, { text: st.text, model: st.model, plate, range });
+        const sel = hasSelection(st.sel) ? st.sel : { ...emptySelection(st.frame), subject: { x: 0.5, y: 0.5, id: null } };
+        const picks = serialisePicks(sel, { text: st.text, model: st.model, plate, range });
         writePicks();
         try {
             const res = await job("render", { picks, start: range ? range.start : 0 },
@@ -644,6 +740,44 @@ export function createViewer(node, opts) {
         else if (id === "full") render(false);
     }
 
+    // ── L9.428: object chips (+ keep / - take away); Point, Box, Brush and Lasso mark the active one ───────────
+    function renderChips() {
+        const s = withMarks(st.sel, st.frame);
+        const kids = s.objects.map((o, i) => {
+            const chip = el("span", `c2cv-chip c2cv-objchip${i === s.active ? " c2cv-objchip--active" : ""}`);
+            chip.tabIndex = 0;
+            chip.setAttribute("role", "button");
+            chip.setAttribute("aria-pressed", String(i === s.active));
+            chip.title = i === 0 ? "The subject: Point, Box, Brush and Lasso marks go here while it is active"
+                : `${o.label}: ${o.polarity === "neg" ? "taken away" : "kept"}. Click to make it active.`;
+            const pol = el("button", `c2cv-pol c2cv-pol--${o.polarity}`, o.polarity === "neg" ? "−" : "+");
+            pol.type = "button";
+            pol.disabled = i === 0;
+            pol.title = i === 0 ? "The subject is always kept" : "Keep (+) or take away (−) this object";
+            pol.setAttribute("aria-label", `${o.label} polarity ${o.polarity === "neg" ? "take away" : "keep"}`);
+            pol.addEventListener("click", (e) => { e.stopPropagation(); commit(togglePolarity(st.sel, i), `${o.label}: ${o.polarity === "neg" ? "kept" : "taken away"}.`); });
+            chip.append(pol, el("span", "", o.label));
+            if (i > 0) {
+                const x = el("button", "c2cv-x", "×");
+                x.type = "button";
+                x.title = `Remove ${o.label} and its marks`;
+                x.setAttribute("aria-label", `Remove ${o.label}`);
+                x.addEventListener("click", (e) => { e.stopPropagation(); commit(removeObject(st.sel, i), `${o.label} removed.`); });
+                chip.append(x);
+            }
+            const activate = () => { st.sel = setActive(withMarks(st.sel, st.frame), i); st.lastSel = st.sel; renderChips(); };
+            chip.addEventListener("click", activate);
+            chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
+            return chip;
+        });
+        const addPos = button("+ Object", { onClick: () => commit(addObject(st.sel, "pos"), "New object to keep: mark it with Point, Box, Brush or Lasso.") });
+        addPos.title = "Add another object to keep";
+        const addNeg = button("− Object", { onClick: () => commit(addObject(st.sel, "neg"), "New object to take away: mark it.") });
+        addNeg.title = "Add an object to take away (its marks subtract)";
+        addPos.disabled = addNeg.disabled = st.busy;
+        chipRow.replaceChildren(...kids, el("span", "c2cv-spacer"), addPos, addNeg);
+    }
+
     // ── frames ──────────────────────────────────────────────────────────────────────────────────────────────────
     function setFrame(f) {
         const n = plateFrames();
@@ -669,36 +803,206 @@ export function createViewer(node, opts) {
 
     // ── canvas interaction ──────────────────────────────────────────────────────────────────────────────────────
     let wiping = false;
-    const platePoint = (e) => {
-        const p = st.plate;
-        return p ? viewToPlate(canvas.getBoundingClientRect(), p.width, p.height, e.clientX, e.clientY) : null;
+    let drag = null;                                // L9.428: the tool gesture in progress
+    let space = false;
+    let hover = null;                               // last pointer position (box px) for the brush ring
+    const boxSize = () => ({ cw: Math.max(1, canvas.clientWidth), ch: Math.max(1, canvas.clientHeight) });
+    const curRect = () => {
+        const p = st.plate, { cw, ch } = boxSize();
+        return p ? viewRect(cw, ch, p.width, p.height, st.vw) : null;
     };
+    const boxXY = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    const platePoint = (e) => {
+        const r = curRect();
+        if (!r) return null;
+        const [bx, by] = boxXY(e);
+        const q = boxToPlate(r, bx, by);
+        return { x: Math.min(1, Math.max(0, q.x)), y: Math.min(1, Math.max(0, q.y)), inside: q.inside, raw: q };
+    };
+    const perPixel = () => { const r = curRect(); return r && st.plate ? st.plate.width / r.w : 1; };
+
+    function commit(sel, message, kind = "ok") {
+        st.sel = sel;
+        if (message) setStatus(message, kind);
+        selectionChanged();
+    }
+    function setTool(t) {
+        st.tool = t;
+        setPill(toolBar, t);
+        canvas.style.cursor = t === "brush" || t === "erase" ? "none" : "crosshair";
+        updateBrushInfo();
+        draw();
+    }
+    function updateBrushInfo() {
+        const b = st.brush;
+        brushInfo.textContent = st.tool === "brush" || st.tool === "erase" ? `${b.size}px · soft ${b.soft}%` : "";
+        brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
+    }
+    function undoRedo(which) {
+        const snap = which === "undo" ? history.undo(st.sel) : history.redo(st.sel);
+        if (snap === null) { setStatus(which === "undo" ? "Nothing to undo." : "Nothing to redo."); return; }
+        st.sel = snap;
+        setStatus(which === "undo" ? "Undone." : "Redone.");
+        selectionChanged(false);
+    }
+    const plateAspect = () => (st.plate ? st.plate.width / st.plate.height : 1);
+
+    canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); });
     canvas.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
         canvas.focus({ preventScroll: true });
         const pt = platePoint(e);
         if (!pt) return;
+        const [bx, by] = boxXY(e);
+        if (e.button === 1 || (space && e.button === 0)) {          // pan, any tab
+            e.preventDefault();
+            drag = { kind: "pan", last: [bx, by] };
+            canvas.setPointerCapture?.(e.pointerId);
+            return;
+        }
         if (st.tab === "result") {
-            if (!pt.inside && !st.result) return;
+            if (e.button !== 0 || (!pt.inside && !st.result)) return;
             wiping = true;
             canvas.setPointerCapture?.(e.pointerId);
             st.wipe = pt.x;
             draw();
             return;
         }
-        if (!pt.inside || e.button !== 0) return;
-        onPick(pt.x, pt.y, { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey });
+        if (!st.plate || !pickStep() || st.busy) return;
+        const r = curRect();
+        const tol = 7 / Math.max(1, r.w);
+        const h = st.tool === "box" ? handleAt(st.sel, st.frame, pt.x, pt.y, tol) : null;
+        const a = pressAction(st.tool, e, { space, onHandle: !!h });
+        if (a.action === "none") return;
+        if (a.action !== "pick" && !pt.inside && a.action !== "adjust") return;
+        e.preventDefault();
+        canvas.setPointerCapture?.(e.pointerId);
+        if (a.action === "pick") { drag = { kind: "pick", start: pt, pts: [[pt.x, pt.y]], mods: { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey } }; return; }
+        if (a.action === "point") {
+            commit(addMark(st.sel, st.frame, "points", { x: pt.x, y: pt.y, label: a.label }),
+                `${a.label ? "Keep" : "Take-away"} point added${st.sel && st.frame !== (st.sel.frame | 0) ? ` (keyframe ${st.frame})` : ""}.`);
+            return;
+        }
+        if (a.action === "remove") {
+            const rm = removeNearestMark(st.sel, st.frame, pt.x, pt.y, 0.035, plateAspect());
+            if (!rm.removed) { setStatus("No point or box near there.", "warn"); return; }
+            commit(rm.sel, `Removed a ${rm.removed}.`);
+            return;
+        }
+        if (a.action === "resize") { drag = { kind: "resize", h, base: st.sel }; return; }
+        if (a.action === "box") { drag = { kind: "box", label: a.label, start: pt, cur: pt }; return; }
+        if (a.action === "adjust") { drag = { kind: "adjust", s: startAdjust(bx, by, st.brush, BRUSH_SIZE) }; return; }
+        if (a.action === "stroke" || a.action === "lasso") {
+            drag = { kind: a.action, mode: a.mode, pts: [[pt.x, pt.y]] };
+            draw();
+        }
     });
     canvas.addEventListener("pointermove", (e) => {
-        if (!wiping) { hoverTag(e); return; }
+        hover = boxXY(e);
+        if (wiping) { const pt = platePoint(e); if (pt) { st.wipe = pt.x; draw(); } return; }
+        if (!drag) {
+            hoverTag(e);
+            if (st.tool === "brush" || st.tool === "erase") draw();
+            return;
+        }
         const pt = platePoint(e);
-        if (pt) { st.wipe = pt.x; draw(); }
+        const [bx, by] = hover;
+        if (drag.kind === "pan") {
+            const { cw, ch } = boxSize();
+            st.vw = panBy(st.vw, bx - drag.last[0], by - drag.last[1], cw, ch, st.plate.width, st.plate.height);
+            drag.last = [bx, by];
+        } else if (drag.kind === "adjust") {
+            drag.s = moveAdjust(drag.s, bx, by, perPixel());
+            st.brush = { ...drag.s.brush };
+            updateBrushInfo();
+        } else if (drag.kind === "box") {
+            drag.cur = pt;
+        } else if (drag.kind === "resize") {
+            const m = marksOn(drag.base, drag.base.objects[drag.h.oi], st.frame);
+            const box = resizeBox(m.boxes[drag.h.bi].box, drag.h.corner, pt.x, pt.y);
+            st.sel = setBox(drag.base, st.frame, drag.h.oi, drag.h.bi, box);
+        } else if (pt) {
+            drag.pts.push([pt.x, pt.y]);
+        }
+        draw();
     });
-    const endWipe = (e) => { if (wiping) { wiping = false; canvas.releasePointerCapture?.(e.pointerId); } };
-    canvas.addEventListener("pointerup", endWipe);
-    canvas.addEventListener("pointercancel", endWipe);
-    canvas.addEventListener("pointerleave", () => { if (!wiping) updateTag(); });
+    const endDrag = (e) => {
+        if (wiping) { wiping = false; canvas.releasePointerCapture?.(e.pointerId); return; }
+        if (!drag) return;
+        const d = drag;
+        drag = null;
+        canvas.releasePointerCapture?.(e.pointerId);
+        if (e.type === "pointercancel") { if (d.kind === "resize") st.sel = d.base; draw(); return; }
+        const p = st.plate;
+        if (d.kind === "pick") {
+            const r = curRect();
+            const len = d.pts.reduce((acc, q, i) => i ? acc + Math.hypot((q[0] - d.pts[i - 1][0]) * r.w, (q[1] - d.pts[i - 1][1]) * r.h) : 0, 0);
+            if (len < 6 || d.mods.shift || d.mods.alt || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
+            commit(addMark(st.sel, st.frame, "strokes", makeStroke("find", d.pts)), "Find stroke added: SAM gets points along it.");
+            return;
+        }
+        if (d.kind === "box") {
+            const b = [d.start.x, d.start.y, d.cur.x, d.cur.y];
+            if (Math.abs(b[2] - b[0]) < 0.005 || Math.abs(b[3] - b[1]) < 0.005) { setStatus("Drag to draw a box.", "warn"); draw(); return; }
+            const box = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+            commit(addMark(st.sel, st.frame, "boxes", { box, label: d.label }), `${d.label ? "Keep" : "Take-away"} box added.`);
+            return;
+        }
+        if (d.kind === "resize") {
+            const after = st.sel;
+            st.sel = d.base;                               // record the box as it was, then apply the resize
+            commit(after, "Box resized.");
+            return;
+        }
+        if (d.kind === "stroke") {
+            const { r, soft } = strokeRadius(st.brush.size, st.brush.soft, p.width, p.height);
+            commit(addMark(st.sel, st.frame, "strokes", makeStroke(d.mode, d.pts, { r, soft })),
+                `${d.mode === "paint" ? "Painted" : "Erased"} a stroke (applied to the matte after segmentation).`);
+            return;
+        }
+        if (d.kind === "lasso") {
+            if (d.pts.length < 3) { setStatus("Draw a closed shape with the lasso.", "warn"); draw(); return; }
+            commit(addMark(st.sel, st.frame, "strokes", makeStroke(d.mode, d.pts, { r: 0, soft: 0, closed: true })),
+                `Lasso ${d.mode === "paint" ? "added" : "taken away"}.`);
+            return;
+        }
+        draw();
+    };
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerleave", () => { hover = null; if (!wiping && !drag) { updateTag(); draw(); } });
     canvas.addEventListener("dblclick", (e) => { if (st.tab === "result") { st.wipe = 1; draw(); e.stopPropagation(); } });
+    canvas.addEventListener("wheel", (e) => {
+        if (!st.plate) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const [bx, by] = boxXY(e);
+        const { cw, ch } = boxSize();
+        st.vw = zoomAt(st.vw, Math.exp(-e.deltaY * 0.0015), cw, ch, st.plate.width, st.plate.height, bx, by);
+        draw();
+    }, { passive: false });
+    // keys only while the frame has focus (never global: memory keybinding-choice-traps)
+    canvas.addEventListener("keydown", (e) => {
+        if (e.key === " " || e.code === "Space") { space = true; e.preventDefault(); e.stopPropagation(); return; }
+        const ed = editKey(e);
+        if (ed === "undo" || ed === "redo") { e.preventDefault(); e.stopPropagation(); undoRedo(ed); return; }
+        if (ed === "fit") { e.preventDefault(); e.stopPropagation(); st.vw = fitView(); draw(); return; }
+        if (ed === "delete") { e.preventDefault(); e.stopPropagation(); return; }   // never deletes the node from here
+        if (st.tab !== "pick" || qcMode) return;
+        const t = toolKey(e);
+        if (t) { e.preventDefault(); e.stopPropagation(); setTool(t); return; }
+        const bk = (st.tool === "brush" || st.tool === "erase") ? brushKey(e) : null;
+        if (bk) {
+            e.preventDefault();
+            e.stopPropagation();
+            st.brush = bk.what === "size" ? { ...st.brush, size: steppedBrushSize(st.brush.size, bk.up) }
+                : { ...st.brush, soft: steppedSoft(st.brush.soft, bk.up) };
+            updateBrushInfo();
+            draw();
+        }
+    });
+    canvas.addEventListener("keyup", (e) => { if (e.key === " " || e.code === "Space") { space = false; e.stopPropagation(); } });
+    canvas.addEventListener("blur", () => { space = false; });
 
     function hoverTag(e) {
         if (st.tab !== "pick" || st.detFrame !== st.frame || !st.objects.length) return;
@@ -747,7 +1051,7 @@ export function createViewer(node, opts) {
         const p = st.plate;
         if (!p) return;
         g.setTransform(s, 0, 0, s, 0, 0);
-        const r = fitRect(cw, ch, p.width, p.height);
+        const r = viewRect(cw, ch, p.width, p.height, st.vw);    // L9.428: pan / zoom
         if (st.tab === "result" && st.result && !(qcMode && st.peek)) paintResult(g, r, T);
         else paintPick(g, r, T);
     }
@@ -782,6 +1086,97 @@ export function createViewer(node, opts) {
             }
         }
         if (sel?.subject && sel.frame === st.frame) paintMarkers(g, r, T, sel);
+        paintMarks(g, r, T);
+    }
+
+    /** L9.428: the v2 marks of every object on this frame, the gesture in progress and the brush ring. */
+    function paintMarks(g, r, T) {
+        const X = (x) => r.x + x * r.w, Y = (y) => r.y + y * r.h;
+        const sel = st.sel;
+        const strokePath = (pts) => { g.beginPath(); pts.forEach((q, i) => (i ? g.lineTo(X(q[0]), Y(q[1])) : g.moveTo(X(q[0]), Y(q[1])))); };
+        const short = st.plate ? Math.min(st.plate.width, st.plate.height) : 1;
+        const pxPerPlate = r.w / Math.max(1, st.plate?.width || 1);
+        const drawStroke = (sk, pos) => {
+            const add = (sk.mode === "paint") === pos;
+            const col = sk.mode === "find" ? T.accent : add ? T.ok : T.danger;
+            g.save();
+            if (sk.closed) {
+                strokePath(sk.pts); g.closePath();
+                g.globalAlpha = 0.35; g.fillStyle = col; g.fill();
+                g.globalAlpha = 0.9; g.strokeStyle = col; g.lineWidth = 1.2; g.stroke();
+            } else {
+                strokePath(sk.pts);
+                g.lineCap = g.lineJoin = "round";
+                g.globalAlpha = sk.mode === "find" ? 0.8 : 0.45;
+                g.strokeStyle = col;
+                g.lineWidth = sk.mode === "find" ? 2 : Math.max(1, 2 * (sk.r || 0) * short * pxPerPlate);
+                g.stroke();
+            }
+            g.restore();
+        };
+        if (sel?.objects) {
+            sel.objects.forEach((o, oi) => {
+                const m = marksOn(sel, o, st.frame);
+                const pos = o.polarity !== "neg";
+                const active = oi === (sel.active | 0);
+                for (const sk of m.strokes || []) drawStroke(sk, pos);
+                for (const b of m.boxes || []) {
+                    const keep = pos ? !!b.label : false;
+                    const [x0, y0, x1, y1] = b.box;
+                    g.save();
+                    g.strokeStyle = keep ? T.ok : T.danger;
+                    g.lineWidth = active ? 2 : 1.2;
+                    if (!keep) g.setLineDash([5, 3]);
+                    g.strokeRect(X(x0), Y(y0), X(x1) - X(x0), Y(y1) - Y(y0));
+                    g.restore();
+                    if (active) {
+                        g.fillStyle = T.ink;
+                        for (const [hx, hy] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) g.fillRect(X(hx) - 3.5, Y(hy) - 3.5, 7, 7);
+                    }
+                }
+                for (const q of m.points || []) {
+                    const keep = pos ? !!q.label : false;
+                    const x = X(q.x), y = Y(q.y);
+                    g.beginPath(); g.arc(x, y, active ? 6 : 5, 0, Math.PI * 2);
+                    g.fillStyle = keep ? T.ok : T.danger; g.fill();
+                    g.lineWidth = 1.5; g.strokeStyle = T.ground; g.stroke();
+                    g.beginPath(); g.moveTo(x - 3, y); g.lineTo(x + 3, y);
+                    if (keep) { g.moveTo(x, y - 3); g.lineTo(x, y + 3); }
+                    g.stroke();
+                }
+            });
+        }
+        const d = drag;
+        if (d?.kind === "box") {
+            g.save();
+            g.strokeStyle = d.label ? T.ok : T.danger;
+            g.setLineDash([4, 3]);
+            g.lineWidth = 1.5;
+            g.strokeRect(X(d.start.x), Y(d.start.y), X(d.cur.x) - X(d.start.x), Y(d.cur.y) - Y(d.start.y));
+            g.restore();
+        } else if (d?.kind === "stroke") {
+            const { r: rr } = strokeRadius(st.brush.size, st.brush.soft, st.plate.width, st.plate.height);
+            drawStroke({ mode: d.mode, r: rr, pts: d.pts }, true);
+        } else if (d?.kind === "lasso" || d?.kind === "pick") {
+            if (d.pts.length > 1) drawStroke({ mode: d.kind === "pick" ? "find" : d.mode, closed: d.kind === "lasso", pts: d.pts, r: 0 }, true);
+        }
+        if ((st.tool === "brush" || st.tool === "erase") && (hover || d?.kind === "adjust")) {
+            const [hx, hy] = d?.kind === "adjust" ? d.s.origin : hover;
+            const outer = (st.brush.size / 2) * pxPerPlate;
+            const reach = brushReach(st.brush.size, st.brush.soft / 100) * pxPerPlate;
+            g.save();
+            g.strokeStyle = T.ink; g.lineWidth = 1.2;
+            g.beginPath(); g.arc(hx, hy, Math.max(2, outer), 0, Math.PI * 2); g.stroke();
+            if (st.brush.soft > 0) {
+                g.globalAlpha = 0.5; g.setLineDash([3, 3]);
+                g.beginPath(); g.arc(hx, hy, Math.max(1, Math.min(outer, reach) * (1 - st.brush.soft / 200)), 0, Math.PI * 2); g.stroke();
+            }
+            if (d?.kind === "adjust") {
+                g.setLineDash([]); g.globalAlpha = 1; g.fillStyle = T.ink; g.font = "11px sans-serif";
+                g.fillText(`${st.brush.size}px · soft ${st.brush.soft}%`, hx + outer + 6, hy);
+            }
+            g.restore();
+        }
     }
 
     function paintMarkers(g, r, T, sel) {
@@ -830,9 +1225,10 @@ export function createViewer(node, opts) {
         }
         const f = resultFrame(st.frame);
         const pImg = f ? resultImgs.get(viewUrl(api, f.plate)) : null;
-        const aImg = f ? resultImgs.get(viewUrl(api, f.alpha)) : null;
+        let aImg = f ? resultImgs.get(viewUrl(api, f.alpha)) : null;
         if (!pImg || !aImg) { if (plateImg) g.drawImage(plateImg, r.x, r.y, r.w, r.h); return; }
         if (st.view === "diff") { paintDiff(g, r, f, aImg, pImg); return; }   // L9.398 M3
+        aImg = lookOf(f, aImg);                       // L9.428: the live grow / feather / invert look (view only)
         // the cut-out: plate x alpha, at proxy size
         const cut = document.createElement("canvas");
         cut.width = pImg.naturalWidth;
@@ -931,12 +1327,37 @@ export function createViewer(node, opts) {
         updateTag();
     }
 
+    const lookCache = new Map();
+    /** The matte with the live look applied, at <= 1024 px (a canvas whose alpha is the matte); the image itself
+     *  when the look is neutral. */
+    function lookOf(f, aImg) {
+        const L = st.look;
+        if (!L.grow && !L.feather && !L.invert) return aImg;
+        const key = `${f.index}|${L.grow}|${L.feather}|${L.invert}`;
+        let c = lookCache.get(key);
+        if (c) return c;
+        const { w, h } = proxySize(aImg.naturalWidth || aImg.width, aImg.naturalHeight || aImg.height);
+        const src = document.createElement("canvas");
+        src.width = w; src.height = h;
+        const sg = src.getContext("2d", { willReadFrequently: true });
+        sg.drawImage(aImg, 0, 0, w, h);
+        const id = sg.getImageData(0, 0, w, h);
+        const a = new Float32Array(w * h);
+        for (let i = 0; i < a.length; i += 1) a[i] = id.data[i * 4 + 3] / 255;
+        const m = lookMatte(a, w, h, L);
+        for (let i = 0; i < a.length; i += 1) { id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = 255; id.data[i * 4 + 3] = Math.round(m[i] * 255); }
+        sg.putImageData(id, 0, 0);
+        if (lookCache.size > 24) lookCache.clear();
+        lookCache.set(key, src);
+        return src;
+    }
+
     function whiteOf(aImg) {                 // the alpha PNG as white-on-transparent (its colour channels may be anything)
         let c = _white.get(aImg);
         if (c) return c;
         c = document.createElement("canvas");
-        c.width = aImg.naturalWidth;
-        c.height = aImg.naturalHeight;
+        c.width = aImg.naturalWidth || aImg.width;
+        c.height = aImg.naturalHeight || aImg.height;
         const g = c.getContext("2d");
         g.drawImage(aImg, 0, 0);
         g.globalCompositeOperation = "source-in";
@@ -975,7 +1396,14 @@ export function createViewer(node, opts) {
             }
             g.globalAlpha = 1;
         }
-        if (st.sel?.subject) {                             // the pick frame
+        for (const o of st.sel?.objects || []) {           // L9.428: keyframes (stored for later propagation)
+            for (const k of Object.keys(o.keyframes || {})) {
+                const x = xOf(Number(k));
+                g.fillStyle = T.warn;
+                g.beginPath(); g.moveTo(x, 3); g.lineTo(x + 3, 6); g.lineTo(x, 9); g.lineTo(x - 3, 6); g.closePath(); g.fill();
+            }
+        }
+        if (hasSelection(st.sel)) {                        // the pick frame
             const x = xOf(st.sel.frame);
             g.fillStyle = T.accent;
             g.beginPath();
@@ -996,7 +1424,7 @@ export function createViewer(node, opts) {
             if (st.frame < res.start || st.frame >= res.start + res.count) t += " · not rendered";
             else if (res.empty && st.frame >= res.empty[0] && st.frame < res.empty[1]) t += " · empty (before the pick frame)";
             if (st.resultStale) t += " · selection changed since";
-        } else if (st.sel?.subject && st.sel.frame !== st.frame) {
+        } else if (hasSelection(st.sel) && st.sel.frame !== st.frame) {
             t += ` · pick frame ${st.sel.frame}`;
         }
         tag.hidden = false;
@@ -1077,7 +1505,7 @@ export function createViewer(node, opts) {
         if (qcMode) { updateQc(); return; }
         const p = st.plate;
         const pick = pickStep();
-        const sp = stepper({ plate: !!p, subject: !!st.sel?.subject, preview: st.previewDone, result: !!st.result,
+        const sp = stepper({ plate: !!p, subject: hasSelection(st.sel), preview: st.previewDone, result: !!st.result,
             busy: st.busy, pickStep: pick }, previewN());
         steps.replaceChildren(...sp.steps.map((s, i) => {
             const chip = el("button", `c2cv-step c2cv-step--${s.state}`, `${s.state === "done" ? "✓" : i + 1} ${s.label}`);
@@ -1136,6 +1564,17 @@ export function createViewer(node, opts) {
         } else {
             msg.hidden = true;
         }
+        // L9.428: tool palette or live look, and the object chips
+        pickTools.hidden = st.tab !== "pick";
+        lookTools.hidden = st.tab !== "result";
+        toolbox.style.visibility = p && pick ? "visible" : "hidden";
+        chipRow.style.visibility = p && pick && st.tab === "pick" ? "visible" : "hidden";
+        undoBtn.disabled = !history.canUndo || st.busy;
+        redoBtn.disabled = !history.canRedo || st.busy;
+        setPill(toolBar, st.tool);
+        updateBrushInfo();
+        updateLook();
+        renderChips();
         // tools + qc
         setPill(tabBar, st.tab);
         setPill(viewBar, st.view);
@@ -1190,7 +1629,8 @@ export function createViewer(node, opts) {
     }
 
     function syncFromWidget() {
-        const got = fromPicks(opts.getPicks?.() || "");
+        const raw = opts.getPicks?.() || "";
+        const got = fromPicks(raw) || fromPicksV2(raw);
         if (got) {
             st.sel = got.sel;
             st.text = got.text;
@@ -1200,6 +1640,8 @@ export function createViewer(node, opts) {
         } else {
             st.sel = null;
         }
+        st.lastSel = st.sel;
+        history.clear();                               // a widget change (load / paste) starts a new history
         update();
     }
 

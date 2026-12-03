@@ -1,0 +1,627 @@
+/**
+ * c2c_ui/widget_card.js — the C2C widget card (L9.423 / L9.426, Phase 0.2 of the Nightcall Crimson UI plan).
+ *
+ * One compact DOM panel stands in for a node's classic widget rows. The standard widgets stay the SINGLE source of
+ * truth: each card row mirrors one hidden widget, writes `widget.value` and runs the widget's own callback, so
+ * save / load, undo, API prompts, widget-to-input links and every other extension keep working through the widget.
+ * The card widget itself is display-only (`serialize = false` on the widget AND its options), placed after the
+ * node's last saved widget, so widgets_values positions never move (fe 1.53 restore-by-position, L9.102).
+ *
+ * Rows: numbers -> scrub control (drag, Shift fine, double-click to type a value or a sum, steppers, fill track in
+ * the pack accent, unit suffix); short combos -> segmented pill; long combos -> select; booleans -> off | on pill;
+ * one-line strings -> a value you double-click to edit (Enter commits, Esc cancels). Row options:
+ *   { widget, kind: "hidden" }                 managed + hidden with no row (another panel on the node edits it)
+ *   { widget, label?, unit?, kind?, when?(values, node), hint?, title?, step?, snap?, slider?, labels?{value: text} }
+ *   { section: "Caption" }                       a small uppercase caption with a hairline
+ *   { group: "more", label: "More" }             a disclosure; later rows (or rows with group: "more") fold under it
+ * A row also hides when the node's one visibility owner does not want its widget (`widget.__c2cWanted === false`,
+ * set by CNP js/_widget_visibility.js setWidgetVisible while a card manages the widget) - one owner per node.
+ * A row whose widget is driven by a link dims and says so. While a link is dragged, each row takes the drop for its
+ * widget, and every hidden widget reports its row's y, so the socket sits on the row (both renderers draw it there).
+ *
+ * PORTED FROM: ComfyUI-AusBoss js/shared/widget_card.mjs mountWidgetCard + js/shared/widget_visibility.mjs
+ * hideWidget/showWidget + js/shared/panel_layout.mjs pinVuePanelHeight (MIT, Copyright (c) 2026 ausboss,
+ * LICENSE-AUSBOSS.txt). Adapted to C2C tokens (--cu-*), double-click editing, owner-driven visibility, hints, the
+ * "More · n" count, the resize rules of c2c_ui (no per-frame loop: every update is event-driven).
+ *
+ * License: Apache-2.0 (adaptation).
+ */
+import {
+    CARD_PAD, GROUP_HEIGHT, HINT_HEIGHT, ROW_GAP, ROW_HEIGHT, SECTION_HEIGHT, WRAPPER_INSET, WRAPPER_TOP,
+    cardHeight, commitEdit, commitWidgetValue, comboValues, groupCount, isControl, isFloatWidget, isHeader, isSection,
+    normaliseRows, rowKind, rowTops, controlWidth, scrubSteps, shortHint, socketMap, stepDecimals, visibleRows, widgetTooltip,
+    prettyLabel,
+} from "./widget_card_core.js";
+import { keepKeyInField, makeScrubInput } from "./scrub_input.js";
+
+export const CARD_WIDGET = "c2c_widget_card";
+const STYLE_ID = "c2c-ui-widget-card-v1";
+
+const CSS = `
+.c2c-card{position:relative;box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:${ROW_GAP}px;
+  padding:${CARD_PAD}px 8px;overflow:hidden;border-radius:8px;background:var(--cu-sunken);
+  border:1px solid color-mix(in srgb,var(--cu-edge) 70%,transparent);font:12px/1.3 var(--cu-font-ui);
+  color:var(--cu-ink-soft);--cw-accent:var(--c2c-node-stripe,var(--cu-accent));pointer-events:none}
+.c2c-card *{box-sizing:border-box}
+.c2c-card__row{display:grid;grid-template-columns:minmax(64px,34%) 1fr;align-items:center;column-gap:8px;
+  height:${ROW_HEIGHT}px;flex:none;pointer-events:auto}
+.c2c-card__row.has-hint{height:${ROW_HEIGHT + HINT_HEIGHT}px;grid-template-rows:${ROW_HEIGHT}px ${HINT_HEIGHT}px}
+.c2c-card__row[hidden],.c2c-card__section[hidden],.c2c-card__group[hidden]{display:none}
+.c2c-card__label{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--cu-ink-soft);font-size:11px;
+  user-select:none;cursor:default}
+.c2c-card__hint{grid-column:1 / -1;font-size:10px;line-height:${HINT_HEIGHT}px;color:var(--cu-ink-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-style:italic}
+.c2c-card__ctl{display:flex;align-items:center;gap:6px;min-width:0;height:${ROW_HEIGHT}px}
+.c2c-card__row.is-linked .c2c-card__ctl{opacity:.45;pointer-events:none}
+.c2c-card__row.is-linked .c2c-card__label::after{content:" ← wired";color:var(--cw-accent);font-size:10px}
+.c2c-card__section{height:${SECTION_HEIGHT}px;flex:none;display:flex;align-items:flex-end;gap:8px;
+  color:var(--cu-ink-dim);font:600 10px/1 var(--cu-font-mono);letter-spacing:.08em;text-transform:uppercase;
+  user-select:none}
+.c2c-card__section::after{content:"";flex:1;height:1px;margin-bottom:4px;background:var(--cu-edge)}
+.c2c-card__group{height:${GROUP_HEIGHT}px;flex:none;display:flex;align-items:center;gap:6px;padding:0 4px;
+  border:1px solid transparent;border-radius:5px;background:transparent;color:var(--cu-ink-dim);
+  font:600 10px/1 var(--cu-font-mono);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;
+  text-align:left;pointer-events:auto}
+.c2c-card__group:hover{color:var(--cu-ink)}
+.c2c-card__group .glyph{display:inline-block;width:10px;transition:transform .12s}
+.c2c-card__group[aria-expanded="true"] .glyph{transform:rotate(90deg)}
+.c2c-card__group .count{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--cu-ink-dim)}
+.c2c-card button:focus-visible,.c2c-card select:focus-visible,.c2c-card input:focus-visible{outline:2px solid var(--cw-accent);
+  outline-offset:1px}
+.c2c-scrub{position:relative;display:flex;flex:1 1 0;min-width:0;height:22px;border:1px solid var(--cu-edge);
+  border-radius:5px;background:var(--cu-ground);overflow:hidden;color:var(--cu-ink);
+  font:500 12px var(--cu-font-mono);font-variant-numeric:tabular-nums}
+.c2c-scrub:focus-within{border-color:var(--cw-accent,var(--cu-accent))}
+.c2c-scrub.is-invalid{border-color:var(--cu-danger)}
+.c2c-scrub__fill{position:absolute;left:0;top:0;bottom:0;pointer-events:none;
+  background:color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 26%,transparent);
+  border-right:1px solid color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 70%,transparent)}
+.c2c-scrub>.c2c-scrub__input{position:relative;flex:1 1 auto;min-width:0;width:100%;height:100%;border:0;padding:0 4px;
+  margin:0;background:transparent;color:inherit;text-align:center;cursor:ew-resize;user-select:none;font:inherit;
+  outline:none;border-radius:0}
+.c2c-scrub.is-editing>.c2c-scrub__input{cursor:text;user-select:text;background:var(--cu-sunken)}
+.c2c-scrub.is-editing>.c2c-scrub__fill{display:none}
+.c2c-scrub>.c2c-scrub__unit{position:relative;flex:none;align-self:center;padding:0 4px 0 1px;color:var(--cu-ink-dim);
+  font:600 10px var(--cu-font-ui);letter-spacing:.04em;user-select:none;pointer-events:none}
+.c2c-scrub>.c2c-scrub__step{position:relative;flex:none;width:15px;display:flex;flex-direction:column;
+  border-left:1px solid var(--cu-edge);background:var(--cu-raised)}
+.c2c-scrub>.c2c-scrub__step>button{flex:1 1 0;min-height:0;border:0;background:transparent;color:var(--cu-ink-soft);
+  cursor:pointer;padding:0;margin:0;display:grid;place-items:center;border-radius:0}
+.c2c-scrub>.c2c-scrub__step>button:hover{color:var(--cw-accent,var(--cu-accent));background:var(--cu-panel)}
+.c2c-card__seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:100%;height:22px;padding:2px;
+  border:1px solid var(--cu-edge);border-radius:5px;background:var(--cu-ground)}
+.c2c-card__seg button{min-width:0;border:0;border-radius:3px;padding:0 3px;background:transparent;
+  color:var(--cu-ink-soft);font:600 11px/1 var(--cu-font-ui);cursor:pointer;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.c2c-card__seg button:hover{color:var(--cu-ink)}
+.c2c-card__seg button[aria-checked="true"]{background:var(--cw-accent,var(--cu-accent));color:var(--cu-on-accent)}
+.c2c-card__select{width:100%;height:22px;padding:0 22px 0 7px;border:1px solid var(--cu-edge);border-radius:5px;
+  background:var(--cu-ground);color:var(--cu-ink);font:500 12px var(--cu-font-ui);cursor:pointer;min-width:0;
+  text-overflow:ellipsis;appearance:none;-webkit-appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--cu-ink-soft) 50%),linear-gradient(135deg,var(--cu-ink-soft) 50%,transparent 50%);
+  background-position:calc(100% - 12px) 9px,calc(100% - 8px) 9px;background-size:4px 4px;background-repeat:no-repeat}
+.c2c-card__select option{background:var(--cu-panel);color:var(--cu-ink)}
+.c2c-card__text{width:100%;height:22px;padding:0 7px;border:1px solid var(--cu-edge);border-radius:5px;
+  background:var(--cu-ground);color:var(--cu-ink);font:12px var(--cu-font-mono);min-width:0;cursor:default;
+  text-overflow:ellipsis}
+.c2c-card__text[readonly]{user-select:none}
+.c2c-card__text:not([readonly]){cursor:text;border-color:var(--cw-accent,var(--cu-accent));background:var(--cu-sunken)}
+.c2c-card__text::placeholder{color:var(--cu-ink-dim);font-style:italic}
+.c2c-card__corner{position:absolute;top:2px;right:4px;pointer-events:auto}
+`;
+
+export function ensureCardStyles() {
+    if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    const el = document.createElement("style");
+    el.id = STYLE_ID;
+    el.textContent = CSS;
+    document.head.appendChild(el);
+}
+
+/** True when `name` is an accessor somewhere on the object's prototype chain (not an own property). */
+function protoAccessor(obj, name) {
+    for (let p = Object.getPrototypeOf(obj); p; p = Object.getPrototypeOf(p)) {
+        const d = Object.getOwnPropertyDescriptor(p, name);
+        if (d) return !!(d.get || d.set);
+    }
+    return false;
+}
+
+// ── hide / show a standard widget (both renderers) ─────────────────────────────────────────────────────────────────
+const STASH = "__c2cCardStash";
+
+/** Collapse a widget to no space in classic LiteGraph and hide it in Nodes 2.0; the value and socket stay. */
+export function hideWidget(w) {
+    if (!w) return false;
+    if (w[STASH]) { if (w.options) w.options.hidden = true; return false; }
+    let options = w.options ?? {};
+    w[STASH] = {
+        computeSize: w.computeSize, computeLayoutSize: w.computeLayoutSize, draw: w.draw,
+        own: Object.fromEntries(["computeSize", "computeLayoutSize", "draw"].map((k) => [k, Object.prototype.hasOwnProperty.call(w, k)])),
+        hidden: w.hidden, optionsHidden: options.hidden,
+    };
+    w.hidden = true;
+    options.hidden = true;
+    // fe 1.53+ BaseWidget keeps options in a reactive store behind a prototype accessor whose setter already carries
+    // `hidden` over (and Nodes 2.0 reads that store): never shadow it. Older plain widgets get an own accessor that
+    // re-applies the flag when the frontend swaps the options object (restore, control_after_generate).
+    if (!protoAccessor(w, "options")) {
+        try {
+            Object.defineProperty(w, "options", {
+                configurable: true, enumerable: true,
+                get: () => options,
+                set: (next) => { options = next ?? {}; options.hidden = true; },
+            });
+            w[STASH].ownOptions = true;
+        } catch (_e) { w.options = options; }
+    }
+    w.computeSize = () => [0, -4];
+    w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+    w.draw = () => {};
+    if (w.element) w.element.style.display = "none";
+    return true;
+}
+
+export function showWidget(w) {
+    const s = w?.[STASH];
+    if (!s) return false;
+    for (const k of ["computeSize", "computeLayoutSize", "draw"]) {
+        if (!s.own[k]) delete w[k]; else w[k] = s[k];
+    }
+    if (s.ownOptions) {
+        const options = w.options;
+        try { delete w.options; } catch (_e) { /* not configurable */ }
+        w.options = options;
+    }
+    if (w.options) { if (s.optionsHidden === undefined) delete w.options.hidden; else w.options.hidden = s.optionsHidden; }
+    w.hidden = s.hidden;
+    if (w.element) w.element.style.display = "";
+    w[STASH] = undefined;
+    return true;
+}
+
+// ── helpers ────────────────────────────────────────────────────────────────────────────────────────────────────────
+const el = (tag, cls = "", text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+};
+const findWidget = (node, name) => node.widgets?.find((w) => w?.name === name) ?? null;
+const widgetSlot = (node, name) => node.inputs?.find((i) => i?.widget?.name === name) ?? null;
+const isLinked = (node, name) => { const s = widgetSlot(node, name); return !!(s && s.link != null); };
+const isVue = () => {
+    try { return globalThis.app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled") === true || !!globalThis.LiteGraph?.vueNodesMode; }
+    catch (_e) { return false; }
+};
+/** Tell core's change tracker a gesture finished (one undo step). */
+export function markChanged() {
+    try { globalThis.app?.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.(); } catch (_e) { /* ignore */ }
+    try { globalThis.app?.graph?.setDirtyCanvas?.(true, true); } catch (_e) { /* ignore */ }
+}
+
+/**
+ * Mount a card on `node`. Returns the card state { element, widget, refresh(), dispose(), rows } or null when no
+ * row found its widget. Options:
+ *   rows        row list (see header); `normaliseRows` gives every row its group
+ *   minWidth    node width floor while the card is on (default 280)
+ *   accent      pack colour for fills / focus ("#b494ff"); default the node's Nodes 2.0 stripe or the C2C accent
+ *   corner      an element placed in the card's top-right corner (a "?" button)
+ *   fit(node)   called after the card's height changed (Nodes 2.0: the owner's fit-to-content); classic default:
+ *               the node keeps its extra height and moves by the change, never below its computed floor
+ *   nodeData    the definition, for tooltips (default node.constructor.nodeData)
+ */
+export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corner = null, fit = null, nodeData = null } = {}) {
+    if (!node || node.__c2cCard) return node?.__c2cCard ?? null;
+    ensureCardStyles();
+    const def = nodeData ?? node.constructor?.nodeData ?? {};
+    const list = normaliseRows(rows).filter((r) => !isControl(r) || findWidget(node, r.widget));
+    if (!list.some(isControl)) return null;
+
+    const root = el("div", "c2c-card c2c-ui-card");
+    root.setAttribute("role", "group");
+    root.setAttribute("aria-label", `${node.title || def.display_name || "Node"} settings`);
+    if (accent) root.style.setProperty("--cw-accent", accent);
+    const state = { node, element: root, rows: list, entries: [], height: 0, widget: null, disposed: false,
+        managed: [], socketed: [], queued: false };
+    node.__c2cCard = state;
+
+    const values = () => Object.fromEntries((node.widgets ?? []).map((w) => [w.name, w.value]));
+    const PROP = "c2c_card_open";
+    const groupOpen = (g) => Array.isArray(node.properties?.[PROP]) && node.properties[PROP].includes(g);
+    const setGroupOpen = (g, open) => {
+        node.properties ??= {};
+        const s = new Set(Array.isArray(node.properties[PROP]) ? node.properties[PROP] : []);
+        if (open) s.add(g); else s.delete(g);
+        node.properties[PROP] = [...s];
+        refresh();
+    };
+    const setWidget = (name, value, settle = true) => {
+        const w = findWidget(node, name);
+        if (!w || w.value === value) return;
+        commitWidgetValue(node, w, value, globalThis.app?.canvas);
+        node.setDirtyCanvas?.(true, true);
+        if (settle) markChanged();
+    };
+
+    // ── builders: each returns sync(values) ──
+    const buildScrub = (row, w, into) => {
+        const isFloat = isFloatWidget(w);
+        const s = scrubSteps(w.options, isFloat, row.unit === "px");
+        const step = row.step ?? s.step;
+        const ctl = makeScrubInput({
+            value: Number(w.value) || 0, min: Number(w.options?.min ?? -Infinity), max: Number(w.options?.max ?? Infinity),
+            step, fineStep: s.fineStep, decimals: row.decimals ?? s.decimals, isFloat,
+            minDecimals: isFloat ? Math.min(row.decimals ?? s.decimals, Math.max(1, stepDecimals(step))) : null,
+            unit: row.unit || "", label: row.label, title: row.title ?? widgetTooltip(def, row.widget, w),
+            snap: !!row.snap, slider: row.slider !== false,
+            onChange: (v) => setWidget(row.widget, isFloat ? v : Math.round(v), false),
+            onSettle: markChanged,
+        });
+        into.append(ctl.root);
+        state.editors.set(row.widget, () => ctl.edit());
+        return (vals) => ctl.set(Number(vals[row.widget]) || 0);
+    };
+    const buildSegment = (row, w, into, bool = false) => {
+        const seg = el("div", "c2c-card__seg");
+        seg.setAttribute("role", "radiogroup");
+        seg.setAttribute("aria-label", row.label);
+        const buttons = new Map();
+        let built = [];
+        const add = (v) => {
+            const label = bool ? (v ? (row.onText ?? "on") : (row.offText ?? "off")) : (row.labels?.[v] ?? String(v));
+            const b = el("button", "", label);
+            b.type = "button";
+            b.setAttribute("role", "radio");
+            b.title = row.titles?.[v] ?? String(label);
+            b.addEventListener("pointerdown", (e) => e.stopPropagation());
+            b.addEventListener("click", (e) => { e.stopPropagation(); setWidget(row.widget, v); });
+            seg.append(b);
+            buttons.set(v, b);
+        };
+        const build = () => {
+            seg.textContent = ""; buttons.clear();
+            built = bool ? [false, true] : comboValues(w);
+            built.forEach(add);
+        };
+        build();
+        // arrow keys move inside a radiogroup
+        seg.addEventListener("keydown", (e) => {
+            keepKeyInField(e);
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            const vals = [...buttons.keys()];
+            const i = vals.indexOf(bool ? !!w.value : w.value);
+            const n = vals[(i + (e.key === "ArrowRight" ? 1 : -1) + vals.length) % vals.length];
+            setWidget(row.widget, n);
+            buttons.get(n)?.focus();
+            e.preventDefault();
+        });
+        into.append(seg);
+        return (vals) => {
+            if (!bool) {
+                const now = comboValues(w);
+                if (now.length !== built.length || now.some((v, i) => v !== built[i])) build();
+            }
+            const cur = bool ? !!vals[row.widget] : vals[row.widget];
+            if (!bool && typeof cur === "string" && cur !== "" && !buttons.has(cur)) add(cur);
+            for (const [v, b] of buttons) {
+                const on = v === cur;
+                b.setAttribute("aria-checked", String(on));
+                b.tabIndex = on ? 0 : -1;
+            }
+        };
+    };
+    const buildSelect = (row, w, into) => {
+        const sel = el("select", "c2c-card__select");
+        sel.title = row.title ?? widgetTooltip(def, row.widget, w);
+        sel.setAttribute("aria-label", row.label);
+        let shown = null;
+        const fill = (cur) => {
+            const opts = comboValues(w);
+            const listed = opts.includes(cur) || cur === undefined || cur === "" ? opts : [...opts, cur];
+            const key = listed.join("\u0001");
+            if (key !== shown) {
+                shown = key;
+                sel.textContent = "";
+                for (const v of listed) { const o = el("option", "", row.labels?.[v] ?? String(v)); o.value = String(v); sel.append(o); }
+            }
+            sel.value = String(cur ?? "");
+            sel.title = `${String(cur ?? "")}\n${row.title ?? widgetTooltip(def, row.widget, w)}`.trim();
+        };
+        sel.addEventListener("pointerdown", (e) => e.stopPropagation());
+        sel.addEventListener("keydown", keepKeyInField);
+        sel.addEventListener("change", () => {
+            const opts = comboValues(w);
+            const hit = opts.find((v) => String(v) === sel.value);
+            setWidget(row.widget, hit !== undefined ? hit : sel.value);
+        });
+        into.append(sel);
+        return (vals) => fill(vals[row.widget]);
+    };
+    const buildText = (row, w, into) => {
+        const input = el("input", "c2c-card__text");
+        input.type = "text";
+        input.readOnly = true;
+        input.spellcheck = false;
+        input.placeholder = row.placeholder ?? "double-click to type";
+        input.setAttribute("aria-label", row.label);
+        input.title = `${row.title ?? widgetTooltip(def, row.widget, w)}\nDouble-click to edit · Enter commits · Esc cancels`.trim();
+        let before = "";
+        const begin = () => {
+            if (!input.readOnly) return;
+            before = String(findWidget(node, row.widget)?.value ?? "");
+            input.readOnly = false; input.focus(); input.select();
+        };
+        const end = (accept) => {
+            if (input.readOnly) return;
+            input.readOnly = true;
+            const r = commitEdit(input.value, { kind: "text", current: before });
+            if (accept && r.changed) setWidget(row.widget, r.value);
+            else input.value = before;
+        };
+        input.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+        input.addEventListener("dblclick", (e) => { e.preventDefault(); e.stopPropagation(); begin(); });
+        input.addEventListener("blur", () => end(true));
+        input.addEventListener("keydown", (e) => {
+            keepKeyInField(e);
+            if (input.readOnly) { if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); begin(); } return; }
+            if (e.key === "Enter") { e.preventDefault(); end(true); }
+            else if (e.key === "Escape") { e.preventDefault(); end(false); }
+        });
+        into.append(input);
+        state.editors.set(row.widget, begin);
+        return (vals) => { if (input.readOnly) input.value = String(vals[row.widget] ?? ""); };
+    };
+    state.editors = new Map();
+
+    // ── build rows ──
+    for (const row of list) {
+        if (isSection(row)) {
+            const s = el("div", "c2c-card__section", row.section);
+            state.entries.push({ row, element: s, syncs: [] });
+            root.append(s);
+            continue;
+        }
+        if (isHeader(row)) {
+            const h = el("button", "c2c-card__group");
+            h.type = "button";
+            h.title = row.title ?? "Show / hide the secondary settings";
+            const glyph = el("span", "glyph", "▸");
+            const count = el("span", "count", "");
+            h.append(glyph, el("span", "", row.label ?? "More"), count);
+            h.addEventListener("pointerdown", (e) => e.stopPropagation());
+            h.addEventListener("click", (e) => { e.stopPropagation(); setGroupOpen(row.group, !groupOpen(row.group)); });
+            state.entries.push({ row, element: h, header: true, count, syncs: [] });
+            root.append(h);
+            continue;
+        }
+        const w = findWidget(node, row.widget);
+        // the widget's real type: an owner may already have set type = "hidden" (CNP setWidgetVisible)
+        w.__c2cCardType = w.__mec_origType ?? w.type;
+        const kind = rowKind(row, w, controlWidth(Math.max(minWidth, Number(node.size?.[0]) || 0)));
+        if (kind === "skip") continue;
+        if (kind === "hidden") {
+            // another panel on the node owns this control (e.g. the lerp panel's curve chips): the widget stays
+            // the saved value, hidden under the card, its socket on the card's top edge
+            if (w.__c2cWanted === undefined) w.__c2cWanted = !(w.__mec_hidden === true);
+            hideWidget(w);
+            w.__c2cCard = state;
+            state.managed.push(w);
+            continue;
+        }
+        // the owner's verdict before the card took the widget over (it may already be hidden)
+        if (w.__c2cWanted === undefined) w.__c2cWanted = !(w.__mec_hidden === true);
+        hideWidget(w);
+        w.__c2cCard = state;
+        state.managed.push(w);
+        const line = el("div", "c2c-card__row");
+        const label = el("span", "c2c-card__label", row.label ?? prettyLabel(row.widget));
+        const tip = row.title ?? widgetTooltip(def, row.widget, w);
+        label.title = tip ? `${tip}\n(double-click to edit)` : "double-click to edit";
+        label.addEventListener("dblclick", (e) => { e.stopPropagation(); state.editors.get(row.widget)?.(); });
+        const ctl = el("div", "c2c-card__ctl");
+        let sync;
+        if (kind === "scrub") sync = buildScrub(row, w, ctl);
+        else if (kind === "segment") sync = buildSegment(row, w, ctl);
+        else if (kind === "switch") sync = buildSegment(row, w, ctl, true);
+        else if (kind === "select") sync = buildSelect(row, w, ctl);
+        else sync = buildText(row, w, ctl);
+        line.append(label, ctl);
+        if (row.hint) {
+            const text = typeof row.hint === "string" ? row.hint : shortHint(tip);
+            if (text) { line.classList.add("has-hint"); line.append(el("div", "c2c-card__hint", text)); }
+            else row.hint = false;
+        }
+        state.entries.push({ row, element: line, syncs: [sync], name: row.widget });
+        root.append(line);
+    }
+    if (corner) {
+        const c = el("div", "c2c-card__corner");
+        c.append(corner);
+        root.append(c);
+    }
+    if (!state.managed.length) { node.__c2cCard = undefined; return null; }
+
+    // empty card space falls through to the canvas (node drag); controls keep their own pointer events
+    root.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button,input,select,.c2c-scrub")) e.stopPropagation();
+    });
+
+    // ── the DOM widget: display-only, after the last saved widget ──
+    const widget = node.addDOMWidget(CARD_WIDGET, "c2c-card", root, {
+        serialize: false, hideOnZoom: false,
+        getMinHeight: () => state.height + WRAPPER_INSET,
+        getMaxHeight: () => state.height + WRAPPER_INSET,
+    });
+    widget.serialize = false;                  // options.serialize alone still saves it (fe 1.53, L9.102)
+    if (widget.options) widget.options.serialize = false;
+    widget.computeSize = (width) => [Math.max(minWidth, Number(width || node.size?.[0] || minWidth)), state.height + WRAPPER_INSET];
+    widget.computeLayoutSize = undefined;       // Nodes 2.0: a fixed row, never a share of spare height (AusBoss)
+    state.widget = widget;
+    try {
+        const arr = node.widgets;
+        const at = arr.indexOf(widget);
+        let lastSaved = -1;
+        arr.forEach((x, i) => { if (x !== widget && x.serialize !== false && x.options?.serialize !== false) lastSaved = i; });
+        if (at > lastSaved + 1) { arr.splice(at, 1); arr.splice(lastSaved + 1, 0, widget); }
+    } catch (_e) { /* order is cosmetic */ }
+    // width floor: DOM widget computeSize gives height only, so the node's computeSize carries the floor
+    const ownCompute = node.computeSize;
+    node.computeSize = function (...a) {
+        const out = ownCompute.apply(this, a);
+        if (state.disposed) return out;
+        return [Math.max(out[0], minWidth), out[1]];
+    };
+    root.style.minWidth = `${Math.max(0, minWidth - 20)}px`;
+
+    // ── sockets: each hidden widget with an input slot reports its row's y ──
+    let sockets = new Map();
+    for (const w of state.managed) {
+        if (!widgetSlot(node, w.name)) continue;
+        const desc = Object.getOwnPropertyDescriptor(w, "y");
+        if (desc?.get) continue;
+        let stored = w.y;
+        try {
+            Object.defineProperty(w, "y", {
+                configurable: true, enumerable: true,
+                get: () => (state.disposed || !Number.isFinite(Number(state.widget?.y)) ? stored : (sockets.get(w.name) ?? stored)),
+                set: (v) => { stored = v; },
+            });
+            state.socketed.push({ w, restore: () => { delete w.y; w.y = stored; } });
+        } catch (_e) { /* sealed widget */ }
+    }
+    // while a link is dragged, the row under the pointer takes the drop for its widget
+    const rowAt = (canvasY) => {
+        const cardY = Number(state.widget?.y);
+        if (!Number.isFinite(cardY)) return null;
+        const local = canvasY - node.pos[1] - cardY - WRAPPER_TOP;
+        const vis = state.visible || [];
+        const tops = rowTops(vis);
+        for (let i = 0; i < vis.length; i++) {
+            if (!isControl(vis[i])) continue;
+            if (local >= tops[i] && local <= tops[i] + ROW_HEIGHT) return vis[i].widget;
+        }
+        return null;
+    };
+    const ownGetWidgetOnPos = node.getWidgetOnPos;
+    if (typeof ownGetWidgetOnPos === "function") {
+        node.getWidgetOnPos = function (x, y, inc) {
+            const found = ownGetWidgetOnPos.call(this, x, y, inc);
+            if (state.disposed || found !== state.widget) return found;
+            if (!globalThis.app?.canvas?.linkConnector?.isConnecting) return found;
+            const name = rowAt(y);
+            return (name && findWidget(this, name)) || found;
+        };
+    }
+
+    // ── refresh (event-driven only) ──
+    function refresh() {
+        state.queued = false;
+        if (state.disposed) return;
+        const vals = values();
+        const groups = {};
+        for (const e of state.entries) if (e.header) groups[e.row.group] = groupOpen(e.row.group);
+        const ctx = { node, wanted: (name) => findWidget(node, name)?.__c2cWanted };
+        const vis = visibleRows(list, vals, groups, ctx);
+        state.visible = vis;
+        const shown = new Set(vis);
+        for (const e of state.entries) {
+            const on = shown.has(e.row);
+            e.element.hidden = !on;
+            if (e.header) {
+                e.element.setAttribute("aria-expanded", String(!!groups[e.row.group]));
+                e.count.textContent = String(groupCount(list, e.row.group, vals, ctx));
+            }
+            if (!on || !e.name) continue;
+            const linked = isLinked(node, e.name);
+            e.element.classList.toggle("is-linked", linked);
+            for (const s of e.syncs) { try { s(vals); } catch (err) { console.error(err); } }
+        }
+        const cardY = Number(state.widget?.y);
+        sockets = socketMap(list, vis, Number.isFinite(cardY) ? cardY : 0);
+        const h = cardHeight(vis);
+        root.style.height = `${h}px`;
+        if (h !== state.height) {
+            const first = !state.height;
+            const change = first ? 0 : h - state.height;
+            state.height = h;
+            if (typeof fit === "function" && isVue()) {
+                try { fit(node); } catch (_e) { /* cosmetic */ }
+            } else if (!state.restoring && node.size) {
+                try {
+                    const floor = node.computeSize()[1];
+                    const want = first ? Math.max(node.size[1], floor) : Math.max(floor, node.size[1] + change);
+                    node.setSize([Math.max(node.size[0], minWidth), want]);
+                } catch (_e) { /* cosmetic */ }
+            }
+        }
+        node._widgetSlotsDirty = true;
+        node.setDirtyCanvas?.(true, true);
+    }
+    const refreshSoon = () => {
+        if (state.queued || state.disposed) return;
+        state.queued = true;
+        queueMicrotask(refresh);
+    };
+    state.refresh = refresh;
+    state.refreshSoon = refreshSoon;
+
+    const chain = (obj, name, fn) => {
+        const prev = obj[name];
+        obj[name] = function (...a) { const r = prev?.apply(this, a); try { fn.apply(this, a); } catch (e) { console.error(e); } return r; };
+        return () => { obj[name] = prev; };
+    };
+    const undo = [];
+    for (const w of state.managed) undo.push(chain(w, "callback", refreshSoon));
+    undo.push(chain(node, "onConfigure", (info) => {
+        state.restoring = true;
+        queueMicrotask(() => {
+            for (const w of state.managed) hideWidget(w);
+            try { refresh(); } finally { state.restoring = false; }
+            // a save made before the card fits the classic rows: never leave the card clipped
+            try {
+                const floor = node.computeSize()[1];
+                if (!isVue() && node.size[1] < floor) node.setSize([node.size[0], floor]);
+            } catch (_e) { /* cosmetic */ }
+        });
+    }));
+    undo.push(chain(node, "onConnectionsChange", refreshSoon));
+    // A removed node releases its card at once (both renderers; a subgraph convert's old instance too): every
+    // listener lives on the card's own elements, so dropping them + the chained hooks frees the whole closure. A node
+    // added back gets a new card from its mounter (CNP js/c2c_widget_cards.js onAdded).
+    undo.push(chain(node, "onRemoved", () => state.dispose()));
+
+    state.dispose = () => {
+        if (state.disposed) return;
+        state.disposed = true;
+        for (const s of state.socketed) s.restore();
+        for (const u of undo.reverse()) u();
+        if (typeof ownGetWidgetOnPos === "function") node.getWidgetOnPos = ownGetWidgetOnPos;
+        node.computeSize = ownCompute;
+        for (const w of state.managed) {
+            showWidget(w);
+            w.__c2cCard = undefined;
+        }
+        try {
+            // removeWidget also drops it from the frontend's DOM-widget store (a bare splice left the element there)
+            if (node.widgets?.includes(widget) && typeof node.removeWidget === "function") node.removeWidget(widget);
+            else {
+                const i = node.widgets?.indexOf(widget) ?? -1;
+                if (i >= 0) node.widgets.splice(i, 1);
+                widget.onRemove?.();
+            }
+        } catch (_e) { /* node mid-removal */ }
+        try { root.remove(); root.replaceChildren?.(); } catch (_e) { /* ignore */ }
+        state.editors.clear();
+        state.entries.length = 0;
+        state.managed.length = 0;
+        state.socketed.length = 0;
+        state.visible = [];
+        sockets = new Map();
+        state.widget = null;
+        state.node = null;
+        node.__c2cCard = undefined;
+    };
+    refresh();
+    return state;
+}

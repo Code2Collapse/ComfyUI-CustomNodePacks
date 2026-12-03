@@ -17,6 +17,22 @@ Schema version 1, coordinates normalised to the plate (0..1, origin top left):
      "plate": {"frames": 120, "w": 1920, "h": 1080},
      "range": {"start": 12, "count": 17}}
 
+Schema version 2 (wave 1, 2026-12-03, owner L9.428) - written ONLY when a v2 feature is used, so a v1 selection
+stays byte-identical. Same coordinates; adds objects with polarity, pos/neg points and boxes, strokes, keyframes:
+
+    {"v": 2, "frame": 12, "text": "", "model": "", "plate": {...},
+     "objects": [{"id": 1, "label": "Hanuman", "polarity": "pos",
+                  "points": [{"x": 0.41, "y": 0.52, "label": 1}, {"x": 0.40, "y": 0.30, "label": 0}],
+                  "boxes": [{"box": [0.30, 0.20, 0.55, 0.90], "label": 1}],
+                  "strokes": [{"mode": "paint", "r": 0.02, "soft": 0.3, "pts": [[0.4, 0.5], [0.42, 0.51]]},
+                              {"mode": "paint", "closed": true, "r": 0.0, "soft": 0, "pts": [...lasso...]}],
+                  "keyframes": {"48": {"points": [...], "boxes": [...], "strokes": [...]}}}]}
+
+strokes: mode paint | erase | find (a Pick drag: turned into SAM points along the stroke); r = radius as a share of
+the plate's SHORT side; soft 0..1 (0 = hard edge, 1 = the whole radius fades); closed = a lasso (filled polygon).
+A "neg" object is something to take away: its positive marks become negative ones. Keyframes other than the pick
+frame are kept but not read yet (multi-keyframe propagation is wave 3); the run's report says so.
+
 `range` is only written into the viewer's own helper prompts (the preview chunk); the saved widget never has it.
 `text` is what the viewer's Find used; the run prompts with the points and the box, not the text (text plus points
 would ask SAM for every match again). Every error is a plain sentence that says what to do.
@@ -29,6 +45,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 1
+#: The newest schema this node reads (v1 is still what the viewer writes when no v2 feature is used).
+VERSION_MAX = 2
 #: Margin added around the subject's box (share of the box size) so the box never crops the edge SAM has to find.
 BOX_MARGIN = 0.04
 #: The plate's aspect may change this much (resize, crop by a pixel) before the selection is called stale.
@@ -68,6 +86,8 @@ class Picks:
     range_start: Optional[int] = None
     range_count: Optional[int] = None
     raw: str = ""
+    version: int = 1
+    objects: List["Obj"] = field(default_factory=list)
 
     @property
     def has_range(self) -> bool:
@@ -81,6 +101,15 @@ class Prompts:
     negative: List[Tuple[float, float]]
     box: Optional[List[int]]
     frame: int
+    #: v2 only (empty for v1): negative boxes in pixels (subtracted after segmentation), strokes in pixels
+    #: ({"mode": "paint"|"erase", "r", "soft", "pts", "closed"}), notes for the info output.
+    neg_boxes: List[List[int]] = field(default_factory=list)
+    strokes: List[Dict[str, Any]] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def has_edits(self) -> bool:
+        return bool(self.neg_boxes or self.strokes)
 
     def positive_json(self) -> str:
         return json.dumps([[round(x, 2), round(y, 2)] for x, y in self.positive])
@@ -151,13 +180,15 @@ def parse(text: Any) -> Optional[Picks]:
         raise ValueError(f"The viewer selection (picks) is not valid JSON. {_REPICK}") from None
     if not isinstance(data, dict):
         raise ValueError(f"The viewer selection (picks) is not a JSON object. {_REPICK}")
+    v = int(_num(data.get("v", VERSION), "version"))
+    if v == 2:
+        return _parse_v2(data, s)
     # nothing clicked yet (the viewer keeps the Find text before the first click): no selection, not an error
     if not any(data.get(k) for k in ("subject", "add", "excluded", "cut")):
         return None
-    v = int(_num(data.get("v", VERSION), "version"))
     if v != VERSION:
         raise ValueError(f"The viewer selection was written by a newer version of this node (format {v}, this "
-                         f"node reads {VERSION}). Update ComfyUI-CustomNodePacks, or pick again.")
+                         f"node reads up to {VERSION_MAX}). Update ComfyUI-CustomNodePacks, or pick again.")
     if data.get("subject") in (None, {}):
         raise ValueError(f"The viewer selection has no subject. Click the subject in the viewer first. {_REPICK}")
     frame = int(_num(data.get("frame", 0), "frame"))
@@ -224,6 +255,8 @@ def slice_frames(t: Any, start: int, stop: int, frames: int):
 
 def prompts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Prompts:
     """The selection in pixels of a ``width`` x ``height`` plate."""
+    if p.version == 2:
+        return _prompts_v2(p, width, height, frame_offset)
     W, H = float(width), float(height)
 
     def px(m: Marker) -> Tuple[float, float]:
@@ -247,6 +280,480 @@ def prompts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Prompts
 
 def summary(p: Picks) -> Dict[str, Any]:
     """What the info output records about the selection (counts, never the coordinates' meaning)."""
+    if p.version == 2:
+        return {"v": 2, "frame": p.frame, "objects": [
+            {"id": o.id, "label": o.label, "polarity": o.polarity, "points": len(o.points), "boxes": len(o.boxes),
+             "strokes": len(o.strokes), "keyframes": sorted(o.keyframes)} for o in p.objects],
+            "text": p.text, "model": p.model or ""}
     return {"frame": p.frame, "subject": p.subject.label or "point", "excluded": len(p.excluded),
             "add": len(p.add), "cut": len(p.cut), "text": p.text, "model": p.model or "",
             "box": p.subject.box is not None}
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# Schema v2 (wave 1, 2026-12-03, ledger L9.428)
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+#: Interior negative points for a negative box: its centre and four points this far in from its corners (share of
+#: the box size), so SAM is told "not this" without a point on the box's own edge.
+NEG_BOX_INSET = 0.25
+STROKE_MODES = ("paint", "erase", "find")
+
+
+@dataclass
+class Stroke:
+    mode: str
+    pts: List[Tuple[float, float]]
+    r: float = 0.0
+    soft: float = 0.0
+    closed: bool = False
+
+
+@dataclass
+class Marks:
+    points: List[Tuple[float, float, int]] = field(default_factory=list)
+    boxes: List[Tuple[Tuple[float, float, float, float], int]] = field(default_factory=list)
+    strokes: List[Stroke] = field(default_factory=list)
+
+
+@dataclass
+class Obj:
+    id: int
+    label: str = ""
+    polarity: str = "pos"
+    points: List[Tuple[float, float, int]] = field(default_factory=list)
+    boxes: List[Tuple[Tuple[float, float, float, float], int]] = field(default_factory=list)
+    strokes: List[Stroke] = field(default_factory=list)
+    keyframes: Dict[int, Marks] = field(default_factory=dict)
+
+
+def _label01(v: Any, what: str) -> int:
+    if v in (None, ""):
+        return 1
+    if v in (0, 1, True, False) and not isinstance(v, float):
+        return int(v)
+    raise ValueError(f"The viewer selection has a {what} label {v!r} (1 = keep, 0 = take away expected). {_REPICK}")
+
+
+def _marks(raw: Any, what: str) -> Marks:
+    if raw in (None, ""):
+        return Marks()
+    if not isinstance(raw, dict):
+        raise ValueError(f"The viewer selection's {what} is not an object. {_REPICK}")
+    m = Marks()
+    for i, pt in enumerate(raw.get("points") or []):
+        if not isinstance(pt, dict):
+            raise ValueError(f"The viewer selection has a {what} point that is not an object. {_REPICK}")
+        m.points.append((_unit(pt.get("x"), f"{what} point x"), _unit(pt.get("y"), f"{what} point y"),
+                         _label01(pt.get("label"), f"{what} point")))
+    for bx in raw.get("boxes") or []:
+        box = bx.get("box") if isinstance(bx, dict) else None
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise ValueError(f"The viewer selection has a {what} box that is not [x0, y0, x1, y1]. {_REPICK}")
+        x0, y0, x1, y1 = (_unit(b, f"{what} box") for b in box)
+        x0, x1 = min(x0, x1), max(x0, x1)
+        y0, y1 = min(y0, y1), max(y0, y1)
+        if x1 > x0 and y1 > y0:
+            m.boxes.append(((x0, y0, x1, y1), _label01(bx.get("label"), f"{what} box")))
+    for st in raw.get("strokes") or []:
+        if not isinstance(st, dict):
+            raise ValueError(f"The viewer selection has a {what} stroke that is not an object. {_REPICK}")
+        mode = str(st.get("mode") or "paint")
+        if mode not in STROKE_MODES:
+            raise ValueError(f"The viewer selection has a {what} stroke of kind {mode!r} (paint, erase or find "
+                             f"expected). {_REPICK}")
+        pts = st.get("pts")
+        if not isinstance(pts, list) or not pts:
+            raise ValueError(f"The viewer selection has a {what} stroke with no points. {_REPICK}")
+        path = []
+        for q in pts:
+            if not isinstance(q, (list, tuple)) or len(q) != 2:
+                raise ValueError(f"The viewer selection has a {what} stroke point that is not [x, y]. {_REPICK}")
+            path.append((_unit(q[0], f"{what} stroke x"), _unit(q[1], f"{what} stroke y")))
+        r = _num(st.get("r", 0.0), f"{what} stroke radius")
+        soft = _num(st.get("soft", 0.0), f"{what} stroke softness")
+        if r < 0 or r > 1 or soft < 0 or soft > 1:
+            raise ValueError(f"The viewer selection has a {what} stroke with radius {r:.3f} / softness {soft:.3f} "
+                             f"(0..1 expected). {_REPICK}")
+        m.strokes.append(Stroke(mode=mode, pts=path, r=r, soft=soft, closed=bool(st.get("closed"))))
+    return m
+
+
+def _parse_v2(data: Dict[str, Any], raw: str) -> Optional[Picks]:
+    objs_raw = data.get("objects")
+    if objs_raw in (None, ""):
+        objs_raw = []
+    if not isinstance(objs_raw, list):
+        raise ValueError(f"The viewer selection's objects list is not a list. {_REPICK}")
+    frame = int(_num(data.get("frame", 0), "frame"))
+    if frame < 0:
+        raise ValueError(f"The viewer selection points at frame {frame}. {_REPICK}")
+    objects: List[Obj] = []
+    seen = set()
+    for i, o in enumerate(objs_raw):
+        if not isinstance(o, dict):
+            raise ValueError(f"The viewer selection has an object that is not an object. {_REPICK}")
+        oid = int(_num(o.get("id", i + 1), "object id"))
+        if oid in seen:
+            raise ValueError(f"The viewer selection has two objects with id {oid}. {_REPICK}")
+        seen.add(oid)
+        pol = str(o.get("polarity") or "pos")
+        if pol not in ("pos", "neg"):
+            raise ValueError(f"The viewer selection has an object with polarity {pol!r} (pos or neg expected). "
+                             f"{_REPICK}")
+        what = f"object {oid}"
+        base = _marks(o, what)
+        kf: Dict[int, Marks] = {}
+        kraw = o.get("keyframes") or {}
+        if not isinstance(kraw, dict):
+            raise ValueError(f"The viewer selection's {what} keyframes are not a {{frame: marks}} map. {_REPICK}")
+        for k, v in kraw.items():
+            f = int(_num(k, f"{what} keyframe"))
+            if f < 0:
+                raise ValueError(f"The viewer selection has a {what} keyframe on frame {f}. {_REPICK}")
+            kf[f] = _marks(v, f"{what} keyframe {f}")
+        objects.append(Obj(id=oid, label=str(o.get("label") or ""), polarity=pol, points=base.points,
+                           boxes=base.boxes, strokes=base.strokes, keyframes=kf))
+
+    def _has(o: Obj) -> bool:
+        return bool(o.points or o.boxes or o.strokes or any(m.points or m.boxes or m.strokes
+                                                             for m in o.keyframes.values()))
+    if not any(_has(o) for o in objects):
+        return None                                   # nothing marked yet: no selection, not an error
+    if not any(o.polarity == "pos" and _has(o) for o in objects):
+        raise ValueError("The viewer selection only says what to take away. Mark the subject too (a positive "
+                         f"point, box or brush stroke). {_REPICK}")
+    plate = data.get("plate") if isinstance(data.get("plate"), dict) else None
+    first = next(o for o in objects if o.polarity == "pos" and _has(o))
+    anchor = next(((x, y) for x, y, l in first.points if l == 1), None)
+    if anchor is None and first.boxes:
+        b = first.boxes[0][0]
+        anchor = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+    p = Picks(frame=frame, subject=Marker(x=anchor[0] if anchor else 0.5, y=anchor[1] if anchor else 0.5,
+                                          label=first.label),
+              text=str(data.get("text") or ""), model=str(data.get("model") or ""),
+              plate={k: int(_num(plate[k], f"plate {k}")) for k in ("frames", "w", "h") if k in plate}
+              if plate else None, raw=raw, version=2, objects=objects)
+    rng = data.get("range")
+    if isinstance(rng, dict):
+        p.range_start = max(0, int(_num(rng.get("start", frame), "range start")))
+        p.range_count = max(1, int(_num(rng.get("count", 1), "range count")))
+    return p
+
+
+# ── strokes -> SAM points (PORTED FROM: ComfyUI-AusBoss nodes/_mask_by_touch_helpers.py _path, stroke_length,
+#    along_stroke, _inside, find_points; MIT, Copyright (c) 2026 ausboss - see NOTICE) ─────────────────────────────
+FIND_MANY = 4
+FIND_MANY_LENGTH = 0.05
+
+
+def _path(pts) -> list:
+    """The stroke's points without the ones that repeat the point before."""
+    path = []
+    for point in pts:
+        point = (float(point[0]), float(point[1]))
+        if not path or point != path[-1]:
+            path.append(point)
+    return path
+
+
+def stroke_length(pts) -> float:
+    import math
+    path = _path(pts)
+    return sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+
+
+def along_stroke(pts, count: int, ends: bool = True) -> list:
+    """`count` whole-pixel points spread evenly along a stroke by length (ends: first/last are the stroke's ends;
+    otherwise the middles of `count` equal parts). One point is the middle."""
+    import math
+    path = _path(pts)
+    if not path:
+        return []
+    lengths = [math.dist(a, b) for a, b in zip(path, path[1:])]
+    total = sum(lengths)
+    if total <= 0 or count <= 1:
+        places = [0.5]
+    elif ends:
+        places = [index / (count - 1) for index in range(count)]
+    else:
+        places = [(index + 0.5) / count for index in range(count)]
+    points = []
+    for place in places:
+        left = place * total
+        spot = path[-1]
+        for a, b, length in zip(path, path[1:], lengths):
+            if left <= length:
+                t = left / length if length else 0.0
+                spot = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+                break
+            left -= length
+        point = (int(round(spot[0])), int(round(spot[1])))
+        if point not in points:
+            points.append(point)
+    return points
+
+
+def _inside(points, height: int, width: int) -> list:
+    return [(x, y) for x, y in points if 0 <= x < int(width) and 0 <= y < int(height)]
+
+
+def find_points(pts, height: int, width: int) -> tuple:
+    """(four points, two points) spread along a find stroke, its overshooting ends left out; four only for a stroke
+    at least 5 % of the long side long. The run has no SAM answers to choose between (AusBoss choose_found needs
+    them), so it sends the four when there are four, else the two."""
+    path = _path(pts)
+    if len(_inside(path, height, width)) < len(path):
+        path = _inside(along_stroke(pts, 129, ends=True), height, width)
+    long_enough = stroke_length(path) >= FIND_MANY_LENGTH * max(int(height), int(width))
+    many = _inside(along_stroke(path, FIND_MANY, ends=False), height, width) if long_enough else []
+    pair = _inside(along_stroke(path, 2, ends=False), height, width)
+    return (many if len(many) > len(pair) else []), pair
+
+
+# ── v2 -> backend prompts ─────────────────────────────────────────────────────────────────────────────────────────
+
+def neg_box_points(box_px: List[int]) -> List[Tuple[float, float]]:
+    """A negative box as negative points SAM understands: the centre and four corners pulled NEG_BOX_INSET in."""
+    x0, y0, x1, y1 = (float(v) for v in box_px)
+    w, h = x1 - x0, y1 - y0
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    i = NEG_BOX_INSET
+    return [(cx, cy), (x0 + i * w, y0 + i * h), (x1 - i * w, y0 + i * h), (x0 + i * w, y1 - i * h),
+            (x1 - i * w, y1 - i * h)]
+
+
+def marks_at(o: Obj, frame: int) -> Marks:
+    """The object's marks on ``frame``: its own (they belong to the pick frame) plus that frame's keyframe."""
+    m = Marks(points=list(o.points), boxes=list(o.boxes), strokes=list(o.strokes))
+    k = o.keyframes.get(frame)
+    if k is not None:
+        m.points += k.points
+        m.boxes += k.boxes
+        m.strokes += k.strokes
+    return m
+
+
+def _prompts_v2(p: Picks, width: int, height: int, frame_offset: int = 0) -> Prompts:
+    W, H = float(width), float(height)
+    short = min(W, H)
+
+    def px(x: float, y: float) -> Tuple[float, float]:
+        return (min(W - 1.0, x * W), min(H - 1.0, y * H))
+
+    def box_px(b) -> List[int]:
+        return [int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+
+    pos: List[Tuple[float, float]] = []
+    neg: List[Tuple[float, float]] = []
+    pos_boxes: List[Tuple[Tuple[float, float, float, float], List[Tuple[float, float]]]] = []
+    neg_boxes: List[List[int]] = []
+    strokes: List[Dict[str, Any]] = []
+    notes: List[str] = []
+    for o in p.objects:
+        m = marks_at(o, p.frame)
+        keep = o.polarity == "pos"
+        own_pos = [(x, y) for x, y, l in m.points if l == 1]
+        for x, y, l in m.points:
+            if keep:
+                (pos if l == 1 else neg).append(px(x, y))
+            elif l == 1:                                 # a positive mark on a "take away" object = negative
+                neg.append(px(x, y))
+        for b, l in m.boxes:
+            if keep and l == 1:
+                pos_boxes.append((b, own_pos))
+            elif keep or l == 1:
+                neg_boxes.append(box_px(b))
+        for s in m.strokes:
+            path_px = [px(x, y) for x, y in s.pts]
+            if s.mode == "find":
+                many, pair = find_points(path_px, int(H), int(W))
+                pts = [(float(a), float(b)) for a, b in (many or pair)]
+                (pos if keep else neg).extend(pts)
+                continue
+            add = (s.mode == "paint") == keep
+            if not keep and s.mode == "erase":
+                notes.append(f"an erase stroke on the 'take away' object {o.label or o.id} does nothing (paint on it "
+                             "takes away; erase belongs on a subject)")
+                continue
+            strokes.append({"mode": "paint" if add else "erase", "r": max(0.5, s.r * short), "soft": s.soft,
+                            "pts": path_px, "closed": s.closed})
+    box = None
+    if pos_boxes:
+        x0 = min(b[0] for b, _ in pos_boxes); y0 = min(b[1] for b, _ in pos_boxes)
+        x1 = max(b[2] for b, _ in pos_boxes); y1 = max(b[3] for b, _ in pos_boxes)
+        for _, own in pos_boxes:                      # a positive point outside its box widens it (as v1's adds)
+            for x, y in own:
+                x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+        mx, my = (x1 - x0) * BOX_MARGIN, (y1 - y0) * BOX_MARGIN
+        x0, y0, x1, y1 = max(0.0, x0 - mx), max(0.0, y0 - my), min(1.0, x1 + mx), min(1.0, y1 + my)
+        box = [int(round(x0 * W)), int(round(y0 * H)), int(round(x1 * W)), int(round(y1 * H))]
+        if box[2] <= box[0] + 1 or box[3] <= box[1] + 1:
+            box = None
+        if len(pos_boxes) > 1:
+            notes.append(f"{len(pos_boxes)} positive boxes: the backends take one box, so their union is sent "
+                         "(the points still tell the objects apart)")
+    for nb in neg_boxes:
+        neg.extend(neg_box_points(nb))
+    if not pos and box is not None:                 # SAM's points prompt needs one positive: the box centre
+        pos.append(((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0))
+    other = sorted({f for o in p.objects for f in o.keyframes if f != p.frame})
+    if other:
+        notes.append(f"keyframes on frame{'s' if len(other) > 1 else ''} {', '.join(map(str, other))} are saved but "
+                     f"this run reads only the pick frame {p.frame} (multi-keyframe propagation comes in a later "
+                     "update)")
+    if neg_boxes:
+        notes.append(f"{len(neg_boxes)} negative box(es): sent as negative points and cut out of the matte after "
+                     "segmentation, on every frame")
+    if strokes:
+        notes.append(f"{len(strokes)} brush / lasso stroke(s) composited onto the matte of the pick frame "
+                     f"{p.frame} after segmentation")
+    return Prompts(positive=pos, negative=neg, box=box, frame=max(0, p.frame - frame_offset),
+                   neg_boxes=neg_boxes, strokes=strokes, notes=notes)
+
+
+# ── strokes and negative boxes onto a matte (after segmentation) ──────────────────────────────────────────────────
+
+def stroke_coverage(stroke: Dict[str, Any], height: int, width: int):
+    """One stroke in pixels -> float32 (H, W) coverage 0..1. A round brush along the path (solid out to
+    r * (1 - soft), fading linearly to 0 at r), or, closed, the filled lasso polygon (hard edge)."""
+    import numpy as np
+    H, W = int(height), int(width)
+    out = np.zeros((H, W), np.float32)
+    pts = _path(stroke.get("pts") or [])
+    if not pts or H < 1 or W < 1:
+        return out
+    if stroke.get("closed") and len(pts) >= 3:
+        xs = np.array([q[0] for q in pts], np.float64)
+        ys = np.array([q[1] for q in pts], np.float64)
+        x0, x1 = max(0, int(np.floor(xs.min()))), min(W - 1, int(np.ceil(xs.max())))
+        y0, y1 = max(0, int(np.floor(ys.min()))), min(H - 1, int(np.ceil(ys.max())))
+        if x1 < x0 or y1 < y0:
+            return out
+        gy, gx = np.mgrid[y0:y1 + 1, x0:x1 + 1].astype(np.float64)
+        inside = np.zeros(gx.shape, bool)
+        j = len(pts) - 1
+        for i in range(len(pts)):                     # even-odd ray casting at pixel centres
+            xi, yi, xj, yj = xs[i], ys[i], xs[j], ys[j]
+            cond = (yi > gy) != (yj > gy)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                xc = (xj - xi) * (gy - yi) / (yj - yi) + xi
+            inside ^= cond & (gx < xc)
+            j = i
+        out[y0:y1 + 1, x0:x1 + 1] = inside.astype(np.float32)
+        return out
+    r = max(0.5, float(stroke.get("r") or 0.5))
+    soft = min(1.0, max(0.0, float(stroke.get("soft") or 0.0)))
+    xs = [q[0] for q in pts]
+    ys = [q[1] for q in pts]
+    x0, x1 = max(0, int(np.floor(min(xs) - r))), min(W - 1, int(np.ceil(max(xs) + r)))
+    y0, y1 = max(0, int(np.floor(min(ys) - r))), min(H - 1, int(np.ceil(max(ys) + r)))
+    if x1 < x0 or y1 < y0:
+        return out
+    gy, gx = np.mgrid[y0:y1 + 1, x0:x1 + 1].astype(np.float64)
+    d = np.full(gx.shape, np.inf)
+    segs = list(zip(pts, pts[1:])) or [(pts[0], pts[0])]
+    for (ax, ay), (bx, by) in segs:
+        vx, vy = bx - ax, by - ay
+        ll = vx * vx + vy * vy
+        t = np.clip(((gx - ax) * vx + (gy - ay) * vy) / ll, 0, 1) if ll > 0 else 0.0
+        d = np.minimum(d, np.hypot(gx - (ax + t * vx), gy - (ay + t * vy)))
+    if soft <= 0:
+        cov = (d <= r).astype(np.float32)
+    else:
+        cov = np.clip((r - d) / (r * soft), 0, 1).astype(np.float32)
+    out[y0:y1 + 1, x0:x1 + 1] = cov
+    return out
+
+
+def apply_edits(alpha, pr: Prompts, stroke_frame: Optional[int] = None):
+    """The matte (B, H, W float tensor) with the v2 edits: negative boxes cut out on every frame, then strokes in
+    order on ``stroke_frame`` (paint = max, erase = multiply by 1 - coverage). Unchanged when there are no edits."""
+    import torch
+    if not pr.has_edits or not isinstance(alpha, torch.Tensor) or alpha.ndim != 3:
+        return alpha
+    a = alpha.clone()
+    B, H, W = (int(v) for v in a.shape)
+    for x0, y0, x1, y1 in pr.neg_boxes:
+        x0, x1 = max(0, min(W, x0)), max(0, min(W, x1))
+        y0, y1 = max(0, min(H, y0)), max(0, min(H, y1))
+        if x1 > x0 and y1 > y0:
+            a[:, y0:y1, x0:x1] = 0
+    f = pr.frame if stroke_frame is None else int(stroke_frame)
+    if pr.strokes and 0 <= f < B:
+        plane = a[f]
+        for s in pr.strokes:
+            cov = torch.from_numpy(stroke_coverage(s, H, W)).to(device=plane.device, dtype=plane.dtype)
+            plane = torch.maximum(plane, cov) if s["mode"] == "paint" else plane * (1 - cov)
+        a[f] = plane
+    return a.clamp(0, 1)
+
+
+# ── v1 <-> v2 ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def v1_to_v2(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A v1 selection as the equivalent v2 dict: the subject is object 1 (its point, the adds as positive points,
+    the cuts as negative ones, its box), every excluded object a 'neg' object with its one point."""
+    sub = data.get("subject") or {}
+    pts = [{"x": sub["x"], "y": sub["y"], "label": 1}] if sub else []
+    pts += [{"x": m["x"], "y": m["y"], "label": 1} for m in data.get("add") or []]
+    pts += [{"x": m["x"], "y": m["y"], "label": 0} for m in data.get("cut") or []]
+    o1: Dict[str, Any] = {"id": 1, "label": sub.get("label", ""), "polarity": "pos", "points": pts}
+    if sub.get("box"):
+        o1["boxes"] = [{"box": list(sub["box"]), "label": 1}]
+    objs = [o1] + [{"id": i + 2, "label": m.get("label", ""), "polarity": "neg",
+                    "points": [{"x": m["x"], "y": m["y"], "label": 1}]}
+                   for i, m in enumerate(data.get("excluded") or [])]
+    out = {k: data[k] for k in ("frame", "text", "model", "plate", "range") if k in data}
+    out.update(v=2, objects=objs)
+    return out
+
+
+def v2_to_v1(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The v1 dict for a v2 selection that uses no v2 feature (the exact shape v1_to_v2 makes), else None."""
+    objs = data.get("objects") or []
+    if not objs or any(o.get("strokes") or o.get("keyframes") for o in objs):
+        return None
+    o1, rest = objs[0], objs[1:]
+    pts = o1.get("points") or []
+    if o1.get("polarity", "pos") != "pos" or not pts or pts[0].get("label", 1) != 1:
+        return None
+    boxes = o1.get("boxes") or []
+    if len(boxes) > 1 or any(b.get("label", 1) != 1 for b in boxes):
+        return None
+    tail = pts[1:]
+    adds = [q for q in tail if q.get("label", 1) == 1]
+    cuts = [q for q in tail if q.get("label", 1) == 0]
+    if tail != adds + cuts:                           # v1 keeps adds before cuts
+        return None
+    excluded = []
+    for o in rest:
+        op = o.get("points") or []
+        if o.get("polarity") != "neg" or o.get("boxes") or len(op) != 1 or op[0].get("label", 1) != 1:
+            return None
+        m = {"x": op[0]["x"], "y": op[0]["y"]}
+        if o.get("label"):
+            m["label"] = o["label"]
+        excluded.append(m)
+    sub: Dict[str, Any] = {"x": pts[0]["x"], "y": pts[0]["y"]}
+    if boxes:
+        sub["box"] = list(boxes[0]["box"])
+    if o1.get("label"):
+        sub["label"] = o1["label"]
+    out: Dict[str, Any] = {"v": 1, "frame": data.get("frame", 0), "text": data.get("text", ""),
+                           "model": data.get("model", ""), "subject": sub, "excluded": excluded,
+                           "add": [{"x": q["x"], "y": q["y"]} for q in adds],
+                           "cut": [{"x": q["x"], "y": q["y"]} for q in cuts]}
+    for k in ("plate", "range"):
+        if k in data:
+            out[k] = data[k]
+    return out
+
+
+def dumps(data: Dict[str, Any]) -> str:
+    """Canonical writer: v1 whenever the selection needs no v2 feature (old nodes keep reading it), else v2."""
+    if int(data.get("v", 1)) == 2:
+        v1 = v2_to_v1(data)
+        if v1 is not None:
+            data = v1
+    return json.dumps(data, separators=(",", ":"))

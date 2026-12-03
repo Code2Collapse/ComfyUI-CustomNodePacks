@@ -30,18 +30,18 @@ export const TREE = [
     ["c2c.nodeIdentity.hideTitles", "Node titles: hide"],
     ["c2c.nodeIdentity.hoverReveal", "Node titles: show name and type on hover"],
     ["c2c.sections.enabled", "Control sections inside nodes"],
+    ["c2c.ui.widgetCards", "Widget cards on C2C nodes (scrub numbers, double-click to type, More fold)"],
+    ["c2c.ui.helpBadge", "Help badge (?) on C2C node titles"],
     ["c2c.ui.layout", "Quick-action buttons: layout"],
     ["c2c.overlays.miniRow", "Quick-action buttons: compact launcher row"],
   ]],
   ["Celebrations", [
     ["c2c.overlays.completionFx", "Finish effect: show"],
-    ["c2c.completion_fx.confetti", "Finish effect: play when a run succeeds"],
-    ["c2c.completion_fx.style", "Finish effect: style"],
-    ["c2c.completion_fx.intensity", "Finish effect: intensity"],
-    ["c2c.completion_fx.min_runtime_ms", "Finish effect: skip runs shorter than (ms)"],
-    ["mec.noodle.completion_fx", "Finish effect: on the wires"],
+    ["mec.noodle.completion_fx", "Finish effect: on the wires (the one completion effect)"],
+    ["mec.noodle.intensity", "Finish effect + wires: intensity"],
+    ["mec.noodle.reduced_motion", "Finish effect + wires: motion"],
     ["c2c.completion_fx.chime", "Chime: play"],
-    ["c2c.completion_fx.chime_style", "Chime: style"],
+    ["c2c.completion_fx.chime_style", "Chime: tone"],
     ["c2c.celebrations.enabled", "Milestones: celebrate milestones"],
     ["c2c.celebrations.confetti", "Milestones: confetti"],
     ["c2c.celebrations.sound", "Milestones: sound"],
@@ -231,7 +231,11 @@ export const TREE = [
 ];
 
 /** Hidden bookkeeping settings: never shown, placed so the completeness test can tell them apart. */
-export const HIDDEN = new Set(["c2c.ai.firstRunCompleted", "c2c.issues.button.state"]);
+// L9.424 wave 2: the full-screen celebration engine is retired (ONE completion system = mec.noodle.completion_fx);
+// its old ids may still sit in a user's store and are folded in once by c2c_completion_fx.js.
+export const HIDDEN = new Set(["c2c.ai.firstRunCompleted", "c2c.issues.button.state",
+  "c2c.completion_fx.confetti", "c2c.completion_fx.style", "c2c.completion_fx.intensity",
+  "c2c.completion_fx.min_runtime_ms", "c2c.completion_fx.migrated_l9424"]);
 
 /**
  * One feature, two switches for the SAME on-screen button: the feature's own "show button" setting and the generic

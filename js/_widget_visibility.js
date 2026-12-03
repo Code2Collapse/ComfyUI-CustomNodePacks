@@ -15,6 +15,13 @@
 
 export function setWidgetVisible(widget, visible) {
     if (!widget) return;
+    // L9.426: a widget card (c2c_ui/widget_card.js) stands in for this widget. The owner's verdict decides whether its
+    // card ROW shows; the standard widget itself stays hidden under the card (one visibility owner, no double rows).
+    if (widget.__c2cCard && !widget.__c2cCard.disposed) {
+        widget.__c2cWanted = !!visible;
+        widget.__c2cCard.refreshSoon?.();
+        return;
+    }
     if (visible) {
         if ("__mec_origType" in widget) {
             const t = widget.__mec_origType;

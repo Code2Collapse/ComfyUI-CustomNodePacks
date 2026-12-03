@@ -48,6 +48,8 @@ ALWAYS = (
     "pipeline",
     # L7.65 P05: which backend makes the matte (segment + matte or one of the former matte nodes)
     "backend",
+    # L9.428 wave 1: what alpha / binary_mask carry (every backend, every pipeline)
+    "output_mode",
 )
 
 #: Pipeline-level widgets: they belong to the NODE, not to a backend, so no
@@ -259,7 +261,7 @@ FINISHING = (
     "backend", "edge_mode", "edge_threshold", "edge_feather", "despill", "despill_strength",
     "preserve_skin", "lightwrap_strength", "lightwrap_radius", "edge_band_radius", "split_masks",
     "enable_diagnose", "diag_ring_width", "diag_blur_threshold", "diag_brightness_threshold",
-    "auto_download",
+    "auto_download", "output_mode",
 )
 ENGINE_READS: Dict[str, tuple] = {
     SAM_VITMATTE: ("subject_preset", "points_json", "bbox_json", "sam_iterations", "sam_refine_method",

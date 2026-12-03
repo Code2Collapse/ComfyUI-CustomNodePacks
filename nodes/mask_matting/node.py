@@ -307,6 +307,54 @@ _LEAD_FILL = {0: "zero", 1: "zero", 2: "preview", 3: "zero", 8: "plate", 9: "zer
               12: "outside", 13: "zero", 14: "zero", 17: "zero", 18: "zero"}
 
 
+OUTPUT_MODES = ("soft", "hard", "both")
+
+
+def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5):
+    """Append binary_mask (alpha >= edge_threshold) and apply output_mode. "soft" / "both": the first 19 outputs
+    are untouched; "hard": alpha becomes the binary mask as well."""
+    mode = str(output_mode or "soft")
+    if mode not in OUTPUT_MODES:
+        raise ValueError(f"output_mode {mode!r} is not one of {', '.join(OUTPUT_MODES)}.")
+    out = list(out)
+    alpha = out[1] if len(out) > 1 else None
+    if isinstance(alpha, torch.Tensor):
+        binary = (alpha.float() >= float(edge_threshold)).to(alpha.dtype)
+    else:
+        binary = alpha
+    if mode == "hard" and isinstance(binary, torch.Tensor):
+        out[1] = binary.clone()
+    return tuple(out) + (binary,)
+
+
+def _apply_pick_edits(out, pr, image):
+    """L9.428 wave 1: the selection's negative boxes and brush / lasso strokes on the run's mask and alpha (after
+    segmentation + matting), and the preview / foreground re-made from the edited alpha. No edits = ``out`` as is."""
+    if not getattr(pr, "has_edits", False):
+        return out
+    out = list(out)
+    alpha_old = out[1]
+    for i in (0, 1):
+        if isinstance(out[i], torch.Tensor) and out[i].ndim == 3:
+            out[i] = _picks.apply_edits(out[i].float(), pr)
+    a_new = out[1]
+    if isinstance(a_new, torch.Tensor) and isinstance(alpha_old, torch.Tensor) and a_new.shape == alpha_old.shape:
+        for i in (2, 18):                              # preview, foreground: image x alpha, re-made only where edited
+            t = out[i] if i < len(out) else None
+            if not isinstance(t, torch.Tensor) or t.ndim != 4 or tuple(t.shape[:3]) != tuple(a_new.shape):
+                continue
+            img = image[..., :3].to(t.device, t.dtype) if isinstance(image, torch.Tensor)                 and tuple(image.shape[:3]) == tuple(a_new.shape) else None
+            if img is None:
+                continue
+            changed = (a_new != alpha_old.to(a_new.dtype)).to(t.device)[..., None]
+            remade = img * a_new.to(t.device, t.dtype)[..., None]
+            if t.shape[-1] == 4:
+                remade = torch.cat([remade, a_new.to(t.device, t.dtype)[..., None]], -1)
+            if remade.shape == t.shape:
+                out[i] = torch.where(changed, remade, t)
+    return tuple(out)
+
+
 def _pad_front(out, lead_plate: torch.Tensor, premultiply: bool = True):
     """Prepend the frames before the pick to every per-frame output of a run that started on the pick frame.
     Outputs that are not per frame (bbox, score, a one-image preview) are left as they are."""
@@ -547,7 +595,7 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
-APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band")
+APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode")   # + L9.428
 
 
 class MaskOpsMEC:
@@ -593,6 +641,8 @@ class MaskOpsMEC:
         "MASK",
         # L7.65 P05: appended, the first 18 never move
         "IMAGE",
+        # L9.428 wave 1 (2026-12-03): appended, the first 19 never move
+        "MASK",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -600,6 +650,7 @@ class MaskOpsMEC:
         "luma_key_mask", "problem_regions", "severity", "suggested_method",
         "object_alphas",
         "foreground",
+        "binary_mask",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -621,6 +672,8 @@ class MaskOpsMEC:
         "Suggested next masking method (string) from the failure explainer.",
         "Per-object alpha mattes stacked object-major as (O*B,H,W).",
         "The image times the final alpha (premultiplied), despilled when despill is on.",
+        "The matte as a clean 0/1 mask (alpha >= edge_threshold) - for latent regeneration / inpaint regions, while "
+        "alpha keeps the soft edge for the pixel comp. Same as alpha when output_mode = hard.",
     )
 
     @classmethod
@@ -907,6 +960,14 @@ class MaskOpsMEC:
                                "local motion (optical flow, capped at 3x) only where the edge moves. Experimental - "
                                "not yet compared on real footage.",
                 }),
+                # L9.428 wave 1 (2026-12-03): appended after motion_blur_band; "soft" = exactly as before
+                "output_mode": (["soft", "hard", "both"], {
+                    "default": "soft",
+                    "tooltip": "What alpha and binary_mask carry. soft: alpha as before (soft edge), binary_mask = "
+                               "alpha thresholded at edge_threshold. hard: alpha IS that 0/1 mask too (preview and "
+                               "foreground keep the soft matte; use edge_mode = hard for a hard edge everywhere). "
+                               "both: soft alpha for the pixel comp + binary_mask for latent regeneration.",
+                }),
             },
         })
 
@@ -956,6 +1017,65 @@ class MaskOpsMEC:
 
     # ------------------------------------------------------------------
     def execute(self, image, segmenter, matter, model, matter_model,
+                precision, attention, offload, subject_preset,
+                trimap_dilate, trimap_erode, edge_radius,
+                individual_objects, tracking_direction, frame_annotation,
+                object_id, max_frames_to_track, memory_size, start_frame, end_frame,
+                auto_download, seed,
+                tta_flip=False, multiscale=False, post_refine="none",
+                refine_radius=8, refine_iterations=5,
+                despill="off", despill_strength=1.0, preserve_skin=True,
+                lightwrap_strength=0.0, lightwrap_radius=8,
+                edge_band_radius=4, premultiply=True,
+                edge_mode="soft", edge_threshold=0.5, edge_feather=0.0,
+                # NEW: luma key
+                enable_luma_key=False, luma_mode="auto",
+                luma_low=0.0, luma_high=1.0, luma_gamma=1.0,
+                luma_falloff=1.0, luma_invert=False, luma_mix="hint_only",
+                # NEW: advanced trimap
+                enable_advanced_trimap=False,
+                trimap_inner_scale=1.0, trimap_outer_scale=1.5,
+                trimap_smooth=0.0, trimap_threshold=0.5,
+                # NEW: auto-quality (replaces the old refine_* cluster)
+                auto_quality=True, auto_disambiguate=True,
+                quality_mode="balanced",
+                # NEW: diagnose
+                enable_diagnose=True, diag_ring_width=5,
+                diag_blur_threshold=50.0, diag_brightness_threshold=0.15,
+                # NEW: robust propagation (folded-in pipeline)
+                robust_propagation=False,
+                robust_confidence_threshold=0.65,
+                robust_reanchor_method="blend",
+                robust_blend_alpha=0.7,
+                positive_coords="", negative_coords="",
+                pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
+                normal_bbox=None, text_prompt="", external_mask=None,
+                external_trimap=None, holdout_mask=None, core_mask=None,
+                pipeline="cascade (legacy)", scene_prompts="",
+                band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
+                matte_overlap=64, matte_tile_batch=4,
+                # L7.65 P05: the backend choice + the former matte nodes' inputs (_engines.appended_inputs)
+                backend=_engines.NATIVE, sam_model=None,
+                points_json="[]", bbox_json="",
+                sam_iterations=2, sam_refine_method="auto", sam_edge_radius=12,
+                sam_detail_preservation=0.85, sam_edge_contrast=1.0,
+                sam_multimask_output=True, sam_mask_index=0, sam_score_threshold=0.0,
+                sam_trimap_dilate=0, sam_trimap_erode=0, sam_batch_mode=False,
+                sec_model=None, sec_text_prompt="", sec_matting_backend="auto",
+                sec_edge_radius=15, sec_n_warmup=5, sec_edge_refine_method="none",
+                bg_model=None, bg_threshold=0.5, bg_invert=False, bg_mask_blur=0,
+                fill_holes_enabled=True, min_region_size=64,
+                keep_model_loaded=True, split_masks=True, background_plate=None,
+                # L7.114: the viewer's selection (appended input); _viewer is private (set by _execute_picks only)
+                picks="", _viewer=None, anchor_frame_auto="off (use frame_annotation)",
+                video_cross_check="off", motion_blur_band="off",
+                output_mode="soft"):
+        """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
+        "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect)."""
+        kw = {k: v for k, v in locals().items() if k not in ("self", "output_mode")}
+        return _finish_outputs(self._execute_main(**kw), output_mode, edge_threshold)
+
+    def _execute_main(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,
                 trimap_dilate, trimap_erode, edge_radius,
                 individual_objects, tracking_direction, frame_annotation,
@@ -1219,10 +1339,12 @@ class MaskOpsMEC:
                 "frame": pr.frame}, "replaced_inputs": ignored, "notes": notes,
                 "cache": cache.stats() if cache is not None else "off"},
         }
+        if pr.notes:
+            notes.extend(pr.notes)                   # v2: negative boxes, strokes, unread keyframes
         if lead_plate is None:
-            return self.execute(**args, picks="", _viewer=viewer)
+            return _apply_pick_edits(self._execute_main(**args, picks="", _viewer=viewer), pr, args["image"])
         viewer["info"]["empty_frames"] = [start, start + int(lead_plate.shape[0])]
-        out = self.execute(**args, picks="", _viewer=viewer)
+        out = _apply_pick_edits(self._execute_main(**args, picks="", _viewer=viewer), pr, args["image"])
         return _pad_front(out, lead_plate, premultiply=bool(args.get("premultiply", True)))
 
     def _execute_impl(self, image, segmenter, matter, model, matter_model,
