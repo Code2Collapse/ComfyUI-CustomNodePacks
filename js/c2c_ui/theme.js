@@ -17,31 +17,34 @@ const CSS = `
 .c2c-ui,
 .c2c-ui-editor {
   --cu-ground: var(--c2c-bg3, #07081a);
-  --cu-sunken: var(--c2c-bg2, #0c0d23);
+  --cu-sunken: var(--c2c-bg2, #0a0b20);
   --cu-panel: var(--c2c-panelBg, #1e1f47);
-  --cu-raised: var(--c2c-surface0, #1d1e45);
-  --cu-edge: var(--c2c-surface1, #2a2a57);
+  --cu-raised: var(--c2c-surface0, #1e1f47);
+  --cu-edge: var(--c2c-surface1, #2e2c61);
   --cu-edge-strong: var(--c2c-surface2, #3b3a68);
-  --cu-ink: var(--c2c-fg, #e8e6f7);
+  --cu-ink: var(--c2c-fg, #eceaf8);
   --cu-ink-soft: var(--c2c-sub, #bab7db);
-  --cu-ink-dim: var(--c2c-dim, #9593c4);   /* >= 4.5:1 on every night surface up to --cu-edge (L9.321 R3) */
+  --cu-ink-dim: var(--c2c-dim, #9c99cc);   /* >= 4.5:1 on every night surface up to --cu-edge (L9.321 R3) */
   --cu-accent: var(--c2c-mauve, #b494ff);
   --cu-accent-hover: var(--c2c-accentLink, #c0aaff);
   --cu-on-accent: var(--c2c-bg3, #07081a);
   --cu-ok: var(--c2c-ok, #7fe0ab);
   --cu-warn: var(--c2c-yellow, #f3d288);
-  --cu-danger: var(--c2c-red, #f27a92);
+  --cu-danger: var(--c2c-red, #ff4d6a);
   --cu-series-1: var(--c2c-mauve, #b494ff);
   --cu-series-2: #76dccb;
   --cu-series-3: var(--c2c-yellow, #f3d288);
   --cu-series-4: var(--c2c-red, #f27a92);
   --cu-series-5: #7fd4f2;
   --cu-series-6: var(--c2c-ok, #8ee09d);
+  /* Nightcall Crimson (2026-12-03): system font stacks only - no web-font downloads */
+  --cu-font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --cu-font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, ui-monospace, monospace;
 }
 
 .c2c-ui,
 .c2c-ui-editor {
-  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--cu-font-ui);
   font-size: 12px;
   color: var(--cu-ink);
   box-sizing: border-box;
@@ -295,7 +298,7 @@ const CSS = `
   border: 1px solid var(--cu-edge);
   background: var(--cu-sunken);
   color: var(--cu-ink);
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--cu-font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -436,7 +439,7 @@ const CSS = `
 .c2c-ui .c2c-ui-zoombar__label,
 .c2c-ui-editor .c2c-ui-zoombar__label {
   padding: 0 6px;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--cu-font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--cu-ink-soft);
@@ -532,7 +535,7 @@ const CSS = `
 .c2c-ui-editor .c2c-ui-stage__footer {
   padding: 4px 8px;
   border-top: 1px solid var(--cu-edge);
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--cu-font-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--cu-ink-dim);
@@ -624,7 +627,7 @@ const CSS = `
 .c2c-ui .c2c-ui-ledger__val,
 .c2c-ui-editor .c2c-ui-ledger__val {
   text-align: right;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-family: var(--cu-font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -734,7 +737,7 @@ const CSS = `
   background: var(--cu-panel);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   pointer-events: none;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--cu-font-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--cu-ink-soft);

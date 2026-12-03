@@ -200,3 +200,34 @@ def run(workload: Callable, configs: list, *, name: str, out: Optional[str] = No
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         Path(out).write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
     return rep
+
+
+# ── wave-1 modes (L9.416 / L9.418): ready for a real multi-GPU run; labels follow the rules above ───────────────────
+
+def vae_decode_workload(vae, samples: torch.Tensor, context: int = 2, overlap: int = 1, blend: str = "linear"):
+    """Workload for run(): cfg {"gpus": n, "devices": [...]} decodes `samples` with C2C Parallel VAE Decode
+    (gpus 1 = the VAE's own decode = the baseline). Per-chunk times are not separated: total = the decode tail."""
+    from . import vae_parallel as vp
+
+    def wl(cfg, rec):
+        with rec.step():
+            out, _ = vp.decode(vae, samples, gpus=int(cfg.get("gpus", 1)), context=context, overlap=overlap,
+                               blend=blend)
+        return out
+    return wl
+
+
+def expert_pipeline_workload(model_high, model_low, positive, negative, latent: dict, steps: int = 20,
+                             cfg_scale: float = 3.5, switch: int = 10, sampler: str = "euler",
+                             scheduler: str = "simple", seed: int = 0):
+    """Workload for run(): cfg {"gpus": 1|2, "pipelined": bool, "devices": [...]}. Baseline = gpus 1 (both experts on
+    one GPU, sequential). Report samples/min from total_s and the batch size of `latent`."""
+    from . import expert_pipe as ep
+
+    def wl(cfg, rec):
+        low, _devs, _line = ep.place_low_expert(model_low, model_high, int(cfg.get("gpus", 1)))
+        with rec.step():
+            out = ep.sample_two_stage(model_high, low, positive, negative, latent, seed, steps, cfg_scale, sampler,
+                                      scheduler, switch, pipelined=bool(cfg.get("pipelined", True)))
+        return out["samples"]
+    return wl

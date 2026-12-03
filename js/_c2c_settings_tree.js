@@ -21,6 +21,8 @@ export const TREE = [
     ["c2c.theme.variant", "Theme"],
     ["c2c.theme.reducedMotion", "Reduce motion"],
     ["c2c.brand.nodeColors", "Night node style"],
+    ["c2c.brand.accentChrome", "Night node style: accent chrome (left bar + selected glow)"],
+    ["c2c.brand.reducedTexture", "Night node style: reduced texture (no scanline / star specks)"],
     ["c2c.i18n.locale", "Language"],
     ["mec.noodle.style", "Wires: style"],
     ["mec.noodle.shape", "Wires: pipe shape"],

@@ -182,12 +182,134 @@ class C2CSequenceParallel:
         return {"ui": {"text": [text]}, "result": (m, text)}
 
 
+class C2CParallelVAEDecode:
+    """VAE decode split over the GPUs: time chunks for video, batch items or bands for stills."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "samples": ("LATENT", {"tooltip": "The latent to decode (video or image)."}),
+            "vae": ("VAE",),
+            "gpus": ("INT", {"default": 0, "min": 0, "max": 64, "tooltip": "How many GPUs; 0 = all ComfyUI sees. "
+                             "Each GPU holds a copy of the VAE. With one GPU this is a plain VAE Decode."}),
+        }, "optional": {
+            "context_latents": ("INT", {"default": 2, "min": 0, "max": 16, "tooltip": "Video: latent frames decoded "
+                                "before each chunk and thrown away, so causal VAEs (Wan, H3, LTX) warm up their "
+                                "frame cache. 0 = core tiled-decode behaviour (the chunk's first latent becomes one "
+                                "frame)."}),
+            "overlap_latents": ("INT", {"default": 1, "min": 0, "max": 16, "tooltip": "Video: latent frames decoded "
+                                "by two neighbouring chunks and cross-faded."}),
+            "blend": (["linear", "hann"], {"default": "linear", "tooltip": "Cross-fade shape over overlaps."}),
+            "band_overlap": ("INT", {"default": 8, "min": 1, "max": 64, "tooltip": "One big still image: latent "
+                             "rows shared by neighbouring horizontal bands and cross-faded."}),
+        }}
+
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("images", "plan")
+    OUTPUT_TOOLTIPS = ("The decoded frames / images, as VAE Decode returns them.",
+                       "How the decode was split, as text.")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+    DESCRIPTION = ("Decodes a latent on several GPUs at once. Video: one time chunk per GPU, each with warm-up frames "
+                   "for causal video VAEs (Wan 2.1 / 2.2, MiniMax H3, LTX) and cross-faded overlaps; images: batch "
+                   "items to different GPUs (exact) or one big image in horizontal bands. One GPU: the VAE's own "
+                   "decode, unchanged. Speed-up on real multi-GPU hardware is not measured yet.")
+
+    def run(self, samples, vae, gpus, context_latents=2, overlap_latents=1, blend="linear", band_overlap=8):
+        _refuse_if_off()
+        from . import vae_parallel as vp
+        lat = samples["samples"]
+        if getattr(lat, "is_nested", False):
+            lat = lat.unbind()[0]
+        images, report = vp.decode(vae, lat, gpus=int(gpus), context=int(context_latents),
+                                   overlap=int(overlap_latents), blend=blend, band_overlap=int(band_overlap))
+        if images.dim() == 5:                               # as core VAEDecode: combine batches
+            images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
+        text = "\n".join(report)
+        return {"ui": {"text": [text]}, "result": (images, text)}
+
+
+def _sampler_lists():
+    try:
+        import comfy.samplers
+        return comfy.samplers.KSampler.SAMPLERS, comfy.samplers.KSampler.SCHEDULERS
+    except Exception:  # noqa: BLE001 - tests without core
+        return ["euler"], ["simple"]
+
+
+class C2CExpertPipeline:
+    """Wan 2.2 high / low-noise experts on two GPUs, samples pipelined through both."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        samplers, schedulers = _sampler_lists()
+        return {"required": {
+            "model_high": ("MODEL", {"tooltip": "Wan 2.2 high-noise expert (first steps). Stays on the first GPU."}),
+            "model_low": ("MODEL", {"tooltip": "Wan 2.2 low-noise expert (last steps). Stays on the second GPU."}),
+            "positive": ("CONDITIONING",),
+            "negative": ("CONDITIONING",),
+            "latent_image": ("LATENT", {"tooltip": "Each batch item is one sample in the pipeline."}),
+            "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True}),
+            "steps": ("INT", {"default": 20, "min": 1, "max": 10000}),
+            "cfg": ("FLOAT", {"default": 3.5, "min": 0.0, "max": 100.0, "step": 0.1, "round": 0.01}),
+            "sampler_name": (samplers,),
+            "scheduler": (schedulers,),
+            "switch_mode": (["step", "sigma boundary"], {"default": "step", "tooltip": "step: the low expert takes "
+                            "over at switch_step (like two KSampler Advanced nodes). sigma boundary: at the first "
+                            "step whose sigma is below boundary (Wan 2.2 official: t2v 0.875, i2v 0.900)."}),
+            "switch_step": ("INT", {"default": 10, "min": 0, "max": 10000}),
+            "boundary": ("FLOAT", {"default": 0.875, "min": 0.0, "max": 1.0, "step": 0.005}),
+        }, "optional": {
+            "cfg_low": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 100.0, "step": 0.1, "round": 0.01,
+                                  "tooltip": "CFG of the low-noise stage; -1 = same as cfg."}),
+            "gpus": ("INT", {"default": 0, "min": 0, "max": 2, "tooltip": "0 = two GPUs when there are two; "
+                             "1 = both experts on one GPU, one after another."}),
+            "pipelined": ("BOOLEAN", {"default": True, "tooltip": "With two GPUs and a batch: sample k+1's "
+                          "high-noise steps run while sample k's low-noise steps run. Off: one sample at a time."}),
+        }}
+
+    RETURN_TYPES = ("LATENT", "STRING")
+    RETURN_NAMES = ("latent", "plan")
+    OUTPUT_TOOLTIPS = ("The denoised latent (all batch items, in order).", "Expert placement and switch step.")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+    DESCRIPTION = ("Wan 2.2 two-expert sampling without swapping 14B models: the high-noise expert stays on GPU 0, "
+                   "the low-noise expert on GPU 1, and batch items stream through both at once. Same result as two "
+                   "KSampler Advanced nodes (high: add noise, 0..switch, leftover noise; low: switch..end). One GPU: "
+                   "runs the two stages one after another. Speed-up on real GPUs is not measured yet.")
+
+    def run(self, model_high, model_low, positive, negative, latent_image, seed, steps, cfg, sampler_name,
+            scheduler, switch_mode, switch_step, boundary, cfg_low=-1.0, gpus=0, pipelined=True):
+        _refuse_if_off()
+        from . import expert_pipe as ep
+        if switch_mode == "sigma boundary":
+            import comfy.samplers
+            sig = comfy.samplers.calculate_sigmas(model_high.get_model_object("model_sampling"), scheduler, int(steps))
+            switch = ep.switch_step_from_sigmas(sig.tolist(), float(boundary))
+        else:
+            switch = int(switch_step)
+        if switch > int(steps):
+            raise ValueError(f"switch step {switch} is after the last step ({steps}): lower switch_step or raise steps")
+        low, devices, line = ep.place_low_expert(model_low, model_high, int(gpus))
+        two = devices[0] != devices[1]
+        out = ep.sample_two_stage(model_high, low, positive, negative, latent_image, int(seed), int(steps),
+                                  float(cfg), sampler_name, scheduler, switch, float(cfg_low),
+                                  pipelined=bool(pipelined) and two)
+        text = (f"{line}; switch at step {switch} of {steps}"
+                + ("; pipelined over the batch" if pipelined and two and latent_image["samples"].shape[0] > 1 else ""))
+        return {"ui": {"text": [text]}, "result": (out, text)}
+
+
 NODE_CLASS_MAPPINGS = {
     "C2CGPUInventory": C2CGPUInventory,
     "C2CSequenceParallel": C2CSequenceParallel,
+    "C2CParallelVAEDecode": C2CParallelVAEDecode,
+    "C2CExpertPipeline": C2CExpertPipeline,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "C2CGPUInventory": "C2C GPU Inventory",
     "C2CSequenceParallel": "C2C Multi-GPU Split",
+    "C2CParallelVAEDecode": "C2C Parallel VAE Decode",
+    "C2CExpertPipeline": "C2C Wan 2.2 Expert Pipeline",
 }

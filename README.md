@@ -52,14 +52,14 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **105** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **107** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
 | Vault | 6 |
 | Folder Incrementer | 5 |
 | Render farm | 3 |
-| C2C Distributed | 2 |
+| C2C Distributed | 4 |
 | Fluid Shots/Audio | 3 |
 | C2C video | 3 |
 | MaskEditControl | 9 |
@@ -98,7 +98,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 105 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 2, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 107 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -1867,6 +1867,8 @@ read any file path. Through an SSH tunnel the page still counts as local.
   wired (the next node crashed); the mask-only use is unchanged.
 - **Mask Failure Explainer (MEC)**: `ring_width`, `blur_threshold` and `brightness_threshold` now change the
   analysis (they were ignored).
+- **Nightcall Crimson look** (2026-12-03): new default node theme - midnight indigo bodies, flat header with a faint static scanline, 1 px rim in each pack's colour (CNP violet, MiniMax magenta, WNE icy cyan, NukeMax amber, LTX mint, H2Vault crimson, MAGI orchid). Settings › C2C › Appearance: **Accent chrome** adds a 2 px pack bar and a soft glow on the selected node; **Reduced texture** removes the scanline and star specks. Earlier themes stay selectable.
+- **C2C Parallel VAE Decode / C2C Wan 2.2 Expert Pipeline** (2026-12-03, multi-GPU): split a video decode into time chunks across GPUs (causal-VAE warm-up handled; one GPU = identical to VAE Decode), and keep Wan 2.2's high- and low-noise experts on separate GPUs so consecutive samples overlap. Speed-ups not yet measured on real multi-GPU hardware.
 - **Run this node (C2C)** (2026-12-03): right-click any node with an IMAGE or MASK output and choose "Run this node (C2C)" to run only that node and what feeds it, with a temporary preview - the rest of the workflow does not run and the graph is not changed. Works inside subgraphs (all instances of a subgraph run).
 - **Alpha in the Video Frame Player** (2026-12-03): RGBA clips show over a checkerboard, and a RGBA / RGB / A chip switches the channel view without a re-run (PNG previews keep alpha). The preview now also shrinks when the node is made smaller.
 - **Video Comparer fixes** (2026-12-03): live luminance difference uses Rec.709 like the server, per_channel shows the server's R / G / B / luma grid live, bit_depth_crush renders on the server (an 8-bit canvas cannot show it), the wipe handle uses the theme accent, and the float readout stays alive after the run (recent frames up to C2C_PIXEL_KEEP_MB, default 256 MB, are kept).

@@ -44,45 +44,55 @@ import { app } from "../../scripts/app.js";
 // title gradient, used where only one colour can be given (collapsed nodes,
 // menus, the Nodes 2.0 wrapper).
 export const BRAND = Object.freeze({
-    // NIGHTCALL (owner-approved 2026-11-28, docs/agy_review/PALETTE_NIGHTCALL.md): every shade is a step of the
-    // nightcall ramp in _c2c_theme.js - a cold blue-black, darker than ComfyUI's canvas. What separates a C2C node
-    // is a crisp 1px rim in the pack's colour and the wolf disc; no glow, no aurora, no bloom.
-    title: "#0c1021",           // nightcall bg: collapsed nodes, menus, Nodes 2.0 header
-    body: "#080b17",            // nightcall bg2
-    ink: "#e8edf7",             // nightcall fg: cool moon white
-    ink2: "#b3bdd4",            // nightcall sub
-    titleTop: "#0c1021",        // flat header (top == bottom: no gradient)
-    titleBottom: "#0c1021",
-    badge: "#050710",           // nightcall bg3: wolf badge disc
-    widgetBg: "#050710",        // nightcall bg3: fields sit below the body
-    widgetOutline: "#1f2654",   // nightcall surface1: a quiet NEUTRAL field rim (never pack-tinted)
-    widgetText: "#e8edf7",      // nightcall fg
-    widgetText2: "#7c78ad",     // nightcall overlay2
+    // NIGHTCALL CRIMSON (owner decision 2026-12-03, L9.422; docs/research/agy_neon_round2_sheet_2026-12-03.md s3):
+    // every shade is a step of the `crimson` ramp in _c2c_theme.js. Default chrome: flat header, a crisp 1px rim in
+    // the pack's colour and the wolf disc; the 2px left bar + selected glow is the opt-in "accent chrome" setting.
+    title: "#1b1642",           // crimson panelBgAlt: header, collapsed nodes, menus, Nodes 2.0 header
+    body: "#131433",            // crimson bg: node body
+    ink: "#eceaf8",             // crimson fg (15.05:1 on the body)
+    ink2: "#bab7db",            // crimson sub (9.26:1)
+    titleTop: "#1b1642",        // flat header (top == bottom: no gradient)
+    titleBottom: "#1b1642",
+    badge: "#07081a",           // crimson bg3: wolf badge disc
+    widgetBg: "#0a0b20",        // crimson bg2: sunken fields
+    widgetOutline: "#2e2c61",   // crimson surface1: a quiet NEUTRAL field rim (never pack-tinted)
+    widgetText: "#eceaf8",      // crimson fg
+    widgetText2: "#9c99cc",     // crimson dim (6.67:1 on the body, 7.25:1 on a field)
+    signal: "#ff1e38",          // crimson dangerStrong: non-text marks only (4.67:1 is under the 4.8 text floor)
 });
 
 // Colours this file handed out before. A workflow saved since then stores
 // them on each node; they are ours, not a choice the user made, so they are
 // upgraded rather than preserved.
 // + the night-era (indigo) colours, so a workflow saved then moves to nightcall; a colour the user picked still wins
-const LEGACY_TITLES = new Set(["#26275a", "#33357c", "#11122b", "#12132f"]);
-const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23"]);
+// + the 2026-11-28 nightcall-blue colours (#0c1021 / #080b17), so a workflow saved then comes up in Nightcall Crimson
+const LEGACY_TITLES = new Set(["#26275a", "#33357c", "#11122b", "#12132f", "#0c1021"]);
+const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23", "#080b17"]);
 
 // One restrained accent per pack (NIGHTCALL, a night drive): the 1px rim, the wolf disc ring, focus and active
 // controls inside the node. Dark-theme values; PACK_STRIPE_LIGHT is the same hue for a light ground (>= 5.16:1).
+// NIGHTCALL CRIMSON accents (owner decision 2026-12-03): CNP violet, MiniMax magenta, WNE icy cyan, NukeMax amber,
+// LTX mint, H2Vault crimson, MAGI orchid; contrast on the #131433 body in the comment.
 const PACK_STRIPE = [
-    ["nukemax", "#c28352"], ["nukenode", "#c28352"],              // sodium streetlamp
-    ["ltxenhanced", "#c9666c"], ["ltxe", "#c9666c"],              // distant tail-light
-    ["minimax", "#5da39d"],                                       // dashboard petrol
-    ["wannodeexperiments", "#6f89c4"],                            // mercury cobalt
+    ["nukemax", "#ff9f43"], ["nukenode", "#ff9f43"],              // amber (8.76:1)
+    ["ltxenhanced", "#7fe0ab"], ["ltxe", "#7fe0ab"],              // mint (11.19:1)
+    ["minimax", "#ff3b9a"],                                       // magenta (5.40:1)
+    ["wannodeexperiments", "#4de1ff"],                            // icy cyan (11.51:1)
+    ["h2vault", "#ff2a4b"],                                       // crimson (4.84:1 - thin; its text uses PACK_INK)
+    ["magi", "#c77dff"],                                          // electric orchid (6.64:1)
     ["wananimatepreprocess", "#9b7eb8"],                          // dusk amethyst
     ["wananimalpreprocess", "#79a37b"],                           // canyon pine
     ["glm", "#b5a05e"],                                           // halogen brass
     ["omniscale", "#b87896"], ["magnific", "#b87896"],            // side-mirror rose
 ];
 export const PACK_STRIPE_LIGHT = Object.freeze({
-    "#92c6fa": "#1d61a6", "#c28352": "#8c4e1f", "#c9666c": "#9c2d35", "#5da39d": "#1f6b65", "#6f89c4": "#325299",
+    "#b494ff": "#7438ff", "#ff9f43": "#a45000", "#7fe0ab": "#1d7645", "#ff3b9a": "#cc0063", "#4de1ff": "#007188",
+    "#ff2a4b": "#d00020", "#c77dff": "#9408ff",
     "#9b7eb8": "#65458a", "#79a37b": "#356938", "#b5a05e": "#735e19", "#b87896": "#8a3d62",
 });
+/** Where a pack colour is too thin for SMALL text (H2Vault #ff2a4b is 4.84:1), the text-safe shade of the same hue. */
+export const PACK_INK = Object.freeze({ "#ff2a4b": "#ff4d6a" });
+export const inkFor = (stripe) => PACK_INK[stripe] || stripe;
 /** "#rrggbb" + alpha -> "rgba(r,g,b,a)" (canvas cannot take var(), and the
  *  pack colour is needed at several strengths). */
 export function rgba(hex, a) {
@@ -94,7 +104,7 @@ export function rgba(hex, a) {
 export function stripeFor(folder) {
     const f = String(folder || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     for (const [key, hue] of PACK_STRIPE) if (f.includes(key)) return hue;
-    return "#92c6fa";   // CustomNodePacks and anything unknown: Icy Wolf-Eye Blue, the house accent
+    return "#b494ff";   // CustomNodePacks and anything unknown: the house violet (7.33:1)
 }
 
 // The wolf mark (same outline as c2c_ui/wolf.js), in a 48-unit box.
@@ -203,6 +213,50 @@ export function upgradeLegacy(node) {
 
 const _radius = () => (window.LiteGraph?.ROUND_RADIUS ?? 8);
 
+// ── Chrome options (L9.423) ─────────────────────────────────────────────────
+// Two settings, registered once by whichever copy loads first and read by EVERY copy, so the state lives on window
+// rather than in this module (each pack's copy is its own module instance). Kept as plain booleans: the draw hooks
+// run per node per frame and must not call getSettingValue there.
+//   accentChrome   (default OFF): 2px left repo bar in the header + a static glow on the SELECTED node.
+//   reducedTexture (default OFF): drops the 3% header scanline and the three star specks.
+export const CHROME_OPTS = (globalThis.__C2C_BRAND_OPTS__ ||= { accentChrome: false, reducedTexture: false });
+
+/** Mirror the options onto <html> for the Nodes 2.0 CSS (data-c2c-accent-chrome / data-c2c-texture). */
+export function applyChromeOpts(patch) {
+    if (patch) Object.assign(CHROME_OPTS, patch);
+    try {
+        const de = globalThis.document?.documentElement;
+        if (de) {
+            de.dataset.c2cAccentChrome = CHROME_OPTS.accentChrome ? "on" : "off";
+            de.dataset.c2cTexture = CHROME_OPTS.reducedTexture ? "reduced" : "on";
+        }
+        globalThis.window?.comfyAPI?.app?.app?.canvas?.setDirty?.(true, true);
+    } catch { /* cosmetic */ }
+}
+
+// The scanline as a 1x2 tile (one 3%-white row, one clear row), made once and turned into a pattern once per canvas
+// context - no per-frame allocation, no gradient, no shadowBlur.
+let _scanTile = null;
+const _scanPatterns = new WeakMap();
+function _scanPattern(ctx) {
+    if (_scanPatterns.has(ctx)) return _scanPatterns.get(ctx);
+    let pat = null;
+    try {
+        if (!_scanTile && typeof document !== "undefined") {
+            _scanTile = document.createElement("canvas");
+            _scanTile.width = 1; _scanTile.height = 2;
+            const t = _scanTile.getContext("2d");
+            t.fillStyle = "rgba(255,255,255,0.03)";
+            t.fillRect(0, 0, 1, 1);
+        }
+        pat = _scanTile && typeof ctx.createPattern === "function" ? ctx.createPattern(_scanTile, "repeat") : null;
+    } catch { pat = null; }
+    _scanPatterns.set(ctx, pat);
+    return pat;
+}
+// Three fixed star specks in the header, as fractions of (width, title height). Fixed so they never shimmer.
+export const STAR_SPECKS = Object.freeze([[0.46, 0.30], [0.63, 0.68], [0.81, 0.42]]);
+
 const _gradCache = new WeakMap();
 
 function _isLiteChrome() {
@@ -266,8 +320,20 @@ function drawTitleBar(node, ctx, th, size, scale, stripe) {
         // divider in the pack's colour under it.
         ctx.fillStyle = "rgba(255,255,255,0.05)";
         ctx.fillRect(0, -th, w, 1);
+        if (ours && !lite && !CHROME_OPTS.reducedTexture) {
+            // static texture (owner 2026-12-03, ON by default): 3% scanline + three star specks
+            const pat = _scanPattern(ctx);
+            if (pat) { ctx.fillStyle = pat; ctx.fillRect(0, -th, w, th); }
+            ctx.fillStyle = "rgba(236,234,248,0.45)";
+            for (const [fx, fy] of STAR_SPECKS) ctx.fillRect(Math.round(w * fx), Math.round(-th * (1 - fy)), 1, 1);
+        }
+        if (ours && CHROME_OPTS.accentChrome) {
+            // opt-in accent chrome: the 2px left repo bar
+            ctx.fillStyle = stripe;
+            ctx.fillRect(0, -th, 2, th);
+        }
         if (!collapsed && ours) {
-            ctx.fillStyle = rgba(stripe, 0.55);
+            ctx.fillStyle = rgba(stripe, CHROME_OPTS.accentChrome ? 0.35 : 0.55);
             ctx.fillRect(0, -1, w, 1);
         }
     }
@@ -314,15 +380,27 @@ function _nodePath(ctx, node, th, inset = 0) {
     }
 }
 
-/** Under the widgets: nothing any more. NIGHTCALL (owner-approved 2026-11-28) dropped the outer glow, the body bloom
- *  and the left spine; the node is told apart by its 1px rim and wolf disc. Kept as a function so callers and other
- *  packs' copies keep working. */
-function drawUnderlay(node, ctx, th, scale, stripe) {   // eslint-disable-line no-unused-vars
+/** Under the widgets: by default nothing (flat chrome, no glow). With the opt-in accent chrome a SELECTED node gets a
+ *  static glow drawn as two concentric strokes OUTSIDE its edge - a wide faint one and a narrow brighter one - never
+ *  ctx.shadowBlur (a software blur per node per frame stalls a 200-node drag). Off in the lite tier and when zoomed
+ *  out below 0.5. */
+export function drawUnderlay(node, ctx, th, scale, stripe) {
+    if (!CHROME_OPTS.accentChrome || !node?.is_selected || scale < 0.5 || !wearsBrand(node) || _isLiteChrome()) return;
+    ctx.save();
+    ctx.strokeStyle = rgba(stripe, 0.10);
+    ctx.lineWidth = 6;
+    _nodePath(ctx, node, th, 4);
+    ctx.stroke();
+    ctx.strokeStyle = rgba(stripe, 0.22);
+    ctx.lineWidth = 2;
+    _nodePath(ctx, node, th, 1.5);
+    ctx.stroke();
+    ctx.restore();
 }
 
 /** On top: a crisp, flat 1px rim in the pack's colour at 0.75 (>= 3.3:1 on the body for every pack, WCAG 1.4.11);
  *  LiteGraph draws its own selection outline over it. */
-function drawOutline(node, ctx, th, scale, stripe = "#92c6fa") {
+function drawOutline(node, ctx, th, scale, stripe = "#b494ff") {
     if (scale < 0.5 || !wearsBrand(node)) return;
     ctx.save();
     ctx.strokeStyle = rgba(stripe, node.is_selected ? 0.95 : 0.75);
@@ -390,7 +468,7 @@ function enabled() {
 // translucent on purpose: a colour the user picked still shows through.
 // Nothing is inserted into Vue's markup; the spine and badge are pseudo-elements.
 const PACK_KEYS = ["nukemax", "ltxenhanced", "minimax", "wannodeexperiments", "wananimatepreprocess",
-    "wananimalpreprocess", "glm", "omniscale"];
+    "wananimalpreprocess", "glm", "omniscale", "h2vault", "magi"];
 export function packKey(folder) {
     const f = String(folder || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     if (f.includes("nukenode")) return "nukemax";
@@ -399,9 +477,10 @@ export function packKey(folder) {
     return PACK_KEYS.find((k) => f.includes(k)) || "core";
 }
 
-const VUE_STRIPES = [["core", "#92c6fa"], ["nukemax", "#c28352"], ["ltxenhanced", "#c9666c"],
-    ["minimax", "#5da39d"], ["wannodeexperiments", "#6f89c4"], ["wananimatepreprocess", "#9b7eb8"],
-    ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"]];
+const VUE_STRIPES = [["core", "#b494ff"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
+    ["minimax", "#ff3b9a"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
+    ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"], ["h2vault", "#ff2a4b"],
+    ["magi", "#c77dff"]];
 
 export function vueChromeCss() {
     const wolfFor = (hex) => "data:image/svg+xml," + encodeURIComponent(
@@ -412,7 +491,7 @@ export function vueChromeCss() {
     const S = "var(--c2c-node-stripe)";
     const mix = (pct) => `color-mix(in srgb, ${S} ${pct}%, transparent)`;
     return `
-${VUE_STRIPES.map(([k, c]) => `.lg-node[data-c2c-pack="${k}"] { --c2c-node-stripe: ${c}; --c2c-node-wolf: url("${wolfFor(c)}"); }`).join("\n")}
+${VUE_STRIPES.map(([k, c]) => `.lg-node[data-c2c-pack="${k}"] { --c2c-node-stripe: ${c}; --c2c-node-ink: ${inkFor(c)}; --c2c-node-wolf: url("${wolfFor(c)}"); }`).join("\n")}
 /* NIGHTCALL (owner-approved 2026-11-28): dark body, one crisp 1px rim in the pack's colour, a flat header with a 1px
    divider, the wolf disc - no glow, no spine, no aurora, no bloom. The node's own colours still come from Vue's
    inline style (node.color / node.bgcolor), so a colour the user picks still shows. */
@@ -456,11 +535,30 @@ ${N} input:focus-visible, ${N} textarea:focus-visible, ${N} select:focus-visible
   outline-offset: 0;
 }
 /* in-node C2C controls take this pack's accent; standalone panels keep the house accent */
-${N} .c2c-ui { --cu-accent: ${S}; }
+${N} .c2c-ui { --cu-accent: var(--c2c-node-ink, ${S}); }
+/* static texture, ON by default (owner 2026-12-03): a 3% 2px header scanline + three star specks; never animated.
+   Settings > C2C > Appearance > "Reduced texture" sets <html data-c2c-texture="reduced"> and drops it. */
+:root:not([data-c2c-texture="reduced"]) ${N} .lg-node-header {
+  background-image:
+    radial-gradient(circle at 46% 30%, rgba(236,234,248,0.45) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 63% 68%, rgba(236,234,248,0.45) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 81% 42%, rgba(236,234,248,0.45) 0 0.6px, transparent 1.2px),
+    repeating-linear-gradient(to bottom, rgba(255,255,255,0.03) 0 1px, transparent 1px 2px);
+}
+/* opt-in accent chrome (Settings > C2C > Appearance > "Accent chrome"): a 2px left repo bar in the header, a 35%
+   hairline and a STATIC glow on the selected node. Off by default: the default chrome has no spine and no glow. */
+:root[data-c2c-accent-chrome="on"] ${N} .lg-node-header {
+  box-shadow: inset 2px 0 0 ${S};
+  border-bottom-color: ${mix(35)};
+}
+:root[data-c2c-accent-chrome="on"] ${N}.selected > [data-testid="node-inner-wrapper"],
+:root[data-c2c-accent-chrome="on"] ${N}[data-selected] > [data-testid="node-inner-wrapper"] {
+  box-shadow: 0 0 0 1px ${mix(95)}, 0 0 8px ${mix(27)}, 0 10px 24px -10px rgba(0,0,0,0.65);
+}
 .dark-theme ${N} {
   --component-node-widget-background: ${BRAND.widgetBg};
-  --component-node-widget-background-hovered: #0c1021;
-  --component-node-widget-background-selected: #151e3f;
+  --component-node-widget-background-hovered: ${BRAND.body};
+  --component-node-widget-background-selected: #1e1f47;
   --component-node-border: ${BRAND.widgetOutline};
   --component-node-foreground: ${BRAND.widgetText};
   --component-node-foreground-secondary: ${BRAND.widgetText2};
@@ -554,6 +652,23 @@ if (!window.__C2C_BRAND_REG__) { window.__C2C_BRAND_REG__ = true;
                 type: "boolean",
                 defaultValue: true,
             },
+            {
+                id: "c2c.brand.accentChrome",
+                name: "C2C → Accent chrome (left bar + selected glow)",
+                tooltip: "Adds a 2px bar in each pack's colour at the left of the node header and a soft static glow "
+                    + "around the selected node. Off: flat header and a 1px rim only.",
+                type: "boolean",
+                defaultValue: false,
+                onChange: (v) => applyChromeOpts({ accentChrome: v === true }),
+            },
+            {
+                id: "c2c.brand.reducedTexture",
+                name: "C2C → Reduced texture",
+                tooltip: "Removes the faint scanline and star specks from C2C node headers.",
+                type: "boolean",
+                defaultValue: false,
+                onChange: (v) => applyChromeOpts({ reducedTexture: v === true }),
+            },
         ],
     });
 }
@@ -618,7 +733,13 @@ function installChrome(nodeType) {
 
 app.registerExtension({
     name: `C2C.Brand.${FOLDER || "unknown"}`,
-    setup() { if (enabled()) installVueChrome(); },
+    setup() {
+        try {
+            const get = (id) => app.ui?.settings?.getSettingValue?.(id, false) === true;
+            applyChromeOpts({ accentChrome: get("c2c.brand.accentChrome"), reducedTexture: get("c2c.brand.reducedTexture") });
+        } catch { /* cosmetic */ }
+        if (enabled()) installVueChrome();
+    },
     afterConfigureGraph() { if (enabled()) retagVueNodes(); },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!belongsTo(nodeData, FOLDER)) return;

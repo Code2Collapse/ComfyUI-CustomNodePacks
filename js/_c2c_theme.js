@@ -20,11 +20,11 @@
  *
  * `applyThemeVars()` is called once at module load and re-runs when the
  * user switches variants via the setting `c2c.theme.variant`
- * (night | mocha | oled | latte). §16 theme toggle.
+ * (crimson | nightcall | night | mocha | oled | latte). §16 theme toggle.
  *
- * `night` is the default and the house identity: the ground is a blue-black
- * indigo ramp and violet is the only saturated hue on it, so the accent reads
- * everywhere without a second colour competing.
+ * `crimson` (Nightcall Crimson, 2026-12-03) is the default and the house
+ * identity: an indigo night ramp, violet as the house accent and one crimson
+ * signal. The earlier defaults (`nightcall`, `night`) stay selectable.
  *
  * Backward-compat: `C` is re-exported with the exact same keys as
  * `_c2c_window.js` so existing imports keep working unchanged.
@@ -85,6 +85,33 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 // from 23 to 2. Adding a palette is now 75 considered colours, not 183.
 
 const CORE = {
+    // NIGHTCALL CRIMSON (owner decision 2026-12-03, L9.422/L9.423; docs/research/agy_neon_round2_sheet_2026-12-03.md
+    // section 3, direction A): the default. Ground #07081a, node body #131433, panel #1e1f47, sunken field #0a0b20,
+    // header #1b1642 (panelBgAlt), idle rim #2e2c61; violet #b494ff is the house accent, Kavinsky crimson the one
+    // focal hue: #ff1e38 for non-text marks only (4.67:1), #ff4d6a wherever it is text (5.55:1 body, 4.86:1 panel;
+    // the sheet's #ff3b52 lift measured 4.47:1 on the panel).
+    // Measured on #131433: fg 15.05, sub 9.26, dim 6.67, mauve 7.33. Still 75 authored keys; the rest are DERIVED.
+    crimson: {
+        bg: "#131433", bg2: "#0a0b20", bg3: "#07081a", surface0: "#1e1f47",
+        surface1: "#2e2c61", surface2: "#3b3a68", overlay0: "#4e4d80", overlay1: "#6664a0",
+        overlay2: "#8280ba", fg: "#eceaf8", sub: "#bab7db", subtext1: "#d2cfee",
+        dim: "#9c99cc", border: "#2e2c61", highlightBase: "#ffffff", shadowBase: "#000000",
+        mauve: "#b494ff", blue: "#7ba3f8", sky: "#7fd4f2", sapphire: "#5ec2e3",
+        teal: "#76dccb", green: "#8ee09d", yellow: "#f3d288", peach: "#f1aa7b",
+        red: "#ff4d6a", pink: "#ff3b9a", lavender: "#c6c2ff", rosewater: "#f2e4e2",
+        flamingo: "#e7bfbf", maroon: "#e28ca0", panelBg: "#1e1f47", panelBgAlt: "#1b1642",
+        panelTint: "#181a3a", panelHi: "#131433", panelHi2: "#101128", scrimDark: "#090a1c",
+        scrimDark2: "#07081a", accentSoft: "#a892f0", accentSoft2: "#8f74e8", accentLink: "#c0aaff",
+        accentLight: "#ddd2ff", accentLight2: "#d4cfe4", accentBright: "#efeaff", accentText: "#e9e4fa",
+        accentNeutral: "#e6e5ee", accentMuted: "#8a86a8", accentMuted2: "#847fa4", ok: "#7fe0ab",
+        okBright: "#48d97a", okSoft: "#8ee09d", okSoft2: "#6fe3b6", okMute: "#3da874",
+        warn: "#ffd27a", warnSoft: "#fde0a0", warnBright: "#f9c93c", warnTint: "#fce9c2",
+        danger: "#ff4d6a", dangerSoft: "#ff6b7d", dangerTint: "#ff9fab", dangerStrong: "#ff1e38",
+        violet: "#b9a4e8", violetSoft: "#c68cff", violetTint: "#dcbcff", white: "#ffffff",
+        black: "#000000", gray100: "#e2e0ec", gray200: "#cecbdd", gray300: "#aca9c2",
+        gray400: "#8b88a3", gray500: "#6a6883", gray600: "#5a5871", gray700: "#48475c",
+        gray800: "#37364a", gray900: "#292838", gray950: "#1c1b28",
+    },
     // NIGHTCALL (owner-approved 2026-11-28, docs/agy_review/PALETTE_NIGHTCALL.md sections 2-4 + 7): owner correction 2026-11-30
     // (Kavinsky Nightcall + lone wolf night sky): near-black navy ground, cobalt -> indigo surfaces, violet only in
     // high overlays, magenta only in the pink family, Kavinsky hot red on danger/red; the house accent is Icy
@@ -449,14 +476,14 @@ function buildPalette(core, dark) {
 }
 
 /** Which variants read as dark. Drives every sign flip above. */
-const IS_DARK = { nightcall: true, night: true, mocha: true, oled: true, latte: false };
+const IS_DARK = { crimson: true, nightcall: true, night: true, mocha: true, oled: true, latte: false };
 
 const PALETTES = Object.fromEntries(
     Object.entries(CORE).map(([name, core]) => [name, buildPalette(core, IS_DARK[name])]),
 );
 
-let _variant = "nightcall";
-export let C = { ...PALETTES.nightcall };
+let _variant = "crimson";
+export let C = { ...PALETTES.crimson };
 
 // Convenience flat-exports: a subset of palette keys imported by name in
 // spline_mask_editor.js, spline_mask_tracker.js, and c2c_maskops_health.js.
@@ -877,13 +904,14 @@ if (!_C2C_THEME_SATELLITE && !window.__C2C_THEME_REG__) { window.__C2C_THEME_REG
                 tooltip: "Palette used across every C2C panel, HUD and widget.",
                 type: "combo",
                 options: [
-                    { value: "nightcall", text: "Nightcall (default) — midnight navy, icy wolf-eye blue" },
+                    { value: "crimson", text: "Nightcall Crimson (default) — indigo night, violet, one crimson signal" },
+                    { value: "nightcall", text: "Nightcall (2026-11 blue) — midnight navy, icy wolf-eye blue" },
                     { value: "night", text: "Night (legacy indigo)" },
                     { value: "mocha", text: "Mocha (Catppuccin dark)" },
                     { value: "oled",  text: "OLED (true black)" },
                     { value: "latte", text: "Latte (light)" },
                 ],
-                defaultValue: "nightcall",
+                defaultValue: "crimson",
                 onChange: (v) => setVariant(v),
             },
             {
