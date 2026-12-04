@@ -2684,13 +2684,15 @@ class MaskOpsMEC:
             if bool(enable_diagnose):
                 try:
                     explainer = _get_explainer()
+                    # L9.429 live: _analyze_impl returns 7 values since L9.174 (timeline + fix preview/report
+                    # appended); MaskOps reads the first four - unpacking all of them failed every run
                     explanation_str, problem_heatmap, severity_val, suggested = \
                         explainer._analyze_impl(
                             img_bhwc, alpha_t,
                             int(diag_ring_width),
                             float(diag_blur_threshold),
                             float(diag_brightness_threshold),
-                        )
+                        )[:4]
                     problem_heatmap = problem_heatmap.cpu().float().clamp(0, 1)
                     severity_val = float(severity_val)
                 except Exception as _e:

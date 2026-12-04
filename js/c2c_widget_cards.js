@@ -73,7 +73,7 @@ export const CARDS = {
             hints: ["grow"],
         }),
     ],
-    MaskOpsMEC: (d) => autoRows(d, { units: {} }),
+    MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" } }),  // a share of the box, not px
 };
 
 const getSetting = (id, dflt) => {

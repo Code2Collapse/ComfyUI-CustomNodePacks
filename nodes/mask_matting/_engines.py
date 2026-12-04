@@ -361,7 +361,7 @@ def finish(res: EngineResult, image: torch.Tensor, backend: str, kw: Dict[str, A
             from ..mask_failure_explainer import MaskFailureExplainerMEC
             explanation, heat, severity, suggested = MaskFailureExplainerMEC()._analyze_impl(
                 to_bhwc(frames), alpha, int(kw.get("diag_ring_width", 5)),
-                float(kw.get("diag_blur_threshold", 50.0)), float(kw.get("diag_brightness_threshold", 0.15)))
+                float(kw.get("diag_blur_threshold", 50.0)), float(kw.get("diag_brightness_threshold", 0.15)))[:4]   # L9.429 live: 7 values since L9.174
             heat = heat.cpu().float().clamp(0, 1)
             severity = float(severity)
         except Exception as exc:  # noqa: BLE001 - diagnostics never fail the matte (as in segment + matte)

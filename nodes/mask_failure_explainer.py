@@ -702,11 +702,11 @@ def _build_explanation(
         bg = bg_complexity[i].item()
 
         lines.append(f"--- {frame_prefix} ---")
-        lines.append(f"  Brightness:         {b:.4f}" + (" âš  DARK SCENE" if b < dark_t else " ✓"))
-        lines.append(f"  Blur score:         {bl:.2f}" + (" âš  BLURRY" if bl < blur_t else " ✓"))
-        lines.append(f"  Boundary contrast:  {bc:.4f}" + (" âš  LOW CONTRAST" if bc < _THRESHOLD_CONTRAST else " ✓"))
-        lines.append(f"  Color confusion:    {cc:.4f}" + (" âš  COLORS TOO SIMILAR" if cc < _THRESHOLD_COLOR else " ✓"))
-        lines.append(f"  BG complexity:      {bg:.4f}" + (" âš  BUSY BACKGROUND" if bg > _THRESHOLD_BG else " ✓"))
+        lines.append(f"  Brightness:         {b:.4f}" + (" ⚠ DARK SCENE" if b < dark_t else " ✓"))
+        lines.append(f"  Blur score:         {bl:.2f}" + (" ⚠ BLURRY" if bl < blur_t else " ✓"))
+        lines.append(f"  Boundary contrast:  {bc:.4f}" + (" ⚠ LOW CONTRAST" if bc < _THRESHOLD_CONTRAST else " ✓"))
+        lines.append(f"  Color confusion:    {cc:.4f}" + (" ⚠ COLORS TOO SIMILAR" if cc < _THRESHOLD_COLOR else " ✓"))
+        lines.append(f"  BG complexity:      {bg:.4f}" + (" ⚠ BUSY BACKGROUND" if bg > _THRESHOLD_BG else " ✓"))
 
         if b < dark_t:
             frame_issues.append("dark_scene")

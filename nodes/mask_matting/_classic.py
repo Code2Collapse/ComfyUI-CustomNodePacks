@@ -59,7 +59,9 @@ def is_missing_model_error(exc: BaseException) -> bool:
 
 def describe_fallback(wanted: str, exc: BaseException) -> Dict[str, str]:
     msg = " ".join(str(exc).split())
-    return {"wanted": str(wanted), "why": (msg[:400] or type(exc).__name__)}
+    # L9.429 live: 400 cut the RMBG-3.0 / VRMBG-3.0 "put these files into this folder" messages (~600-900 chars)
+    # before their folders - the info output is where the user reads them, so keep the whole sentence
+    return {"wanted": str(wanted), "why": (msg[:1200] or type(exc).__name__)}
 
 
 # ── one frame ─────────────────────────────────────────────────────────────────────────────────────────────────────

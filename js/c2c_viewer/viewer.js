@@ -622,6 +622,7 @@ export function createViewer(node, opts) {
             st.objects = r.objects;
             st.detFrame = r.frame;
             tintCache.clear();
+            if (r.objects.length) st.tab = "pick";        // L9.429 live: candidates are clickable on Pick only
             if (!r.objects.length) setStatus(r.message || `Nothing found for '${text}'.`, "warn");
             else setStatus(`${r.objects.length} found: ${r.objects.map((o) => `${o.label} ${Math.round(o.score * 100)}%`).join(", ")}. Click the subject.`, "ok");
         } catch (e) {
@@ -640,6 +641,9 @@ export function createViewer(node, opts) {
             st.objects = scanCandidates(r.objects);
             st.detFrame = r.frame;
             tintCache.clear();
+            // L9.429 live: a Scan from the Result tab said "Click one to pick it" while the candidates only draw and
+            // take clicks on Pick (hover / click handlers check st.tab === "pick") - show them where they work
+            if (st.objects.length) st.tab = "pick";
             setStatus(scanSummary(st.objects), st.objects.length ? "ok" : "warn");
         } catch (e) {
             setStatus(humanError(e), "danger");

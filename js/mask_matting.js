@@ -153,6 +153,10 @@ const SEGMENTER_MODES = {
     "vrmbg3":         new Set(["auto"]),
 };
 
+/** L9.429: _visibility.TOGGLES switches that mask_visibility.js's fixed watch list does not name (it adds the spec's
+ *  switches only when the spec had arrived at node creation): hookTriggers re-runs the server folding for them. */
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion"];
+
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
 const SEGMENTER_TO_KEY = {
@@ -582,15 +586,30 @@ app.registerExtension({
                 "lightwrap_strength",
                 "auto_quality",
                 "robust_propagation", "robust_reanchor_method",
+                "edge_mode",                          // L9.429 live: a _visibility.TOGGLES switch missing here
+                ...TOGGLE_SWITCHES,
             ];
             for (const w of node.widgets || []) {
                 if (!triggers.includes(w.name)) continue;
                 const orig = w.callback;
+                const switchOnly = TOGGLE_SWITCHES.includes(w.name);
                 w.callback = function (...args) {
+                    const hiddenBefore = node.__c2cHiddenCount;
                     const out = orig?.apply(this, args);
+                    // L9.429 live: mask_visibility.js watches the spec's toggle switches only when the spec had
+                    // arrived at node creation - the FIRST MaskOps after a page load (spec fetch in flight) never
+                    // re-folded on band_fusion / sam_box_crop, so their width / pad rows stayed hidden. Re-run the
+                    // server-driven folding for those switches - only when it did not already run for this change
+                    // (its hidden count did not move): a second fold in the same change left ~90 px of empty node
+                    // in Nodes 2.0 (live probe). Deferred, so the watcher (if any) has run first.
                     // after the server-driven folding in the same chain, so
                     // the size fit sees the final widget set
-                    setTimeout(() => refreshVisibility(node), 0);
+                    setTimeout(async () => {
+                        if (switchOnly && node.__c2cHiddenCount === hiddenBefore) {
+                            try { await node.__c2cReapplyVisibility?.(); } catch (_e) { /* never break the node */ }
+                        }
+                        refreshVisibility(node);
+                    }, 0);
                     return out;
                 };
             }
