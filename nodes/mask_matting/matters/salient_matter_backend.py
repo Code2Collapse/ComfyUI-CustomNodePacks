@@ -122,6 +122,10 @@ class RMBG2Matter(_SalientMatterBase):
     DISPLAY = "RMBG-2.0 (matter / soft alpha)"
     MODELS_KEY = "rmbg"
     _SEG_CLS_PATH = "RMBG2Segmenter"
+    # L9.444: same non-commercial label as the RMBG-2.0 segmenter
+    LICENCE_BADGE = "NON-COMMERCIAL (Bria)"
+    LICENCE = ("NON-COMMERCIAL: briaai/RMBG-2.0 is under the Bria model licence (bria-rmbg-2.0, gated; "
+               "commercial use needs a Bria agreement)")
 
 
 # L9.429 (masking wave 2): the two MIT BiRefNet-family weights as matters (soft alpha, gated by the coarse mask).

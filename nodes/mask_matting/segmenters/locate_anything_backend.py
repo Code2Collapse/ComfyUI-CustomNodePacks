@@ -56,6 +56,10 @@ class LocateAnythingSegmenter(BaseSegmenter):
     )
 
     DEFAULT_REPO = "nvidia/LocateAnything-3B"
+    # L9.444: non-commercial weights (D0.46: allowed, badge is information)
+    LICENCE_BADGE = "NON-COMMERCIAL (NVIDIA)"
+    LICENCE = ("NON-COMMERCIAL: nvidia/LocateAnything-3B is under the NVIDIA License, research or evaluation use only "
+               "(https://huggingface.co/nvidia/LocateAnything-3B/blob/main/LICENSE)")
 
     def __init__(self, model_name: str = "", device: str = "cuda",
                  precision: str = "fp16", attention: str = "auto",

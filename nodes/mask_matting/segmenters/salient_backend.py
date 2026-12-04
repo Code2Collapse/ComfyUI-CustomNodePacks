@@ -178,6 +178,10 @@ class RMBG2Segmenter(_SalientBase):
     DISPLAY = "RMBG-2.0 (BG removal)"
     MODELS_KEY = "rmbg"
     _DEFAULT_REPO = "briaai/RMBG-2.0"
+    # L9.444: non-commercial weights (D0.46: allowed, badge is information)
+    LICENCE_BADGE = "NON-COMMERCIAL (Bria)"
+    LICENCE = ("NON-COMMERCIAL: briaai/RMBG-2.0 is under the Bria model licence (bria-rmbg-2.0, gated; "
+               "commercial use needs a Bria agreement)")
     _INPUT_SIZE = 1024
 
 

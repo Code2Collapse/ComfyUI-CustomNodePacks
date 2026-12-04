@@ -80,8 +80,8 @@ class DISSegmenter(BaseSegmenter):
     """High-res salient object segmentation via Bria's IS-Net weights.
 
     IS-Net (Qin et al. 2022) is the architecture behind the DIS5K
-    benchmark; ``briaai/RMBG-1.4`` ships exactly those weights with a
-    permissive licence and HF ``AutoModelForImageSegmentation`` wrapper.
+    benchmark; ``briaai/RMBG-1.4`` ships exactly those weights (bria-rmbg-1.4 licence:
+    NON-COMMERCIAL) and an HF ``AutoModelForImageSegmentation`` wrapper.
     """
     KEY = "dis"
     DISPLAY = "DIS / IS-Net (high-res salient)"
@@ -92,6 +92,10 @@ class DISSegmenter(BaseSegmenter):
     PARAMS = ()
     STATUS = "ready" if _have_transformers() else "missing-deps"
     _DEFAULT_REPO = "briaai/RMBG-1.4"
+    # L9.444: non-commercial weights (D0.46: allowed, badge is information)
+    LICENCE_BADGE = "NON-COMMERCIAL (Bria)"
+    LICENCE = ("NON-COMMERCIAL: briaai/RMBG-1.4 is source-available for non-commercial use only "
+               "(bria-rmbg-1.4 licence, https://huggingface.co/briaai/RMBG-1.4)")
     _INPUT_SIZE = 1024
 
     def load(self) -> None:
