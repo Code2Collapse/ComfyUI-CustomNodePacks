@@ -213,6 +213,52 @@ function apply(node) {
     node.setDirtyCanvas(true, true);
 }
 
+/** The switches whose value a rule reads: a fixed core set plus every switch the spec's toggle rules name (those
+ *  are known only once the spec is fetched). */
+const FIXED_SWITCHES = [
+    "segmenter", "matter", "pipeline", "backend",
+    "enable_luma_key", "enable_advanced_trimap", "enable_diagnose",
+    "robust_propagation", "auto_quality", "post_refine", "despill",
+    "lightwrap_strength", "edge_mode",
+];
+
+function watchedNames() {
+    return new Set([
+        ...FIXED_SWITCHES,
+        ...Object.values(SPEC?.toggles || {}).flatMap((r) => (Array.isArray(r) ? [r[0]] : [r])),
+    ]);
+}
+
+/** Re-apply whenever anything a rule reads changes. Wrapping the callback rather than polling: a timer here would
+ *  fight the canvas redraw on a graph with many of these. Idempotent - each widget is wrapped once (flag on the
+ *  widget), so calling it again after the spec arrives only adds the switches it did not know before. */
+function watchSwitches(node) {
+    const watched = watchedNames();
+    for (const w of node.widgets || []) {
+        if (!watched.has(w.name) || w.__c2cVisWatched) continue;
+        w.__c2cVisWatched = true;
+        const prev = w.callback;
+        w.callback = function (...a) {
+            const out = prev?.apply(this, a);
+            scheduleApply(node);
+            return out;
+        };
+    }
+}
+
+/** One fold per change, in the next task - the same tick mask_matting.js's own refresh (setTimeout 0) runs in. A
+ *  synchronous fold here and the deferred refresh there asked Nodes 2.0 for two separate row rebuilds; when the second
+ *  landed after the first height fit had settled, the node kept ~90 px of empty space (L9.443 live, first node after
+ *  load: band_fusion off -> 1703 px instead of 1615). Coalesced per node, so several switches in one change fold once. */
+function scheduleApply(node) {
+    if (node.__c2cVisApplyQueued) return;
+    node.__c2cVisApplyQueued = true;
+    setTimeout(() => {
+        node.__c2cVisApplyQueued = false;
+        try { apply(node); } catch (_e) { /* ignore */ }
+    }, 0);
+}
+
 app.registerExtension({
     name: "C2C.MaskOps.Visibility",
 
@@ -227,30 +273,14 @@ app.registerExtension({
                 try { apply(node); } catch (_e) { /* never break the node */ }
             });
 
+            // Watch the fixed switches now, and the spec's toggle switches once the spec is here: on the first node
+            // after a page load the fetch is still in flight at creation, and watching only what was known then left
+            // band_fusion / sam_box_crop unwatched for that node (L9.443, found live in L9.429).
+            watchSwitches(node);
             getSpec().then(() => {
+                watchSwitches(node);
                 try { apply(node); } catch (_e) { /* never break the node */ }
             });
-
-            // Re-apply whenever anything a rule reads changes. Wrapping the
-            // callback rather than polling: a timer here would fight the
-            // canvas redraw on a graph with many of these.
-            const watched = new Set([
-                "segmenter", "matter", "pipeline", "backend",
-                ...Object.values(SPEC?.toggles || {}).flatMap(
-                    (r) => (Array.isArray(r) ? [r[0]] : [r])),
-                "enable_luma_key", "enable_advanced_trimap", "enable_diagnose",
-                "robust_propagation", "auto_quality", "post_refine", "despill",
-                "lightwrap_strength", "edge_mode",
-            ]);
-            for (const w of node.widgets || []) {
-                if (!watched.has(w.name)) continue;
-                const prev = w.callback;
-                w.callback = function (...a) {
-                    const out = prev?.apply(this, a);
-                    try { apply(node); } catch (_e) { /* ignore */ }
-                    return out;
-                };
-            }
             return r;
         };
 
@@ -262,6 +292,7 @@ app.registerExtension({
             const r = onConfigure?.apply(this, a);
             const node = this;
             getSpec().then(() => {
+                watchSwitches(node);                       // idempotent; covers a node whose creation hook ran early
                 try { apply(node); } catch (_e) { /* ignore */ }
             });
             return r;

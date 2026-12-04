@@ -50,13 +50,16 @@ const HINT_FOR = {
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
-/** Pull `name` and `[badge]` out of a choice string like `sam2.1  [missing-deps]`. */
+/** Pull `name` and the status out of a choice string like `sam2.1  [missing-deps]` or `matanyone2  [missing-deps, NC]`
+ *  (L9.443: a badge can list several tags; the status is the one tag STATUS_STYLE knows, licence tags are not one -
+ *  before, a listed badge did not match at all and the whole string became the name). */
 function _parseChoice(value) {
     if (typeof value !== "string") return { name: "", status: "ready" };
-    const m = value.match(/^(.*?)(?:\s{2,}\[([a-z\-]+)\])?\s*$/i);
+    const m = value.match(/^(.*?)(?:\s{2,}\[([^\]]*)\])?\s*$/);
     if (!m) return { name: value.trim(), status: "ready" };
     const name = (m[1] || "").trim();
-    const status = (m[2] || "ready").trim().toLowerCase();
+    const tags = String(m[2] || "").split(",").map((t) => t.trim().toLowerCase());
+    const status = tags.find((t) => t in STATUS_STYLE) || "ready";
     return { name, status };
 }
 

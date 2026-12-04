@@ -752,7 +752,8 @@ class MaskOpsMEC:
                 "image": ("IMAGE", {"tooltip": "Source image or video frames (B,H,W,C)."}),
                 "segmenter": (_segmenter_choices(), {
                     "default": _segmenter_choices()[0],
-                    "tooltip": "Coarse-mask backend. Entries tagged [missing-deps] need an optional pip install to activate. "
+                    "tooltip": "Coarse-mask backend. Entries tagged [missing-deps] need an optional pip install to activate; "
+                               "[NC] = a non-commercial licence (the info output names it in full). "
                                "sam3 / sam3.1 run on ComfyUI's own SAM 3 (ComfyUI 0.39+; C2C_SAM_CORE=0 turns that off). "
                                "NON-COMMERCIAL weights: rmbg (briaai RMBG-1.4 / 2.0, Bria licences); locate_anything "
                                "(NVIDIA License, academic / non-profit research only - auto / auto_best also use it for "
@@ -765,7 +766,8 @@ class MaskOpsMEC:
                 }),
                 "matter": (_matter_choices(), {
                     "default": "vitmatte" if "vitmatte" in [k for k in list_matter_keys()] else "none",
-                    "tooltip": "Optional alpha refinement. 'none' returns the segmenter mask as alpha. vitmatte is "
+                    "tooltip": "Optional alpha refinement. 'none' returns the segmenter mask as alpha. [NC] = a "
+                               "non-commercial licence (the info output names it in full). vitmatte is "
                                "Apache-2.0; matanyone (MatAnyone 1) and matanyone2 (MatAnyone 2, needs the matanyone2 "
                                "package) are S-Lab License 1.0 (NON-COMMERCIAL). rmbg3 / vrmbg3 (Bria) are "
                                "NON-COMMERCIAL and opt-in; auto_download fetches them (VRMBG-3.0 is gated: your Hugging "

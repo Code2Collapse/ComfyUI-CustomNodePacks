@@ -485,9 +485,29 @@ export function scanSummary(objects, max = 6) {
     return `Scan: ${n} candidate${n === 1 ? "" : "s"} - ${names}${n > max ? ", ..." : ""}. Click one to pick it.`;
 }
 
-/** What a render's result says about keyframes (payload.keyframes from the Viewer Result helper), or "". */
-export function keyframeNote(result) {
+/** Keyframes (frame numbers with marks, any object) that lie outside frames start .. start + count - 1. */
+export function keyframesOutside(sel, start, count) {
+    const lo = Number(start) | 0, hi = lo + Math.max(0, Number(count) | 0);
+    const out = new Set();
+    for (const o of sel?.objects || []) {
+        for (const [k, m] of Object.entries(o?.keyframes || {})) {
+            const f = Number(k);
+            if (Number.isFinite(f) && hasMarks(m) && (f < lo || f >= hi)) out.add(f);
+        }
+    }
+    return [...out].sort((a, b) => a - b);
+}
+
+/** What a render's result says about keyframes (payload.keyframes from the Viewer Result helper), or "". With the
+ *  selection, a keyframe outside the rendered frames is named too (L9.443): the preview never reaches it, so it
+ *  cannot re-prompt there - before, the status said nothing and the keyframe looked ignored. */
+export function keyframeNote(result, sel = null) {
     const used = result?.keyframes?.used || [];
-    if (!used.length) return "";
-    return ` Keyframe${used.length === 1 ? "" : "s"} ${used.join(", ")} re-prompted the tracker.`;
+    let note = used.length ? ` Keyframe${used.length === 1 ? "" : "s"} ${used.join(", ")} re-prompted the tracker.` : "";
+    if (sel && result && Number.isFinite(Number(result.start)) && Number(result.count) > 0) {
+        const out = keyframesOutside(sel, result.start, result.count);
+        // short on purpose: the status line is one line at the default node width (the full text is its tooltip)
+        if (out.length) note += ` Keyframe${out.length > 1 ? "s" : ""} ${out.join(", ")} not used: outside the preview (lengthen it).`;
+    }
+    return note;
 }

@@ -59,6 +59,10 @@ class MatAnyoneMatter(BaseMatter):
     MODELS_KEY = "matanyone"
     NEEDS_TRIMAP = False
     STATUS = "ready" if _have_matanyone() else "missing-deps"
+    # L9.443: the same non-commercial label MatAnyone 2 carries (dropdown tag "NC", full text in the info report)
+    LICENCE_BADGE = "NON-COMMERCIAL (S-Lab)"
+    LICENCE = ("NON-COMMERCIAL: MatAnyone is under the S-Lab License 1.0 "
+               "(https://github.com/pq-yang/MatAnyone/blob/main/LICENSE)")
 
     def load(self) -> None:
         if self._model is not None:

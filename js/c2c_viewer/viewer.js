@@ -41,7 +41,7 @@ import {
     addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, lookMatte, makeStroke,
     marksOn, panBy, pressAction, proxySize, removeNearestMark, removeObject, resizeBox, serialisePicks, setActive,
     setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
-    keyframeNote, scanCandidates, scanSummary, scanText,
+    keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
@@ -733,7 +733,10 @@ export function createViewer(node, opts) {
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
             const empty = res.empty ? ` Frames ${res.empty[0]}–${res.empty[1] - 1} are empty: SeC + MatAnyone2 starts on the pick frame.` : "";
-            setStatus(`${preview ? "Preview" : "Full shot"} rendered: frames ${res.start}–${res.start + res.count - 1}.${empty}${keyframeNote(res)}`, empty ? "warn" : "ok");
+            const kfNote = keyframeNote(res, sel);
+            const kfOutside = keyframesOutside(sel, res.start, res.count).length > 0;
+            setStatus(`${preview ? "Preview" : "Full shot"} rendered: frames ${res.start}–${res.start + res.count - 1}.${empty}${kfNote}`,
+                (empty || kfOutside) ? "warn" : "ok");
         } catch (e) {
             setStatus(humanError(e), /Stopped/.test(String(e?.message)) ? "warn" : "danger");
         }

@@ -26,18 +26,30 @@ BAND_CHOICES = ("off", "on")
 
 # ── licence labels ────────────────────────────────────────────────────────────────────────────────────────────────
 
+#: The short licence tag in the dropdown (L9.443): "NON-COMMERCIAL (S-Lab)" cut the closed combo at the default node
+#: width ("matanyone2 [missing-deps, NON-COMM..."). The full licence stays in the tooltip and the info report
+#: (licence_notes, cls.LICENCE).
+NC_TAG = "NC"
+
+
+def short_licence(lic: str) -> str:
+    """The dropdown tag for a LICENCE_BADGE: any NON-COMMERCIAL licence reads "NC"; anything else as written."""
+    s = str(lic or "").strip()
+    return NC_TAG if s.upper().startswith("NON-COMMERCIAL") else s
+
+
 def badge(cls) -> str:
-    """The label shown after a backend key in the dropdown, e.g. "  [NON-COMMERCIAL (Bria), opt-in]" (L9.440: was
-    "manual download" until auto_download covered every backend; an old saved value with either badge still loads -
-    node._strip_badge drops whatever follows the key). STATUS other than ready keeps its old badge text first, so
-    "  [missing-deps]" still reads as before."""
+    """The label shown after a backend key in the dropdown, e.g. "  [NC, opt-in]" or "  [missing-deps, NC]"
+    (L9.443: was "  [NON-COMMERCIAL (Bria), opt-in]"; L9.440: "manual download" before that). An old saved value
+    with any of these badges still loads - node._strip_badge drops whatever follows the key. STATUS other than ready
+    keeps its old badge text first, so "  [missing-deps]" still reads as before."""
     parts: List[str] = []
     status = getattr(cls, "STATUS", "ready")
     if status != "ready":
         parts.append(str(status))
     lic = getattr(cls, "LICENCE_BADGE", "")
     if lic:
-        parts.append(str(lic))
+        parts.append(short_licence(lic))
         if getattr(cls, "OPT_IN", False):
             parts.append("opt-in")
     return f"  [{', '.join(parts)}]" if parts else ""
