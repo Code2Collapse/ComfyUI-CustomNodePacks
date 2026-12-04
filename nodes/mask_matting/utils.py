@@ -33,6 +33,7 @@ _BACKEND_FOLDERS: Dict[str, str] = {
     "birefnet_hr":    "BiRefNet",
     "lucida":         "lucida",
     "feynobg":        "FeyNoBg",
+    "multimatte":     "multimatte",        # L9.437 (wave 3): feyninc/multimatte
     "finegrain":      "finegrain",
     "grounding-dino": "grounding-dino",
     "videomama":      "videomama",

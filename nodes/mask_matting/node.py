@@ -374,6 +374,43 @@ def _apply_pick_edits(out, pr, image):
     return tuple(out)
 
 
+def _join_segments(outs):
+    """L9.429 wave 3: the outputs of consecutive keyframe-segment runs as one run. Per-frame outputs (the ones with
+    one entry per frame of their run, object_alphas object-major) are joined in frame order; bbox / bbox_json /
+    suggested come from the first segment (bbox is the first frame's), score is the frame-weighted mean, severity
+    the worst."""
+    if len(outs) == 1:
+        return outs[0]
+    first = list(outs[0])
+    ns = [int(o[1].shape[0]) if isinstance(o[1], torch.Tensor) else 0 for o in outs]
+    out = list(first)
+    for i, t0 in enumerate(first):
+        if not isinstance(t0, torch.Tensor) or t0.ndim < 3:
+            continue
+        parts = [o[i] if i < len(o) else None for o in outs]
+        if not all(isinstance(t, torch.Tensor) and t.ndim == t0.ndim for t in parts):
+            continue
+        if all(int(t.shape[0]) == n for t, n in zip(parts, ns)):
+            if all(tuple(t.shape[1:]) == tuple(t0.shape[1:]) for t in parts):
+                out[i] = torch.cat([t.to(t0.device, t0.dtype) for t in parts], 0)
+            continue
+        # object-major (O*B, H, W) with the same O in every segment: join per object
+        objs = [int(t.shape[0]) // n if n and int(t.shape[0]) % n == 0 else -1 for t, n in zip(parts, ns)]
+        if len(set(objs)) == 1 and objs[0] > 0:
+            O = objs[0]
+            out[i] = torch.cat([t.reshape(O, n, *t.shape[1:]) for t, n in zip(parts, ns)], 1).reshape(
+                O * sum(ns), *t0.shape[1:])
+        else:                                          # objects differ between segments: the combined alpha
+            out[i] = torch.cat([o[1] for o in outs], 0).to(t0.dtype)
+    total = max(1, sum(ns))
+    try:
+        out[6] = float(sum(float(o[6]) * n for o, n in zip(outs, ns)) / total)
+        out[15] = float(max(float(o[15]) for o in outs))
+    except Exception:  # noqa: BLE001 - not numbers: keep the first segment's
+        pass
+    return tuple(out)
+
+
 def _pad_front(out, lead_plate: torch.Tensor, premultiply: bool = True):
     """Prepend the frames before the pick to every per-frame output of a run that started on the pick frame.
     Outputs that are not per frame (bbox, score, a one-image preview) are left as they are."""
@@ -720,16 +757,20 @@ class MaskOpsMEC:
                                "NON-COMMERCIAL weights: rmbg (briaai RMBG-1.4 / 2.0, Bria licences); locate_anything "
                                "(NVIDIA License, academic / non-profit research only - auto / auto_best also use it for "
                                "text prompts when it is installed; info.text_grounding says when); rmbg3 / vrmbg3 "
-                               "(Bria RMBG-3.0 CC BY-NC 4.0 / VRMBG-3.0 Bria licence - opt-in, manual download only, "
-                               "never picked by auto). Permissive (MIT / Apache-2.0): birefnet_hr, lucida, feynobg "
-                               "(pip nobg), finegrain_box (box prompt, pip refiners).",
+                               "(Bria RMBG-3.0 CC BY-NC 4.0 / VRMBG-3.0 Bria licence - opt-in, never picked by auto; "
+                               "auto_download fetches them, VRMBG-3.0 is gated and needs your Hugging Face token). "
+                               "Permissive (MIT / Apache-2.0): birefnet_hr, lucida, feynobg (pip nobg), finegrain_box "
+                               "(box prompt, pip refiners). multimatte (pip nobg): name the object in text_prompt "
+                               "and/or give a box -> soft alpha; a SAM 3 fine-tune (Meta's SAM License).",
                 }),
                 "matter": (_matter_choices(), {
                     "default": "vitmatte" if "vitmatte" in [k for k in list_matter_keys()] else "none",
                     "tooltip": "Optional alpha refinement. 'none' returns the segmenter mask as alpha. vitmatte is "
-                               "Apache-2.0; matanyone (MatAnyone / MatAnyone2 weights) is S-Lab License 1.0 (NON-COMMERCIAL). "
-                               "rmbg3 / vrmbg3 (Bria) are NON-COMMERCIAL, opt-in and manual download only (info names "
-                               "the files, folders and page); birefnet_hr / lucida are MIT, feynobg Apache-2.0.",
+                               "Apache-2.0; matanyone (MatAnyone 1) and matanyone2 (MatAnyone 2, needs the matanyone2 "
+                               "package) are S-Lab License 1.0 (NON-COMMERCIAL). rmbg3 / vrmbg3 (Bria) are "
+                               "NON-COMMERCIAL and opt-in; auto_download fetches them (VRMBG-3.0 is gated: your Hugging "
+                               "Face token), else info names the files, folders and page. multimatte mattes inside the "
+                               "coarse mask's box (pip nobg); birefnet_hr / lucida are MIT, feynobg Apache-2.0.",
                 }),
                 "model": (_all_weight_files(), {
                     "default": "(auto)",
@@ -1321,14 +1362,24 @@ class MaskOpsMEC:
             return out
 
     # ------------------------------------------------------------------
-    def _execute_picks(self, sel, args):
+    def _execute_picks(self, sel, args, _segment=False):
         """A run driven by the viewer's selection (L7.114): the selection becomes the chosen backend's prompts, a
-        preview chunk cuts the plate, and the stage cache is switched on. Then the normal path runs."""
+        preview chunk cuts the plate, and the stage cache is switched on. Then the normal path runs.
+
+        L9.429 wave 3: keyframes on other frames re-prompt the tracker there - in one ONYX session (scene_prompts,
+        one object per positive object, re-seeded at each of its keyframes), or, for the cascade / SAM + ViTMatte /
+        SeC + MatAnyone2, one run per keyframe segment (_execute_keyframe_segments). ``_segment`` = such a segment's
+        run: no keyframe split and no edits (the caller applies the whole selection's edits once)."""
         from . import _stage_cache
         image = args["image"]
         B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         notes = _picks.check_plate(sel, B, W, H)
         start, stop = _picks.frame_range(sel, B)
+        backend = str(args.get("backend") or _engines.NATIVE)
+        _onyx = backend == _engines.NATIVE and str(args.get("pipeline", "")).strip().lower() == "onyx"
+        kf_re = [] if _segment else _picks.reprompt_frames(sel, start, stop)
+        if kf_re and not _onyx and backend != _engines.REMOVE_BG:
+            return self._execute_keyframe_segments(sel, args, kf_re, start, stop, notes)
         if (start, stop) != (0, B):
             for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
                 args[name] = _picks.slice_frames(args.get(name), start, stop, B)
@@ -1337,7 +1388,13 @@ class MaskOpsMEC:
                 args["end_frame"] = max(0, int(args["end_frame"]) - start)
         pr = _picks.prompts(sel, W, H, frame_offset=start)
         lead_plate = None                     # SeC + MatAnyone2 picked mid-clip: the plate frames before the pick
-        backend = str(args.get("backend") or _engines.NATIVE)
+        kf_info = None
+        if not _segment:
+            edit_only = [f for f in _picks.keyframes_in(sel, start, stop) if f not in kf_re]
+            if edit_only:
+                notes.append(f"keyframe{'s' if len(edit_only) > 1 else ''} {', '.join(map(str, edit_only))} "
+                             "hold no keep mark (point, box or find stroke on a subject): they only edit their own "
+                             "frame and do not re-prompt the tracker")
         # the prompt inputs each backend reads (the ones a selection replaces)
         reads = {
             _engines.NATIVE: ("positive_coords", "negative_coords", "pos_points", "neg_points", "pos_bbox",
@@ -1360,7 +1417,23 @@ class MaskOpsMEC:
             if str(args.get("pipeline", "")).strip().lower() == "onyx" and args.get("external_mask") is not None:
                 args["external_mask"] = None             # ONYX reads external_mask as a mask PROMPT
                 ignored.append("external_mask")
-            if pr.frame > 0 and str(args.get("tracking_direction")) == "forward":
+            first = pr.frame
+            if _onyx and kf_re:
+                # wave 3: one tracker session, each positive object re-seeded at every keyframe it is marked on
+                scene, plan = _picks.scene_json(
+                    sel, W, H, start, stop - start, direction=str(args.get("tracking_direction") or "forward"),
+                    start_frame=int(args.get("start_frame") or 0), max_frames=int(args.get("max_frames_to_track") or 0))
+                first = min(k["frame"] for o in scene["objects"] for k in o["keyframes"])
+                if first > 0 and str(args.get("tracking_direction")) == "forward":
+                    scene["tracking"]["direction"] = "both"
+                args["scene_prompts"] = json.dumps(scene)
+                used = sorted({f for fs in plan.values() for f in fs if f != sel.frame})
+                kf_info = {"used": used, "how": "onyx: one tracker session, each object re-seeded at its keyframes",
+                           "objects": {str(k): v for k, v in plan.items()}}
+                notes.append(f"keyframe{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} re-prompt the "
+                             f"tracker (ONYX, {len(plan)} object{'s' if len(plan) != 1 else ''}; each object is "
+                             "tracked from each of its keyframes to the next)")
+            if first > 0 and str(args.get("tracking_direction")) == "forward":
                 args["tracking_direction"] = "bidirectional"
                 notes.append(f"tracking_direction forward -> bidirectional: the subject was picked on frame "
                              f"{sel.frame}, so the frames before it are tracked too")
@@ -1387,6 +1460,8 @@ class MaskOpsMEC:
             args.update(points_json=pr.points_json(), bbox_json=pr.bbox_json(), sec_text_prompt="")
         else:
             notes.append("remove background takes no prompts: the selection only chooses the frames")
+            if _picks.keyframes_in(sel, start, stop):
+                notes.append("keyframes only edit their own frame here (remove background is not prompted)")
         model_path = _picks_model_path(sel.model)
         if sel.model and not model_path:
             notes.append(f"the viewer's detection model {sel.model} is not on this machine - the node's own "
@@ -1402,12 +1477,62 @@ class MaskOpsMEC:
                 "cache": cache.stats() if cache is not None else "off"},
         }
         if pr.notes:
-            notes.extend(pr.notes)                   # v2: negative boxes, strokes, unread keyframes
+            notes.extend(pr.notes)                   # v2: negative boxes, strokes, keyframe edits
+        if kf_info is not None:
+            viewer["info"]["keyframes"] = kf_info
+        edit = (lambda o: o) if _segment else (lambda o: _apply_pick_edits(o, pr, args["image"]))
         if lead_plate is None:
-            return _apply_pick_edits(self._execute_main(**args, picks="", _viewer=viewer), pr, args["image"])
+            return edit(self._execute_main(**args, picks="", _viewer=viewer))
         viewer["info"]["empty_frames"] = [start, start + int(lead_plate.shape[0])]
-        out = _apply_pick_edits(self._execute_main(**args, picks="", _viewer=viewer), pr, args["image"])
+        out = edit(self._execute_main(**args, picks="", _viewer=viewer))
         return _pad_front(out, lead_plate, premultiply=bool(args.get("premultiply", True)))
+
+    def _execute_keyframe_segments(self, sel, args, kf_re, start, stop, notes):
+        """L9.429 wave 3, the cascade / SAM + ViTMatte / SeC + MatAnyone2: one run per keyframe segment. The frames
+        from one prompt frame (the pick frame or a keyframe) up to the next are run with THAT frame's marks as the
+        prompts (SeC / the tracker restart there, so the keyframe corrects the subject from that frame on); the first
+        segment also covers the frames before its prompt frame as a plain run would. The outputs are joined in frame
+        order and the whole selection's edits (strokes, negative boxes, keyframe edits) are applied once."""
+        image = args["image"]
+        B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        anchors = sorted({int(sel.frame), *kf_re})
+        bounds = [start] + anchors[1:] + [stop]
+        outs, segs = [], []
+        for i, anchor in enumerate(anchors):
+            s0, s1 = bounds[i], bounds[i + 1]
+            sub = _picks.segment_selection(sel, anchor, s0, s1 - s0)
+            spr = _picks.prompts(sub, W, H, frame_offset=s0)
+            if not spr.has_prompt:
+                raise ValueError(f"Frame {anchor} of the selection has nothing to start from (no keep point, box or "
+                                 "find stroke). Mark the subject there, or remove that keyframe.")
+            outs.append(self._execute_picks(sub, dict(args), _segment=True))
+            segs.append({"frames": [s0, s1], "prompt_frame": anchor, "positive": len(spr.positive),
+                         "negative": len(spr.negative), "box": spr.box is not None})
+        out = _join_segments(outs)
+        used = [f for f in anchors if f != sel.frame]
+        backend = str(args.get("backend") or _engines.NATIVE)
+        how = {_engines.SEC_MATANYONE: "SeC + MatAnyone2 restarts on each keyframe",
+               _engines.SAM_VITMATTE: "SAM + ViTMatte reads each keyframe's points on the frames up to the next"}.get(
+            backend, "the segmenter / tracker restarts on each keyframe")
+        kf_notes = [f"keyframe{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} re-prompt the run: {how} "
+                    f"({len(segs)} segments; an object not marked on a keyframe is not followed past it)"]
+        pr = _picks.prompts(sel, W, H, frame_offset=start)
+        try:
+            info = json.loads(out[7]) if isinstance(out[7], str) else {}
+        except Exception:  # noqa: BLE001
+            info = {}
+        if isinstance(info, dict):
+            v = info.setdefault("viewer", {})
+            if isinstance(v, dict):
+                v["frames"] = [start, stop]
+                v["keyframes"] = {"used": used, "how": how, "segments": segs}
+                v["notes"] = list(dict.fromkeys([*(v.get("notes") or []), *kf_notes, *pr.notes]))
+                v["picks"] = _picks.summary(sel)
+            out = list(out)
+            out[7] = json.dumps(info, default=str)
+            out = tuple(out)
+        image_run = _picks.slice_frames(image, start, stop, B)
+        return _apply_pick_edits(out, pr, image_run)
 
     def _execute_impl(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,

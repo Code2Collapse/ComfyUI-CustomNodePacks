@@ -30,8 +30,12 @@ stays byte-identical. Same coordinates; adds objects with polarity, pos/neg poin
 
 strokes: mode paint | erase | find (a Pick drag: turned into SAM points along the stroke); r = radius as a share of
 the plate's SHORT side; soft 0..1 (0 = hard edge, 1 = the whole radius fades); closed = a lasso (filled polygon).
-A "neg" object is something to take away: its positive marks become negative ones. Keyframes other than the pick
-frame are kept but not read yet (multi-keyframe propagation is wave 3); the run's report says so.
+A "neg" object is something to take away: its positive marks become negative ones.
+
+Keyframes (wave 3, 2026-12-04, ledger L9.429): a keyframe on another frame re-prompts the video tracker there (its
+points, boxes and find strokes are the prompts of THAT frame - ``prompts(p, W, H, at_frame=k)``), and its paint /
+erase strokes and negative boxes edit that frame's matte (``Prompts.frame_strokes`` / ``frame_neg_boxes``). Which
+keyframes re-prompt is ``reprompt_frames``; the run's info names the ones used (viewer.keyframes).
 
 `range` is only written into the viewer's own helper prompts (the preview chunk); the saved widget never has it.
 `text` is what the viewer's Find used; the run prompts with the points and the box, not the text (text plus points
@@ -106,10 +110,19 @@ class Prompts:
     neg_boxes: List[List[int]] = field(default_factory=list)
     strokes: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    #: wave 3: the paint / erase strokes and negative boxes of the OTHER keyframes, by run-local frame (applied to
+    #: that frame only). Empty for v1 and for a selection without keyframes.
+    frame_strokes: Dict[int, List[Dict[str, Any]]] = field(default_factory=dict)
+    frame_neg_boxes: Dict[int, List[List[int]]] = field(default_factory=dict)
 
     @property
     def has_edits(self) -> bool:
-        return bool(self.neg_boxes or self.strokes)
+        return bool(self.neg_boxes or self.strokes or self.frame_strokes or self.frame_neg_boxes)
+
+    @property
+    def has_prompt(self) -> bool:
+        """Something a segmenter can start from: a positive point or a box."""
+        return bool(self.positive or self.box)
 
     def positive_json(self) -> str:
         return json.dumps([[round(x, 2), round(y, 2)] for x, y in self.positive])
@@ -253,10 +266,14 @@ def slice_frames(t: Any, start: int, stop: int, frames: int):
     return t
 
 
-def prompts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Prompts:
-    """The selection in pixels of a ``width`` x ``height`` plate."""
+def prompts(p: Picks, width: int, height: int, frame_offset: int = 0, at_frame: Optional[int] = None,
+            object_ids: Optional[List[int]] = None) -> Prompts:
+    """The selection in pixels of a ``width`` x ``height`` plate. v2 only: ``at_frame`` = the prompts of that
+    keyframe (None = the pick frame), ``object_ids`` = only these positive objects (the "neg" ones always count)."""
     if p.version == 2:
-        return _prompts_v2(p, width, height, frame_offset)
+        return _prompts_v2(p, width, height, frame_offset, at_frame=at_frame, object_ids=object_ids)
+    if at_frame is not None and at_frame != p.frame:
+        return Prompts(positive=[], negative=[], box=None, frame=max(0, int(at_frame) - frame_offset))
     W, H = float(width), float(height)
 
     def px(m: Marker) -> Tuple[float, float]:
@@ -534,7 +551,80 @@ def marks_at(o: Obj, frame: int) -> Marks:
     return m
 
 
-def _prompts_v2(p: Picks, width: int, height: int, frame_offset: int = 0) -> Prompts:
+def _marks_on(o: Obj, frame: int, pick_frame: int) -> Marks:
+    """The object's marks on ``frame``: on the pick frame its own + that frame's keyframe, elsewhere the keyframe's."""
+    if frame == pick_frame:
+        return marks_at(o, frame)
+    k = o.keyframes.get(frame)
+    return Marks(points=list(k.points), boxes=list(k.boxes), strokes=list(k.strokes)) if k else Marks()
+
+
+def _prompt_marks(m: Marks) -> bool:
+    """Marks a tracker can be re-prompted with (points, boxes, find strokes); paint / erase only edit the matte."""
+    return bool(m.points or m.boxes or any(s.mode == "find" for s in m.strokes))
+
+
+def _keep_marks(m: Marks) -> bool:
+    """A positive object's marks that say where it IS (a keep point, a positive box or a find stroke)."""
+    return bool(any(l == 1 for _x, _y, l in m.points) or any(l == 1 for _b, l in m.boxes)
+                or any(s.mode == "find" for s in m.strokes))
+
+
+def keyframes_in(p: Picks, start: int = 0, stop: Optional[int] = None) -> List[int]:
+    """The keyframes other than the pick frame inside [start, stop), sorted (any mark at all)."""
+    if p.version != 2:
+        return []
+    fs = {f for o in p.objects for f, m in o.keyframes.items()
+          if f != p.frame and (m.points or m.boxes or m.strokes)}
+    return sorted(f for f in fs if f >= start and (stop is None or f < stop))
+
+
+def reprompt_frames(p: Picks, start: int = 0, stop: Optional[int] = None) -> List[int]:
+    """The keyframes inside [start, stop) where some positive object has a keep mark - the frames a tracker is
+    re-prompted on. A keyframe with only paint / erase strokes or only take-away marks just edits its frame."""
+    if p.version != 2:
+        return []
+    out = []
+    for f in keyframes_in(p, start, stop):
+        if any(o.polarity == "pos" and _keep_marks(o.keyframes.get(f) or Marks()) for o in p.objects):
+            out.append(f)
+    return out
+
+
+def object_frames(p: Picks, start: int = 0, stop: Optional[int] = None) -> Dict[int, List[int]]:
+    """Per positive object: the frames it is (re-)prompted on - the pick frame when it has a keep mark there, and
+    every keyframe inside [start, stop) where it has one. Objects with none are left out (paint-only objects)."""
+    out: Dict[int, List[int]] = {}
+    if p.version != 2:
+        return out
+    for o in p.objects:
+        if o.polarity != "pos":
+            continue
+        fs = [f for f in sorted({p.frame, *o.keyframes}) if (f == p.frame or (f >= start and (stop is None or
+              f < stop))) and _keep_marks(_marks_on(o, f, p.frame))]
+        if fs:
+            out[o.id] = fs
+    return out
+
+
+def segment_selection(p: Picks, frame: int, start: int, count: int) -> Picks:
+    """A copy of the selection whose pick frame is ``frame`` (its marks there become the objects' own marks), no
+    other keyframes, and the range [start, start + count). The cascade / SeC re-prompt runs one per keyframe."""
+    import copy
+    q = copy.copy(p)
+    objs = []
+    for o in p.objects:
+        m = _marks_on(o, frame, p.frame)
+        objs.append(Obj(id=o.id, label=o.label, polarity=o.polarity, points=m.points, boxes=m.boxes,
+                        strokes=[s for s in m.strokes if s.mode == "find"], keyframes={}))
+    q.objects = objs
+    q.frame = int(frame)
+    q.range_start, q.range_count = int(start), max(1, int(count))
+    return q
+
+
+def _prompts_v2(p: Picks, width: int, height: int, frame_offset: int = 0, at_frame: Optional[int] = None,
+                object_ids: Optional[List[int]] = None) -> Prompts:
     W, H = float(width), float(height)
     short = min(W, H)
 
@@ -550,8 +640,11 @@ def _prompts_v2(p: Picks, width: int, height: int, frame_offset: int = 0) -> Pro
     neg_boxes: List[List[int]] = []
     strokes: List[Dict[str, Any]] = []
     notes: List[str] = []
+    at = p.frame if at_frame is None else int(at_frame)
     for o in p.objects:
-        m = marks_at(o, p.frame)
+        if object_ids is not None and o.polarity == "pos" and o.id not in object_ids:
+            continue
+        m = _marks_on(o, at, p.frame)
         keep = o.polarity == "pos"
         own_pos = [(x, y) for x, y, l in m.points if l == 1]
         for x, y, l in m.points:
@@ -597,19 +690,73 @@ def _prompts_v2(p: Picks, width: int, height: int, frame_offset: int = 0) -> Pro
         neg.extend(neg_box_points(nb))
     if not pos and box is not None:                 # SAM's points prompt needs one positive: the box centre
         pos.append(((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0))
-    other = sorted({f for o in p.objects for f in o.keyframes if f != p.frame})
-    if other:
-        notes.append(f"keyframes on frame{'s' if len(other) > 1 else ''} {', '.join(map(str, other))} are saved but "
-                     f"this run reads only the pick frame {p.frame} (multi-keyframe propagation comes in a later "
-                     "update)")
+    if at != p.frame:                                 # a keyframe's prompts: its own edits are that frame's
+        return Prompts(positive=pos, negative=neg, box=box, frame=max(0, at - frame_offset), notes=notes,
+                       frame_strokes={at - frame_offset: strokes} if strokes else {},
+                       frame_neg_boxes={at - frame_offset: neg_boxes} if neg_boxes else {})
     if neg_boxes:
         notes.append(f"{len(neg_boxes)} negative box(es): sent as negative points and cut out of the matte after "
                      "segmentation, on every frame")
     if strokes:
         notes.append(f"{len(strokes)} brush / lasso stroke(s) composited onto the matte of the pick frame "
                      f"{p.frame} after segmentation")
+    # wave 3: the other keyframes' paint / erase strokes and negative boxes edit their own frame
+    frame_strokes: Dict[int, List[Dict[str, Any]]] = {}
+    frame_neg_boxes: Dict[int, List[List[int]]] = {}
+    if object_ids is None:
+        for f in keyframes_in(p):
+            kp = _prompts_v2(p, width, height, frame_offset, at_frame=f)
+            frame_strokes.update(kp.frame_strokes)
+            frame_neg_boxes.update(kp.frame_neg_boxes)
+            notes.extend(n for n in kp.notes if n not in notes)
+        n_st = sum(len(v) for v in frame_strokes.values())
+        if n_st:
+            notes.append(f"{n_st} brush / lasso stroke(s) on keyframe(s) "
+                         f"{', '.join(str(k + frame_offset) for k in sorted(frame_strokes))} composited onto those "
+                         "frames' matte")
+        if frame_neg_boxes:
+            notes.append(f"negative box(es) on keyframe(s) "
+                         f"{', '.join(str(k + frame_offset) for k in sorted(frame_neg_boxes))} cut out of those "
+                         "frames' matte")
     return Prompts(positive=pos, negative=neg, box=box, frame=max(0, p.frame - frame_offset),
-                   neg_boxes=neg_boxes, strokes=strokes, notes=notes)
+                   neg_boxes=neg_boxes, strokes=strokes, notes=notes, frame_strokes=frame_strokes,
+                   frame_neg_boxes=frame_neg_boxes)
+
+
+# ── wave 3: keyframes -> an ONYX scene (one tracker session, re-seeded per object at each of its keyframes) ────────
+#: ONYX tracks at most this many objects in one session (_onyx_pipeline.MAX_OBJECTS).
+SCENE_MAX_OBJECTS = 16
+
+
+def scene_json(p: Picks, width: int, height: int, frame_offset: int, frames: int, *, direction: str = "forward",
+               start_frame: int = 0, max_frames: int = 0) -> Tuple[Dict[str, Any], Dict[int, List[int]]]:
+    """(the scene_prompts dict ONYX reads, {object id: plate frames it is prompted on}).
+
+    Each positive object becomes an ONYX object with one keyframe per frame it has a keep mark on (the pick frame
+    and its own keyframes); the take-away objects' marks on that frame go in as its negative points. The tracker
+    (core SAM 3 / SAM 3.1, segmenters/_core_sam3.CoreVideoTracker) tracks each object from each of its keyframes to
+    the next one, so a keyframe corrects the object from that frame on. Pixel coordinates, run-local frames."""
+    plan = object_frames(p, frame_offset, frame_offset + int(frames))
+    if len(plan) > SCENE_MAX_OBJECTS:
+        raise ValueError(f"The selection has {len(plan)} objects to track; the video tracker takes at most "
+                         f"{SCENE_MAX_OBJECTS}. Merge some objects in the viewer, or remove some.")
+    objs = []
+    by_id = {o.id: o for o in p.objects}
+    for n, (oid, fs) in enumerate(plan.items(), start=1):
+        kfs = []
+        for f in fs:
+            pr = prompts(p, width, height, frame_offset, at_frame=f, object_ids=[oid])
+            kf: Dict[str, Any] = {"frame": int(f - frame_offset), "points": {
+                "positive": [[round(x, 2), round(y, 2)] for x, y in pr.positive],
+                "negative": [[round(x, 2), round(y, 2)] for x, y in pr.negative]}}
+            if pr.box:
+                kf["box"] = list(pr.box)
+            kfs.append(kf)
+        objs.append({"id": n, "label": by_id[oid].label or f"object {oid}", "keyframes": kfs})
+    scene = {"version": 1, "objects": objs, "tracking": {"direction": str(direction or "forward"),
+                                                          "start_frame": max(0, int(start_frame)),
+                                                          "max_frames": max(0, int(max_frames))}}
+    return scene, plan
 
 
 # ── strokes and negative boxes onto a matte (after segmentation) ──────────────────────────────────────────────────
@@ -679,13 +826,28 @@ def apply_edits(alpha, pr: Prompts, stroke_frame: Optional[int] = None):
         y0, y1 = max(0, min(H, y0)), max(0, min(H, y1))
         if x1 > x0 and y1 > y0:
             a[:, y0:y1, x0:x1] = 0
-    f = pr.frame if stroke_frame is None else int(stroke_frame)
-    if pr.strokes and 0 <= f < B:
+    def _paint(f: int, strokes) -> None:
+        if not strokes or not (0 <= f < B):
+            return
         plane = a[f]
-        for s in pr.strokes:
+        for s in strokes:
             cov = torch.from_numpy(stroke_coverage(s, H, W)).to(device=plane.device, dtype=plane.dtype)
             plane = torch.maximum(plane, cov) if s["mode"] == "paint" else plane * (1 - cov)
         a[f] = plane
+
+    shift = 0 if stroke_frame is None else int(stroke_frame) - pr.frame
+    _paint(pr.frame + shift, pr.strokes)
+    for f, boxes in sorted(pr.frame_neg_boxes.items()):     # wave 3: a keyframe's negative boxes, on its frame only
+        f = int(f) + shift
+        if not (0 <= f < B):
+            continue
+        for x0, y0, x1, y1 in boxes:
+            x0, x1 = max(0, min(W, x0)), max(0, min(W, x1))
+            y0, y1 = max(0, min(H, y0)), max(0, min(H, y1))
+            if x1 > x0 and y1 > y0:
+                a[f, y0:y1, x0:x1] = 0
+    for f, strokes in sorted(pr.frame_strokes.items()):     # wave 3: a keyframe's strokes paint that frame
+        _paint(int(f) + shift, strokes)
     return a.clamp(0, 1)
 
 

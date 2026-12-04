@@ -109,7 +109,7 @@ def get_segmenter_cls(key: str) -> Optional[type]:
 def list_keys(installed_only: bool = False) -> List[str]:
     keys: List[str] = []
     for k, cls in _REGISTRY.items():
-        # L9.429: opt-in backends (non-commercial, manual download) are never offered to automatic routing
+        # L9.429: opt-in backends (non-commercial, opt-in) are never offered to automatic routing
         if installed_only and (cls.STATUS != "ready" or getattr(cls, "OPT_IN", False)):
             continue
         keys.append(k)
@@ -129,8 +129,9 @@ _HINT_BY_MODULE = {
     "video_backend":        "Cutie video propagation is unavailable; install its dependencies, or use SeC, which tracks a concept rather than an appearance and survives occlusion.",
     "locate_anything_backend": "Install `transformers` (for LocateAnything-3B) — open-vocabulary grounding segmenter.",
     "classic_backend":      "Model-free GrabCut segmenter (OpenCV only) - should always load; report it if not.",
-    "wave2_backends":       "FeyNoBg (pip nobg), Finegrain Box Segmenter (pip refiners), RMBG-3.0 / VRMBG-3.0 (Bria, "
-                            "non-commercial, manual download) - see docs/research/l9429_model_licences_2026-12-04.md.",
+    "wave2_backends":       "FeyNoBg / MultiMatte (pip nobg), Finegrain Box Segmenter (pip refiners), RMBG-3.0 / "
+                            "VRMBG-3.0 (Bria, non-commercial; auto_download fetches them) - see "
+                            "docs/research/l9429_model_licences_2026-12-04.md.",
 }
 
 

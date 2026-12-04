@@ -442,3 +442,52 @@ export function lookMatte(a, w, h, { grow = 0, feather = 0, invert = false } = {
     if (invert) for (let i = 0; i < m.length; i += 1) m[i] = 1 - m[i];
     return m;
 }
+
+
+// ── L9.429 wave 3 (owner 2026-12-04): "Scan frame" - on a click only, never on hover (hover-scope stays off) ──────
+/** The everyday things one Scan asks Detect about, one word each (Detect runs the words one after another, so the
+ *  list is short: a scan costs about one Find per word). */
+export const SCAN_WORDS = ["person", "face", "hair", "hand", "clothing", "bag", "animal", "vehicle", "furniture",
+    "plant", "sign"];
+
+/** The Find text a scan sends: the words, comma-separated (Detect's own format). */
+export function scanText(words = SCAN_WORDS) {
+    return words.map((w) => String(w).trim()).filter(Boolean).join(", ");
+}
+
+function overlapIoU(a, b) {
+    if (!a?.mask || !b?.mask || a.mask.length !== b.mask.length) return 0;
+    let both = 0, either = 0;
+    for (let i = 0; i < a.mask.length; i++) {
+        const x = a.mask[i] ? 1 : 0, y = b.mask[i] ? 1 : 0;
+        both += x & y;
+        either += x | y;
+    }
+    return either ? both / either : 0;
+}
+
+/** A scan's candidates to pick from: strongest first, and a candidate that is the same region as a stronger one
+ *  (IoU >= ``same``, e.g. "person" and "clothing" both returning the whole person) left out. Ids are kept. */
+export function scanCandidates(objects, same = 0.9) {
+    const sorted = [...(objects || [])].sort((p, q) => (q.score || 0) - (p.score || 0));
+    const kept = [];
+    for (const o of sorted) {
+        if (!kept.some((k) => overlapIoU(k, o) >= same)) kept.push(o);
+    }
+    return kept;
+}
+
+/** The status line after a scan. */
+export function scanSummary(objects, max = 6) {
+    const n = (objects || []).length;
+    if (!n) return "Scan found nothing on this frame. Type what to find, or click the subject.";
+    const names = objects.slice(0, max).map((o) => `${o.label} ${Math.round((o.score || 0) * 100)}%`).join(", ");
+    return `Scan: ${n} candidate${n === 1 ? "" : "s"} - ${names}${n > max ? ", ..." : ""}. Click one to pick it.`;
+}
+
+/** What a render's result says about keyframes (payload.keyframes from the Viewer Result helper), or "". */
+export function keyframeNote(result) {
+    const used = result?.keyframes?.used || [];
+    if (!used.length) return "";
+    return ` Keyframe${used.length === 1 ? "" : "s"} ${used.join(", ")} re-prompted the tracker.`;
+}

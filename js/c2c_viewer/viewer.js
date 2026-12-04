@@ -41,6 +41,7 @@ import {
     addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, lookMatte, makeStroke,
     marksOn, panBy, pressAction, proxySize, removeNearestMark, removeObject, resizeBox, serialisePicks, setActive,
     setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
+    keyframeNote, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
@@ -318,9 +319,12 @@ export function createViewer(node, opts) {
     findBox.setAttribute("aria-label", "What to find, comma-separated");
     const findBtn = button("Find", { onClick: () => find() });
     findBtn.title = "Find every match on this frame (Enter)";
+    // L9.429 wave 3 (owner 2026-12-04): Scan runs Detect once, on this click only - no hover scanning
+    const scanBtn = button("Scan", { onClick: () => scanFrame() });
+    scanBtn.title = "Scan frame: look for everyday things (people, faces, hair, hands, clothing, bags, animals, vehicles, furniture, plants, signs) on this frame and show them as candidates to click. Runs only when pressed - about one Find per word.";
     const clearBtn = button("Clear", { onClick: () => clearSelection() });
     clearBtn.title = "Forget the subject and every marker";
-    findRow.append(findBox, findBtn, clearBtn);
+    findRow.append(findBox, findBtn, scanBtn, clearBtn);
 
     const actions = el("div", "c2cv-row c2cv-actions");
     actions.style.height = `${ROWS[4]}px`;
@@ -626,6 +630,23 @@ export function createViewer(node, opts) {
         update();
     }
 
+    /** L9.429 wave 3: Scan frame - Detect with a short word list on the current frame, the candidates shown tinted to
+     *  click (the same objects Find gives, so a click picks one exactly as after Find). Never runs on hover. */
+    async function scanFrame() {
+        if (!st.plate) { setStatus("Load the plate first.", "warn"); return; }
+        if (st.busy) return;
+        try {
+            const r = await detect({ text: scanText() }, "Scanning the frame…");
+            st.objects = scanCandidates(r.objects);
+            st.detFrame = r.frame;
+            tintCache.clear();
+            setStatus(scanSummary(st.objects), st.objects.length ? "ok" : "warn");
+        } catch (e) {
+            setStatus(humanError(e), "danger");
+        }
+        update();
+    }
+
     /** The region SAM gives for one point (the part preview for Shift / Alt). null when Detect cannot run. */
     async function regionAt(x, y, label) {
         try {
@@ -708,7 +729,7 @@ export function createViewer(node, opts) {
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
             const empty = res.empty ? ` Frames ${res.empty[0]}–${res.empty[1] - 1} are empty: SeC + MatAnyone2 starts on the pick frame.` : "";
-            setStatus(`${preview ? "Preview" : "Full shot"} rendered: frames ${res.start}–${res.start + res.count - 1}.${empty}`, empty ? "warn" : "ok");
+            setStatus(`${preview ? "Preview" : "Full shot"} rendered: frames ${res.start}–${res.start + res.count - 1}.${empty}${keyframeNote(res)}`, empty ? "warn" : "ok");
         } catch (e) {
             setStatus(humanError(e), /Stopped/.test(String(e?.message)) ? "warn" : "danger");
         }
@@ -1424,7 +1445,7 @@ export function createViewer(node, opts) {
             }
             g.globalAlpha = 1;
         }
-        for (const o of st.sel?.objects || []) {           // L9.428: keyframes (stored for later propagation)
+        for (const o of st.sel?.objects || []) {           // L9.428: keyframes (L9.429 wave 3: re-prompt the tracker)
             for (const k of Object.keys(o.keyframes || {})) {
                 const x = xOf(Number(k));
                 g.fillStyle = T.warn;
@@ -1577,6 +1598,7 @@ export function createViewer(node, opts) {
         findRow.hidden = false;
         findBox.disabled = !p || !pick || st.busy;
         findBtn.disabled = !p || !pick || st.busy;
+        scanBtn.disabled = !p || !pick || st.busy;
         clearBtn.disabled = !st.sel || st.busy;
         if (document.activeElement !== findBox && !findBox.value && st.text) findBox.value = st.text;
         modelSel.disabled = st.busy || !pick;

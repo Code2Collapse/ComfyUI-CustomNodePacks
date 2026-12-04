@@ -1,12 +1,14 @@
 # PORTED FROM: ComfyUI-AusBoss nodes/_fine_edge_helpers.py (RMBG3_* constants, _rmbg3_parts, rmbg3_size, _rmbg3_matte,
 #              _drop_rmbg3), https://github.com/ausboss/ComfyUI-AusBoss, MIT License, Copyright (c) 2026 ausboss.
 #              Adapted for MaskOpsMEC (L9.429, masking wave 2): plain-English "put file X in folder Y from URL Z"
-#              messages, no download path at all, the core node lookup kept, the cache reduced to one model.
+#              messages, the core node lookup kept, the cache reduced to one model. Wave 3 (L9.440, owner D0.46):
+#              the node's auto_download fetches the three files from a pinned revision (download_missing).
 """RMBG-3.0 (Bria) through ComfyUI's own FIBO 2.0 nodes - a 4-step image model that paints the subject's alpha.
 
 LICENCE: the RMBG-3.0 weights are NON-COMMERCIAL (CC BY-NC 4.0 on briaai/RMBG-3.0-Comfy; the gated original
-briaai/RMBG-3.0 points to the same licence). Commercial use needs a licence from Bria. This module never downloads
-anything: the user places the three files by hand (owner decision 2026-12-03, L9.429).
+briaai/RMBG-3.0 points to the same licence). Commercial use needs a licence from Bria (the badge is information only: owner D0.46). The three files are found in
+ComfyUI's own folders; with the node's auto_download on, the missing ones are fetched from briaai/RMBG-3.0-Comfy at a
+pinned revision (download_missing, owner D0.46 2026-12-04 - this replaces the "manual download only" rule).
 
 Runs on ComfyUI's own nodes, looked up at run time (no core code is copied into this Apache-2.0 pack):
 UNETLoader, CLIPLoader (type "fibo2"), VAELoader, TextEncodeFibo2, KSampler, VAEDecode. TextEncodeFibo2 exists from
@@ -41,10 +43,16 @@ AREA = 1024 * 1024
 
 NEEDS_FIBO2 = ("RMBG-3.0 runs on ComfyUI's FIBO 2.0 nodes (TextEncodeFibo2), which this ComfyUI does not have - "
                "they arrived in ComfyUI 0.43. Update ComfyUI, or pick another backend.")
-NEEDS_FILES = ("RMBG-3.0 is a manual download (non-commercial, Bria). Missing: {missing}. Download from {page} and "
+NEEDS_FILES = ("RMBG-3.0 is not installed (non-commercial, Bria). Missing: {missing}. Tick auto_download on the node "
+               "to fetch it, or download from {page} and "
                "put: diffusion_models/rmbg3_int8_convrot.safetensors (or rmbg3_bf16) into {unet_dir}; "
                "text_encoders/qwen3vl_4b_int8_convrot.safetensors (or _bf16) into {text_dir}; "
                "vae/flux2-vae.safetensors into {vae_dir}. Then press R (refresh) and run again.")
+#: what download_missing fetches (repo path, ComfyUI folder) - the int8 files, the ones _pick prefers
+DOWNLOADS = (("diffusion_models/rmbg3_int8_convrot.safetensors", UNET_FOLDER),
+             ("text_encoders/qwen3vl_4b_int8_convrot.safetensors", "text_encoders"),
+             ("vae/flux2-vae.safetensors", "vae"))
+REPO = "briaai/RMBG-3.0-Comfy"
 
 _KEPT: dict = {}
 
@@ -114,8 +122,28 @@ def missing_message(unet, text, vae) -> str:
                               text_dir=_folder_dir("text_encoders"), vae_dir=_folder_dir("vae"))
 
 
+def download_missing() -> None:
+    """L9.440: the missing parts, from the pinned revision into ComfyUI's own folders - only with the node's
+    auto_download (else the plain "not installed" message). Never pip, never another folder."""
+    from .._download_policy import downloads_allowed
+    unet, text, vae = find_files()
+    if unet and text and vae:
+        return
+    if not downloads_allowed():
+        raise FileNotFoundError(missing_message(unet, text, vae))
+    from .segmenters.wave2_backends import fetch_pinned
+    have = {UNET_FOLDER: unet, "text_encoders": text, "vae": vae}
+    for repo_path, folder in DOWNLOADS:
+        if not have[folder]:
+            dest = _folder_dir(folder)
+            if not os.path.isabs(dest):                # no ComfyUI model folder known: never guess a place
+                raise FileNotFoundError(missing_message(unet, text, vae))
+            fetch_pinned(REPO, [repo_path], dest, what="RMBG-3.0", page=HF_PAGE)
+
+
 def check_ready() -> Tuple[str, str, str]:
-    """The three file names, or FileNotFoundError / ImportError with a plain-English message. Never downloads."""
+    """The three file names, or FileNotFoundError / ImportError with a plain-English message. Does not download
+    (RMBG3Segmenter.load calls download_missing first when they are missing)."""
     unet, text, vae = find_files()
     if not (unet and text and vae):
         raise FileNotFoundError(missing_message(unet, text, vae))

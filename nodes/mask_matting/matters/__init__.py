@@ -74,7 +74,7 @@ def get_matter_cls(key: str):
 def list_keys(installed_only: bool = False):
     out = []
     for k, cls in _REGISTRY.items():
-        # L9.429: opt-in matters (non-commercial, manual download) are never offered to automatic routing
+        # L9.429: opt-in matters (non-commercial, opt-in) are never offered to automatic routing
         if installed_only and (cls.STATUS != "ready" or getattr(cls, "OPT_IN", False)):
             continue
         out.append(k)
@@ -88,7 +88,8 @@ _HINT_BY_MODULE = {
     "bgmattingv2_backend":    "Install `torchvision` and download BackgroundMattingV2 weights to models/bgmatting/.",
     "matanyone_backend":      "Install MatAnyone runtime and place weights under models/matanyone/.",
     "salient_matter_backend": "Install `transformers` (BiRefNet/U2-Net) for salient-object matting.",
-    "wave2_matters":          "FeyNoBg (pip nobg), RMBG-3.0 / VRMBG-3.0 (Bria, non-commercial, manual download).",
+    "wave2_matters":          "FeyNoBg / MultiMatte (pip nobg), MatAnyone 2 (pip matanyone2), RMBG-3.0 / VRMBG-3.0 "
+                              "(Bria, non-commercial; auto_download fetches them).",
 }
 
 

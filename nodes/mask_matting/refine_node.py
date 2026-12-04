@@ -48,6 +48,11 @@ import torch
 import torch.nn.functional as F
 
 from .._is_changed_util import hash_args_and_kwargs
+from . import _anchor_scale                          # L9.429 wave 3: foot-anchored scale + occluder subtract
+
+#: L9.429 wave 3 inputs (appended last, see APPENDED_AFTER_A28)
+_ANCHOR_KEYS = ("anchor_scale", "anchor_point", "anchor_x", "anchor_y", "anchor_mode", "anchor_grow_px",
+                "occluder_mask")
 
 log = logging.getLogger("MEC.MaskRefineMEC")
 
@@ -859,6 +864,39 @@ class MaskRefineMEC:
                     "tooltip": "Never let a stage erase a thin structure the input mask has: threads, bead strings, "
                                "hair strands under about 4 px wide are put back after every other stage (guided "
                                "filter, opening, feather, threshold). The wide parts are refined as usual."}),
+                # L9.429 wave 3 (owner 2026-12-04, Varanasi): foot-anchored scale + occluder subtract. APPENDED last;
+                # at the defaults (scale 1, grow 0, no occluder) nothing runs and the outputs are byte-identical.
+                "anchor_scale": ("FLOAT", {
+                    "default": 1.0, "min": 0.25, "max": 4.0, "step": 0.01,
+                    "tooltip": "Scale the finished mask about an anchor point - e.g. 1.15 for a character regenerated "
+                               "15 % taller. The anchor (feet by default) stays put, so the feet do not slide. 1.0 = "
+                               "off. Runs after every refine stage, on mask and alpha."}),
+                "anchor_point": (list(_anchor_scale.ANCHOR_POINTS), {
+                    "default": _anchor_scale.ANCHOR_POINTS[0],
+                    "tooltip": "Where the scale is anchored, per frame: the bottom centre of that frame's mask (the "
+                               "planted feet), the mask's centre, or a fixed point of the frame (anchor_x / "
+                               "anchor_y). Only read when anchor_scale is not 1."}),
+                "anchor_x": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.001,
+                    "tooltip": "Custom anchor across the frame (0 = left edge, 1 = right edge). Read only with "
+                               "anchor_point = custom."}),
+                "anchor_y": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.001,
+                    "tooltip": "Custom anchor down the frame (0 = top, 1 = bottom). Read only with anchor_point = "
+                               "custom."}),
+                "anchor_mode": (list(_anchor_scale.ANCHOR_MODES), {
+                    "default": _anchor_scale.ANCHOR_MODES[0],
+                    "tooltip": "union = the original mask plus the scaled one (a regeneration region that covers both "
+                               "the old and the new silhouette); scaled only = just the scaled mask (a shrink really "
+                               "shrinks)."}),
+                "anchor_grow_px": ("INT", {
+                    "default": 0, "min": 0, "max": 256, "step": 1,
+                    "tooltip": "Grow the (scaled / union) mask by this many pixels before the occluder is taken out - "
+                               "headroom for the regeneration. 0 = no grow."}),
+                "occluder_mask": ("MASK", {
+                    "tooltip": "Optional: what stands in FRONT of the subject (another person, a prop). Subtracted "
+                               "last, softly (mask x (1 - occluder)), so the scaled region never paints over it. One "
+                               "frame or one per frame."}),
             },
         }
 
@@ -997,6 +1035,7 @@ class MaskRefineMEC:
                    integrity_drop_threshold=0.40, integrity_jump_threshold=0.15,
                    refine_region="everywhere", uncertainty_band_px=6, temporal_qc=False,
                    estimate_foreground=False, protect_thin=False, **kwargs):
+        anchor_kw = {k: kwargs.pop(k) for k in _ANCHOR_KEYS if k in kwargs}  # hashed at the end, only when acting
         return hash_args_and_kwargs(
             image, mask, preset, auto_edge_lock, subject_class,
             enable_hole_fill, morph_op, enable_thin_recover,
@@ -1013,6 +1052,10 @@ class MaskRefineMEC:
             # L9.398 M: hashed only when on, so an old save keeps its fingerprint
             **({"estimate_foreground": True} if bool(estimate_foreground) else {}),
             **({"protect_thin": True} if bool(protect_thin) else {}),
+            # L9.429 wave 3: hashed only when they act, so an old save keeps its fingerprint
+            **(anchor_kw if _anchor_scale.is_active(float(anchor_kw.get("anchor_scale", 1.0)),
+                                                    int(anchor_kw.get("anchor_grow_px", 0)),
+                                                    anchor_kw.get("occluder_mask")) else {}),
         )
 
     def execute(
@@ -1046,6 +1089,13 @@ class MaskRefineMEC:
         temporal_qc: bool = False,
         estimate_foreground: bool = False,
         protect_thin: bool = False,
+        anchor_scale: float = 1.0,
+        anchor_point: str = _anchor_scale.ANCHOR_POINTS[0],
+        anchor_x: float = 0.5,
+        anchor_y: float = 1.0,
+        anchor_mode: str = _anchor_scale.ANCHOR_MODES[0],
+        anchor_grow_px: int = 0,
+        occluder_mask=None,
     ):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskRefineMEC expects IMAGE tensor [B,H,W,C]")
@@ -1064,6 +1114,9 @@ class MaskRefineMEC:
                 integrity_drop_threshold, integrity_jump_threshold,
                 refine_region, uncertainty_band_px, temporal_qc, protect_thin=bool(protect_thin),
             )
+            if _anchor_scale.is_active(anchor_scale, anchor_grow_px, occluder_mask):
+                res = self._anchor_scaled(res, image, anchor_scale, anchor_point, anchor_x, anchor_y, anchor_mode,
+                                          anchor_grow_px, occluder_mask)
             res = tuple(res) + (self._foreground(image, res[1], bool(estimate_foreground)),)
         # L7.124: the Matte viewer in QC mode (plate + refined alpha + QC chips) - ui payload only, outputs unchanged
         try:
@@ -1071,6 +1124,29 @@ class MaskRefineMEC:
         except Exception:  # noqa: BLE001 - the viewer must never take the refiner down
             return res
         return with_node_viewer(res, image, res[1], mask, source="refine")
+
+    @staticmethod
+    def _anchor_scaled(res, image, scale, point, ax, ay, mode, grow_px, occluder):
+        """L9.429 wave 3: the foot-anchored scale / union / grow / occluder subtract on mask and alpha; the preview
+        re-made from the new alpha (image x alpha, as the refiner makes it) and the report added to info."""
+        import json as _json
+        out_t, alpha, preview, info = res
+        kw = dict(scale=float(scale), point=str(point), ax=float(ax), ay=float(ay), mode=str(mode),
+                  grow_px=int(grow_px), occluder=occluder)
+        m2, rep = _anchor_scale.apply(_to_mask_bhw(out_t), **kw)
+        a2, _ = _anchor_scale.apply(_to_mask_bhw(alpha), **kw)
+        img_t = _to_image_bhwc(image)
+        if img_t.shape[0] != a2.shape[0]:
+            img_t = img_t[:1].expand(a2.shape[0], *img_t.shape[1:]) if img_t.shape[0] == 1 else img_t
+        preview2 = (img_t.to(a2.device, a2.dtype) * a2.unsqueeze(-1)).clamp(0.0, 1.0) \
+            if tuple(img_t.shape[:3]) == tuple(a2.shape) else preview
+        try:
+            payload = _json.loads(info)
+            payload["anchor_scale"] = rep
+            info = _json.dumps(payload, indent=2)
+        except Exception:  # noqa: BLE001 - not JSON: leave it
+            pass
+        return (m2.to(out_t.dtype), a2.to(alpha.dtype), preview2, info)
 
     @staticmethod
     def _foreground(image, alpha, on: bool):
@@ -1491,7 +1567,7 @@ class MaskRefineMEC:
 NODE_CLASS_MAPPINGS = {"MaskRefineMEC": MaskRefineMEC}
 # L9.172 (A25): inputs appended after the A28 pin (read by tests/test_a28_cnp_a_layout.py)
 APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc", "estimate_foreground",
-                      "protect_thin")
+                      "protect_thin") + _ANCHOR_KEYS          # L9.429 wave 3
 NODE_DISPLAY_NAME_MAPPINGS = {"MaskRefineMEC": "Mask Refiner"}
 
 
@@ -1512,9 +1588,14 @@ if declare_layout is not None:
                  Integrity=["enable_integrity_check", "integrity_drop_threshold", "integrity_jump_threshold"],
                  Uncertainty_QC=["refine_region", "uncertainty_band_px", "temporal_qc"],
                  Foreground=["estimate_foreground"],
-                 Thin=["protect_thin"]),
+                 Thin=["protect_thin"],
+                 Anchor_scale=["anchor_scale", "anchor_point", "anchor_x", "anchor_y", "anchor_mode",
+                               "anchor_grow_px"]),
         {"subject_class": {"c2c_show_if": {"auto_edge_lock": [True]}},          # read only with the lock (:822-823)
          "integrity_drop_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
          "integrity_jump_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
-         "uncertainty_band_px": {"c2c_show_if": {"refine_region": ["uncertain band only"]}}},
+         "uncertainty_band_px": {"c2c_show_if": {"refine_region": ["uncertain band only"]}},
+         # L9.429 wave 3: the custom anchor only with anchor_point = custom
+         "anchor_x": {"c2c_show_if": {"anchor_point": [_anchor_scale.ANCHOR_POINTS[2]]}},
+         "anchor_y": {"c2c_show_if": {"anchor_point": [_anchor_scale.ANCHOR_POINTS[2]]}}},
     ))

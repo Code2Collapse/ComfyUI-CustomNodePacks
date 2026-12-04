@@ -84,8 +84,23 @@ class C2CViewerResult:
             if not os.path.isfile(os.path.join(d, an)):
                 C.save_alpha_png(C.resize_mask(a[i], (pw, ph)), os.path.join(d, an))
             frames.append({"index": s + i, "plate": C.file_ref(tag, pn), "alpha": C.file_ref(tag, an)})
-        return C.ui({"kind": "result", "start": s, "count": n, "width": W, "height": H, "proxy": [pw, ph],
-                     "step": step, "frames": frames, "qc": report, "empty": list(empty) if empty else None})
+        payload = {"kind": "result", "start": s, "count": n, "width": W, "height": H, "proxy": [pw, ph],
+                   "step": step, "frames": frames, "qc": report, "empty": list(empty) if empty else None}
+        kfs = keyframes_used(info)
+        if kfs is not None:                                  # L9.429 wave 3: only when the run re-prompted keyframes
+            payload["keyframes"] = kfs
+        return C.ui(payload)
+
+
+def keyframes_used(info):
+    """L9.429 wave 3: {"used": [plate frames], "how": text} - the keyframes the Matte run re-prompted the tracker on
+    (info viewer.keyframes); None when there were none (the payload then has no "keyframes" key, as before)."""
+    try:
+        k = (json.loads(info) if isinstance(info, str) and info.strip() else {}).get("viewer", {}).get("keyframes")
+        used = [int(f) for f in (k or {}).get("used") or []]
+    except Exception:  # noqa: BLE001 - no info / another node's info
+        return None
+    return {"used": used, "how": str(k.get("how") or "")} if used else None
 
 
 def empty_frames(info, start: int, count: int):

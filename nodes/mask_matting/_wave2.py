@@ -27,8 +27,10 @@ BAND_CHOICES = ("off", "on")
 # ── licence labels ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def badge(cls) -> str:
-    """The label shown after a backend key in the dropdown, e.g. "  [NON-COMMERCIAL (Bria), manual download]".
-    STATUS other than ready keeps its old badge text first, so "  [missing-deps]" still reads as before."""
+    """The label shown after a backend key in the dropdown, e.g. "  [NON-COMMERCIAL (Bria), opt-in]" (L9.440: was
+    "manual download" until auto_download covered every backend; an old saved value with either badge still loads -
+    node._strip_badge drops whatever follows the key). STATUS other than ready keeps its old badge text first, so
+    "  [missing-deps]" still reads as before."""
     parts: List[str] = []
     status = getattr(cls, "STATUS", "ready")
     if status != "ready":
@@ -37,7 +39,7 @@ def badge(cls) -> str:
     if lic:
         parts.append(str(lic))
         if getattr(cls, "OPT_IN", False):
-            parts.append("manual download")
+            parts.append("opt-in")
     return f"  [{', '.join(parts)}]" if parts else ""
 
 
