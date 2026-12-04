@@ -28,6 +28,12 @@ _BACKEND_FOLDERS: Dict[str, str] = {
     "matanyone":      "matanyone",
     "birefnet":       "BiRefNet",
     "rmbg":           "RMBG",
+    # L9.429 (masking wave 2): MIT / Apache-2.0 weights. RMBG-3.0 / VRMBG-3.0 have no entry on purpose: they are
+    # found in ComfyUI's own diffusion_models / text_encoders / vae folders and in models/RMBG/VRMBG-3.0.
+    "birefnet_hr":    "BiRefNet",
+    "lucida":         "lucida",
+    "feynobg":        "FeyNoBg",
+    "finegrain":      "finegrain",
     "grounding-dino": "grounding-dino",
     "videomama":      "videomama",
     "inspyrenet":     "inspyrenet",

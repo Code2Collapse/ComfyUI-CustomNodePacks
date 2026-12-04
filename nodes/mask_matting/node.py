@@ -29,6 +29,7 @@ from .matters import list_keys as list_matter_keys
 from .segmenters import all_segmenters, get_segmenter_cls
 from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
+from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
 # Re-anchoring (DINOv2 / optical-flow mask tracking) is an OPTIONAL advanced
 # feature. Guard its import so a missing/unsynced `_reanchor.py` (or its lazy
 # deps) degrades this one feature to a clear runtime error instead of taking
@@ -108,16 +109,14 @@ def _get_explainer():
 def _segmenter_choices() -> List[str]:
     out: List[str] = ["auto_best", "auto"]  # auto_best = full cascade; auto = single-pick heuristic
     for k, cls in all_segmenters().items():
-        badge = "" if cls.STATUS == "ready" else f"  [{cls.STATUS}]"
-        out.append(f"{k}{badge}")
+        out.append(f"{k}{_wave2.badge(cls)}")      # L9.429: status + licence badge (e.g. NON-COMMERCIAL (Bria))
     return out or ["sam3"]
 
 
 def _matter_choices() -> List[str]:
     out: List[str] = ["none", "auto"]
     for k, cls in all_matters().items():
-        badge = "" if cls.STATUS == "ready" else f"  [{cls.STATUS}]"
-        out.append(f"{k}{badge}")
+        out.append(f"{k}{_wave2.badge(cls)}")      # L9.429: status + licence badge
     return out
 
 
@@ -325,6 +324,26 @@ def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5)
     if mode == "hard" and isinstance(binary, torch.Tensor):
         out[1] = binary.clone()
     return tuple(out) + (binary,)
+
+
+def _with_wave2_info(out, w2):
+    """L9.429: the licence lines of a non-commercial backend and the fusion notes, added to info (output 7) as
+    "licence" / "wave2". Nothing to say = ``out`` unchanged (byte-identical info)."""
+    if not w2 or not (w2.get("licence") or w2.get("notes")) or len(out) < 8 or not isinstance(out[7], str):
+        return out
+    try:
+        info = json.loads(out[7])
+    except Exception:  # noqa: BLE001 - not JSON: leave it
+        return out
+    if not isinstance(info, dict):
+        return out
+    if w2.get("licence"):
+        info["licence"] = list(w2["licence"])
+    if w2.get("notes"):
+        info["wave2"] = list(w2["notes"])
+    out = list(out)
+    out[7] = json.dumps(info, default=str)
+    return tuple(out)
 
 
 def _apply_pick_edits(out, pr, image):
@@ -595,7 +614,8 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
-APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode")   # + L9.428
+APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
+                      "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width")       # + L9.429
 
 
 class MaskOpsMEC:
@@ -699,12 +719,17 @@ class MaskOpsMEC:
                                "sam3 / sam3.1 run on ComfyUI's own SAM 3 (ComfyUI 0.39+; C2C_SAM_CORE=0 turns that off). "
                                "NON-COMMERCIAL weights: rmbg (briaai RMBG-1.4 / 2.0, Bria licences); locate_anything "
                                "(NVIDIA License, academic / non-profit research only - auto / auto_best also use it for "
-                               "text prompts when it is installed; info.text_grounding says when).",
+                               "text prompts when it is installed; info.text_grounding says when); rmbg3 / vrmbg3 "
+                               "(Bria RMBG-3.0 CC BY-NC 4.0 / VRMBG-3.0 Bria licence - opt-in, manual download only, "
+                               "never picked by auto). Permissive (MIT / Apache-2.0): birefnet_hr, lucida, feynobg "
+                               "(pip nobg), finegrain_box (box prompt, pip refiners).",
                 }),
                 "matter": (_matter_choices(), {
                     "default": "vitmatte" if "vitmatte" in [k for k in list_matter_keys()] else "none",
                     "tooltip": "Optional alpha refinement. 'none' returns the segmenter mask as alpha. vitmatte is "
-                               "Apache-2.0; matanyone (MatAnyone / MatAnyone2 weights) is S-Lab License 1.0 (NON-COMMERCIAL).",
+                               "Apache-2.0; matanyone (MatAnyone / MatAnyone2 weights) is S-Lab License 1.0 (NON-COMMERCIAL). "
+                               "rmbg3 / vrmbg3 (Bria) are NON-COMMERCIAL, opt-in and manual download only (info names "
+                               "the files, folders and page); birefnet_hr / lucida are MIT, feynobg Apache-2.0.",
                 }),
                 "model": (_all_weight_files(), {
                     "default": "(auto)",
@@ -968,6 +993,32 @@ class MaskOpsMEC:
                                "foreground keep the soft matte; use edge_mode = hard for a hard edge everywhere). "
                                "both: soft alpha for the pixel comp + binary_mask for latent regeneration.",
                 }),
+                # L9.429 wave 2 (2026-12-04): appended after output_mode; "off" = exactly as before
+                "sam_box_crop": (list(_wave2.CROP_CHOICES), {
+                    "default": "off",
+                    "tooltip": "Cascade, drawn box / points: run the segmenter on a padded crop around the positive "
+                               "box(es) and points instead of the whole frame, then paste the mask back at the exact "
+                               "same pixels. A small or distant subject gets the model's full resolution. Not used "
+                               "for video tracking (the subject moves out of a fixed crop) or the ONYX pipeline.",
+                }),
+                "sam_box_crop_pad": ("FLOAT", {
+                    "default": 0.15, "min": 0.0, "max": 2.0, "step": 0.01,
+                    "tooltip": "sam_box_crop: margin added on each side, as a share of the box's own width / height "
+                               "(at least 8 px). 0.15 = 15 % - room for hair and a little background context.",
+                }),
+                "band_fusion": (list(_wave2.BAND_CHOICES), {
+                    "default": "off",
+                    "tooltip": "Cascade with a matter: the matter refines only a band around the segmenter's edge. "
+                               "Inside the mask (shrunk by band_fusion_width) alpha is 1 and outside it (grown by "
+                               "band_fusion_width) 0, both taken from the segmenter - so a salient matter (BiRefNet, "
+                               "RMBG) cannot add another object or punch a hole in the subject.",
+                }),
+                "band_fusion_width": ("INT", {
+                    "default": 16, "min": 1, "max": 256, "step": 1,
+                    "tooltip": "band_fusion: half-width of the edge band in pixels (inward and outward from the "
+                               "segmenter's edge). Wider = more room for hair and motion blur; narrower = the "
+                               "segmenter's outline is trusted more.",
+                }),
             },
         })
 
@@ -1069,11 +1120,22 @@ class MaskOpsMEC:
                 # L7.114: the viewer's selection (appended input); _viewer is private (set by _execute_picks only)
                 picks="", _viewer=None, anchor_frame_auto="off (use frame_annotation)",
                 video_cross_check="off", motion_blur_band="off",
-                output_mode="soft"):
+                output_mode="soft",
+                sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
-        "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect)."""
-        kw = {k: v for k, v in locals().items() if k not in ("self", "output_mode")}
-        return _finish_outputs(self._execute_main(**kw), output_mode, edge_threshold)
+        "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
+        L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
+        licence / fusion notes added to info."""
+        w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width")
+        kw = {k: v for k, v in locals().items() if k not in ("self", "output_mode", "w2_names") + w2_names}
+        self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
+                    "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
+        for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
+            cls = reg.get(_normalize_legacy_choice(kind, val))
+            for line in _wave2.licence_notes(cls, None):
+                self._w2["licence"].append(line)
+        out = _finish_outputs(self._execute_main(**kw), output_mode, edge_threshold)
+        return _with_wave2_info(out, self._w2)
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,
@@ -1520,7 +1582,8 @@ class MaskOpsMEC:
                 # If we used a salient segmenter (birefnet/rmbg) the alpha
                 # is already a soft matte → "none". Otherwise ViTMatte wins
                 # for hair/fur/cloth; matanyone for video; bgmattingv2 last.
-                if seg_key in ("birefnet", "rmbg"):  # L9.156: the key is rmbg (rmbg2 never matched)
+                if seg_key in ("birefnet", "rmbg") or getattr(all_segmenters().get(seg_key), "SOFT_ALPHA", False):
+                    # L9.156: the key is rmbg (rmbg2 never matched); L9.429: any backend that returns soft alpha
                     mat_key = "none"
                     _auto_route_reasons.append("salient_seg→matter=none")
                 else:
@@ -1699,7 +1762,9 @@ class MaskOpsMEC:
                         tracking_direction=tracking_direction, seed=seed, tta_flip=tta_flip, multiscale=multiscale,
                         robust_propagation=robust_propagation, robust_confidence_threshold=robust_confidence_threshold,
                         robust_reanchor_method=robust_reanchor_method, robust_blend_alpha=robust_blend_alpha,
-                        external_mask=external_mask, auto_download=auto_download).items()})
+                        external_mask=external_mask, auto_download=auto_download,
+                        w2_crop=(getattr(self, "_w2", None) or {}).get("crop", False),
+                        w2_pad=(getattr(self, "_w2", None) or {}).get("pad", 0.15)).items()})
                     _s1 = _cache.get(_k1)
                 if _s1 is None:
                     # ── Auto-Quality: detect hard-case issues + preprocess ─────
@@ -1815,6 +1880,26 @@ class MaskOpsMEC:
                         setattr(seg_inst, "auto_disambiguate", bool(auto_disambiguate))
                     except Exception:
                         pass
+                    # L9.429: SAM-box crop (opt-in) - the segmenter sees a padded crop around the positive box /
+                    # points; the mask is pasted back at the same pixels (_wave2.BoxCropSegmenter)
+                    _w2 = getattr(self, "_w2", None) or {}
+                    if _w2.get("crop"):
+                        _region = None
+                        if mode == "video":
+                            _w2["notes"].append("sam_box_crop skipped: video tracking (a moving subject leaves a "
+                                                "fixed crop)")
+                        else:
+                            _region = _wave2.crop_region(bbox_used, pos_pts, int(seg_image.shape[2]),
+                                                         int(seg_image.shape[1]), _w2.get("pad", 0.15))
+                            if _region is None:
+                                _w2["notes"].append("sam_box_crop skipped: no positive box or point to crop around "
+                                                    "(or the crop is the whole frame)")
+                        if _region is not None:
+                            seg_inst = _wave2.BoxCropSegmenter(
+                                seg_inst, _region, (int(seg_image.shape[1]), int(seg_image.shape[2])))
+                            _w2["notes"].append(f"sam_box_crop: segmenter given x{_region[0]}-{_region[2]} "
+                                                f"y{_region[1]}-{_region[3]} of {int(seg_image.shape[2])}x"
+                                                f"{int(seg_image.shape[1])}, mask pasted back")
 
                     def _segment_once(img_in: torch.Tensor) -> torch.Tensor:
                         out = seg_inst.segment(
@@ -1882,6 +1967,9 @@ class MaskOpsMEC:
                             seg_out = _live.within(_live.segmentation(seg_inst, B), _first_pass)()
                         mask_t = seg_out["mask"].float().clamp(0, 1)
                         score = float(seg_out.get("score", 1.0))
+                        if (getattr(self, "_w2", None) or {}).get("crop") and mode != "video"                                 and not isinstance(seg_inst, _wave2.BoxCropSegmenter)                                 and _model_free.get("segmenter"):
+                            self._w2["notes"].append("sam_box_crop: the model-free fallback segmenter ran on the "
+                                                     "whole frame (the chosen model is not installed)")
 
                     # ── auto_best cascade: ensemble + fallback ────────────────
                     # Primary already ran above (SAM3, or SeC on a clip). For
@@ -2299,6 +2387,22 @@ class MaskOpsMEC:
                     _plate_note, _multi_note = _s2.get("notes") or ["", ""]     # L9.39 info, kept with the stage
                     if _s2["model_free"]:
                         _model_free["matter"] = _s2["model_free"]
+
+            # L9.429: boundary-band fusion (opt-in) - the matter's alpha only in a band around the segmenter's edge
+            _w2b = getattr(self, "_w2", None) or {}
+            if _w2b.get("band") and not _use_onyx:
+                if mat_key in ("none", "") or mat_cls is None:
+                    _w2b["notes"].append("band_fusion skipped: no matter ran (alpha is the segmenter's mask)")
+                elif not (isinstance(mask_t, torch.Tensor) and isinstance(alpha_t, torch.Tensor)
+                          and tuple(mask_t.shape) == tuple(alpha_t.shape)):
+                    _w2b["notes"].append("band_fusion skipped: mask and alpha differ in shape (per-object matte)")
+                else:
+                    alpha_t, _band = _wave2.band_fuse(mask_t, alpha_t, _w2b.get("width", 16))
+                    _w2b["notes"].append(f"band_fusion: {mat_key} alpha used in a {_w2b.get('width', 16)} px band "
+                                         f"({float(_band.mean()) * 100:.1f} % of pixels); inside / outside from "
+                                         f"{seg_key}")
+            elif _w2b.get("band"):
+                _w2b["notes"].append("band_fusion skipped: the ONYX pipeline builds its own edge band")
 
             # ── VFX post-processing pipeline ─────────────────────────
             # 1. Post refinement (CRF / guided filter).

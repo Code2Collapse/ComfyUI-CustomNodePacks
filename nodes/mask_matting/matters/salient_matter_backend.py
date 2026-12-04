@@ -122,3 +122,24 @@ class RMBG2Matter(_SalientMatterBase):
     DISPLAY = "RMBG-2.0 (matter / soft alpha)"
     MODELS_KEY = "rmbg"
     _SEG_CLS_PATH = "RMBG2Segmenter"
+
+
+# L9.429 (masking wave 2): the two MIT BiRefNet-family weights as matters (soft alpha, gated by the coarse mask).
+@register
+class BiRefNetHRMattingMatter(_SalientMatterBase):
+    KEY = "birefnet_hr"
+    PARAMS = ()
+    DISPLAY = "BiRefNet HR-matting (matter / soft alpha, MIT)"
+    MODELS_KEY = "birefnet_hr"
+    LICENCE = "MIT (https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting)"
+    _SEG_CLS_PATH = "BiRefNetHRMattingSegmenter"
+
+
+@register
+class LucidaMatter(_SalientMatterBase):
+    KEY = "lucida"
+    PARAMS = ()
+    DISPLAY = "Lucida (matter / soft alpha, MIT)"
+    MODELS_KEY = "lucida"
+    LICENCE = "MIT (https://huggingface.co/egeorcun/lucida)"
+    _SEG_CLS_PATH = "LucidaSegmenter"

@@ -144,6 +144,13 @@ const SEGMENTER_MODES = {
     "xmem":           new Set(["points", "bbox", "video"]),
     "person-mask":    new Set(["auto"]),
     "locate_anything": new Set(["text", "auto"]),
+    // L9.429 wave 2
+    "birefnet_hr":    new Set(["auto"]),
+    "lucida":         new Set(["auto"]),
+    "feynobg":        new Set(["auto"]),
+    "finegrain_box":  new Set(["bbox", "auto"]),
+    "rmbg3":          new Set(["auto"]),
+    "vrmbg3":         new Set(["auto"]),
 };
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
@@ -163,12 +170,20 @@ const SEGMENTER_TO_KEY = {
     "xmem":           "xmem",
     "person-mask":    "person-mask",
     "locate_anything": "locate_anything",
+    // L9.429 wave 2 (rmbg3 / vrmbg3 read ComfyUI's own folders: no weight list of their own)
+    "birefnet_hr":    "birefnet_hr",
+    "lucida":         "lucida",
+    "feynobg":        "feynobg",
+    "finegrain_box":  "finegrain",
 };
 const MATTER_TO_KEY = {
     "vitmatte":   "vitmatte",
     "rvm":        "rvm",
     "matanyone":  "matanyone",
     "bgmattingv2":"bgmattingv2",
+    "birefnet_hr":"birefnet_hr",     // L9.429 wave 2
+    "lucida":     "lucida",
+    "feynobg":    "feynobg",
 };
 
 // Filter a flat dropdown list (sam2/foo.pt, [preset:sam3] x.safetensors, ...)

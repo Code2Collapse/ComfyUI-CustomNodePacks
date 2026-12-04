@@ -50,6 +50,8 @@ ALWAYS = (
     "backend",
     # L9.428 wave 1: what alpha / binary_mask carry (every backend, every pipeline)
     "output_mode",
+    # L9.429 wave 2 switches (cascade only; their amounts fold in FEATURE + TOGGLES)
+    "sam_box_crop", "band_fusion",
 )
 
 #: Pipeline-level widgets: they belong to the NODE, not to a backend, so no
@@ -88,6 +90,7 @@ FEATURE = (
     "matte_overlap", "matte_tile_batch",
     # L7.65 P05: whether the edge / inside / outside masks are made (every backend)
     "split_masks",
+    "sam_box_crop_pad", "band_fusion_width",   # L9.429: shown while their switch is on
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
@@ -106,6 +109,7 @@ ONYX_IGNORES = (
     "trimap_smooth", "trimap_threshold",
     "trimap_dilate", "trimap_erode", "edge_radius", "subject_preset",
     "individual_objects", "object_id", "memory_size", "end_frame",
+    "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",   # L9.429: cascade-only fusions
 )
 #: ...and what it DOES read beyond the core: the single-object shorthand
 #: (legacy prompt sockets + the tracking window) used when scene_prompts is
@@ -189,6 +193,9 @@ TOGGLES: Dict[str, Any] = {
     "motion_blur_band": ("pipeline", "cascade (legacy)"),     # L9.381: ONYX's trimap only
     "band_scale": ("pipeline", "cascade (legacy)"),
     "temporal_stabilise": ("pipeline", "cascade (legacy)"),
+
+    "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
+    "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }
 
 #: `edge_band_radius` and `premultiply` are deliberately NOT toggled: the

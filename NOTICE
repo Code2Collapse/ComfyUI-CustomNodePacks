@@ -248,3 +248,14 @@ Vendored third-party packages (under third_party/):
                 nodes/_mask_helpers.py)
       License:  MIT, Copyright (c) 2026 ausboss (js/c2c_ui/LICENSE-AUSBOSS.txt)
       Usage:    the Matte viewer's Brush / Erase / Pick-stroke tools on Mask + Matting (picks v2).
+
+  * ComfyUI-AusBoss RMBG-3.0 runner (nodes/mask_matting/_rmbg3.py; L9.429 masking wave 2)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (nodes/_fine_edge_helpers.py: RMBG3_* constants,
+                _rmbg3_parts, rmbg3_size, _rmbg3_matte)
+      License:  MIT, Copyright (c) 2026 ausboss (js/c2c_ui/LICENSE-AUSBOSS.txt)
+      Usage:    the opt-in RMBG-3.0 segmenter / matter of Mask + Matting, on ComfyUI's own FIBO 2.0 nodes (looked up
+                at run time; no ComfyUI code copied). The RMBG-3.0 WEIGHTS are not part of this pack: they are
+                CC BY-NC 4.0 (Bria AI, non-commercial) and downloaded by the user by hand. The boundary-band fusion in
+                nodes/mask_matting/_wave2.py follows AusBoss's idea (matte only near the pick's edge) with its own
+                plain grow / shrink band; no AusBoss outline code is used.

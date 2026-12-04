@@ -201,3 +201,30 @@ class InSPyReNetSegmenter(_SalientBase):
 
     def load(self) -> None:
         raise RuntimeError(self.UNAVAILABLE)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# L9.429 (masking wave 2, 2026-12-04): two permissive BiRefNet-family weights. Licences verified on the model cards
+# (docs/research/l9429_model_licences_2026-12-04.md): both MIT. Same Transformers loader as BiRefNet above; nothing
+# is downloaded unless the node's auto_download is on (the model resolver names the folder otherwise).
+# ──────────────────────────────────────────────────────────────────────
+@register
+class BiRefNetHRMattingSegmenter(_SalientBase):
+    KEY = "birefnet_hr"
+    DISPLAY = "BiRefNet HR-matting (2048 px soft alpha, MIT)"
+    MODELS_KEY = "birefnet_hr"
+    LICENCE = "MIT (https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting)"
+    SOFT_ALPHA = True
+    _DEFAULT_REPO = "ZhengPeng7/BiRefNet_HR-matting"
+    _INPUT_SIZE = 2048          # the model card: trained at 2048x2048
+
+
+@register
+class LucidaSegmenter(_SalientBase):
+    KEY = "lucida"
+    DISPLAY = "Lucida (BiRefNet_HR fine-tune: glass, glow, camouflage, text; MIT)"
+    MODELS_KEY = "lucida"
+    LICENCE = "MIT (https://huggingface.co/egeorcun/lucida)"
+    SOFT_ALPHA = True
+    _DEFAULT_REPO = "egeorcun/lucida"
+    _INPUT_SIZE = 1024          # the model card's usage: Resize((1024, 1024)) + ImageNet Normalize

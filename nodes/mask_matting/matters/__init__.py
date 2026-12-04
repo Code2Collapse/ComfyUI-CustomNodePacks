@@ -74,7 +74,8 @@ def get_matter_cls(key: str):
 def list_keys(installed_only: bool = False):
     out = []
     for k, cls in _REGISTRY.items():
-        if installed_only and cls.STATUS != "ready":
+        # L9.429: opt-in matters (non-commercial, manual download) are never offered to automatic routing
+        if installed_only and (cls.STATUS != "ready" or getattr(cls, "OPT_IN", False)):
             continue
         out.append(k)
     return out
@@ -87,6 +88,7 @@ _HINT_BY_MODULE = {
     "bgmattingv2_backend":    "Install `torchvision` and download BackgroundMattingV2 weights to models/bgmatting/.",
     "matanyone_backend":      "Install MatAnyone runtime and place weights under models/matanyone/.",
     "salient_matter_backend": "Install `transformers` (BiRefNet/U2-Net) for salient-object matting.",
+    "wave2_matters":          "FeyNoBg (pip nobg), RMBG-3.0 / VRMBG-3.0 (Bria, non-commercial, manual download).",
 }
 
 
@@ -98,7 +100,7 @@ def _import_all() -> None:
         record_failure = None  # type: ignore
     for mod in ("vitmatte_backend", "rvm_backend",
                 "bgmattingv2_backend", "matanyone_backend",
-                "salient_matter_backend", "guided_filter_backend"):
+                "salient_matter_backend", "wave2_matters", "guided_filter_backend"):   # guided_filter stays LAST
         try:
             import_module(f".{mod}", package=__name__)
         except Exception as exc:
