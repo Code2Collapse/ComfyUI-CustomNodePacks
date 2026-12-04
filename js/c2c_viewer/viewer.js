@@ -42,6 +42,7 @@ import {
     marksOn, panBy, pressAction, proxySize, removeNearestMark, removeObject, resizeBox, serialisePicks, setActive,
     setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
 } from "./tools_core.js";
+import { claimUndo } from "../_c2c_undo_scope.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
 
 export const MATTE_CLASS = "MaskOpsMEC";
@@ -127,7 +128,11 @@ const CSS = `
 .c2cv-spacer { flex:1 1 auto; }
 .c2cv [hidden] { display:none !important; }
 /* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
-.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 7px; }
+.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 5px; }
+/* content-sized columns: equal 1fr columns cut "Brush B" to "Brush..." at the Nodes 2.0 default width */
+.c2cv-toolbox .c2c-ui-pillbar { grid-template-columns:repeat(6, auto) !important; }
+/* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
+.c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
 .c2cv-objchip--active { border-color:var(--cu-accent); color:var(--cu-ink);
   background:color-mix(in srgb, var(--cu-accent) 18%, transparent); }
@@ -295,6 +300,7 @@ export function createViewer(node, opts) {
     const view = el("div", "c2cv-view");
     const canvas = el("canvas");
     canvas.tabIndex = 0;
+    claimUndo(canvas);   // L9.428: Ctrl+Z / Ctrl+Y here undo the viewer's marks, never the graph (core tracker = capture phase)
     canvas.setAttribute("aria-label", "Plate frame. Click the subject; Shift-click adds a part, Alt-click cuts one, Ctrl-click removes the nearest marker.");
     const msg = el("div", "c2cv-msg");
     const tag = el("div", "c2cv-tag");
@@ -396,7 +402,9 @@ export function createViewer(node, opts) {
         ["erase", "Erase E"], ["lasso", "Lasso L"]].map(([value, label]) => ({ value, label })),
     { value: "pick", onChange: (v) => setTool(v) });
     for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
-    const brushInfo = el("span", "c2cv-dim");
+    const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
+    brushInfo.hidden = true;
+    view.append(brushInfo);
     const undoBtn = button("↶", { onClick: () => undoRedo("undo") });
     undoBtn.classList.add("c2cv-icon");
     undoBtn.title = "Undo (Ctrl+Z)";
@@ -409,7 +417,7 @@ export function createViewer(node, opts) {
     fitBtn.title = "Fit the frame (F). Wheel zooms at the cursor; Space-drag or the middle button pans.";
     const pickTools = el("div", "c2cv-row");
     pickTools.style.flex = "1 1 auto";
-    pickTools.append(toolBar, brushInfo, el("span", "c2cv-spacer"), undoBtn, redoBtn, fitBtn);
+    pickTools.append(toolBar, el("span", "c2cv-spacer"), undoBtn, redoBtn, fitBtn);
     // live look (result tab): view only, on a <= 1024 px proxy of the shown matte
     const lookTools = el("div", "c2cv-row");
     lookTools.style.flex = "1 1 auto";
@@ -836,6 +844,7 @@ export function createViewer(node, opts) {
     function updateBrushInfo() {
         const b = st.brush;
         brushInfo.textContent = st.tool === "brush" || st.tool === "erase" ? `${b.size}px · soft ${b.soft}%` : "";
+        brushInfo.hidden = !brushInfo.textContent || !st.plate || st.tab !== "pick";
         brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
     }
     function undoRedo(which) {
@@ -970,6 +979,25 @@ export function createViewer(node, opts) {
     };
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
+    // L9.428: Nodes 2.0 forwards every wheel over a node to the graph (capture phase on the node layer, before this
+    // canvas sees it) unless the target is inside [data-capture-wheel="true"] that holds the focus. So the frame
+    // claims the wheel and takes the focus while hovered - never from a text field or another widget - and gives
+    // a hover-taken focus back on leave, so graph keys work again outside the frame. Ctrl+wheel still zooms the graph.
+    canvas.setAttribute("data-capture-wheel", "true");
+    let hoverFocus = false;
+    canvas.addEventListener("pointerenter", () => {
+        const a = document.activeElement;
+        if (a === canvas) return;
+        const free = !a || a === document.body || a.id === "graph-canvas" || a.tagName === "CANVAS" && !a.closest(".c2cv");
+        if (!free) return;
+        canvas.focus({ preventScroll: true });
+        hoverFocus = document.activeElement === canvas;
+    });
+    canvas.addEventListener("pointerdown", () => { hoverFocus = false; });   // a click keeps the focus
+    canvas.addEventListener("pointerleave", () => {
+        if (hoverFocus && !drag && document.activeElement === canvas) canvas.blur();
+        hoverFocus = false;
+    });
     canvas.addEventListener("pointerleave", () => { hover = null; if (!wiping && !drag) { updateTag(); draw(); } });
     canvas.addEventListener("dblclick", (e) => { if (st.tab === "result") { st.wipe = 1; draw(); e.stopPropagation(); } });
     canvas.addEventListener("wheel", (e) => {
