@@ -341,6 +341,27 @@ def write_wav_sidecar(path: str, pcm: np.ndarray, sr: int) -> None:
         wf.writeframes(i16.T.reshape(-1).tobytes())
 
 
+_MAX_SIBLINGS = 99  # L9.449: same-run Save Video siblings in one version folder
+# L9.449: names resolve_output_path reserved (empty O_EXCL file / fresh mkdir). encode_video removes the reservation
+# when the encode raises (a refusal check or a failed write), so a refused run leaves no 0-byte file and the next run
+# still gets the base name.
+_RESERVED: set[str] = set()
+
+
+def _release_reservation(path: str) -> None:
+    if path not in _RESERVED:
+        return
+    _RESERVED.discard(path)
+    try:
+        if os.path.isdir(path):
+            import shutil
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def resolve_output_path(
     *,
     spec: FormatSpec,
@@ -383,21 +404,38 @@ def resolve_output_path(
         if blocked:
             raise SaveVideoError(f"Save Video (C2C): {blocked}")
         if spec.sequence:
-            rel_dir = os.path.join(rel_sub, stem).replace("\\", "/")
-            full_dir = os.path.join(out_dir, rel_dir)
-            if os.path.exists(full_dir):
-                raise SaveVideoError(
-                    f"Folder Version: {rel_dir} already exists — will not overwrite."
-                )
-            os.makedirs(full_dir, exist_ok=False)
-            return full_dir, stem, rel_dir, folder_type
-        fname = f"{stem}.{spec.ext}"
-        rel_path = os.path.join(rel_sub, fname).replace("\\", "/")
-        full = os.path.join(out_dir, rel_path)
-        if os.path.exists(full):
-            raise SaveVideoError(f"Folder Version: {rel_path} already exists — will not overwrite.")
+            # L9.449: two Save Video nodes in one run share the version folder and often the stem; the name is
+            # reserved atomically (mkdir fails if it exists) and a later sibling takes <stem>_2, _3, ... - never an
+            # overwrite, never a check-then-create race.
+            os.makedirs(os.path.join(out_dir, rel_sub), exist_ok=True)
+            for n in range(1, _MAX_SIBLINGS + 1):
+                name = stem if n == 1 else f"{stem}_{n}"
+                rel_dir = os.path.join(rel_sub, name).replace("\\", "/")
+                full_dir = os.path.join(out_dir, rel_dir)
+                try:
+                    os.mkdir(full_dir)
+                except FileExistsError:
+                    continue
+                _RESERVED.add(full_dir)
+                return full_dir, name, rel_dir, folder_type
+            raise SaveVideoError(
+                f"Folder Version: {rel_sub}/{stem} and {_MAX_SIBLINGS - 1} siblings already exist — will not overwrite."
+            )
         os.makedirs(os.path.join(out_dir, rel_sub), exist_ok=True)
-        return full, fname, rel_path, folder_type
+        for n in range(1, _MAX_SIBLINGS + 1):
+            fname = f"{stem}.{spec.ext}" if n == 1 else f"{stem}_{n}.{spec.ext}"
+            rel_path = os.path.join(rel_sub, fname).replace("\\", "/")
+            full = os.path.join(out_dir, rel_path)
+            try:  # L9.449: O_EXCL reserves the name; the encoder then overwrites the empty placeholder
+                os.close(os.open(full, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                continue
+            _RESERVED.add(full)
+            return full, fname, rel_path, folder_type
+        raise SaveVideoError(
+            f"Folder Version: {rel_sub}/{stem}.{spec.ext} and {_MAX_SIBLINGS - 1} siblings already exist — "
+            "will not overwrite."
+        )
 
     full_output_folder, filename, counter, counter_subfolder, _pfx = fp.get_save_image_path(
         prefix, out_dir, width, height,
@@ -915,7 +953,19 @@ def _encode_sequence_oiio(
     return paths
 
 
-def encode_video(
+def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
+                 **kwargs: Any) -> dict[str, Any]:
+    """Encode; on any exception remove the name resolve_output_path reserved (L9.449), then re-raise."""
+    try:
+        return _encode_video(images, spec, path_info=path_info, **kwargs)
+    except BaseException:
+        _release_reservation(path_info[0])
+        raise
+    finally:
+        _RESERVED.discard(path_info[0])
+
+
+def _encode_video(
     images: torch.Tensor,
     spec: FormatSpec,
     *,
