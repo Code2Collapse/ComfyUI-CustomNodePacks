@@ -157,6 +157,59 @@ def _write_mp4(image_bhwc, path, fps=16):
     vw.release()
 
 
+# ----------------------------------------------------------------- classical depth (L7.89, no weights)
+CLASSICAL_DEPTH_NOTE = ("classical_approx: APPROXIMATE depth cue, NOT model inference - a heuristic from vertical "
+                        "position, local sharpness and haze (brightness/low saturation). Useful as a rough depth "
+                        "ControlNet hint on CPU without weights; wrong on overhead shots, skies at the bottom, "
+                        "uniform focus and dark scenes.")
+
+
+def _box_blur(a, k):
+    """Separable box blur on a 2-D float array (numpy only, edge-padded)."""
+    k = max(1, int(k)) | 1
+    if k == 1:
+        return a
+    r = k // 2
+    p = np.pad(a, ((r, r), (0, 0)), mode="edge")
+    c = np.cumsum(np.pad(p, ((1, 0), (0, 0))), axis=0)
+    a = (c[k:] - c[:-k]) / k
+    p = np.pad(a, ((0, 0), (r, r)), mode="edge")
+    c = np.cumsum(np.pad(p, ((0, 0), (1, 0))), axis=1)
+    return (c[:, k:] - c[:, :-k]) / k
+
+
+def classical_depth_frame(rgb):
+    """One frame [H,W,3] float 0..1 -> raw inverse-depth-like map [H,W] (near = large). Pure NumPy, deterministic."""
+    rgb = np.asarray(rgb, dtype=np.float32)[..., :3]
+    h, w = rgb.shape[:2]
+    luma = rgb @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    # 1. ground-plane prior: lower rows are nearer.
+    vert = np.repeat(np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None], w, axis=1)
+    # 2. sharpness: local Laplacian energy (in-focus / textured regions read nearer).
+    lap = np.zeros_like(luma)
+    lap[1:-1, 1:-1] = (4 * luma[1:-1, 1:-1] - luma[:-2, 1:-1] - luma[2:, 1:-1]
+                       - luma[1:-1, :-2] - luma[1:-1, 2:])
+    k = max(3, (min(h, w) // 16) | 1)
+    sharp = _box_blur(np.abs(lap), k)
+    if sharp.max() > 1e-8:
+        sharp = sharp / sharp.max()
+    # 3. aerial perspective: bright, desaturated regions read farther.
+    sat = rgb.max(-1) - rgb.min(-1)
+    haze = _box_blur(np.clip(luma - sat, 0.0, 1.0), k)
+    d = 0.55 * vert + 0.30 * sharp + 0.15 * (1.0 - haze)
+    return _box_blur(d, k).astype(np.float32)
+
+
+def run_classical_depth(image_bhwc):
+    """Weight-free approximate depth for every frame; clip-wide normalisation like the model backends."""
+    image_bhwc = _bhwc(image_bhwc)
+    if image_bhwc is None:
+        return None, "classical_approx: no image"
+    frames = [_gray_to_bhwc3(classical_depth_frame(image_bhwc[i].detach().cpu().float().numpy()), normalise=False)
+              for i in range(image_bhwc.shape[0])]
+    return _clip_norm(frames), "WARNING " + CLASSICAL_DEPTH_NOTE
+
+
 # ----------------------------------------------------------------- transformers depth
 _HF_DEPTH_MODELS = {
     ("v2", "small"): "depth-anything/Depth-Anything-V2-Small-hf",

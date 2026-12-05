@@ -153,6 +153,8 @@ except Exception:  # pragma: no cover
         _cb = None
 # depth_model values that route to the vendored runners (vs controlnet_aux delegation).
 _VENDORED_DEPTH = ("da_v2", "da_v1", "midas", "da3", "depth_pro", "depthcrafter", "dvd")
+# L7.89: weight-free approximate depth, appended LAST in the combo so saved values never shift.
+_CLASSICAL_DEPTH = "classical_approx"
 _NORMAL_MODELS = ("off", "sobel_from_depth", "normalcrafter")
 
 
@@ -451,14 +453,16 @@ class ControlAOVC2C:
             },
             "optional": {
                 "image": ("IMAGE", {"tooltip": "Source frames — preprocessors below run on this."}),
-                "depth_model": (["off"] + list(_VENDORED_DEPTH) + list(_DEPTH_MAP.keys()), {"default": "off",
+                "depth_model": (["off"] + list(_VENDORED_DEPTH) + list(_DEPTH_MAP.keys()) + [_CLASSICAL_DEPTH], {"default": "off",
                                 "tooltip": "Depth backend. VENDORED (run inside this pack): da_v2/da_v1/"
                                            "midas (transformers), da3 (Depth-Anything-3), depth_pro, depthcrafter (video), "
                                            "dvd (DVD — deterministic Wan-2.1 VIDEO depth, EnVision-Research; needs the "
                                            "DVD ckpt in models/DVD/, CC BY-NC). The depth_anything_* options delegate to "
                                            "comfyui_controlnet_aux. 'off' = wire an external depth map. "
                                            "NON-COMMERCIAL weights: dvd (CC BY-NC), depth_pro (apple/DepthPro-hf, Apple "
-                                           "research licence); see depth_size for Depth-Anything."}),
+                                           "research licence); see depth_size for Depth-Anything. classical_approx = NO weights, "
+                                           "an APPROXIMATE heuristic (vertical position + sharpness + haze), labelled "
+                                           "in info; not model inference."}),
                 "normal_model": (list(_NORMAL_MODELS), {"default": "off",
                                 "tooltip": "Normal backend (vendored): sobel_from_depth (no model) or normalcrafter (video). "
                                            "'off' = wire an external normal map."}),
@@ -585,7 +589,10 @@ class ControlAOVC2C:
         # DEPTH: external input wins; else vendored backend, else controlnet_aux delegation.
         depth_t = _as_bhwc3(depth)
         if depth_t is None and image is not None and depth_model != "off":
-            if depth_model in _VENDORED_DEPTH and _cb is not None:
+            if depth_model == _CLASSICAL_DEPTH and _cb is not None:
+                depth_t, nt = _cb.run_classical_depth(image)
+                notes.append(nt)
+            elif depth_model in _VENDORED_DEPTH and _cb is not None:
                 if depth_model == "da_v2":
                     depth_t, nt = _cb.run_hf_depth(image, "v2", depth_size, depth_custom_ckpt)
                 elif depth_model == "da_v1":
