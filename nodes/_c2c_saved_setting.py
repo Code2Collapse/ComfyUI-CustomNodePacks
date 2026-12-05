@@ -7,17 +7,37 @@ byte-identical copy (tools/sync_vendored.py group py-saved-setting) because each
 = the environment variable ``env`` when it is set (its old meaning: ``parse`` turns the raw string into a value; a
 value that does not parse is ignored), else the user's saved value in ``user/default/comfy.settings.json`` (re-read
 only when the file changes), else ``default``. Never raises: a missing ComfyUI, a broken file or a wrong type gives
-the default.
+the default. A saved value of the wrong type (a bool for a number setting, a string that is not a number, ...) gives
+the default and logs one warning per (setting, value) pair (L9.460).
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from typing import Any, Callable, Optional
 
 _CACHE: dict = {"path": None, "mtime": None, "data": {}}
 _LOCK = threading.Lock()
+_WARNED: set = set()
+_LOG = logging.getLogger(__name__)
+
+
+def _invalid(setting_id: str, val: Any, default: Any) -> Any:
+    """Warn once per (setting, bad value), then give the default."""
+    try:
+        shown = repr(val)[:200]
+    except Exception:  # noqa: BLE001 - an odd repr must not break a read
+        shown = "?"
+    key = (setting_id, type(val).__name__, shown)
+    with _LOCK:
+        first = key not in _WARNED
+        _WARNED.add(key)
+    if first:
+        _LOG.warning("[C2C] setting %s: saved value %s (%s) is invalid, using the default %r",
+                     setting_id, shown, key[1], default)
+    return default
 
 
 def _settings_path() -> Optional[str]:
@@ -63,10 +83,14 @@ def get(setting_id: str, default: Any, env: Optional[str] = None,
     if val is None:
         return default
     if isinstance(default, bool):
-        return val if isinstance(val, bool) else default
-    if isinstance(default, (int, float)) and not isinstance(default, bool):
+        return val if isinstance(val, bool) else _invalid(setting_id, val, default)
+    if isinstance(default, (int, float)):
+        if isinstance(val, bool):  # bool is an int subclass: True would become 1 (L9.460)
+            return _invalid(setting_id, val, default)
         try:
             return type(default)(val)
-        except (TypeError, ValueError):
-            return default
-    return val if isinstance(val, type(default)) or default is None else default
+        except (TypeError, ValueError, OverflowError):
+            return _invalid(setting_id, val, default)
+    if isinstance(val, type(default)) or default is None:
+        return val
+    return _invalid(setting_id, val, default)
