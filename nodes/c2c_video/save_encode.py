@@ -341,6 +341,9 @@ def write_wav_sidecar(path: str, pcm: np.ndarray, sr: int) -> None:
         wf.writeframes(i16.T.reshape(-1).tobytes())
 
 
+_MAX_SIBLINGS = 99  # L9.449: same-run Save Video siblings in one version folder
+
+
 def resolve_output_path(
     *,
     spec: FormatSpec,
@@ -383,21 +386,36 @@ def resolve_output_path(
         if blocked:
             raise SaveVideoError(f"Save Video (C2C): {blocked}")
         if spec.sequence:
-            rel_dir = os.path.join(rel_sub, stem).replace("\\", "/")
-            full_dir = os.path.join(out_dir, rel_dir)
-            if os.path.exists(full_dir):
-                raise SaveVideoError(
-                    f"Folder Version: {rel_dir} already exists — will not overwrite."
-                )
-            os.makedirs(full_dir, exist_ok=False)
-            return full_dir, stem, rel_dir, folder_type
-        fname = f"{stem}.{spec.ext}"
-        rel_path = os.path.join(rel_sub, fname).replace("\\", "/")
-        full = os.path.join(out_dir, rel_path)
-        if os.path.exists(full):
-            raise SaveVideoError(f"Folder Version: {rel_path} already exists — will not overwrite.")
+            # L9.449: two Save Video nodes in one run share the version folder and often the stem; the name is
+            # reserved atomically (mkdir fails if it exists) and a later sibling takes <stem>_2, _3, ... - never an
+            # overwrite, never a check-then-create race.
+            os.makedirs(os.path.join(out_dir, rel_sub), exist_ok=True)
+            for n in range(1, _MAX_SIBLINGS + 1):
+                name = stem if n == 1 else f"{stem}_{n}"
+                rel_dir = os.path.join(rel_sub, name).replace("\\", "/")
+                full_dir = os.path.join(out_dir, rel_dir)
+                try:
+                    os.mkdir(full_dir)
+                except FileExistsError:
+                    continue
+                return full_dir, name, rel_dir, folder_type
+            raise SaveVideoError(
+                f"Folder Version: {rel_sub}/{stem} and {_MAX_SIBLINGS - 1} siblings already exist — will not overwrite."
+            )
         os.makedirs(os.path.join(out_dir, rel_sub), exist_ok=True)
-        return full, fname, rel_path, folder_type
+        for n in range(1, _MAX_SIBLINGS + 1):
+            fname = f"{stem}.{spec.ext}" if n == 1 else f"{stem}_{n}.{spec.ext}"
+            rel_path = os.path.join(rel_sub, fname).replace("\\", "/")
+            full = os.path.join(out_dir, rel_path)
+            try:  # L9.449: O_EXCL reserves the name; the encoder then overwrites the empty placeholder
+                os.close(os.open(full, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                continue
+            return full, fname, rel_path, folder_type
+        raise SaveVideoError(
+            f"Folder Version: {rel_sub}/{stem}.{spec.ext} and {_MAX_SIBLINGS - 1} siblings already exist — "
+            "will not overwrite."
+        )
 
     full_output_folder, filename, counter, counter_subfolder, _pfx = fp.get_save_image_path(
         prefix, out_dir, width, height,
