@@ -8,7 +8,7 @@ import { ensureStyles } from "./theme.js";
 import { emptyState, button } from "./components.js";
 import { canvasBackingScale } from "./nodes2.js";
 
-const TICK_FONT = "10px ui-monospace, 'Cascadia Mono', Consolas, monospace";
+const TICK_FONT = "11px ui-monospace, 'Cascadia Mono', Consolas, monospace";
 const TOP_MARGIN = 14;
 const TICK_PAD = 4;
 const Y_TITLE_BAND = 14;

@@ -284,7 +284,11 @@ export function relayoutNode(node) {
     }
     const chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name) }));
     const sig = JSON.stringify(chips);
-    if (chips.length || node.widgets.some((x) => x.name === BAR)) {
+    // L9.456: a node with sectioned inputs always carries the (possibly hidden) bar. It used to exist only once a
+    // chip had been shown, so a node saved in a mode with no chips came back WITHOUT it, and _c2c_brand's fit
+    // (title width for nodes with no DOM widget) widened it on every reload (Mask Track in a subgraph: +34 px).
+    const sectioned = sectionsActive && [...spec.rules.values()].some((r) => r.section);
+    if (chips.length || sectioned || node.widgets.some((x) => x.name === BAR)) {
         const bar = ensureBar(node);
         if (sig !== node.__c2cLayoutSig) {
             node.__c2cLayoutChips = chips;
