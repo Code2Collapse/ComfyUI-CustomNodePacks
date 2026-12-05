@@ -285,6 +285,8 @@ function applyVisibility(node, info) {
     setHidden(W(node, "burn_in"), !review);
     setHidden(W(node, "burn_in_template"), !(review && customBurn));
     setHidden(W(node, "burn_in_artist"), !(review && customBurn));
+    // L7.116: the custom PAR value only for pixel_aspect = custom
+    setHidden(W(node, "pixel_aspect_custom"), val(node, "pixel_aspect", "auto (from Load)") !== "custom");
     const custom = val(node, "format") === CUSTOM;
     const subMode = custom && hasSubformats() && !!W(node, "subformat");
     const adv = !!node.properties?.c2c_save_advanced;
@@ -622,9 +624,20 @@ function mountSaveWidget(node) {
         if (!data) return;
         last = data;
         setShown(true);
-        aspect = (data.width && data.height) ? data.width / data.height : DEFAULT_ASPECT;
+        // L7.116: a file written with a pixel aspect is shown at its display aspect (PAR > 1 widens)
+        const pa = Array.isArray(data.pixel_aspect) && data.pixel_aspect[1] ? data.pixel_aspect[0] / data.pixel_aspect[1] : 1;
+        aspect = (data.width && data.height) ? (data.width * pa) / data.height : DEFAULT_ASPECT;
         if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
+        if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
         renderChips(ui.info, data);
+        if (pa !== 1) {                                           // L7.116: the PAR written into the file
+            const chip = document.createElement("span");
+            chip.className = "c2c-vloader__chip";
+            chip.textContent = `PAR ${Number(pa.toFixed(4))}`;
+            chip.title = `Written with pixel aspect ${data.pixel_aspect[0]}:${data.pixel_aspect[1]}; shown at its `
+                + "display aspect.";
+            ui.info.appendChild(chip);
+        }
         for (const t of [data.profile ? `profile ${data.profile}` : "", data.pix_fmt || "",
                          data.version?.version_string ? `version ${data.version.version_string}` : ""]) {
             if (!t) continue;
@@ -785,7 +798,8 @@ if (!globalThis.__c2cSaveVideoExt) {
                     if (from) { node._c2cSavePreset = from; node._c2cSaveMigrated = null; }
                     api_.refreshFormat();
                 });
-                for (const n of [...FIVE, "handles_trim", "tile_mode", "review_copy", "burn_in"]) {   // + L9.57
+                for (const n of [...FIVE, "handles_trim", "tile_mode", "review_copy", "burn_in",   // + L9.57
+                                 "pixel_aspect"]) {                                                  // + L7.116
                     hook(node, n, () => {
                         if (FIVE.includes(n)) node._c2cSavePreset = null;
                         api_.refreshFormat();

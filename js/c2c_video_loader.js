@@ -29,12 +29,26 @@ import {
     RESETTABLE, SETTINGS, capEdit, capStep, describe, hints, rateNote, sizeEdit, snapCap, FORMAT_GRID,
 } from "./_c2c_loader_hints.js";
 
+/** L7.116: a "PAR 2" chip for a non-square pixel aspect ([num, den]); the preview is drawn at the display aspect. */
+function addParChip(infoEl, pa, displayAspect) {
+    if (!infoEl || !Array.isArray(pa) || !pa[1] || pa[0] === pa[1]) return;
+    const chip = document.createElement("span");
+    chip.className = "c2c-vloader__chip";
+    chip.textContent = `PAR ${Number((pa[0] / pa[1]).toFixed(4))}`;
+    chip.title = `Pixel aspect ${pa[0]}:${pa[1]} - the preview shows the picture at its display aspect`
+        + (displayAspect ? ` (${Number(displayAspect).toFixed(3)}:1)` : "")
+        + ". Load Video (C2C) par_mode to_square resamples it to square pixels; Save Video (C2C) pixel_aspect "
+        + "writes it back into the file.";
+    infoEl.appendChild(chip);
+}
+
 const DEBOUNCE_MS = 350;
 // L2.53 inputs (owner A14). They change what loads, so they refresh the probe; the preview (the whole clip) ignores
 // them - kept out of its URL so moving the crop or a size never reloads the preview.
 const LOAD_ONLY_WIDGETS = [
     "custom_width", "custom_height", "seconds_cap", "resolution", "divisible_by", "decoder", "audio_when_missing",
     "crop_x", "crop_y", "crop_w", "crop_h",
+    "par_mode",                 // L7.116: the run's size; the preview is always drawn at the display aspect
 ];
 // L9.52: the handle settings go with the probe, so the node says what a run will add BEFORE it runs
 const HANDLE_WIDGETS = [
@@ -264,14 +278,16 @@ function mountLoaderWidget(node, cfg) {
                 throw new Error(probeJson.error || "Could not read video information.");
             }
 
+            // L7.116: the display aspect (pixel aspect applied) - the preview itself is encoded PAR-correct
             aspect = (probeJson.width && probeJson.height)
-                ? probeJson.width / probeJson.height
+                ? (probeJson.display_aspect || probeJson.width / probeJson.height)
                 : DEFAULT_ASPECT;
             if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
             ui.root.style.setProperty("--c2c-aspect", String(aspect));      // the full-screen view keeps it
 
             renderTimeline(ui, probeJson);
             renderChips(ui.info, probeJson);
+            addParChip(ui.info, probeJson.pixel_aspect, probeJson.display_aspect);      // L7.116
             ux?.update(probeJson);
             if (crop) {
                 crop.setFrameSize(probeJson.width || 0, probeJson.height || 0);

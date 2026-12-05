@@ -21,6 +21,7 @@ from .c2c_video import handles_io as HIO
 from .c2c_video import save_naming as SN
 from .c2c_video import save_encode as SE
 from .c2c_video import save_delivery as DL
+from .c2c_video import par as PAR
 from .c2c_video.save_formats import (
     SaveVideoError,
     available_formats,
@@ -192,6 +193,16 @@ class SaveVideoC2C:
                     "codec / profile / encoder settings, the OCIO colour transform and colour tags, and an output "
                     "check that reads the written file back (frame count, size, frame rate, audio stream). A failed "
                     "check is also shown as a warning on the node."}),
+                # L7.116: pixel aspect written into the file (container / codec SAR, EXR / DPX PixelAspectRatio) -
+                # appended last; the default does exactly what Save did before
+                "pixel_aspect": (list(PAR_CHOICES), {"default": PAR_AUTO, "tooltip":
+                    "Pixel aspect written into the file. auto (from Load): the source's PAR when the frames are as "
+                    "Load Video (C2C) read them (an anamorphic master round-trips), none when Load squared them. "
+                    "square 1:1: never write a PAR. resqueeze to source: frames Load squared (par_mode to_square) "
+                    "are resampled back to the coded size in float and written with the source PAR. custom: write "
+                    "pixel_aspect_custom as the PAR (a tag only, no resample)."}),
+                "pixel_aspect_custom": ("STRING", {"default": "2", "tooltip":
+                    "custom PAR: 2, 1.5, 1.333 or 4/3. Above 1 = pixels wider than tall (anamorphic)."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -209,7 +220,8 @@ class SaveVideoC2C:
             "save_output": save_output,
         }
         settings.update({k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))
-                         and not (k in APPENDED_AFTER_A28 and v is False)})   # L9.40 widgets; L9.171 off = as before
+                         and not (k in APPENDED_AFTER_A28 and v is False)    # L9.40 widgets; L9.171 off = as before
+                         and not _par_default(k, v, kw)})                    # L7.116: defaults = as before
         for k, v in sorted(settings.items()):
             h.update(f"{k}={v}".encode())
         if torch.is_tensor(images):
@@ -281,14 +293,18 @@ class SaveVideoC2C:
         burn_in_artist="",
         pingpong=False,
         write_manifest=False,
+        pixel_aspect=None,
+        pixel_aspect_custom="2",
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
     ):
-        settings = {k: v for k, v in locals().items()
+        _scope = dict(locals())
+        settings = {k: v for k, v in _scope.items()
                     if k not in ("self", "images", "audio", "latent", "vae", "prompt", "extra_pnginfo", "unique_id",
                                  "write_token", "write_mode", "video_info", "range_in", "range_out")
-                    and not (k in APPENDED_AFTER_A28 and not v)}       # L9.171: off = the old fingerprint
+                    and not (k in APPENDED_AFTER_A28 and not v) and not _par_default(k, v, _scope)}
+        # L9.171: off = the old fingerprint; L7.116: the PAR inputs at their defaults too
         stream_info = None
         if latent is not None or vae is not None:
             if images is not None:
@@ -431,6 +447,10 @@ class SaveVideoC2C:
                                    "backwards).")
             else:
                 pp_warn.append(f"pingpong: {n_before} frame(s) have nothing to bounce through - written unchanged.")
+
+        # L7.116: the pixel aspect written into the file (after pingpong: it is a property of the picture)
+        images, carry, par_written = _apply_pixel_aspect(images, carry, video_info, pixel_aspect,
+                                                         pixel_aspect_custom, eff_fps)
 
         _, h, w, _ = images.shape
         naming_eff = effective_naming(str(naming), str(naming_resolved or ""))
@@ -597,6 +617,7 @@ class SaveVideoC2C:
                 "timecode": carry["timecode"], "pixel_aspect": carry["pixel_aspect"], "reel": carry["reel"],
                 "note": carry["note"]},
             "codec": spec.codec,
+            "pixel_aspect": par_written,
             "format_from": format_how,
             "naming": naming_eff,
             "version": None if version is None else {k: version[k] for k in ("version_string", "origin",
@@ -619,6 +640,64 @@ class SaveVideoC2C:
             "ui": {"c2c_save_video": [ui_entry]},
             "result": (filenames, images),
         }
+
+
+PAR_AUTO = "auto (from Load)"
+PAR_CHOICES = (PAR_AUTO, "square 1:1", "resqueeze to source", "custom")
+
+
+def _par_default(key: str, value: Any, scope: dict) -> bool:
+    """L7.116: the PAR inputs leave the settings fingerprint as before at their defaults."""
+    if key == "pixel_aspect":
+        return value in (None, PAR_AUTO)
+    if key == "pixel_aspect_custom":
+        return scope.get("pixel_aspect") in (None, PAR_AUTO, "square 1:1", "resqueeze to source")
+    return False
+
+
+def _apply_pixel_aspect(images, carry: dict | None, video_info: Any, mode: Any, custom: Any,
+                        fps: float) -> tuple[Any, dict | None, list[int] | None]:
+    """L7.116: (images, carry, PAR written as [num, den] or None). auto keeps the old carry unless Load squared the
+    frames (then nothing is written: the frames are square). Raises SaveVideoError in words."""
+    mode = str(mode or PAR_AUTO)
+    rec = video_info.get(PAR.INFO_KEY) if isinstance(video_info, dict) else None
+    rec = rec if isinstance(rec, dict) else None
+    want = None                                       # a PAR to write instead of the carry's (None = leave it)
+    if mode == PAR_AUTO:
+        if rec is not None and rec.get("applied") and carry is not None:
+            carry = dict(carry, pixel_aspect=None)
+        return images, carry, (carry or {}).get("pixel_aspect")
+    if mode == "square 1:1":
+        want = []
+    elif mode == "custom":
+        try:
+            want = PAR.as_pair(PAR.parse_par(custom)) or []
+        except ValueError as exc:
+            raise SaveVideoError(f"pixel_aspect_custom: {exc}.") from exc
+    elif mode == "resqueeze to source":
+        if rec is None or not rec.get("applied"):
+            raise SaveVideoError("pixel_aspect = resqueeze to source: nothing to resqueeze - Load Video (C2C) did not "
+                                 "square these frames (par_mode to_square). Use custom to tag a PAR, or auto.")
+        if not torch.is_tensor(images):
+            raise SaveVideoError("pixel_aspect = resqueeze to source needs an IMAGE batch: a streamed save (latent + "
+                                 "vae) reads its frames once. Decode to images first, or use auto / custom.")
+        par = PAR.parse_par(rec["source"])
+        h, w = int(images.shape[1]), int(images.shape[2])
+        if [w, h] == [int(v) for v in rec.get("to") or ()]:
+            tw, th = (int(v) for v in rec["from"])
+        else:
+            tw, th = PAR.coded_size(w, h, par)
+        images = PAR.resample_image(images, tw, th)
+        want = PAR.as_pair(par) or []
+    else:
+        raise SaveVideoError(f"pixel_aspect: unknown choice {mode!r} (pick one of {', '.join(PAR_CHOICES)}).")
+    pair = want or None
+    if carry is None:
+        carry = {"numbers": None, "timecode": None, "pixel_aspect": pair, "reel": None, "note": None,
+                 "step": 1, "fps": float(fps)}
+    else:
+        carry = dict(carry, pixel_aspect=pair)
+    return images, carry, pair
 
 
 def _proxy_off() -> bool:
@@ -644,7 +723,8 @@ def _fingerprint(settings: dict, images, latent) -> str:
 
 
 #: L9.171 inputs appended after the A28 signature pin (tests/test_a28_cnp_a_layout.py leaves these out of its hash).
-APPENDED_AFTER_A28 = ("pingpong", "write_manifest")
+APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
+                      "pixel_aspect", "pixel_aspect_custom")       # L7.116: appended last; defaults = as before
 
 NODE_CLASS_MAPPINGS = {"SaveVideoC2C": SaveVideoC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"SaveVideoC2C": "Save Video (C2C)"}
@@ -661,7 +741,8 @@ except ImportError:  # pragma: no cover - loaded outside the pack
 if declare_layout is not None:
     declare_layout(SaveVideoC2C, sections(
         Colour=["colorspace_in", "colorspace_out", "color_primaries", "color_transfer", "color_range"],
-        Output=["naming", "subfolder", "save_output", "save_metadata", "write_mode", "pingpong", "write_manifest"],
+        Output=["naming", "subfolder", "save_output", "save_metadata", "write_mode", "pingpong", "write_manifest",
+                "pixel_aspect", "pixel_aspect_custom"],
         Handles=["handles_trim", "trim_frames", "trim_side"],
         Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression"],
         Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist"]))

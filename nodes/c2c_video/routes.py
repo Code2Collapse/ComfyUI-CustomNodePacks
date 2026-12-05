@@ -140,6 +140,8 @@ def parse_request_params(raw: Mapping[str, str]) -> dict[str, Any]:
         params["missing_frames"] = raw.get("missing_frames") or "skip (as before)"
         params["edge_policy"] = raw.get("edge_policy") or "hold"
         params["exr_layer"] = raw.get("exr_layer") or "auto"
+        par_mode = raw.get("par_mode") or "keep"                                     # L7.116
+        params["par_mode"] = par_mode if par_mode in ("keep", "to_square") else "keep"
     params["max_frames"] = min(_MAX_FRAMES_CAP, max(1, _int_param(raw, "max_frames", _DEFAULT_MAX_FRAMES)))
     return params
 
@@ -238,6 +240,7 @@ def plan_from_params(params: dict[str, Any], *, full: bool = False):
             resolution=str(params.get("resolution") or "custom") if full else "custom",
             divisible_by=int(params.get("divisible_by", 1) or 1) if full else 1,
             snap_frames=str(params.get("handles") or "off") != "fit" if full else True,
+            par_mode=str(params.get("par_mode") or "keep") if full else "keep",
         )
     except PermissionError as exc:
         raise RouteError(403, str(exc)) from exc
@@ -313,14 +316,32 @@ def _load_report(raw: C2CVideo, params: dict[str, Any]) -> dict[str, Any] | None
         return None
     from .fast_decode import device_is_cuda, plan_decoder
 
-    load = plan_from_params(params, full=True).loaded          # as a run: size, crop, handles' grid rule (L9.89)
+    lp = plan_from_params(params, full=True)                   # as a run: size, crop, handles' grid rule (L9.89)
+    load = lp.loaded
     if not len(load):
         return None
     plan = plan_decoder(load, str(params.get("decoder") or "auto"), cuda=device_is_cuda())
     summary = load_summary(raw, load, format_name=str(params.get("format") or "None"), plan=plan,
                            audio_mode=audio_output_mode(load, str(params.get("audio_when_missing") or "silence")))
-    return {**summary["loaded"], "decoder": summary.get("decoder"), "audio": summary["audio"],
-            "handles": _handles_plan(len(load), params)}
+    out = {**summary["loaded"], "decoder": summary.get("decoder"), "audio": summary["audio"],
+           "handles": _handles_plan(len(load), params)}
+    if lp.square is not None:                                  # L7.116: to_square - the size a run gives
+        out["width"], out["height"] = int(lp.square[0]), int(lp.square[1])
+        out["par_squared"] = True
+    return out
+
+
+def _display_size(h: C2CVideo, par) -> tuple[int, int]:
+    """L7.116: the frame size a viewer should SEE - square pixels (PAR > 1 widens, < 1 heightens)."""
+    from .par import square_size
+    return square_size(h.width, h.height, par) if par != 1 else (int(h.width), int(h.height))
+
+
+def _par_of(raw: C2CVideo):
+    from fractions import Fraction
+
+    from .par import source_par
+    return source_par(raw) if raw.source.kind in ("file", "sequence") else Fraction(1)
 
 
 def _handles_plan(n: int, params: dict[str, Any]) -> dict[str, Any] | None:
@@ -368,6 +389,7 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
             log.debug("media summary failed: %s", exc)
     sel = list(loaded.selected_indices())
     src_fps = float(raw.fps)
+    par = _par_of(raw) if params.get("mode") != "images" else 1        # L7.116
     try:
         load = _load_report(raw, params)
     except Exception as exc:  # noqa: BLE001 - the probe still answers; the hints just stay empty
@@ -385,6 +407,9 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
         "kind": raw.source.kind,
         "width": int(raw.width),
         "height": int(raw.height),
+        # L7.116: the pixel aspect and the aspect the picture is SEEN at (PAR-correct previews)
+        "pixel_aspect": [int(getattr(par, "numerator", 1)), int(getattr(par, "denominator", 1))],
+        "display_aspect": float(int(raw.width) * par / max(1, int(raw.height))),
         "fps": src_fps,
         "frame_count": int(raw.frame_count),
         "duration": int(raw.frame_count) / src_fps if src_fps > 0 else 0.0,
@@ -500,7 +525,7 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
     global _encode_calls
     import av
 
-    pw, ph = _preview_scale(loaded.width, loaded.height)
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
     scaled = loaded.scaled(pw, ph)
     n = min(len(scaled), max(1, int(max_frames)))
     capped = scaled.capped(n) if n < len(scaled) else scaled
@@ -545,7 +570,7 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
 def ensure_preview(params: dict[str, Any]) -> str:
     raw, loaded = build_handle_from_params(params)
     max_frames = int(params.get("max_frames", _DEFAULT_MAX_FRAMES))
-    pw, ph = _preview_scale(loaded.width, loaded.height)
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
     codec_name, ext = _pick_encoder()
     key = _cache_key(loaded, max_frames, pw, ph, ext)
     out_path = os.path.join(_cache_dir(), f"{key}.{ext}")
@@ -590,8 +615,12 @@ def still_png(params: dict[str, Any]) -> bytes:
     if cells > 1:
         return _contact_sheet(plan, cells, long_side, fmt, linear, data)
     i = min(max(0, int(params.get("i", 0) or 0)), len(loaded) - 1)
-    pw, ph = _preview_scale(loaded.width, loaded.height, long_side)
-    small = loaded.scaled(pw, ph) if max(loaded.width, loaded.height) > long_side else loaded
+    par = _par_of(raw)
+    dw, dh = _display_size(loaded, par)                               # L7.116: PAR-correct
+    pw, ph = _preview_scale(dw, dh, long_side)
+    if par != 1 and max(dw, dh) <= long_side:
+        pw, ph = dw, dh
+    small = loaded.scaled(pw, ph) if (max(dw, dh) > long_side or par != 1) else loaded
     arr = read(small, [i], fmt=fmt)
     rgb = _chunk_to_rgb_uint8(arr, linear, data)[0]
     buf = io.BytesIO()
@@ -611,11 +640,12 @@ def _contact_sheet(plan, cells: int, long_side: int, fmt: str, linear: bool, dat
     n = len(loaded)
     k = min(cells, n)
     picks = sorted({round(j * (n - 1) / max(1, k - 1)) for j in range(k)})
-    cols = max(1, math.ceil(math.sqrt(len(picks) * 16 / 9 * loaded.height / max(1, loaded.width))))
+    dw, dh = _display_size(loaded, getattr(plan, "par", 1))           # L7.116: PAR-correct tiles
+    cols = max(1, math.ceil(math.sqrt(len(picks) * 16 / 9 * dh / max(1, dw))))
     cols = min(cols, len(picks))
     rows = math.ceil(len(picks) / cols)
     cw = max(16, (long_side - 2 * (cols + 1)) // cols)
-    ch = max(2, round(cw * loaded.height / max(1, loaded.width)))
+    ch = max(2, round(cw * dh / max(1, dw)))
     small = loaded.scaled(cw - cw % 2, ch - ch % 2)
     cw, ch = small.width, small.height
     tiles = _chunk_to_rgb_uint8(read(small, picks, fmt=fmt), linear, data)

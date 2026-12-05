@@ -14,6 +14,7 @@ from . import colour_cm as CM
 from . import handles_io as HIO
 from . import media_report as MREP
 from . import media_roots as ROOTS
+from . import par as PAR
 from . import source_meta as SMETA
 from .audio import LazyAudio, lazy_audio_for_handle
 from .fast_decode import (
@@ -390,12 +391,14 @@ def build_loaded_handle(
     resolution: str = "custom",
     divisible_by: int = 1,
     snap_frames: bool = True,
+    square_par: Fraction | None = None,
 ) -> tuple[C2CVideo, C2CVideo]:
     """Fixed decision #1: probe → retime → trim → seconds → every → cap → format → crop → size → scale.
     ``crop`` = (x, y, w, h) as fractions of the frame (L2.53); None or (0, 0, 1, 1) keeps the whole frame.
     ``seconds_cap`` limits the footage after the skip to that many seconds at the (retimed) rate, before every-nth -
     as the 4K pack does it. ``resolution`` / ``divisible_by``: see resolution_target_size; the defaults change
-    nothing."""
+    nothing. ``square_par`` (L7.116, par_mode to_square with a non-square source): the handle is NOT scaled - it stays
+    at the coded (cropped) geometry and the run resamples the decoded frames once, in float, to square_target()."""
     preset = FORMAT_PRESETS.get(format_name or "None", {})
     h = raw
     if float(force_rate) > 0:
@@ -409,15 +412,33 @@ def build_loaded_handle(
         h = apply_format_frames(h, preset, format_name or "None")
     if crop is not None:
         h = h.cropped(*crop)
-    if vae is not None:
-        dim_multiple = vae_dim_multiple(vae)
-    else:
-        dim_multiple = int(preset.get("dim_multiple", 1) or 1)
-    dim_multiple = max(dim_multiple, int(divisible_by or 1))     # the preset (or VAE) may raise divisible_by
+    if square_par is not None and square_par != 1:
+        return raw, h                                            # L7.116: resampled after decode, in float
+    dim_multiple = size_multiple(format_name, vae, divisible_by)
     tw, th = resolution_target_size(h.width, h.height, resolution or "custom", custom_width, custom_height,
                                     dim_multiple)
     h = h.scaled(tw, th)
     return raw, h
+
+
+def size_multiple(format_name: str | None, vae: Any | None, divisible_by: int = 1) -> int:
+    """The size grid: the VAE's (or the format preset's) multiple, raised by divisible_by."""
+    preset = FORMAT_PRESETS.get(format_name or "None", {})
+    if vae is not None:
+        dim_multiple = vae_dim_multiple(vae)
+    else:
+        dim_multiple = int(preset.get("dim_multiple", 1) or 1)
+    return max(dim_multiple, int(divisible_by or 1))     # the preset (or VAE) may raise divisible_by
+
+
+def square_target(h: C2CVideo, par: Fraction, *, format_name: str = "None", vae: Any | None = None,
+                  resolution: str = "custom", custom_width: int = 0, custom_height: int = 0,
+                  divisible_by: int = 1) -> tuple[int, int]:
+    """L7.116: the output size of a to_square load - the square-pixel picture of the coded (cropped) handle, then the
+    node's size controls exactly as for any other load."""
+    sw, sh = PAR.square_size(h.width, h.height, par)
+    return resolution_target_size(sw, sh, resolution or "custom", custom_width, custom_height,
+                                  size_multiple(format_name, vae, divisible_by))
 
 
 @dataclass(frozen=True)
@@ -427,6 +448,8 @@ class LoadPlan:
     timeline: Any                 # c2c_core.video.sequence.Timeline
     loaded: C2CVideo              # what loads, before any handle is added
     n_before_skip: int
+    par: Fraction = Fraction(1)   # L7.116: the source pixel aspect (upright)
+    square: tuple[int, int] | None = None   # L7.116: to_square output size (None = frames as coded)
 
 
 def load_plan(
@@ -452,6 +475,7 @@ def load_plan(
     resolution: str = "custom",
     divisible_by: int = 1,
     snap_frames: bool = True,
+    par_mode: str = "keep",
 ) -> LoadPlan:
     """The whole selection a run makes - probe, timeline (frame range / missing frames / edges), retime, skip,
     seconds, every-nth, cap, format, crop, size, reverse - in ONE place, so the run, the probe route and the frame
@@ -465,6 +489,8 @@ def load_plan(
     if float(force_rate) > 0:
         h = h.retimed(float(force_rate), source_times_for_handle(raw))
     n_before = len(h)
+    par = PAR.source_par(raw) if raw.source.kind in ("file", "sequence") else Fraction(1)
+    squaring = str(par_mode or "keep") == "to_square" and par != 1
     _, loaded = build_loaded_handle(
         base,
         force_rate=force_rate,
@@ -480,10 +506,15 @@ def load_plan(
         resolution=resolution,
         divisible_by=divisible_by,
         snap_frames=snap_frames,
+        square_par=par if squaring else None,
     )
+    square = None
+    if squaring:
+        square = square_target(loaded, par, format_name=format_name or "None", vae=vae, resolution=resolution,
+                               custom_width=custom_width, custom_height=custom_height, divisible_by=divisible_by)
     if reverse and len(loaded):
         loaded = loaded.reversed()                    # after the selection: the chosen frames, last first
-    return LoadPlan(raw, facts, timeline, loaded, n_before)
+    return LoadPlan(raw, facts, timeline, loaded, n_before, par, square)
 
 
 def build_images_handle(
@@ -643,23 +674,34 @@ def _coloured(chunks, colour: CM.Colour | None):
 
 
 def decode_with_plan(h: C2CVideo, plan: DecoderPlan | None = None,
-                     colour: CM.Colour | None = None) -> tuple[Any, Any, DecoderPlan]:
-    """IMAGE + MASK of the selection, through ``plan``'s reader (falls back to the exact reader); and the plan used."""
+                     colour: CM.Colour | None = None,
+                     square: tuple[int, int] | None = None) -> tuple[Any, Any, DecoderPlan]:
+    """IMAGE + MASK of the selection, through ``plan``'s reader (falls back to the exact reader); and the plan used.
+    ``square`` (L7.116): resample every chunk to that size in float after the colour transform."""
     if len(h) == 0:
         raise RuntimeError("No frames to decode.")
     (image, mask), used = _with_fallback(
-        h, plan, lambda chunks: _decode_chunks(h, _coloured(chunks(_image_chunk_frames(h)), colour)))
+        h, plan, lambda chunks: _decode_chunks(h, _squared(_coloured(chunks(_image_chunk_frames(h)), colour), square),
+                                               square))
     return image, mask, used
 
 
-def _decode_chunks(h: C2CVideo, chunks) -> tuple[Any, Any]:
+def _squared(chunks, size: tuple[int, int] | None):
+    """L7.116: each decoded (colour-managed) chunk resampled to square pixels in float; None = as decoded."""
+    if size is None:
+        return chunks
+    return (PAR.resample_chunk(c, size[0], size[1]) for c in chunks)
+
+
+def _decode_chunks(h: C2CVideo, chunks, size: tuple[int, int] | None = None) -> tuple[Any, Any]:
     torch = _import_torch()
     n = len(h)
     ProgressBar, interrupt = _progress_and_interrupt()
     pbar = ProgressBar(n) if ProgressBar is not None else None
-    image = torch.empty((n, h.height, h.width, 3), dtype=torch.float32)
+    ow, oh = (int(size[0]), int(size[1])) if size is not None else (h.width, h.height)
+    image = torch.empty((n, oh, ow, 3), dtype=torch.float32)
     if h.has_alpha:
-        mask = torch.empty((n, h.height, h.width), dtype=torch.float32)
+        mask = torch.empty((n, oh, ow), dtype=torch.float32)
     else:
         mask = torch.zeros((n, 64, 64), dtype=torch.float32)
     offset = 0
@@ -862,6 +904,7 @@ def execute_video_load(
     frame_offset: int = 0,
     missing_frames: str = "skip (as before)",
     edge_policy: str = "hold",
+    par_mode: str = "keep",
 ) -> tuple[Any, int, LazyAudio | None, dict, C2CVideo, Any | None, str, str, Any, str, dict | None]:
     """(IMAGE, frame_count, audio, video_info, video, mask, info, frame_map, exr_passes, metadata, latent). The
     defaults of every input added after the first release reproduce the old behaviour (decoder "auto" only switches
@@ -901,8 +944,10 @@ def execute_video_load(
         resolution=resolution,
         divisible_by=divisible_by,
         snap_frames=hmode != "fit",              # fit pads UP to the grid; the format's own snap would cut first
+        par_mode=par_mode,
     )
     raw, facts, timeline, loaded, n_before_skip = lp.raw, lp.facts, lp.timeline, lp.loaded, lp.n_before_skip
+    square = lp.square                                  # L7.116: to_square output size, None = frames as coded
     if len(loaded) == 0:
         _raise_if_empty_selection(
             node_name,
@@ -924,6 +969,13 @@ def execute_video_load(
             memo_key=f"load_video_c2c:{unique_id}", extra_steps=int(hopt.get("extra") or 0))
         handles_rec = dict(handles_rec, grid=glabel, mode=hmode)
     video_info = make_video_info(raw, loaded)
+    par_rec = None
+    if lp.par != 1 or str(par_mode or "keep") != "keep":     # L7.116: absent for ordinary square loads (as before)
+        native = (int(loaded.width), int(loaded.height))
+        par_rec = PAR.record(lp.par, str(par_mode or "keep"), native, square or native, square is not None)
+        video_info[PAR.INFO_KEY] = par_rec
+        if square is not None:
+            video_info["loaded_width"], video_info["loaded_height"] = int(square[0]), int(square[1])
     if handles_rec is not None:
         video_info[HIO.INFO_KEY] = handles_rec
     try:
@@ -942,7 +994,7 @@ def execute_video_load(
     needs_image = is_output_linked(prompt, unique_id, 0)
     needs_mask = is_output_linked(prompt, unique_id, 5)
     needs_latent = vae is not None and is_output_linked(prompt, unique_id, LATENT_SLOT)
-    decode = needs_image or needs_mask
+    decode = needs_image or needs_mask or (needs_latent and square is not None)   # L7.116: encode the squared frames
     plan = plan_decoder(loaded, decoder, cuda=device_is_cuda()) if (decode or needs_latent) else None
     numbers = MEDIA.source_numbers(raw)
     frame_map = LEDGER.new(list(loaded.selected_indices()), fps=Fraction(loaded.fps).limit_denominator(1_000_000),
@@ -951,7 +1003,10 @@ def execute_video_load(
     frame_map["ops"] = [f"source {facts.kind}"] + list(timeline.notes) + (["reverse"] if reverse else [])
     passes = (ExrPasses(loaded, getattr(facts.image, "layers", ()), layer_used=facts.layer) if facts.is_exr
               else ExrPasses.empty())
-    metadata = json.dumps(media_metadata(raw, facts, video_info), indent=2, default=str)
+    meta_obj = media_metadata(raw, facts, video_info)
+    if par_rec is not None:
+        meta_obj["pixel_aspect"] = par_rec                # L7.116
+    metadata = json.dumps(meta_obj, indent=2, default=str)
 
     try:                                                # L9.171 (spec 72.1): streams, timecode, colour tags
         streams = MREP.load_streams(raw, selected, video_info)
@@ -970,6 +1025,10 @@ def execute_video_load(
                                   "report": handles_report}
         if colour is not None:
             summary["colour"] = colour.record
+        if par_rec is not None:
+            summary["pixel_aspect"] = par_rec
+            if square is not None:
+                summary["loaded"]["width"], summary["loaded"]["height"] = int(square[0]), int(square[1])
         return json.dumps(summary, indent=2)
 
     # without a VAE the latent output is always None, so it is never a skipped decode (a full decode stays cached)
@@ -981,8 +1040,9 @@ def execute_video_load(
     image = mask = latent = None
     used = plan
     if decode:
-        check_image_budget(node_name, count, loaded.width, loaded.height, loaded.has_alpha)
-        image, mask, used = decode_with_plan(loaded, plan, colour)
+        ow, oh = square if square is not None else (loaded.width, loaded.height)
+        check_image_budget(node_name, count, ow, oh, loaded.has_alpha)
+        image, mask, used = decode_with_plan(loaded, plan, colour, square)
     if needs_latent:
         if image is not None:                       # decoded once: encode exactly those (colour-managed) frames
             latent = _encode_chunks(loaded, vae, (image[i:i + _CHUNK].numpy() for i in range(0, count, _CHUNK)))
@@ -1331,6 +1391,8 @@ class LoadVideoC2C:
                 "missing_frames": (MISSING_CHOICES, _widget(MISSING_TIP, default="error")),
                 "edge_policy": (list(EDGE_POLICIES), _widget(EDGE_TIP, default="hold")),
                 "exr_layer": ("STRING", _widget(EXR_LAYER_TIP, default="auto")),
+                # L7.116: pixel aspect - appended last; "keep" = exactly as before
+                "par_mode": (list(PAR.MODES), _widget(PAR.MODE_TIP, default="keep")),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -1401,6 +1463,7 @@ class LoadVideoC2C:
         missing_frames="error",
         edge_policy="hold",
         exr_layer="auto",
+        par_mode="keep",
         prompt=None,
         unique_id=None,
     ):
@@ -1443,14 +1506,17 @@ class LoadVideoC2C:
             frame_offset=frame_offset,
             missing_frames=missing_frames,
             edge_policy=edge_policy,
+            par_mode=par_mode,
         )
 
     @classmethod
     def IS_CHANGED(cls, video, **kwargs):
         path = node_path(video, kwargs.get("location"), kwargs.get("path"))
+        pm = str(kwargs.get("par_mode") or "keep")
         return (is_changed_source(path, kwargs.get("source_mode")) + "|"
                 + decode_links_token(kwargs.get("unique_id"), (0, 5, LATENT_SLOT))
-                + colour_token(path, kwargs.get("colorspace_in")))
+                + colour_token(path, kwargs.get("colorspace_in"))
+                + ("" if pm == "keep" else f"|par={pm}"))           # L7.116: the default token is unchanged
 
     @classmethod
     def VALIDATE_INPUTS(cls, video, location="input folder", path="", source_mode="auto"):
@@ -1471,6 +1537,10 @@ class LoadVideoC2C:
             except (OSError, FileNotFoundError, ValueError):
                 pass
         return f"Load Video (C2C): {video} is not in the input folder (pick another, or upload it)."
+
+
+#: L7.116 inputs appended after the A28 signature pin (tests/test_a28_cnp_a_layout.py leaves these out of its hash).
+APPENDED_AFTER_A28 = ("par_mode",)
 
 
 # Load Video Path (C2C) was merged into Load Video (C2C) as its server-path mode (owner 2026-10-31, D0.34 / L9.89);
@@ -1703,7 +1773,7 @@ if declare_layout is not None:
     declare_layout(LoadVideoC2C, merge(
         sections(Crop=["crop_x", "crop_y", "crop_w", "crop_h"],
                  Decode=["decoder", "seconds_cap", "audio_when_missing"],
-                 Size=["divisible_by"],
+                 Size=["divisible_by", "par_mode"],
                  Colour=["colorspace_in", "working_space"],
                  Output_naming=["name_prefix", "name_suffix"],
                  Frames=["source_mode", "frame_range", "reverse", "frame_offset", "edge_policy"]),
