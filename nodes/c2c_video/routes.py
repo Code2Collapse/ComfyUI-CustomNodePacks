@@ -462,9 +462,11 @@ _PREVIEW_VERSION = 2
 _PREVIEW_GOP = 12
 
 
-def _cache_key(loaded: C2CVideo, max_frames: int, out_w: int, out_h: int, ext: str) -> str:
+def _cache_key(loaded: C2CVideo, max_frames: int, out_w: int, out_h: int, ext: str, alpha: bool = False) -> str:
     # transfer: the same frames shown as data (normalised) or as a picture are two previews
     blob = f"v{_PREVIEW_VERSION}|{loaded.fingerprint()}|{max_frames}|{out_w}x{out_h}|{ext}|{loaded.colour.transfer}"
+    if alpha:
+        blob += "|alpha"                                 # L9.404: appended only for alpha proxies (RGB keys unchanged)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
@@ -509,6 +511,34 @@ def _chunk_to_rgb_uint8(chunk: np.ndarray, linear: bool, data: bool = False) -> 
     return (np.clip(chunk[..., :3], 0, 255)).astype(np.uint8)
 
 
+def _chunk_alpha_uint8(chunk: np.ndarray) -> np.ndarray:
+    """L9.404: the alpha plane of an RGBA chunk as uint8 [N,H,W] (uint8 reads as-is, float reads are 0..1)."""
+    a = chunk[..., 3]
+    if a.dtype == np.uint8:
+        return np.ascontiguousarray(a)
+    return (np.clip(np.nan_to_num(a.astype(np.float32)), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+
+# L9.404: alpha proxies are VP9 yuva420p in WebM (libvpx writes the alpha as BlockAdditional + alpha_mode=1, which
+# Chrome / Firefox play with transparency). None when this PyAV/FFmpeg build cannot write it - the RGB proxy is used.
+_ALPHA_CODEC = "libvpx-vp9"
+_ALPHA_PIX = "yuva420p"
+
+
+def _alpha_encoder_available() -> bool:
+    try:
+        import av
+
+        c = av.Codec(_ALPHA_CODEC, "w")
+        return any(getattr(f, "name", "") == _ALPHA_PIX for f in (c.video_formats or ()))
+    except Exception:
+        return False
+
+
+def _wants_alpha_proxy(loaded: C2CVideo, raw: C2CVideo) -> bool:
+    return bool(getattr(loaded, "has_alpha", False)) and not _is_data(raw) and _alpha_encoder_available()
+
+
 def _pick_encoder() -> tuple[str, str]:
     import av
 
@@ -521,9 +551,14 @@ def _pick_encoder() -> tuple[str, str]:
     raise RouteError(500, "No H.264 or WebM encoder is available to build a preview.")
 
 
-def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int) -> None:
+def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int, alpha: bool = False) -> None:
     global _encode_calls
     import av
+
+    if alpha:
+        _encode_alpha_preview(loaded, raw, out_path, max_frames)
+        _encode_calls += 1
+        return
 
     pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
     scaled = loaded.scaled(pw, ph)
@@ -567,12 +602,58 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
     _encode_calls += 1
 
 
+def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int) -> None:
+    """L9.404: the RGBA proxy - same size, frames, colour view and BT.709 tags as the RGB one, plus the alpha plane."""
+    import av
+
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))
+    scaled = loaded.scaled(pw, ph)
+    n = min(len(scaled), max(1, int(max_frames)))
+    capped = scaled.capped(n) if n < len(scaled) else scaled
+    linear = _is_linear(raw)
+    fmt = "float32" if linear else "uint8"
+    fps = float(capped.fps) or 24.0
+    container = av.open(out_path, mode="w", format="webm")
+    try:
+        stream = container.add_stream(_ALPHA_CODEC, rate=Fraction(fps).limit_denominator(1_000_000))
+        stream.width = pw
+        stream.height = ph
+        stream.pix_fmt = _ALPHA_PIX
+        from .testmedia import _rgb_to_yuv, _tag_bt709
+        _tag_bt709(stream)
+        stream.codec_context.gop_size = _PREVIEW_GOP
+        stream.options = {"crf": "32", "b": "0", "deadline": "realtime", "cpu-used": "8",
+                          "g": str(_PREVIEW_GOP), "auto-alt-ref": "0"}
+        written = 0
+        for chunk in iter_chunks(capped, _PREVIEW_CHUNK, fmt=fmt):
+            rgb_batch = _chunk_to_rgb_uint8(chunk, linear, False)
+            a_batch = _chunk_alpha_uint8(chunk) if chunk.shape[-1] >= 4 else None
+            for i, row in enumerate(rgb_batch):
+                if written >= n:
+                    break
+                a = a_batch[i] if a_batch is not None else np.full(row.shape[:2], 255, np.uint8)
+                frame = _rgb_to_yuv(np.dstack([row, a]), _ALPHA_PIX)
+                frame.pts = written
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+                written += 1
+        for packet in stream.encode(None):
+            container.mux(packet)
+    finally:
+        container.close()
+
+
 def ensure_preview(params: dict[str, Any]) -> str:
     raw, loaded = build_handle_from_params(params)
     max_frames = int(params.get("max_frames", _DEFAULT_MAX_FRAMES))
     pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
-    codec_name, ext = _pick_encoder()
-    key = _cache_key(loaded, max_frames, pw, ph, ext)
+    alpha = _wants_alpha_proxy(loaded, raw)                             # L9.404: keep the alpha plane
+    if alpha:
+        ext = "webm"
+        key = _cache_key(loaded, max_frames, pw, ph, ext, alpha=True)
+    else:
+        codec_name, ext = _pick_encoder()
+        key = _cache_key(loaded, max_frames, pw, ph, ext)
     out_path = os.path.join(_cache_dir(), f"{key}.{ext}")
     if os.path.isfile(out_path):
         return out_path
@@ -583,7 +664,7 @@ def ensure_preview(params: dict[str, Any]) -> str:
             return out_path
         tmp = f"{out_path}.{os.getpid()}.tmp.{ext}"
         try:
-            _encode_preview(loaded, raw, tmp, max_frames)
+            _encode_preview(loaded, raw, tmp, max_frames, alpha=alpha)
             os.replace(tmp, out_path)
         except Exception as exc:
             try:
