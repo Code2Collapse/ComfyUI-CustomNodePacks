@@ -421,7 +421,48 @@ export function createViewer(node, opts) {
     fitBtn.title = "Fit the frame (F). Wheel zooms at the cursor; Space-drag or the middle button pans.";
     const pickTools = el("div", "c2cv-row");
     pickTools.style.flex = "1 1 auto";
-    pickTools.append(toolBar, el("span", "c2cv-spacer"), undoBtn, redoBtn, fitBtn);
+    // Fullscreen editor: the SAME root (same state, same widget writes) moves into a fixed overlay and back.
+    let fsOverlay = null, fsMark = null, fsKey = null;
+    function setFullscreen(on) {
+        if (on === !!fsOverlay) return;
+        if (on) {
+            fsMark = document.createComment("c2cv-fullscreen");
+            root.parentNode?.insertBefore(fsMark, root);
+            fsOverlay = el("div", "c2c-ui c2cv-fs");
+            Object.assign(fsOverlay.style, { position: "fixed", inset: "0", zIndex: "10000", display: "flex",
+                flexDirection: "column", padding: "8px", boxSizing: "border-box", background: "var(--cu-bg, #0b0d18)" });
+            keepEvents(fsOverlay);
+            root.classList.add("c2cv--fs");
+            Object.assign(root.style, { flex: "1 1 auto", height: "100%", minHeight: "0" });
+            view.style.flex = "1 1 auto";
+            fsOverlay.append(root);
+            document.body.append(fsOverlay);
+            fsKey = (e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault(); e.stopPropagation();
+                setFullscreen(false);
+            };
+            document.addEventListener("keydown", fsKey, true);
+        } else {
+            document.removeEventListener("keydown", fsKey, true);
+            fsKey = null;
+            root.classList.remove("c2cv--fs");
+            root.style.flex = root.style.height = root.style.minHeight = "";
+            view.style.flex = "";
+            if (fsMark?.parentNode) fsMark.parentNode.replaceChild(root, fsMark);
+            fsOverlay.remove();
+            fsOverlay = fsMark = null;
+            opts.onLayout?.();
+        }
+        fsBtn.textContent = on ? "Close ✕" : "⛶";
+        fsBtn.title = on ? "Close the fullscreen editor (Esc)" : "Open the fullscreen editor (Esc closes it)";
+        st.vw = fitView();
+        requestAnimationFrame(() => { draw(); canvas.focus({ preventScroll: true }); });
+    }
+    const fsBtn = button("⛶", { onClick: () => setFullscreen(!fsOverlay) });
+    fsBtn.title = "Open the fullscreen editor (Esc closes it)";
+    fsBtn.setAttribute("aria-label", "Fullscreen editor");
+    pickTools.append(toolBar, el("span", "c2cv-spacer"), undoBtn, redoBtn, fitBtn, fsBtn);
     // live look (result tab): view only, on a <= 1024 px proxy of the shown matte
     const lookTools = el("div", "c2cv-row");
     lookTools.style.flex = "1 1 auto";
@@ -847,7 +888,14 @@ export function createViewer(node, opts) {
         const p = st.plate, { cw, ch } = boxSize();
         return p ? viewRect(cw, ch, p.width, p.height, st.vw) : null;
     };
-    const boxXY = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    // Pointer -> box px. getBoundingClientRect is in SCREEN px (it includes the graph zoom / Nodes 2.0 CSS
+    // transform), while draw() and curRect() work in LAYOUT px (clientWidth). Rescale, never use ds.scale.
+    const boxXY = (e) => {
+        const b = canvas.getBoundingClientRect();
+        const sx = b.width > 0 ? canvas.clientWidth / b.width : 1;
+        const sy = b.height > 0 ? canvas.clientHeight / b.height : 1;
+        return [(e.clientX - b.left) * sx, (e.clientY - b.top) * sy];
+    };
     const platePoint = (e) => {
         const r = curRect();
         if (!r) return null;
@@ -1703,6 +1751,7 @@ export function createViewer(node, opts) {
     }
 
     function destroy() {
+        try { setFullscreen(false); } catch (_e) { /* ignore */ }
         try { runner.cancel(); } catch (_e) { /* ignore */ }
         try { offZoom(); } catch (_e) { /* ignore */ }
         try { ro?.disconnect(); } catch (_e) { /* ignore */ }
