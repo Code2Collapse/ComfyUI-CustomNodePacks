@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import bisect
+import importlib
 import logging
 import os
 import threading
@@ -451,14 +452,38 @@ _FRAME_CACHE_BYTES = 0
 _FRAME_CACHE_LOCK = threading.Lock()
 
 
-def _frame_cache_budget() -> int:
-    """Env C2C_FRAME_CACHE_MB wins, else the C2C setting c2c.video.frameCacheMB (CNP only; a vendored copy without
-    CNP's settings reader keeps the env-or-default behaviour), else 512 (L9.356)."""
-    try:
+_SS_MODULE: list = []  # [module or None] once looked up
+
+
+def _saved_setting_module():
+    """The host pack's byte-identical _c2c_saved_setting (L9.356). The relative depth differs per copy: CNP keeps it in
+    nodes/ beside c2c_core, the MiniMax Suite in mmx_utils/ beside mmx_vendor/, NukeMax in nukemax/ above vendor/.
+    Every miss (another layout, a top-level import) is an ImportError/ValueError: None, so env-or-default applies.
+    Looked up once (the module re-reads the settings file itself when it changes)."""
+    if _SS_MODULE:
+        return _SS_MODULE[0]
+    found = None
+    for attempt in (
+        lambda: importlib.import_module("...nodes._c2c_saved_setting", __package__),  # CNP
+        lambda: importlib.import_module("....mmx_utils._c2c_saved_setting", __package__),  # MiniMax Suite
+        lambda: importlib.import_module("...._c2c_saved_setting", __package__),  # NukeMax (nukemax/vendor/c2c_core)
+    ):
         try:
-            from ...nodes import _c2c_saved_setting as _SS  # CNP: c2c_core sits beside nodes/
-        except Exception:  # noqa: BLE001 - vendored copy / top-level import: env or default only
-            _SS = None
+            mod = attempt()
+        except Exception:  # noqa: BLE001 - not this layout
+            continue
+        if callable(getattr(mod, "get", None)):
+            found = mod
+            break
+    _SS_MODULE.append(found)
+    return found
+
+
+def _frame_cache_budget() -> int:
+    """Env C2C_FRAME_CACHE_MB wins, else the C2C setting c2c.video.frameCacheMB (read through the host pack's
+    _c2c_saved_setting; a copy without one keeps the env-or-default behaviour), else 512 (L9.356)."""
+    try:
+        _SS = _saved_setting_module()
         if _SS is not None:
             return max(0, int(float(_SS.get("c2c.video.frameCacheMB", 512, env="C2C_FRAME_CACHE_MB",
                                             parse=float)) * 1024 * 1024))
