@@ -187,6 +187,8 @@ export const TREE = [
     ["c2c.video.uploadMaxMB", "Load video: largest upload (MB)"],
     ["c2c.video.sourceProxy", "Load video: write a source proxy"],
     ["c2c.framePlayer.proxyAbove", "Frame player: one proxy video above (frames)"],
+    ["c2c.video.frameCacheMB", "Load video: decoded frame cache (MB)"],
+    ["c2c.video.pixelKeepMB", "Pixel readout: keep recent images (MB)"],
     ["c2c.video.saveFfmpeg", "Save video: encode with FFmpeg"],
     ["c2c.saveVideo.naming", "Save video: file naming"],
     ["mec.frame_overlay.enabled", "Frame scrubber on multi-image previews: on"],
