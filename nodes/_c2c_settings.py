@@ -314,6 +314,17 @@ register(
             tooltip="Clips longer than this reach the Video Frame Player as ONE small proxy video instead of a "
                     "picture per frame (bounded disk and browser memory). 0 = always one picture per frame.",
             consumer="nodes.video_frame_player:_proxy_above"),
+    # L9.356: two memory budgets that were bare environment variables (the variable still wins when set)
+    Setting("c2c.video.frameCacheMB", "number", 512, "Decoded frame cache (MB)", ("Video", "Load"),
+            min=0, max=65536, step=64, env="C2C_FRAME_CACHE_MB",
+            tooltip="RAM kept for recently decoded image-sequence frames, so overlapping window reads do not "
+                    "decode the same files again. 0 = no cache.",
+            consumer="c2c_core.video.reader:_frame_cache_budget"),
+    Setting("c2c.video.pixelKeepMB", "number", 256, "Pixel readout: keep recent images (MB)", ("Video", "Preview"),
+            min=0, max=65536, step=64, env="C2C_PIXEL_KEEP_MB",
+            tooltip="RAM kept for the latest CPU images so a pixel readout click still answers after the run. "
+                    "0 = weak references only (a click may answer 'gone').",
+            consumer="nodes._pixel_refs:_keep_budget"),
 )
 
 # Node Identity (docs/node-identity.md): per-user title preferences. The admin rules are NOT settings (core's settings

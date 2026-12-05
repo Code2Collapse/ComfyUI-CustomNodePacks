@@ -452,9 +452,18 @@ _FRAME_CACHE_LOCK = threading.Lock()
 
 
 def _frame_cache_budget() -> int:
+    """Env C2C_FRAME_CACHE_MB wins, else the C2C setting c2c.video.frameCacheMB (CNP only; a vendored copy without
+    CNP's settings reader keeps the env-or-default behaviour), else 512 (L9.356)."""
     try:
+        try:
+            from ...nodes import _c2c_saved_setting as _SS  # CNP: c2c_core sits beside nodes/
+        except Exception:  # noqa: BLE001 - vendored copy / top-level import: env or default only
+            _SS = None
+        if _SS is not None:
+            return max(0, int(float(_SS.get("c2c.video.frameCacheMB", 512, env="C2C_FRAME_CACHE_MB",
+                                            parse=float)) * 1024 * 1024))
         return max(0, int(float(os.environ.get("C2C_FRAME_CACHE_MB", "512")) * 1024 * 1024))
-    except ValueError:
+    except (TypeError, ValueError):
         return 512 * 1024 * 1024
 
 

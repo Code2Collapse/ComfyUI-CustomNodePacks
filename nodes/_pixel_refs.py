@@ -33,10 +33,19 @@ _KEEP: "_OrderedDict[str, torch.Tensor]" = _OrderedDict()
 
 
 def _keep_budget() -> int:
+    """Env C2C_PIXEL_KEEP_MB wins, else the C2C setting c2c.video.pixelKeepMB, else 256 (L9.356)."""
     try:
-        return max(0, int(float(_os.environ.get("C2C_PIXEL_KEEP_MB", "256")) * 1024 * 1024))
-    except ValueError:
-        return 256 * 1024 * 1024
+        try:
+            from . import _c2c_saved_setting as _SS
+        except ImportError:  # loaded top-level (tests)
+            import _c2c_saved_setting as _SS  # type: ignore
+        return max(0, int(float(_SS.get("c2c.video.pixelKeepMB", 256, env="C2C_PIXEL_KEEP_MB",
+                                        parse=float)) * 1024 * 1024))
+    except Exception:  # noqa: BLE001 - a broken setting never breaks the readout
+        try:
+            return max(0, int(float(_os.environ.get("C2C_PIXEL_KEEP_MB", "256")) * 1024 * 1024))
+        except ValueError:
+            return 256 * 1024 * 1024
 
 
 def _nbytes(t: torch.Tensor) -> int:
