@@ -98,8 +98,15 @@ class CoreSAM3:
     REFINE = REFINE
 
     def __init__(self, tag: str, path: str):
+        self.tag, self.path = tag, path
+        self.model = self.clip = None
+        self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
+        self._load()
+
+    def _load(self):
         import comfy.sd as comfy_sd
         import folder_paths
+        tag, path = self.tag, self.path
         try:
             model, clip, _vae, _cv = comfy_sd.load_checkpoint_guess_config(
                 path, output_vae=False, output_clip=True,
@@ -111,11 +118,17 @@ class CoreSAM3:
             raise RuntimeError(f"{tag} is not a SAM 3 checkpoint (ComfyUI read it as another kind of model). "
                                f"{_hint()}")
         self.model, self.clip = model, clip
-        self.path = path
-        self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
+
+    def _ensure(self):
+        """Reload after unload(): the viewer, a backend and ONYX can all hold this handle, and release() (another
+        checkpoint requested, or the memory guard) empties it while they still do. Reloading on use keeps the
+        memory saving and removes the 'NoneType has no attribute model' crash."""
+        if self.model is None or self.clip is None:
+            self._load()
 
     # ── helpers ──
     def _encode(self, text: str):
+        self._ensure()
         if text not in self._words:
             out = self.clip.encode_from_tokens(self.clip.tokenize(text), return_dict=True)
             self._words[text] = (out["cond"], out.get("attention_mask"))
@@ -125,6 +138,7 @@ class CoreSAM3:
         import comfy.model_management as mm
         import comfy.utils as comfy_utils
         img = torch.from_numpy(np.ascontiguousarray(frame_hwc[..., :3], dtype=np.float32))[None]   # [1, H, W, 3]
+        self._ensure()
         mm.load_model_gpu(self.model)
         device, dtype = mm.get_torch_device(), self.model.model.get_dtype()
         frame = comfy_utils.common_upscale(img.movedim(-1, 1), self.SIDE, self.SIDE, "bilinear",
@@ -273,6 +287,7 @@ class CoreSAM3:
         import comfy.utils as comfy_utils
         N, H, W = int(frames_bhwc.shape[0]), int(frames_bhwc.shape[1]), int(frames_bhwc.shape[2])
         O = int(init_masks.shape[0])
+        self._ensure()
         mm.load_model_gpu(self.model)
         device, dtype = mm.get_torch_device(), self.model.model.get_dtype()
         net = self.model.model.diffusion_model

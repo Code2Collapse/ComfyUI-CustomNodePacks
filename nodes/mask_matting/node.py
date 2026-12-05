@@ -230,6 +230,14 @@ def _resolve_model_choice(choice: str, expected_key: str,
         avail = list_backend_files(expected_key)
         if name in avail:
             return name
+        # A preset nobody can download (e.g. sam3.1 fp32 - no public file): use an installed weight of the same
+        # backend instead of failing over to the approximate model-free path. Owner report 2026-12-05: ONYX dropped
+        # to the model-free tracker although sam3.1_multiplex_fp16 was installed.
+        _p = next((p for p in list_backend_presets(expected_key) if p.get("name") == name), None)
+        if _p is not None and _p.get("unavailable") and avail:
+            logger.warning("[MaskOps] %s/%s cannot be downloaded (%s) - using the installed %s/%s instead.",
+                           expected_key, name, _p.get("unavailable"), expected_key, avail[0])
+            return avail[0]
         if not auto_download:
             # L7.97: the absolute folder ComfyUI looks in (not a relative models/<key>/, which also named the wrong
             # folder for keys whose folder differs, e.g. birefnet -> BiRefNet)
