@@ -203,6 +203,12 @@ class SaveVideoC2C:
                     "pixel_aspect_custom as the PAR (a tag only, no resample)."}),
                 "pixel_aspect_custom": ("STRING", {"default": "2", "tooltip":
                     "custom PAR: 2, 1.5, 1.333 or 4/3. Above 1 = pixels wider than tall (anamorphic)."}),
+                # agy idea #9 (2026-12-05): provenance sidecar - appended last; off = exactly as before
+                "write_provenance": ("BOOLEAN", {"default": False, "tooltip":
+                    "Also write '<name>.provenance.json' next to the file: the models / LoRAs the graph uses with "
+                    "their SHA-256 (the first save of a large model takes a while to hash; then cached), every "
+                    "node's numeric and choice settings, the node packs' versions and git commits, and the ComfyUI, "
+                    "frontend, Python and torch versions. No prompts, paths or keys are written."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -295,6 +301,7 @@ class SaveVideoC2C:
         write_manifest=False,
         pixel_aspect=None,
         pixel_aspect_custom="2",
+        write_provenance=False,
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
@@ -590,6 +597,22 @@ class SaveVideoC2C:
             if not validation["ok"]:
                 pp_warn.append("output check: " + "; ".join(validation["problems"]))
 
+        provenance = None
+        if write_provenance:                    # agy idea #9: provenance sidecar (off = nothing written, as before)
+            from .c2c_video import provenance as PV
+            try:
+                prov = PV.build(outputs=list(result["paths"]), is_sequence=bool(spec.sequence), node_id=unique_id,
+                                prompt=prompt, save_settings=settings,
+                                fmt={"label": spec.label, "container": spec.container, "codec": spec.codec,
+                                     "profile": spec.profile, "bit_depth": spec.bit_depth,
+                                     "pix_fmt": spec.pix_fmt_for(bool(result["alpha"])),
+                                     "colorspace_in": cs_in, "colorspace_out": result.get("colorspace")},
+                                frames=int(result["frames"]), fps=float(result["fps"]),
+                                width=int(result["width"]), height=int(result["height"]))
+                provenance = DL.write_manifest(PV.sidecar_path(path_info[0], bool(spec.sequence)), prov)
+            except Exception as exc:  # noqa: BLE001 - the file is written; the sidecar only reports
+                pp_warn.append(f"the provenance sidecar could not be written: {exc}")
+
         if stream_info is not None:
             result["warnings"] = list(result.get("warnings") or []) + list(stream_info.warnings)
             images.close()
@@ -636,6 +659,8 @@ class SaveVideoC2C:
         if manifest is not None:                 # L9.171: only when write_manifest is on
             ui_entry["manifest"] = manifest["path"]
             ui_entry["validation"] = manifest["validation"]
+        if provenance is not None:               # agy idea #9: only when write_provenance is on
+            ui_entry["provenance"] = provenance
         return {
             "ui": {"c2c_save_video": [ui_entry]},
             "result": (filenames, images),
@@ -724,7 +749,8 @@ def _fingerprint(settings: dict, images, latent) -> str:
 
 #: L9.171 inputs appended after the A28 signature pin (tests/test_a28_cnp_a_layout.py leaves these out of its hash).
 APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
-                      "pixel_aspect", "pixel_aspect_custom")       # L7.116: appended last; defaults = as before
+                      "pixel_aspect", "pixel_aspect_custom",       # L7.116: appended last; defaults = as before
+                      "write_provenance")                          # agy idea #9: appended last; off = as before
 
 NODE_CLASS_MAPPINGS = {"SaveVideoC2C": SaveVideoC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"SaveVideoC2C": "Save Video (C2C)"}
@@ -742,7 +768,7 @@ if declare_layout is not None:
     declare_layout(SaveVideoC2C, sections(
         Colour=["colorspace_in", "colorspace_out", "color_primaries", "color_transfer", "color_range"],
         Output=["naming", "subfolder", "save_output", "save_metadata", "write_mode", "pingpong", "write_manifest",
-                "pixel_aspect", "pixel_aspect_custom"],
+                "pixel_aspect", "pixel_aspect_custom", "write_provenance"],
         Handles=["handles_trim", "trim_frames", "trim_side"],
         Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression"],
         Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist"]))
