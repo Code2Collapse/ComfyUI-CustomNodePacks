@@ -100,7 +100,7 @@ These have no DOM and are pure.
   - If no rule matches, it returns `"Error: " + <the last line that is not indented>`, or the first 140 characters.
 - `EXCEPTION_TEXT` is a frozen map from exception type to one sentence. The integrity badge uses it.
 
-Adopters on `main`: `js/c2c_ai_error_translator.js` (verified by grep, L9.155).
+Adopters on `main` (grep, L9.155): `js/c2c_ai_error_translator.js` imports `explainError`; `js/c2c_int_badge.js` imports `EXCEPTION_TEXT`.
 
 ## Tests
 
