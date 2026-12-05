@@ -32,3 +32,24 @@ try:
 except Exception as _exc:  # noqa: BLE001 - the helpers must never take Mask + Matting down with them
     import logging
     logging.getLogger("C2C.Viewer").warning("[C2C] Matte viewer helpers unavailable: %s", _exc)
+
+# L9.436: when this package is imported first, mask_matting is imported mid-way (detect.py -> mask_matting) and
+# reads our mappings while they are still {}. Merge the helpers into mask_matting afterwards (same rule: only
+# when its MaskOpsMEC mapping loaded). In the normal load order mask_matting already has them: no-op.
+def _merge_into_mask_matting():
+    import sys
+    mm = sys.modules.get(__name__.rsplit(".", 1)[0] + ".mask_matting")
+    if mm is None or not NODE_CLASS_MAPPINGS:
+        return
+    m, d = getattr(mm, "NODE_CLASS_MAPPINGS", None), getattr(mm, "NODE_DISPLAY_NAME_MAPPINGS", None)
+    if isinstance(m, dict) and isinstance(d, dict) and "MaskOpsMEC" in m:
+        for k, v in NODE_CLASS_MAPPINGS.items():
+            m.setdefault(k, v)
+        for k, v in NODE_DISPLAY_NAME_MAPPINGS.items():
+            d.setdefault(k, v)
+
+
+try:
+    _merge_into_mask_matting()
+except Exception:  # noqa: BLE001 - never break the import
+    pass
