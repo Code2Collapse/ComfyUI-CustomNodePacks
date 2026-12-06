@@ -249,11 +249,11 @@ function installPicker(node) {
         node.size = [Math.max(node.size?.[0] || 0, fit[0], 320), Math.max(node.size?.[1] || 0, fit[1], 260)];
     }
 
-    // L9.462 (audit defect 8): stop polling once the source image is known (onExecuted keeps refreshing it), not
-    // only on node removal.
-    const poll = setInterval(() => { // c2c-allow-interval: load source image until ready, cancelled when found / onRemoved
+    // L9.462: the poll runs until the node is removed. Stopping it once the source image was found (audit defect 8)
+    // froze the thumbnail on the first image when the user picked another image upstream (live check 2026-12-06,
+    // docs/evidence/L9.462/live_batch1). Each tick is O(1): one link lookup and one URL compare, no fetch.
+    const poll = setInterval(() => { // c2c-allow-interval: follow the upstream preview image, cancelled onRemoved
         tryLoadSourceImage();
-        if (state.srcUrl) clearInterval(poll);
     }, 1500);
     const origRemoved = node.onRemoved;
     node.onRemoved = function () {
