@@ -1,7 +1,7 @@
 # C2C / MEC Custom Node Packs — Node Reference
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **108** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **109** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
@@ -14,6 +14,7 @@
 | MaskEditControl | 9 |
 | Image Mask Editor | 1 |
 | Model analysis | 1 |
+| LoRA Inspect | 1 |
 | Face Fixer | 1 |
 | Mask + Matting | 5 |
 | Layer Effects | 1 |
@@ -48,7 +49,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 108 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 109 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 
@@ -2555,6 +2556,42 @@ Inspect a VAE's per-block weight statistics and outlier tensors, or compare two 
 | 4 | `most_divergent_blocks` | `STRING` | Compare: JSON list of the 10 most divergent blocks (lowest cosine first). |
 | 5 | `block_heatmap` | `IMAGE` | Heatmap image. Inspect: one row per block, columns mean / std / abs mean / outlier count (each scaled over the blocks, dark = low, bright = high), red marker = block with outliers. Compare: 1 - cosine per block (red = divergent). |
 | 6 | `benchmark_json` | `STRING` | benchmark on: reconstruction and latent-decode results as JSON. Empty when off. |
+
+
+---
+
+### LoRAInspectorMEC
+
+**Shown in the menu as:** LoRA Inspect
+
+Model-level LoRA report, weights only: which LoRA keys the connected model / clip would really apply (unmatched keys first), the size and rank of each change, per block, and a verdict. Nothing is generated; it does not say whether the result looks better.
+
+**Source:** `ComfyUI-CustomNodePacks/nodes/lora_inspector.py` (maths: `nodes/_lora_stats.py`; key mapping = core `comfy.lora`)  
+**Provenance:** none named (original C2C code)
+
+**Required inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `lora_name` | choice: files in `models/loras` |  | LoRA file from the loras folder. Only the file is read: nothing is applied to the model. |
+
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `model` | `MODEL` |  | The diffusion model the LoRA is meant for. Its own key map decides which LoRA keys ComfyUI would apply (same code as Load LoRA). |
+| `clip` | `CLIP` |  | The text encoder. Connect it when the LoRA has text-encoder keys, otherwise those keys are reported as unmatched. |
+| `base_weights` | `BOOLEAN` | default `False` | Also compare each change with the base weight it modifies (relative change, read from the connected model / clip). Slower on large models. |
+
+**Outputs**
+
+| # | Name | Type | What it is |
+|---|---|---|---|
+| 0 | `report` | `STRING` | Markdown report: unmatched keys first, then the verdict, per-block and top modules by \|\|dW\|\|. |
+| 1 | `report_json` | `STRING` | The full report as JSON (schema c2c.lora_report/1), per module. |
+| 2 | `verdict` | `STRING` | One word: OK, UNMATCHED_KEYS, PARTIAL_MATCH, NO_MEASURABLE_EFFECT, UNSUPPORTED_FORMAT_ONLY, ERROR_SHAPE_MISMATCH, ERROR_NONFINITE, or NO_KEY_SOURCE (connect model or clip). |
+
+Re-runs when the LoRA file changes (name + size + modification time). Overcooked flags in the report are heuristics and never enter the verdict. Image / video A/B metrics are a later slice.
 
 
 ---
