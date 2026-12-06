@@ -35,6 +35,11 @@ import torch
 log = logging.getLogger("C2C.MaskPlacement")
 
 try:
+    from ._mask_deform import SCALE_ANCHORS, SCALE_MODES
+except ImportError:  # pragma: no cover - loaded outside the pack
+    from _mask_deform import SCALE_ANCHORS, SCALE_MODES  # type: ignore
+
+try:
     import cv2
     _CV2_OK = True
 except Exception:  # noqa: BLE001
@@ -416,6 +421,75 @@ def _tight_bbox(alpha: np.ndarray, thresh: float = 0.02) -> Optional[Tuple[int, 
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
 
+def _check_scale(scale: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """L9.463 P1: None when the stretch is off (the old code path, untouched); else the validated settings."""
+    if scale is None:
+        return None
+    mode = str(scale.get("mode", "off"))
+    if mode not in SCALE_MODES:
+        raise ValueError(f"MaskPlacementMEC: scale_mode '{mode}' is unknown; use one of {list(SCALE_MODES)}.")
+    if mode == "off":
+        return None
+    out = dict(scale, mode=mode)
+    for k in ("along", "across"):
+        v = float(scale.get(k, 1.0))
+        if not (0.25 <= v <= 4.0) or not np.isfinite(v):
+            raise ValueError(f"MaskPlacementMEC: scale_{k} = {v} is outside 0.25-4.0.")
+        out[k] = v
+    anchor = str(scale.get("anchor", "centre"))
+    if anchor not in SCALE_ANCHORS:
+        raise ValueError(f"MaskPlacementMEC: scale_anchor '{anchor}' is unknown; use one of {list(SCALE_ANCHORS)}.")
+    out["anchor"] = anchor
+    out["vacated"] = bool(scale.get("vacated", False))
+    if mode == SCALE_MODES[2] and scale.get("pose") is None:
+        raise ValueError("MaskPlacementMEC: scale_mode 'pose (joints)' needs the pose_keypoints input wired (a pose "
+                         "estimator on the source image). Or use 'spine (medial axis)'.")
+    return out
+
+
+def _stretch_cutout(alpha: np.ndarray, rgb: Optional[np.ndarray], scale: Dict[str, Any], crop_xy: Tuple[int, int],
+                    pad: bool = True, src_hw: Optional[Tuple[int, int]] = None):
+    """L9.463 P1: MLS-rigid stretch of the cut-out. Returns (alpha', rgb', (ox, oy), info): the crop pixel (x, y)
+    lives at (x + ox, y + oy) of the new canvas. pad=False keeps the crop size (mesh mode: clipped)."""
+    from . import _mask_deform as md
+    sh, sw = alpha.shape
+    if scale["mode"] == md.SCALE_MODES[1]:
+        sp = md.spine_coords(alpha)
+        src, dst = md.spine_handles(sp, scale["along"], scale["across"], scale["anchor"])
+        info: Dict[str, Any] = {"mode": "spine", "spine_length_px": round(sp["length"], 2),
+                                "spine_length_after_px": round(sp["length"] * scale["along"], 2)}
+    else:
+        factors = md.parse_pose_scale(scale.get("pose_json", ""), scale["along"])
+        fh, fw = src_hw if src_hw else (sh, sw)
+        j = md.pose_joints(scale["pose"], fw, fh)
+        j = {k: v - np.asarray(crop_xy, np.float64) for k, v in j.items()}    # source px -> crop px
+        src, dst, nj = md.pose_handles(j, factors, scale["anchor"])
+        info = {"mode": "pose", "joints": nj, "factors": factors}
+    info.update({"along": scale["along"], "across": scale["across"], "anchor": scale["anchor"],
+                 "handles": int(len(src))})
+    pts, rows, cols = md.mls_grid(src, dst, sh, sw)
+    ox = oy = 0
+    Wc, Hc = sw, sh
+    if pad:
+        ys, xs = np.nonzero(alpha > 0.02)
+        ext = md.mls_rigid(np.stack([xs, ys], 1).astype(np.float64)[::max(1, len(xs) // 20000)], src, dst)
+        ext = np.concatenate([ext, pts], 0)
+        x0, y0 = np.floor(ext.min(0)) - 2
+        x1, y1 = np.ceil(ext.max(0)) + 2
+        ox, oy = int(max(0.0, -x0)), int(max(0.0, -y0))
+        Wc, Hc = int(max(sw, x1) + ox), int(max(sh, y1) + oy)
+        lim = 8 * max(sw, sh, 64)
+        Wc, Hc = min(Wc, lim), min(Hc, lim)
+        pts = pts + np.asarray([ox, oy], np.float64)
+    else:
+        info["note"] = "mesh_keyframes_json is set: the stretch stays inside the source crop (clipped at its edge)"
+    a = np.clip(mesh_warp(alpha.astype(np.float32), pts, rows, cols, Wc, Hc), 0.0, 1.0)
+    r = mesh_warp(rgb.astype(np.float32), pts, rows, cols, Wc, Hc) if rgb is not None else None
+    info["grid"] = [rows, cols]
+    info["area_ratio"] = round(float(a.sum() / max(float(alpha.sum()), 1e-9)), 4)
+    return a, r, (ox, oy), info
+
+
 class MaskPlacementMEC:
     DESCRIPTION = (
         "Universal mask placement: source an alpha (wire a mask, or give a text "
@@ -506,6 +580,28 @@ class MaskPlacementMEC:
                 "depth_softness": ("FLOAT", {"default": 0.02, "min": 0.0, "max": 0.5, "step": 0.005,
                     "tooltip": "Width of the depth edge: occluder = clamp((nearness - placement_depth) / softness + "
                                "0.5, 0, 1). 0 = hard step (nearness > placement_depth)."}),
+                # L9.463 P1: appended last; scale_mode 'off' = exactly as before
+                "scale_mode": (list(SCALE_MODES), {"default": "off",
+                    "tooltip": "Shape-aware stretch of the cut-out before it is placed (image and mask together, "
+                               "the same on every frame). off = as before. spine = along the mask's medial axis "
+                               "(snake, tail, arm): length x scale_along, thickness x scale_across. pose = bones "
+                               "of pose_keypoints scaled (taller person: legs, not the head)."}),
+                "scale_along": ("FLOAT", {"default": 1.0, "min": 0.25, "max": 4.0, "step": 0.01,
+                    "tooltip": "Length factor along the spine (pose: the default factor of every bone group)."}),
+                "scale_across": ("FLOAT", {"default": 1.0, "min": 0.25, "max": 4.0, "step": 0.01,
+                    "tooltip": "Thickness factor across the spine (spine mode only). 1 = keep the width."}),
+                "scale_anchor": (list(SCALE_ANCHORS), {"default": "centre",
+                    "tooltip": "The point that stays put: spine start / end / centre. Pose: head / lower foot / "
+                               "mid-hip."}),
+                "pose_keypoints": ("POSE_KEYPOINT", {"tooltip": "pose mode: OpenPose-18 body joints of the SOURCE "
+                                                                "image (the one source_mask cuts from); the first "
+                                                                "frame and first person are used."}),
+                "pose_scale_json": ("STRING", {"default": "",
+                    "tooltip": "pose mode: per-group factors, e.g. {\"legs\": 1.15}. Groups: head, arms, torso, "
+                               "legs, all. Missing groups use scale_along."}),
+                "include_vacated": ("BOOLEAN", {"default": False,
+                    "tooltip": "Add the un-stretched placement to `masks` too (union), so an inpaint also "
+                               "regenerates the background the stretch uncovered."}),
             },
         }
 
@@ -576,19 +672,22 @@ class MaskPlacementMEC:
                 placement_json, feather_px,
                 source_mask=None, source_image=None, ref_image=None, sam_model=None, allow_download=False,
                 landmarks=None, mesh_keyframes_json="", occlusion_mask=None, depth_map=None, placement_depth=0.5,
-                depth_near_is_white=True, depth_softness=0.02):
+                depth_near_is_white=True, depth_softness=0.02, scale_mode="off", scale_along=1.0, scale_across=1.0,
+                scale_anchor="centre", pose_keypoints=None, pose_scale_json="", include_vacated=False):
+        scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
+                 "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
                                          feather_px, source_mask, source_image, ref_image, sam_model, landmarks,
                                          mesh_keyframes_json, occlusion_mask, depth_map, placement_depth,
-                                         depth_near_is_white, depth_softness)
+                                         depth_near_is_white, depth_softness, scale)
 
     def _execute_guarded(self, images, prompt, grounding_model, track_mode, anchor_frame,
                          placement_json, feather_px,
                          source_mask=None, source_image=None, ref_image=None, sam_model=None, landmarks=None,
                          mesh_keyframes_json="", occlusion_mask=None, depth_map=None, placement_depth=0.5,
-                         depth_near_is_white=True, depth_softness=0.02):
+                         depth_near_is_white=True, depth_softness=0.02, scale=None):
         # A22 L9.136: this was a second _execute_impl, so the later definition replaced it and the cv2 check and
         # no_grad never ran (without cv2: an AttributeError on None).
         if not _CV2_OK:
@@ -598,15 +697,16 @@ class MaskPlacementMEC:
                 images, prompt, grounding_model, track_mode, anchor_frame,
                 placement_json, feather_px, source_mask, source_image,
                 ref_image, sam_model, landmarks, mesh_keyframes_json, occlusion_mask, depth_map, placement_depth,
-                depth_near_is_white, depth_softness,
+                depth_near_is_white, depth_softness, scale,
             )
 
     def _execute_impl(self, images, prompt, grounding_model, track_mode, anchor_frame,
                       placement_json, feather_px,
                       source_mask, source_image, ref_image, sam_model, landmarks=None,
                       mesh_keyframes_json="", occlusion_mask=None, depth_map=None, placement_depth=0.5,
-                      depth_near_is_white=True, depth_softness=0.02):
+                      depth_near_is_white=True, depth_softness=0.02, scale=None):
         mesh = parse_mesh_keyframes(mesh_keyframes_json)     # L9.172: malformed -> ValueError before any work
+        scale = _check_scale(scale)                          # L9.463 P1: bad values -> ValueError before any work
         images_np = _to_np_image(images)
         B, H, W = images_np.shape[0], images_np.shape[1], images_np.shape[2]
 
@@ -626,6 +726,16 @@ class MaskPlacementMEC:
         alpha_crop = alpha_src[sy1:sy2, sx1:sx2]
         rgb_crop = rgb_src[sy1:sy2, sx1:sx2] if rgb_src is not None else None
         sh, sw = alpha_crop.shape
+        quad_rect = np.asarray([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
+        scale_info: Optional[Dict[str, Any]] = None
+        if scale is not None:
+            # L9.463 P1: stretch the cut-out once (so every frame gets the identical shape) into a padded canvas;
+            # the placement keeps mapping the ORIGINAL crop rect, so the shape grows past the quad, anchored.
+            alpha0, Hm_pad = alpha_crop, None
+            alpha_crop, rgb_crop, (ox, oy), scale_info = _stretch_cutout(
+                alpha_crop, rgb_crop, scale, (sx1, sy1), pad=mesh is None, src_hw=alpha_src.shape[:2])
+            quad_rect = quad_rect + np.asarray([ox, oy], np.float32)
+            T_pad = np.asarray([[1, 0, -ox], [0, 1, -oy], [0, 0, 1]], np.float64)
 
         corners, feather = _parse_placement(placement_json, W, H, float(feather_px))
         if feather <= 0:
@@ -634,6 +744,9 @@ class MaskPlacementMEC:
         # Homography: source rect -> user quad.
         src_rect = np.asarray([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
         Hm = cv2.getPerspectiveTransform(src_rect, corners.astype(np.float32))
+        Hm0 = Hm
+        if scale is not None:
+            Hm = Hm @ T_pad
 
         warped_alpha = cv2.warpPerspective(
             alpha_crop.astype(np.float32), Hm, (W, H),
@@ -696,7 +809,7 @@ class MaskPlacementMEC:
                 placed[i] = mesh_warp(rgb_crop, pts, rows, cols, W, H) if rgb_crop is not None else 0.0
                 quads.append(mesh_boundary(pts, rows, cols))
         elif effective in ("landmark_lock", "object_track"):
-            src_rect3 = np.asarray([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
+            src_rect3 = quad_rect
             masks = np.empty((B, H, W), np.float32)
             placed = np.empty((B, H, W, 3), np.float32)
             quads = []
@@ -711,7 +824,7 @@ class MaskPlacementMEC:
                 placed[i] = (cv2.warpPerspective(rgb_crop.astype(np.float32), Ht, (W, H), flags=cv2.INTER_LINEAR,
                                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
                              if rgb_crop is not None else 0.0)
-                quads.append(cv2.perspectiveTransform(src_rect3[None], Ht)[0])
+                quads.append(cv2.perspectiveTransform(src_rect3[None].astype(np.float32), Ht)[0])
         else:
             # same placement on every frame: read-only views of the one placed frame (audit 2026-11-27: np.repeat
             # held B full copies of each - 4.4 GiB at 124 x 2048 x 1080 - for one picture); returned as expanded
@@ -719,6 +832,25 @@ class MaskPlacementMEC:
             masks = np.broadcast_to(warped_alpha[None], (B, H, W))
             placed = np.broadcast_to(warped_rgb[None], (B, H, W, 3))
             quads = [corners] * B
+
+        if scale is not None and scale["vacated"]:
+            # L9.463 P1: union with the un-stretched placement (static / tracked; the mesh uses its own warp)
+            vac = np.empty((B, H, W), np.float32)
+            for i in range(B):
+                if mesh is not None:
+                    pts = mesh_points_at(mesh["keys"], i, mesh["interp"])
+                    if effective in ("landmark_lock", "object_track"):
+                        pts = cv2.perspectiveTransform(pts[None].astype(np.float64), np.asarray(mats[i], np.float64))[0]
+                    a = mesh_warp(alpha0, pts, mesh["rows"], mesh["cols"], W, H)
+                else:
+                    Ht0 = (mats[i] @ Hm0) if effective in ("landmark_lock", "object_track") else Hm0
+                    a = cv2.warpPerspective(alpha0.astype(np.float32), Ht0, (W, H), flags=cv2.INTER_LINEAR,
+                                            borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+                if feather > 0.5:
+                    k = max(1, int(round(feather)) * 2 + 1)
+                    a = cv2.GaussianBlur(a, (k, k), feather * 0.5)
+                vac[i] = np.maximum(np.clip(a, 0.0, 1.0), masks[i])
+            masks = vac
 
         # L9.172: occlusion - things in front of the placement cut it out of `masks` (placed_rgb unchanged).
         occ = np.zeros((B, H, W), np.float32)
@@ -788,6 +920,8 @@ class MaskPlacementMEC:
                                       "tracking)"}
         if occ_info is not None:
             info_d["occlusion"] = occ_info
+        if scale_info is not None:                    # L9.463 P1: new key only when the feature is on
+            info_d["scale"] = scale_info
         info = json.dumps(info_d)
 
         # Anchor-frame preview for the editor backdrop (b64, downscaled).
@@ -846,8 +980,18 @@ if declare_layout is not None:
         "placement_depth": {"c2c_section": "Occlusion", "c2c_show_if_linked": ["depth_map"]},
         "depth_near_is_white": {"c2c_section": "Occlusion", "c2c_show_if_linked": ["depth_map"]},
         "depth_softness": {"c2c_section": "Occlusion", "c2c_show_if_linked": ["depth_map"]},
+        # L9.463 P1
+        "scale_mode": {"c2c_section": "Shape stretch"},
+        "scale_along": {"c2c_section": "Shape stretch"},
+        "scale_across": {"c2c_section": "Shape stretch"},
+        "scale_anchor": {"c2c_section": "Shape stretch"},
+        "pose_scale_json": {"c2c_section": "Shape stretch"},
+        "include_vacated": {"c2c_section": "Shape stretch"},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
 APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "placement_depth", "depth_near_is_white",
-                      "depth_softness")
+                      "depth_softness",
+                      # L9.463 P1
+                      "scale_mode", "scale_along", "scale_across", "scale_anchor", "pose_keypoints", "pose_scale_json",
+                      "include_vacated")
