@@ -1058,17 +1058,21 @@ if declare_layout is not None:
         "depth_near_is_white": {"c2c_section": "Occlusion", "c2c_show_if_linked": ["depth_map"]},
         "depth_softness": {"c2c_section": "Occlusion", "c2c_show_if_linked": ["depth_map"]},
         # L9.463 P1
+        # L9.463 live round 2 (A28): the stretch controls show only while a stretch is on; scale_across is read by
+        # spine only, pose_scale_json by pose only (_stretch_cutout)
         "scale_mode": {"c2c_section": "Shape stretch"},
-        "scale_along": {"c2c_section": "Shape stretch"},
-        "scale_across": {"c2c_section": "Shape stretch"},
-        "scale_anchor": {"c2c_section": "Shape stretch"},
-        "pose_scale_json": {"c2c_section": "Shape stretch"},
-        "include_vacated": {"c2c_section": "Shape stretch"},
-        # L9.463 P2
+        "scale_along": {"c2c_section": "Shape stretch", "c2c_show_if": {"scale_mode": {"not": ["off"]}}},
+        "scale_across": {"c2c_section": "Shape stretch", "c2c_show_if": {"scale_mode": ["spine (medial axis)"]}},
+        "scale_anchor": {"c2c_section": "Shape stretch", "c2c_show_if": {"scale_mode": {"not": ["off"]}}},
+        "pose_scale_json": {"c2c_section": "Shape stretch", "c2c_show_if": {"scale_mode": ["pose (joints)"]}},
+        "include_vacated": {"c2c_section": "Shape stretch", "c2c_show_if": {"scale_mode": {"not": ["off"]}}},
+        # L9.463 P2: keys are read by per-frame depth / manual keys only; hysteresis by per-frame depth only (decide)
         "z_order_mode": {"c2c_section": "Layer order"},
-        "z_keys_json": {"c2c_section": "Layer order"},
+        "z_keys_json": {"c2c_section": "Layer order",
+                        "c2c_show_if": {"z_order_mode": ["per-frame depth", "manual keys"]}},
         "contact_band_px": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"]},
-        "z_hysteresis_frames": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"]},
+        "z_hysteresis_frames": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"],
+                                "c2c_show_if": {"z_order_mode": ["per-frame depth"]}},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
