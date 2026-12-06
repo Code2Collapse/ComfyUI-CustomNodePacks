@@ -40,6 +40,9 @@ log = logging.getLogger("MEC.propainter_temporal")
 # =====================================================================
 # RAFT bidirectional flow with consistency check
 # =====================================================================
+_RAFT_MIN_SIDE = 128  # L9.466: smallest padded side for which RAFT's 4th pyramid level is >= 2 px
+
+
 @torch.no_grad()
 def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
                                 iters: int = 20,
@@ -66,6 +69,13 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
     rgb = ((video_bchw.float() + 1.0) * 127.5).clamp(0.0, 255.0)
     padder = InputPadder(rgb.shape)
     rgb_p = padder.pad(rgb)[0]
+    # L9.466: RAFT's 4-level correlation pyramid works at 1/8 then /2 per level; below 128 px the last level is
+    # 1 px wide and RAFT/utils/utils.py bilinear_sampler divides by (W-1) = 0 -> NaN flow, which reached
+    # torchvision's deform_conv2d as NaN offsets (SIGSEGV on CPU). Replicate-pad up to 128 and crop the flow back.
+    ph_, pw_ = rgb_p.shape[-2:]
+    grow_h, grow_w = max(0, _RAFT_MIN_SIDE - ph_), max(0, _RAFT_MIN_SIDE - pw_)
+    if grow_h or grow_w:
+        rgb_p = F.pad(rgb_p, (0, grow_w, 0, grow_h), mode="replicate")
     a_all = rgb_p[:-1]
     b_all = rgb_p[1:]
 
@@ -77,13 +87,15 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
         e = min(s + chunk, n_pairs)
         _, fwd_c = raft(a_all[s:e], b_all[s:e], iters=iters, test_mode=True)
         _, bwd_c = raft(b_all[s:e], a_all[s:e], iters=iters, test_mode=True)
+        fwd_c, bwd_c = fwd_c[..., :ph_, :pw_], bwd_c[..., :ph_, :pw_]
         fwd_chunks.append(fwd_c)
         bwd_chunks.append(bwd_c)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    fwd = padder.unpad(torch.cat(fwd_chunks, dim=0))
-    bwd = padder.unpad(torch.cat(bwd_chunks, dim=0))
+    # never let a non-finite vector through: deform_conv2d's native CPU kernel indexes memory with it
+    fwd = torch.nan_to_num(padder.unpad(torch.cat(fwd_chunks, dim=0)), nan=0.0, posinf=0.0, neginf=0.0)
+    bwd = torch.nan_to_num(padder.unpad(torch.cat(bwd_chunks, dim=0)), nan=0.0, posinf=0.0, neginf=0.0)
 
     # Consistency: warp bwd by fwd; |fwd + bwd_warped| should be ~0 if vectors agree.
     H, W = video_bchw.shape[-2:]
@@ -126,7 +138,8 @@ def _complete_flow(flow_complete_net, fwd: torch.Tensor, bwd: torch.Tensor,
     pred_bi, _ = flow_complete_net.forward_bidirect_flow(
         flows_bi, masks.to(target_dtype).unsqueeze(0)
     )
-    return pred_bi[0], pred_bi[1]
+    return (torch.nan_to_num(pred_bi[0], nan=0.0, posinf=0.0, neginf=0.0),
+            torch.nan_to_num(pred_bi[1], nan=0.0, posinf=0.0, neginf=0.0))
 
 
 # =====================================================================
