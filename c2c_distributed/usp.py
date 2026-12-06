@@ -157,6 +157,47 @@ class VaceWanAdapter(WanAdapter):
                 b._c2c_vace_split = True
 
 
+def _face_fuser_forward(self, x, motion_vec, motion_mask=None, **kw):
+    """L9.43: Wan Animate FaceBlock.forward under the token split. AnimateWanModel runs a face-adapter block after
+    every 5th DiT block, OUTSIDE the block-replace patch, on the (sharded) main stream: each latent frame's tokens
+    cross-attend to that frame's motion tokens only (`B (L S)` with L = latent frames). A shard does not start on a
+    frame boundary, so it is cut into per-frame runs and each run attends to its own frame's motion tokens - exact,
+    since every query row's softmax is over its own frame's keys alone. No exchange is needed. No split or after
+    the gather: unchanged."""
+    fwd = type(self).forward
+    ctx = _ctx()
+    if (ctx is None or not ctx.sharded or motion_mask is not None or kw
+            or not isinstance(x, torch.Tensor) or x.shape[1] == ctx.total):
+        return fwd(self, x, motion_vec, motion_mask, **kw)
+    frames = int(motion_vec.shape[1])
+    if frames <= 0 or ctx.total % frames:
+        raise RuntimeError("C2C Multi-GPU Split: Wan Animate face adapter token count is not a whole number of "
+                           "frames - remove the node for this model.")
+    per = ctx.total // frames
+    outs = []
+    pos = ctx.sl.start
+    while pos < ctx.sl.stop:
+        f = pos // per
+        end = min(ctx.sl.stop, (f + 1) * per)
+        a, b = pos - ctx.sl.start, end - ctx.sl.start
+        outs.append(fwd(self, x[:, a:b], motion_vec[:, f:f + 1]))
+        pos = end
+    return torch.cat(outs, dim=1) if outs else x[:, :0]
+
+
+class AnimateWanAdapter(WanAdapter):
+    name = "Wan Animate"
+    classes = ("AnimateWanModel",)
+
+    def prepare(self, dm):
+        import types
+        fa = getattr(dm, "face_adapter", None)
+        for b in getattr(fa, "fuser_blocks", None) or []:
+            if not getattr(b, "_c2c_face_split", False):
+                b.forward = types.MethodType(_face_fuser_forward, b)   # deepcopy re-binds to the copy
+                b._c2c_face_split = True
+
+
 class MiniMaxH3Adapter(Adapter):
     name = "MiniMax H3"
     classes = ("MiniMaxH3Model",)
@@ -199,7 +240,7 @@ class BatchOnlyAdapter(Adapter):
         return int(x.shape[0]) if isinstance(x, torch.Tensor) and x.dim() > 0 else 1
 
 
-ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), MiniMaxH3Adapter())
+ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), AnimateWanAdapter(), MiniMaxH3Adapter())
 BATCH_ONLY = BatchOnlyAdapter()
 
 
