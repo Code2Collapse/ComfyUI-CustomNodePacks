@@ -76,6 +76,10 @@ class Adapter:
     def shard_args(self, args: dict, sl: slice, total: int) -> dict:
         raise NotImplementedError
 
+    def prepare(self, dm) -> None:
+        """Hook run on each rank's model copy before a split call (idempotent). Default: nothing."""
+        return None
+
 
 def _cut(t, dim: int, sl: slice, total: int):
     """Slice `t` along `dim` when that dim is the token axis (length == total); otherwise leave it."""
@@ -113,6 +117,44 @@ class WanAdapter(Adapter):
         out["pe"] = _cut(args.get("pe"), 1, sl, total)
         out["vec"] = _cut(args.get("vec"), 1, sl, total)        # Wan 2.2 TI2V: per-token timestep modulation
         return out
+
+
+def _vace_block_forward(self, c, x, **kw):
+    """L9.43: VaceWanAttentionBlock.forward under the token split. VaceWanModel runs its VACE blocks OUTSIDE the
+    block-replace patch, on the full-length `x_orig` / `freqs` and the full VACE context stream `c`, and adds the
+    block's skip output to the (sharded) main stream. Here those are cut to this rank's token slice - so the skip
+    matches the shard and the VACE block's self-attention goes through the exact USP exchange - and gathered back
+    if a VACE block ever runs after the stream was gathered (VACE layer on the last block). No split: unchanged."""
+    fwd = type(self).forward
+    ctx = _ctx()
+    if ctx is None:
+        return fwd(self, c, x, **kw)
+    if not ctx.sharded:
+        if isinstance(c, torch.Tensor) and isinstance(x, torch.Tensor) and c.shape[1] != x.shape[1]:
+            c = A.unshard(ctx.comm, c, dim=1)
+        return fwd(self, c, x, **kw)
+    sl, total = ctx.sl, ctx.total
+    c = _cut(c, 1, sl, total)
+    x = _cut(x, 1, sl, total)
+    if "freqs" in kw:
+        kw["freqs"] = _cut(kw["freqs"], 1, sl, total)
+    e = kw.get("e")
+    if isinstance(e, torch.Tensor) and e.dim() == 4:          # Wan 2.2 per-token modulation [B, L, 6, C]
+        kw["e"] = _cut(e, 1, sl, total)
+    ctx.attn_calls = 0
+    return fwd(self, c, x, **kw)
+
+
+class VaceWanAdapter(WanAdapter):
+    name = "Wan VACE"
+    classes = ("VaceWanModel",)
+
+    def prepare(self, dm):
+        import types
+        for b in getattr(dm, "vace_blocks", None) or []:
+            if not getattr(b, "_c2c_vace_split", False):
+                b.forward = types.MethodType(_vace_block_forward, b)   # deepcopy re-binds to the copy
+                b._c2c_vace_split = True
 
 
 class MiniMaxH3Adapter(Adapter):
@@ -157,7 +199,7 @@ class BatchOnlyAdapter(Adapter):
         return int(x.shape[0]) if isinstance(x, torch.Tensor) and x.dim() > 0 else 1
 
 
-ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), MiniMaxH3Adapter())
+ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), MiniMaxH3Adapter())
 BATCH_ONLY = BatchOnlyAdapter()
 
 
@@ -408,6 +450,7 @@ def _process_call(executor, args, kwargs, to: dict, pos, state: "UspState"):
                "kwargs": {k: _move(v, cpu) for k, v in kwargs.items() if k != "transformer_options"},
                "options": procmodel.call_options(to), "plan": (plan.ulysses, plan.ring)}
     def rank0(comm):
+        ad.prepare(dm)
         _tls.ctx = RankCtx(comm=comm, mesh=A.Mesh.build(comm, plan.ulysses, plan.ring), adapter=ad,
                            n_blocks=len(dm.blocks), prev_override=None)
         try:
@@ -481,6 +524,7 @@ def diffusion_model_wrapper(executor, *args, **kwargs):
             a[pos] = own
         sub = comm.split([[gg * seq + i for i in range(seq)] for gg in range(bdeg)]) if bdeg > 1 else comm
         if seq > 1 and ad.sequence:
+            ad.prepare(dm if r == 0 else ranks[r][1].model.diffusion_model)
             _tls.ctx = RankCtx(comm=sub, mesh=A.Mesh.build(sub, plan.ulysses, plan.ring), adapter=ad,
                                n_blocks=len(dm.blocks), prev_override=state.prev_override)
         try:

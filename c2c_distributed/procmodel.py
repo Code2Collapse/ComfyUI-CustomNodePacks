@@ -184,6 +184,7 @@ def rank_call(c, payload: dict):
     else:
         args[payload["pos"]] = to
     u, r = payload["plan"]
+    ad.prepare(dm)
     usp._tls.ctx = usp.RankCtx(comm=c, mesh=A.Mesh.build(c, u, r), adapter=ad, n_blocks=len(dm.blocks))
     try:
         with torch.no_grad():
