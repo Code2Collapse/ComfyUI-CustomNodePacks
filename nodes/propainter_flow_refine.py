@@ -127,8 +127,31 @@ def _rgb_to_gray(x_b3hw: torch.Tensor) -> torch.Tensor:
 # =====================================================================
 # Public functional API (importable by the node and by tests)
 # =====================================================================
+def _opencv_flow(a_g: torch.Tensor, b_g: torch.Tensor, method: str) -> torch.Tensor:
+    """L7.89: weight-free classical dense flow (OpenCV DIS or Farneback), a -> b, per frame on the CPU.
+
+    a_g / b_g: (B, 1, H, W) gray in 0..1. Returns (B, 2, H, W) pixel-unit flow with a(x) ~ b(x + flow(x)).
+    Approximate (no learned prior): weak in textureless areas, at large motion and at occlusions.
+    """
+    import cv2
+    import numpy as np
+
+    a8 = (a_g[:, 0].detach().float().cpu().clamp(0, 1) * 255.0 + 0.5).to(torch.uint8).numpy()
+    b8 = (b_g[:, 0].detach().float().cpu().clamp(0, 1) * 255.0 + 0.5).to(torch.uint8).numpy()
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM) if method == "dis" else None
+    out = []
+    for i in range(a8.shape[0]):
+        if dis is not None:
+            f = dis.calc(np.ascontiguousarray(a8[i]), np.ascontiguousarray(b8[i]), None)
+        else:
+            f = cv2.calcOpticalFlowFarneback(a8[i], b8[i], None, 0.5, 4, 21, 5, 7, 1.5, 0)
+        out.append(torch.from_numpy(np.ascontiguousarray(f)).permute(2, 0, 1))
+    return torch.stack(out, 0).to(device=a_g.device, dtype=a_g.dtype)
+
+
 def compute_flow(frame_a: torch.Tensor, frame_b: torch.Tensor,
-                 iters: int = 20, consistency_thr: float = 1.5, return_bwd: bool = False):
+                 iters: int = 20, consistency_thr: float = 1.5, return_bwd: bool = False,
+                 backend: str = "auto"):
     """
     frame_a / frame_b: (B, H, W, C) Comfy IMAGE.
     Returns:
@@ -137,7 +160,11 @@ def compute_flow(frame_a: torch.Tensor, frame_b: torch.Tensor,
         consistency   (B, H, W)     1.0 where fwd/bwd agree
         bwd_bhw2      (B, H, W, 2)  only with return_bwd: flow b -> a, b(x) ~ a(x + bwd(x)) - the flow that moves
                                     a's content to where b has it (L9.196)
+    backend: "auto" (default, unchanged: RAFT, else Lucas-Kanade) or the weight-free classical OpenCV backends
+             "opencv_dis" / "opencv_farneback" (L7.89; approximate, never loads RAFT).
     """
+    if backend not in ("auto", "opencv_dis", "opencv_farneback"):
+        raise ValueError(f"unknown flow backend {backend!r}")
     dev = get_device()
     a = frame_a.to(dev)
     b = frame_b.to(dev)
@@ -145,7 +172,13 @@ def compute_flow(frame_a: torch.Tensor, frame_b: torch.Tensor,
         raise ValueError(f"frame_a/b shape mismatch: {a.shape} vs {b.shape}")
 
     raft = None
-    if HAS_PROPAINTER:
+    if backend != "auto":
+        a_g = _rgb_to_gray(a.permute(0, 3, 1, 2).contiguous())
+        b_g = _rgb_to_gray(b.permute(0, 3, 1, 2).contiguous())
+        method = "dis" if backend == "opencv_dis" else "farneback"
+        fwd = _opencv_flow(a_g, b_g, method)
+        bwd = _opencv_flow(b_g, a_g, method)
+    elif HAS_PROPAINTER:
         # The RAFT code can be present while its weights are not (offline machine, failed download): fall back to
         # LK then too, as the node's description promises, instead of failing the run (found by L2.37).
         # RAFT only: flow never needs the flow-completion / inpaint networks (audit 2026-11-27).
@@ -153,7 +186,9 @@ def compute_flow(frame_a: torch.Tensor, frame_b: torch.Tensor,
             raft = load_raft()
         except (FileNotFoundError, ProPainterMissingError) as exc:
             log.warning("[FlowRefineMEC] RAFT weights unavailable (%s) — using LK fallback", exc)
-    if raft is not None:
+    if backend != "auto":
+        pass
+    elif raft is not None:
         rdev = next(raft.parameters()).device
         a_pp = _to_raft(a, rdev)
         b_pp = _to_raft(b, rdev)
