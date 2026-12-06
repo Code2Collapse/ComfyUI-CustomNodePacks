@@ -828,7 +828,11 @@ app.registerExtension({
             cvs.addEventListener("pointerup", up);
             cvs.addEventListener("pointercancel", up);
 
+            // L9.462 (audit defect 7): the listener is on the focused player canvas, so keys typed into inputs never
+            // reach it. A handled key is consumed (stopPropagation) so ComfyUI's window keybindings (R refresh,
+            // Space, ...) do not fire too; modified keys (Ctrl+R, Ctrl+O, Alt+...) pass through untouched.
             cvs.addEventListener("keydown", (e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey) return;
                 let handled = true;
                 const step = e.shiftKey ? 10 : 1;
                 if (e.key === "ArrowLeft")       setIdx(S.idx - step);
@@ -842,7 +846,7 @@ app.registerExtension({
                 else if (e.key === "i" || e.key === "I") setTrim(S.idx, getTrim()[1]);  // mark IN
                 else if (e.key === "o" || e.key === "O") setTrim(getTrim()[0], S.idx);  // mark OUT
                 else handled = false;
-                if (handled) { e.preventDefault(); node._render(); }
+                if (handled) { e.preventDefault(); e.stopPropagation(); node._render(); }
             });
 
             const tlRect = () => {

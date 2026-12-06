@@ -164,7 +164,15 @@ function attach(node) {
         const prev = w.callback;
         w.callback = function (...a) { const r = prev?.apply(this, a); invalidate(); return r; };
     }
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(invalidate).observe(cv);
+    // L9.462 (audit defect 8): keep the observer and disconnect it (and any pending frame) when the node goes.
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : null;
+    ro?.observe(cv);
+    const prevRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        try { ro?.disconnect(); } catch (_) { /* already gone */ }
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        return prevRemoved?.apply(this, arguments);
+    };
     node.__c2cLerp = { invalidate };
     invalidate();
 }

@@ -249,8 +249,11 @@ function installPicker(node) {
         node.size = [Math.max(node.size?.[0] || 0, fit[0], 320), Math.max(node.size?.[1] || 0, fit[1], 260)];
     }
 
-    const poll = setInterval(() => { // c2c-allow-interval: load source image until ready, cancelled onRemoved
+    // L9.462 (audit defect 8): stop polling once the source image is known (onExecuted keeps refreshing it), not
+    // only on node removal.
+    const poll = setInterval(() => { // c2c-allow-interval: load source image until ready, cancelled when found / onRemoved
         tryLoadSourceImage();
+        if (state.srcUrl) clearInterval(poll);
     }, 1500);
     const origRemoved = node.onRemoved;
     node.onRemoved = function () {

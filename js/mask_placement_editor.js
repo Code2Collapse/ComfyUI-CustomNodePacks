@@ -267,9 +267,16 @@ function installEditor(node) {
     cvs.addEventListener("pointerup", endDrag);
     cvs.addEventListener("pointercancel", endDrag);
 
+    // L9.462 (audit defect 7): the listener sits on the focused editor canvas (tabIndex 0), so it never sees keys
+    // typed into inputs. A handled key is consumed so ComfyUI's window keybindings (R = refresh node defs, F = fit
+    // view) do not fire as well; modified keys (Ctrl+R, Alt+F, ...) are left alone.
     cvs.addEventListener("keydown", (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        let handled = true;
         if (e.key === "r" || e.key === "R") { resetQuad(); commit(); render(); }
         else if (e.key === "f" || e.key === "F") { fitQuad(); commit(); render(); }
+        else handled = false;
+        if (handled) { e.preventDefault(); e.stopPropagation(); }
     });
     cvs.tabIndex = 0;
 

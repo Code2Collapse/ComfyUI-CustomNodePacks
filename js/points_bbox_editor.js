@@ -87,6 +87,43 @@ const CLICK_THRESHOLD_PX = 4;
 // identical content + identical JPEG/PNG encoder settings produce
 // identical bytes, so this catches "same image, re-run" without paying
 // a full hash. Real image swaps virtually always change the length.
+// L9.462 (audit defect 5): the backend has TWO box carriers. bbox_json takes ONE box [x1,y1,x2,y2]
+// (utils.parse_bbox_input); bboxes_json (optional, SAMMaskGeneratorMEC) takes [[x1,y1,x2,y2], ...] and unions one
+// SAM pass per box (_mask_edge_refine.parse_bboxes). bbox_json keeps its old single-box value (first box) so saved
+// workflows and single-box behaviour are unchanged; with two or more boxes every box also goes to bboxes_json, which
+// used to be dropped. parse_bboxes ignores a label (every box there is a POSITIVE region), so only positive boxes
+// (label != 0) go to bboxes_json - a negative box must never be segmented as a selection. Exported for tests only.
+export function bboxWidgetValues(bboxes) {
+    const all = Array.isArray(bboxes) ? bboxes : [];
+    const xy = (b) => [b[0] | 0, b[1] | 0, b[2] | 0, b[3] | 0];
+    const pos = all.filter(b => (b[4] ?? 1) !== 0).map(xy);
+    return {
+        bbox_json: all.length ? JSON.stringify(xy(all[0])) : "",
+        bboxes_json: pos.length >= 2 ? JSON.stringify(pos) : "",
+    };
+}
+
+// Inverse of bboxWidgetValues for nodes without editor_data: bboxes_json (two or more boxes) wins, else the old
+// single bbox_json. Old single-box saves load exactly as before. Exported for tests only.
+export function bboxesFromWidgets(bboxJson, bboxesJson) {
+    const box = (b) => Array.isArray(b) && b.length >= 4 && b.slice(0, 4).every(v => Number.isFinite(+v));
+    if (bboxesJson && String(bboxesJson).trim()) {
+        try {
+            const arr = JSON.parse(bboxesJson);
+            if (Array.isArray(arr) && arr.length && arr.every(box)) {
+                return arr.map(b => [+b[0], +b[1], +b[2], +b[3], (b[4] != null ? b[4] | 0 : 1)]);
+            }
+        } catch (_) { /* bad paste: fall back to bbox_json */ }
+    }
+    if (bboxJson && String(bboxJson).trim()) {
+        try {
+            const b = JSON.parse(bboxJson);
+            if (box(b)) return [[+b[0], +b[1], +b[2], +b[3], 1]];
+        } catch (_) { /* ignore bad paste */ }
+    }
+    return [];
+}
+
 function _refIdentityKey(url) {
     if (typeof url !== "string" || !url) return "";
     if (url.startsWith("data:")) {
@@ -265,12 +302,18 @@ class Editor {
             })));
             pj.callback?.(pj.value);
         }
+        const bv = bboxWidgetValues(this.bboxes);
         const bb = find("bbox_json");
         if (bb) {
-            bb.value = this.bboxes.length
-                ? JSON.stringify([this.bboxes[0][0] | 0, this.bboxes[0][1] | 0, this.bboxes[0][2] | 0, this.bboxes[0][3] | 0])
-                : "";
+            bb.value = bv.bbox_json;
             bb.callback?.(bb.value);
+        }
+        // bboxes_json exists only on SAMMaskGeneratorMEC; write it only when the value changes so an untouched
+        // node keeps whatever it had (it is cleared again once the boxes drop back to one).
+        const bbs = this.node.widgets?.find?.(w => w && w.name === "bboxes_json");
+        if (bbs && (bbs.value || "") !== bv.bboxes_json) {
+            bbs.value = bv.bboxes_json;
+            bbs.callback?.(bbs.value);
         }
         if (this.node.graph) this.node.graph.setDirtyCanvas(true, false);
     }
@@ -304,11 +347,10 @@ class Editor {
             } catch (e) { /* ignore bad paste */ }
         }
         const bb = find("bbox_json");
-        if (bb?.value) {
-            try {
-                const b = JSON.parse(bb.value);
-                if (Array.isArray(b) && b.length >= 4) this.bboxes = [[+b[0], +b[1], +b[2], +b[3], 1]];
-            } catch (e) { /* ignore bad paste */ }
+        const bbs = this.node.widgets?.find?.(w => w && w.name === "bboxes_json");
+        if (bb?.value || bbs?.value) {
+            const boxes = bboxesFromWidgets(bb?.value, bbs?.value);
+            if (boxes.length) this.bboxes = boxes;
         }
     }
 
@@ -844,28 +886,32 @@ function installEditor(node) {
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         const c = eventCanvas(e);
 
-        // Pan: middle button or Alt+drag (without Shift/Ctrl)
+        const pi = ed.findPoint(c.x, c.y);
+        const bi = pi < 0 ? ed.findBbox(c.x, c.y) : -1;
+
+        // Pan: middle button or Alt+drag (without Shift/Ctrl).
+        // L9.462 (audit defect 5): Alt+LMB on a point/box used to start a pan here and return, so the Alt+click
+        // delete below was unreachable. Now Alt+LMB on an element waits: no movement -> delete on pointerup, movement
+        // past CLICK_THRESHOLD_PX -> pan as before. Alt+LMB on empty space pans immediately (unchanged).
         if (e.button === 1 || (e.button === 0 && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
             const r0 = canvas.getBoundingClientRect();
             const sx = (canvas.offsetWidth  || r0.width)  / Math.max(1, r0.width);
             const sy = (canvas.offsetHeight || r0.height) / Math.max(1, r0.height);
-            ed.drag = {
+            const pan = {
                 kind: "pan",
                 startX: (e.clientX - r0.left) * sx - ed.panX,
                 startY: (e.clientY - r0.top)  * sy - ed.panY,
                 sx, sy,
             };
+            if (e.button === 0 && (pi >= 0 || bi >= 0)) {
+                ed.drag = {
+                    kind: "maybe-alt-delete", pi, bi, pan,
+                    screenStartX: e.clientX, screenStartY: e.clientY,
+                };
+                return;
+            }
+            ed.drag = pan;
             canvas.style.cursor = "grabbing";
-            return;
-        }
-
-        const pi = ed.findPoint(c.x, c.y);
-        const bi = pi < 0 ? ed.findBbox(c.x, c.y) : -1;
-
-        // Alt+click on an element deletes it (was shift+click; shift now reserved for bbox draw)
-        if (e.altKey && !e.shiftKey && !e.ctrlKey) {
-            if (pi >= 0) { ed.pushUndo(); ed.points.splice(pi, 1); ed.save(); render(); return; }
-            if (bi >= 0) { ed.pushUndo(); ed.bboxes.splice(bi, 1); ed.save(); render(); return; }
             return;
         }
 
@@ -911,6 +957,20 @@ function installEditor(node) {
             ed.panY = (e.clientY - r1.top)  * sy - ed.drag.startY;
             ed.clampPan(lastW, lastH);
             render(); return;
+        }
+        if (ed.drag?.kind === "maybe-alt-delete") {
+            const dx = e.clientX - ed.drag.screenStartX;
+            const dy = e.clientY - ed.drag.screenStartY;
+            if (Math.hypot(dx, dy) > CLICK_THRESHOLD_PX) {
+                ed.drag = ed.drag.pan;                       // it is a drag after all: pan
+                canvas.style.cursor = "grabbing";
+                const r1 = canvas.getBoundingClientRect();
+                ed.panX = (e.clientX - r1.left) * ed.drag.sx - ed.drag.startX;
+                ed.panY = (e.clientY - r1.top)  * ed.drag.sy - ed.drag.startY;
+                ed.clampPan(lastW, lastH);
+                render();
+            }
+            return;
         }
         if (ed.drag?.kind === "point") {
             const p = ed.points[ed.drag.idx];
@@ -972,6 +1032,15 @@ function installEditor(node) {
 
         if (ed.drag?.kind === "pan") {
             ed.drag = null; canvas.style.cursor = "crosshair"; return;
+        }
+        if (ed.drag?.kind === "maybe-alt-delete") {
+            // Alt+click without movement on an element deletes it
+            const { pi, bi } = ed.drag;
+            ed.drag = null;
+            if (pi >= 0 && ed.points[pi]) { ed.pushUndo(); ed.points.splice(pi, 1); ed.save(); }
+            else if (bi >= 0 && ed.bboxes[bi]) { ed.pushUndo(); ed.bboxes.splice(bi, 1); ed.save(); }
+            ed.hover = { kind: null, idx: -1 };
+            render(); return;
         }
         if (ed.drag?.kind === "point") {
             ed.drag = null; ed.save(); render(); return;
