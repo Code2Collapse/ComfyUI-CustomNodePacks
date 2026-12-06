@@ -50,9 +50,11 @@ class ObjectSpec:
 
 @dataclass
 class TrackingSpec:
-    direction: Literal["forward", "backward", "both"] = "forward"
+    direction: Literal["forward", "backward", "both", "auto"] = "forward"
     start_frame: int = 0
     max_frames: int = 0
+    # L9.462 slice 1: how direction "both" reconciles the two passes ("nearest" = pre-L9.462 behaviour)
+    merge: str = "nearest"
 
 
 @dataclass
@@ -99,7 +101,17 @@ def _norm_direction(raw: str) -> Literal["forward", "backward", "both"]:
         return "both"
     if s == "backward":
         return "backward"
+    if s == "auto":                      # L9.462: = both when a keyframe is after frame 0, else forward
+        return "auto"
     return "forward"
+
+
+#: L9.462 slice 1: MaskOpsMEC ``bidirectional_merge`` choices (first = default = pre-L9.462 behaviour)
+BIDIR_MERGE_CHOICES = ("nearest keyframe", "crossfade")
+
+
+def _norm_merge(raw) -> str:
+    return "crossfade" if str(raw or "").strip().lower().startswith("crossfade") else "nearest"
 
 
 def _parse_keyframe(raw: dict, *, B: int, H: int, W: int, obj_id: int) -> KeyframeSpec:
@@ -211,6 +223,7 @@ def parse_scene_prompts(raw: str, *, B: int, H: int, W: int) -> SceneSpec:
         direction=_norm_direction(str(tr.get("direction", "forward"))),
         start_frame=max(0, int(tr.get("start_frame", 0))),
         max_frames=max(0, int(tr.get("max_frames", 0))),
+        merge=_norm_merge(tr.get("merge", "nearest")),
     )
     return SceneSpec(version=1, objects=objects, tracking=tracking)
 
@@ -541,6 +554,7 @@ def propagate_objects(
     B: int,
     H: int,
     W: int,
+    merge_info: Optional[Dict[str, Any]] = None,
 ) -> Tuple[torch.Tensor, Dict[int, float]]:
     enabled = _enabled_objects(scene)
     if not enabled:
@@ -554,6 +568,8 @@ def propagate_objects(
     start_fwd = _clamp_frame(start_fwd, B)
     start_bwd = _clamp_frame(latest, B)
     direction = scene.tracking.direction
+    if direction == "auto":                                # L9.462: a mid-clip seed reaches frame 0 and the end
+        direction = "both" if earliest > 0 else "forward"
     max_f = scene.tracking.max_frames
 
     # L9.156: with direction "both" the two passes are kept apart and merged per frame by the nearer keyframe (the
@@ -610,31 +626,91 @@ def propagate_objects(
         ):
             _ingest(int(fi), outputs if isinstance(outputs, dict) else {})
     if direction == "both":
-        coarse = merge_bidirectional(coarse, seen_fwd, target, seen, enabled)
+        coarse = merge_bidirectional(coarse, seen_fwd, target, seen, enabled,
+                                     mode=getattr(scene.tracking, "merge", "nearest"), stats=merge_info)
 
     return coarse, scores
 
 
+def _keyframe_distances(objects: Sequence[ObjectSpec], O: int, B: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """[O, B] distances to the nearest keyframe at or before (d_f) / at or after (d_b) each frame; B + 1 = none."""
+    d_f = torch.full((O, B), B + 1, dtype=torch.long)
+    d_b = torch.full((O, B), B + 1, dtype=torch.long)
+    b = torch.arange(B)
+    for o in range(O):                                     # per object only (O is small); frames are vectorised
+        kfs = torch.tensor(sorted({int(kf.frame) for kf in objects[o].keyframes}) or [0], dtype=torch.long)
+        prev = torch.searchsorted(kfs, b, right=True) - 1
+        nxt = torch.searchsorted(kfs, b, right=False)
+        has_p, has_n = prev >= 0, nxt < len(kfs)
+        d_f[o] = torch.where(has_p, b - kfs[prev.clamp(min=0)], d_f[o])
+        d_b[o] = torch.where(has_n, kfs[nxt.clamp(max=len(kfs) - 1)] - b, d_b[o])
+    return d_f, d_b
+
+
+def _signed_distance(m: np.ndarray) -> np.ndarray:
+    """[N, h, w] bool -> signed distance per frame (negative inside). One scipy call for all frames: the frame axis
+    gets a huge sampling step so no distance crosses frames (every frame passed in has inside AND outside pixels)."""
+    from scipy import ndimage
+    samp = (1e6, 1.0, 1.0)
+    return (ndimage.distance_transform_edt(~m, sampling=samp) - ndimage.distance_transform_edt(m, sampling=samp)
+            ).astype(np.float32)
+
+
 def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tensor, seen_b: torch.Tensor,
-                        objects: Sequence[ObjectSpec]) -> torch.Tensor:
+                        objects: Sequence[ObjectSpec], *, mode: str = "nearest", agree_iou: float = 0.5,
+                        stats: Optional[Dict[str, Any]] = None) -> torch.Tensor:
     """Per object and frame: the pass whose nearest conditioning keyframe is closer (forward: the latest keyframe at or
-    before the frame; backward: the earliest at or after it); a frame only one pass reached keeps that pass."""
+    before the frame; backward: the earliest at or after it); a frame only one pass reached keeps that pass.
+
+    L9.462 slice 1: vectorised (same result as the old per-frame loop). mode "crossfade": a frame both passes reached,
+    where they agree (IoU >= agree_iou) but differ, takes a distance-weighted blend of the two shapes' signed distance
+    fields (w_f = d_b / (d_f + d_b)) instead of a hard switch at the midpoint, so the mask morphs from one pass to the
+    other. Frames where they disagree (two different shapes, IoU < agree_iou) or one pass is empty keep the nearest
+    pass: two different objects are never averaged."""
     O, B = seen_f.shape
-    out = fwd.clone()
-    for o in range(O):
-        kfs = sorted({int(kf.frame) for kf in objects[o].keyframes}) or [0]
-        for b in range(B):
-            if not seen_b[o, b]:
-                continue
-            if not seen_f[o, b]:
-                out[o, b] = bwd[o, b]
-                continue
-            before = [k for k in kfs if k <= b]
-            after = [k for k in kfs if k >= b]
-            d_f = b - before[-1] if before else B + 1
-            d_b = after[0] - b if after else B + 1
-            if d_b < d_f:
-                out[o, b] = bwd[o, b]
+    d_f, d_b = _keyframe_distances(objects, O, B)
+    use_b = seen_b & (~seen_f | (d_b < d_f))
+    out = torch.where(use_b[..., None, None], bwd, fwd)
+    if _norm_merge(mode) != "crossfade":
+        return out
+    try:
+        import scipy.ndimage  # noqa: F401
+    except ImportError:
+        logger.warning("[ONYX] bidirectional_merge crossfade needs scipy; kept the nearest-keyframe merge.")
+        if stats is not None:
+            stats.update(mode="nearest", why="scipy missing")
+        return out
+    both = seen_f & seen_b
+    f, g = fwd > 0.5, bwd > 0.5
+    inter = (f & g).flatten(2).sum(-1).float()
+    union = (f | g).flatten(2).sum(-1).float()
+    iou = torch.where(union > 0, inter / union.clamp(min=1), torch.ones_like(union))
+    HW = f.shape[-2] * f.shape[-1]
+    nonempty = (f.flatten(2).sum(-1) > 0) & (g.flatten(2).sum(-1) > 0)
+    notfull = (f.flatten(2).sum(-1) < HW) & (g.flatten(2).sum(-1) < HW)
+    cand = both & nonempty & notfull & (iou >= agree_iou) & (iou < 1.0)
+    denom = (d_f + d_b).float()
+    w_f = torch.where(denom > 0, d_b.float() / denom.clamp(min=1), torch.full_like(denom, 0.5))
+    oi, bi = torch.nonzero(cand, as_tuple=True)
+    H, W = f.shape[-2], f.shape[-1]
+    chunk = max(1, int(2e8 // max(1, H * W * 24)))         # ~200 MB of distance maps at a time
+    for s0 in range(0, len(oi), chunk):                    # chunks of frames (not one Python step per frame)
+        o_c, b_c = oi[s0:s0 + chunk], bi[s0:s0 + chunk]
+        fc, gc = f[o_c, b_c], g[o_c, b_c]
+        any_px = (fc | gc).any(0)
+        ys, xs = torch.nonzero(any_px.any(1)).flatten(), torch.nonzero(any_px.any(0)).flatten()
+        y0, y1 = max(0, int(ys[0]) - 2), min(H, int(ys[-1]) + 3)   # outside the union bbox both passes say
+        x0, x1 = max(0, int(xs[0]) - 2), min(W, int(xs[-1]) + 3)   # "outside": the blend is too, exactly
+        sf = _signed_distance(fc[:, y0:y1, x0:x1].numpy())
+        sg = _signed_distance(gc[:, y0:y1, x0:x1].numpy())
+        wf = w_f[o_c, b_c].numpy()[:, None, None]
+        blend = torch.from_numpy(wf * sf + (1.0 - wf) * sg) < 0
+        res = torch.zeros((len(o_c), H, W), dtype=out.dtype)
+        res[:, y0:y1, x0:x1] = blend.to(out.dtype)
+        out[o_c, b_c] = res
+    if stats is not None:
+        stats.update(mode="crossfade", both_frames=int(both.sum()), crossfaded=int(cand.sum()),
+                     disagree=int((both & nonempty & (iou < agree_iou)).sum()))
     return out
 
 
@@ -955,12 +1031,15 @@ def run_onyx_pipeline(
     refine_radius: int = 8,
     refine_iterations: int = 5,
     motion_blur_band: bool = False,
+    bidirectional_merge: str = "nearest",
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
     scene = resolve_scene(
         scene_raw, B=B, H=H, W=W, legacy=legacy_prompts, external_mask=external_mask,
     )
+    if _norm_merge(bidirectional_merge) == "crossfade":   # L9.462: the node input opts in; a scene JSON may too
+        scene.tracking.merge = "crossfade"
     enabled = _enabled_objects(scene.objects)
     if not enabled:
         raise ValueError("No enabled objects in scene.")
@@ -1061,9 +1140,12 @@ def run_onyx_pipeline(
             external_mask=external_mask,
         )
         pipeline_info["seed_calls"] = seed_calls
+        merge_info: Dict[str, Any] = {}
         coarse, obj_scores = propagate_objects(
-            model, state, scene, B=B, H=H, W=W,
+            model, state, scene, B=B, H=H, W=W, merge_info=merge_info,
         )
+        if merge_info:
+            pipeline_info["bidirectional_merge"] = merge_info
         from .segmenters._core_sam3 import CoreVideoTracker
         if isinstance(model, CoreVideoTracker):           # L7.125: say which tracker ran, and its runs
             pipeline_info["tracker"] = "ComfyUI SAM 3 (core)"
@@ -1075,7 +1157,7 @@ def run_onyx_pipeline(
             logger.warning("[ONYX] reset_state failed: %s", exc)
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
-                                                "core_tracking")
+                                                "core_tracking", "bidirectional_merge")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
@@ -1102,7 +1184,8 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
                                        kf.neg_box]
                                       for kf in o.keyframes]]
         for o in scene.objects
-    ] + [[scene.tracking.direction, scene.tracking.start_frame, scene.tracking.max_frames]]
+    ] + [[scene.tracking.direction, scene.tracking.start_frame, scene.tracking.max_frames]] + (
+        [["merge", scene.tracking.merge]] if getattr(scene.tracking, "merge", "nearest") != "nearest" else [])
 
 
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,

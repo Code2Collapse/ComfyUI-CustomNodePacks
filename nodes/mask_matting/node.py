@@ -30,6 +30,10 @@ from .segmenters import all_segmenters, get_segmenter_cls
 from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
+
+#: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
+#: the node module does not import the pipeline at load time)
+_ONYX_MERGE_CHOICES = ("nearest keyframe", "crossfade")
 # Re-anchoring (DINOv2 / optical-flow mask tracking) is an OPTIONAL advanced
 # feature. Guard its import so a missing/unsynced `_reanchor.py` (or its lazy
 # deps) degrades this one feature to a clear runtime error instead of taking
@@ -544,7 +548,8 @@ def _la_sam_text_grounding(
 _SECTIONS = {
     **dict.fromkeys(("individual_objects", "tracking_direction", "frame_annotation", "object_id", "max_frames_to_track",
                      "memory_size", "start_frame", "end_frame", "temporal_stabilise", "robust_propagation",
-                     "robust_confidence_threshold", "robust_reanchor_method", "robust_blend_alpha"), "Video"),
+                     "robust_confidence_threshold", "robust_reanchor_method", "robust_blend_alpha",
+                     "bidirectional_merge"), "Video"),
     **dict.fromkeys(("tta_flip", "multiscale", "auto_disambiguate", "quality_mode"), "Accuracy"),
     **dict.fromkeys(("lightwrap_strength", "lightwrap_radius", "edge_band_radius", "premultiply", "split_masks"),
                     "Output"),
@@ -660,7 +665,8 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
 APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
-                      "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width")       # + L9.429
+                      "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
+                     "bidirectional_merge")                                                        # + L9.462
 
 
 class MaskOpsMEC:
@@ -828,8 +834,8 @@ class MaskOpsMEC:
                     "tooltip": "Feather radius in pixels, read as ~2 sigma of a true "
                                "Gaussian. 0 with a feather mode selected does nothing."}),
                 "individual_objects": ("BOOLEAN", {"default": False, "tooltip": "If supported by the backend, return one mask per detected object."}),
-                "tracking_direction": (["forward", "backward", "bidirectional"], {"default": "forward",
-                    "tooltip": "Video: which way the tracker runs from the prompted frame. bidirectional covers frames before and after it."}),
+                "tracking_direction": (["forward", "backward", "bidirectional", "auto"], {"default": "forward",
+                    "tooltip": "Video: which way the tracker runs from the prompted frame. bidirectional covers frames before and after it. auto (ONYX) = bidirectional when the first prompt is after frame 0, else forward."}),
                 "frame_annotation": ("INT", {"default": 0, "min": 0, "max": 100000, "tooltip": "Frame index (in clip) where prompts are anchored."}),
                 "object_id":   ("INT", {"default": 0, "min": 0, "max": 1024,
                     "tooltip": "Video: the tracker's id for the prompted object (change it only to keep ids stable across runs)."}),
@@ -1070,6 +1076,15 @@ class MaskOpsMEC:
                                "segmenter's edge). Wider = more room for hair and motion blur; narrower = the "
                                "segmenter's outline is trusted more.",
                 }),
+                # L9.462 slice 1 (2026-12-06): appended last; "nearest keyframe" = exactly as before
+                "bidirectional_merge": (list(_ONYX_MERGE_CHOICES), {
+                    "default": _ONYX_MERGE_CHOICES[0],
+                    "tooltip": "ONYX, tracking both ways: how a frame both passes reached is resolved. nearest "
+                               "keyframe = the pass seeded closer (a hard switch half-way between keyframes). "
+                               "crossfade = the two masks morph into each other by distance to each keyframe, so "
+                               "there is no pop at the switch; two passes that found different shapes still keep "
+                               "the nearer one.",
+                }),
             },
         })
 
@@ -1172,12 +1187,17 @@ class MaskOpsMEC:
                 picks="", _viewer=None, anchor_frame_auto="off (use frame_annotation)",
                 video_cross_check="off", motion_blur_band="off",
                 output_mode="soft",
-                sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16):
+                sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
+                bidirectional_merge="nearest keyframe"):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
-        w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width")
+        w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge")
+        self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
+        if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
+            # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
+            tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
         kw = {k: v for k, v in locals().items() if k not in ("self", "output_mode", "w2_names") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
@@ -1815,6 +1835,7 @@ class MaskOpsMEC:
                     matte_tile=int(matte_tile),
                     temporal_stabilise=bool(temporal_stabilise),
                     motion_blur_band=bool(getattr(self, "_motion_band", False)),
+                    bidirectional_merge=str(getattr(self, "_bidir_merge", "nearest")),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),
