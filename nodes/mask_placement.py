@@ -36,8 +36,10 @@ log = logging.getLogger("C2C.MaskPlacement")
 
 try:
     from ._mask_deform import SCALE_ANCHORS, SCALE_MODES
+    from ._mask_zorder import Z_ORDER_MODES, contact_band, decide, parse_z_keys, split_object_masks
 except ImportError:  # pragma: no cover - loaded outside the pack
     from _mask_deform import SCALE_ANCHORS, SCALE_MODES  # type: ignore
+    from _mask_zorder import Z_ORDER_MODES, contact_band, decide, parse_z_keys, split_object_masks  # type: ignore
 
 try:
     import cv2
@@ -602,11 +604,31 @@ class MaskPlacementMEC:
                 "include_vacated": ("BOOLEAN", {"default": False,
                     "tooltip": "Add the un-stretched placement to `masks` too (union), so an inpaint also "
                                "regenerates the background the stretch uncovered."}),
+                # L9.463 P2: appended last; z_order_mode 'scalar (as before)' = exactly as before
+                "object_masks": ("MASK", {"tooltip": "Other objects of the shot (hand, snake...), stacked by object: "
+                                                     "K x frames masks (object 0 frames 0..B-1, then object 1...). "
+                                                     "Their order against the placement is set by z_order_mode; "
+                                                     "contact_region shows where they touch the placement."}),
+                "z_order_mode": (list(Z_ORDER_MODES), {"default": "scalar (as before)",
+                    "tooltip": "scalar = as before (occlusion_mask / depth_map vs placement_depth). per-frame depth "
+                               "= each object is in front of or behind the placement per frame, decided by "
+                               "depth_map nearness only where they touch (z_keys_json still wins). manual keys = "
+                               "only z_keys_json (objects start behind the placement)."}),
+                "z_keys_json": ("STRING", {"default": "",
+                    "tooltip": "Manual order keys, held until the next key: {\"41\": [[\"0\", \"placement\"]]} = "
+                               "object 0 over the placement from frame 41; [\"placement\", \"0\"] = placement on top; "
+                               "[\"auto\", \"0\"] = back to the depth decision. Keys always win."}),
+                "contact_band_px": ("INT", {"default": 12, "min": 0, "max": 256, "step": 1,
+                    "tooltip": "Contact band radius in pixels: the order is judged, and contact_region drawn, where "
+                               "the placement and an object are within this distance."}),
+                "z_hysteresis_frames": ("INT", {"default": 3, "min": 1, "max": 120, "step": 1,
+                    "tooltip": "A depth flip must hold this many touching frames in a row before the order switches "
+                               "(stops flicker when both are at nearly the same depth)."}),
             },
         }
 
-    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE", "STRING", "MASK")
-    RETURN_NAMES = ("masks", "placed_rgb", "overlay_preview", "info", "occluder")
+    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE", "STRING", "MASK", "MASK")
+    RETURN_NAMES = ("masks", "placed_rgb", "overlay_preview", "info", "occluder", "contact_region")
     OUTPUT_TOOLTIPS = (
         "Per-frame placed alpha (B,H,W float 0..1). Feed to inpaint/composite.",
         "Per-frame RGB of the placed source pixels over black (use with `masks` to composite).",
@@ -614,6 +636,8 @@ class MaskPlacementMEC:
         "JSON: source mode, quad, per-frame status, and which tracking actually ran.",
         "The occluder applied to `masks` (B,H,W 0..1): max of occlusion_mask and the depth_map test; all zeros "
         "when neither is wired. `masks` = placed alpha x (1 - occluder); placed_rgb is not changed.",
+        "Where the placement and each object_masks object touch (dilated intersection, contact_band_px); all zeros "
+        "without object_masks. Use it as the inpaint mask to regenerate only the grip.",
     )
     FUNCTION = "execute"
     CATEGORY = "MEC/Masking"
@@ -673,9 +697,14 @@ class MaskPlacementMEC:
                 source_mask=None, source_image=None, ref_image=None, sam_model=None, allow_download=False,
                 landmarks=None, mesh_keyframes_json="", occlusion_mask=None, depth_map=None, placement_depth=0.5,
                 depth_near_is_white=True, depth_softness=0.02, scale_mode="off", scale_along=1.0, scale_across=1.0,
-                scale_anchor="centre", pose_keypoints=None, pose_scale_json="", include_vacated=False):
+                scale_anchor="centre", pose_keypoints=None, pose_scale_json="", include_vacated=False,
+                object_masks=None, z_order_mode="scalar (as before)", z_keys_json="", contact_band_px=12,
+                z_hysteresis_frames=3):
         scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
-                 "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated}
+                 "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated,
+                 # L9.463 P2 rides along in the same dict (no positional signature change)
+                 "z": {"objects": object_masks, "mode": z_order_mode, "keys": z_keys_json,
+                       "band": contact_band_px, "hyst": z_hysteresis_frames}}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
@@ -706,6 +735,10 @@ class MaskPlacementMEC:
                       mesh_keyframes_json="", occlusion_mask=None, depth_map=None, placement_depth=0.5,
                       depth_near_is_white=True, depth_softness=0.02, scale=None):
         mesh = parse_mesh_keyframes(mesh_keyframes_json)     # L9.172: malformed -> ValueError before any work
+        zcfg = (scale or {}).pop("z", None) if isinstance(scale, dict) else None
+        if zcfg is not None and zcfg["mode"] not in Z_ORDER_MODES:
+            raise ValueError(f"MaskPlacementMEC: z_order_mode '{zcfg['mode']}' is unknown; use one of "
+                             f"{list(Z_ORDER_MODES)}.")
         scale = _check_scale(scale)                          # L9.463 P1: bad values -> ValueError before any work
         images_np = _to_np_image(images)
         B, H, W = images_np.shape[0], images_np.shape[1], images_np.shape[2]
@@ -855,7 +888,48 @@ class MaskPlacementMEC:
         # L9.172: occlusion - things in front of the placement cut it out of `masks` (placed_rgb unchanged).
         occ = np.zeros((B, H, W), np.float32)
         occ_info: Optional[Dict[str, Any]] = None
-        if occlusion_mask is not None or depth_map is not None:
+        contact = np.zeros((B, H, W), np.float32)
+        z_info: Optional[Dict[str, Any]] = None
+        zmode = zcfg["mode"] if zcfg is not None else Z_ORDER_MODES[0]
+        objs = None
+        if zcfg is not None and zcfg["objects"] is not None:
+            objs = split_object_masks(_to_np_mask(zcfg["objects"]), B, H, W)
+        if zmode != Z_ORDER_MODES[0]:
+            if objs is None:
+                raise ValueError(f"MaskPlacementMEC: z_order_mode '{zmode}' needs the object_masks input wired "
+                                 "(the other objects, stacked by object). Or set z_order_mode to 'scalar (as "
+                                 "before)'.")
+            K = objs.shape[0]
+            zkeys = parse_z_keys(zcfg["keys"], K, B)
+            near = None
+            if zmode == "per-frame depth":
+                if depth_map is None:
+                    raise ValueError("MaskPlacementMEC: z_order_mode 'per-frame depth' needs depth_map wired (a "
+                                     "depth image of the shot). Or use 'manual keys'.")
+                z_notes: List[str] = []
+                depth = _fit_batch_hw(_depth_np(depth_map), B, H, W, "depth_map", z_notes)
+                near = depth if bool(depth_near_is_white) else 1.0 - depth
+            occ_z, contact, front, zstats = decide(np.asarray(masks, np.float32), objs, zmode, near, zkeys,
+                                                   int(zcfg["band"]), int(zcfg["hyst"]),
+                                                   max(float(depth_softness), 1e-3))
+            if occlusion_mask is not None:
+                occ_z = np.maximum(occ_z, _fit_batch_hw(_to_np_mask(occlusion_mask), B, H, W, "occlusion_mask", []))
+            before = np.asarray(masks).reshape(B, -1).sum(axis=1)
+            hidden = (masks * occ_z).reshape(B, -1).sum(axis=1)
+            frac = np.where(before > 0, hidden / np.maximum(before, 1e-12), 0.0)
+            masks = masks * (1.0 - occ_z)
+            occ = occ_z.astype(np.float32)
+            z_info = {"mode": zmode, "objects": int(K), "band_px": int(zcfg["band"]),
+                      "hysteresis_frames": int(zcfg["hyst"]), "key_frames": sorted(zkeys),
+                      "per_object": zstats, "front_by_frame": front.astype(int).tolist(),
+                      "occluded_fraction": round(float(frac.mean()), 4)}
+        elif objs is not None:
+            # scalar mode: masks / occluder exactly as before; contact_region still reported
+            for k in range(objs.shape[0]):
+                for i in range(B):
+                    contact[i] = np.maximum(contact[i], contact_band(np.asarray(masks[i]), objs[k, i],
+                                                                     int(zcfg["band"])).astype(np.float32))
+        if zmode == Z_ORDER_MODES[0] and (occlusion_mask is not None or depth_map is not None):
             occ_notes: List[str] = []
             if occlusion_mask is not None:
                 occ = np.maximum(occ, _fit_batch_hw(_to_np_mask(occlusion_mask), B, H, W, "occlusion_mask", occ_notes))
@@ -922,6 +996,8 @@ class MaskPlacementMEC:
             info_d["occlusion"] = occ_info
         if scale_info is not None:                    # L9.463 P1: new key only when the feature is on
             info_d["scale"] = scale_info
+        if z_info is not None:                        # L9.463 P2: new key only when the feature is on
+            info_d["z_order"] = z_info
         info = json.dumps(info_d)
 
         # Anchor-frame preview for the editor backdrop (b64, downscaled).
@@ -953,6 +1029,7 @@ class MaskPlacementMEC:
                 torch.from_numpy(overlay).float(),
                 info,
                 torch.from_numpy(occ).float(),
+                torch.from_numpy(contact).float(),        # L9.463 P2: appended output (old links 0-4 unchanged)
             ),
         }
 
@@ -987,6 +1064,11 @@ if declare_layout is not None:
         "scale_anchor": {"c2c_section": "Shape stretch"},
         "pose_scale_json": {"c2c_section": "Shape stretch"},
         "include_vacated": {"c2c_section": "Shape stretch"},
+        # L9.463 P2
+        "z_order_mode": {"c2c_section": "Layer order"},
+        "z_keys_json": {"c2c_section": "Layer order"},
+        "contact_band_px": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"]},
+        "z_hysteresis_frames": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"]},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
@@ -994,4 +1076,6 @@ APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "pla
                       "depth_softness",
                       # L9.463 P1
                       "scale_mode", "scale_along", "scale_across", "scale_anchor", "pose_keypoints", "pose_scale_json",
-                      "include_vacated")
+                      "include_vacated",
+                      # L9.463 P2
+                      "object_masks", "z_order_mode", "z_keys_json", "contact_band_px", "z_hysteresis_frames")
