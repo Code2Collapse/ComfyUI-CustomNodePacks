@@ -117,6 +117,23 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
     return fwd, bwd, valid
 
 
+_PP_MULTIPLE = 8  # L9.469: RFC/InpaintGenerator view feature maps at 1/8 of the frame
+
+
+def _pad_for_propainter(images: torch.Tensor, masks: torch.Tensor):
+    """Pad IMAGE (B,H,W,C) by edge replication and MASK (B,H,W) by zeros, at bottom/right, so H/W are multiples
+    of 8 and at least _RAFT_MIN_SIDE. Returns (images, masks, (pad_h, pad_w)); crop outputs to [:H, :W]."""
+    H, W = images.shape[1:3]
+    th = max(_RAFT_MIN_SIDE, -(-H // _PP_MULTIPLE) * _PP_MULTIPLE)
+    tw = max(_RAFT_MIN_SIDE, -(-W // _PP_MULTIPLE) * _PP_MULTIPLE)
+    ph, pw = th - H, tw - W
+    if ph == 0 and pw == 0:
+        return images, masks, (0, 0)
+    img = F.pad(images.permute(0, 3, 1, 2).float(), (0, pw, 0, ph), mode="replicate").permute(0, 2, 3, 1)
+    msk = F.pad(masks.float(), (0, pw, 0, ph), mode="constant", value=0.0)
+    return img.to(images.dtype).contiguous(), msk.to(masks.dtype).contiguous(), (ph, pw)
+
+
 # =====================================================================
 # RFC-based flow hole filling (NO blur)
 # =====================================================================
@@ -463,6 +480,12 @@ class ProPainterTemporalMEC:
                                use_half: bool,
                                blend_boundary: bool, color_match_mode: str,
                                raft_chunk: int = 16):
+        if images.shape[0] < 2:
+            raise ValueError(
+                f"ProPainterTemporalMEC needs at least 2 frames (got {images.shape[0]}): temporal inpainting "
+                "propagates pixels between frames with optical flow. For a single image use a still-image "
+                "inpaint node, or feed a clip of 2 frames or more."
+            )
         if not HAS_PROPAINTER:
             require_propainter()  # raises ProPainterMissingError with install hint
         # Free any other models (SD checkpoint, VAE, encoders) sitting in VRAM
@@ -490,6 +513,12 @@ class ProPainterTemporalMEC:
             # Single-mask broadcast across video.
             masks = masks[:1].expand(B, -1, -1).contiguous()
         info_lines.append(f"frames={B} HxW={H}x{W} subvideo={subvideo_length}")
+        # L9.469: RFC / InpaintGenerator reshape on /8 feature maps and RAFT needs >= 128 px, so replicate-pad the
+        # frames (zero-pad the mask: padding is known content, never a hole) and crop every output back below.
+        orig_images, orig_masks = images, masks
+        images, masks, pad_hw = _pad_for_propainter(images, masks)
+        if pad_hw != (0, 0):
+            info_lines.append(f"padded_to={H + pad_hw[0]}x{W + pad_hw[1]}")
 
         models = load_models(half=use_half)
         dev = models.device
@@ -526,7 +555,8 @@ class ProPainterTemporalMEC:
                 subvideo_length=subvideo_length,
             )
 
-            filled_bhwc = from_propainter_video(filled_pp)  # (B, H, W, C) cpu
+            filled_bhwc = from_propainter_video(filled_pp)[:, :H, :W, :]  # (B, H, W, C) cpu, padding cropped
+            images, masks = orig_images, orig_masks
 
             # ---- Color match (Reinhard / LAB) ----
             filled_bhwc = _color_match(filled_bhwc, images.cpu(),
