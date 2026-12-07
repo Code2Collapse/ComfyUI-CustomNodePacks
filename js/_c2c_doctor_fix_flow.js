@@ -21,10 +21,31 @@ const BOX_CLASS = "c2c-fix-flow";
 
 function rootGraph() { return app.rootGraph ?? app.graph; }
 
+/**
+ * L9.83 S3: request body for /c2c/doctor/analyze. `client.virtual_types` = node types this frontend
+ * registered as virtual (LiteGraph isVirtualNode: Reroute, Note, other packs' Set/Get nodes ...), which
+ * never exist on the server, so the missing_node_type rule does not report them.
+ */
+export function doctorRequestBody(wf) {
+    const virtual_types = [];
+    try {
+        const reg = globalThis.LiteGraph?.registered_node_types || {};
+        for (const [t, cls] of Object.entries(reg)) {
+            if (cls?.prototype?.isVirtualNode || cls?.isVirtualNode) virtual_types.push(t);
+        }
+    } catch (_) { /* registry unavailable: the server keeps its own short list */ }
+    return JSON.stringify({ workflow: wf, client: { virtual_types } });
+}
+
+/** Keep the preview box visible in a scrolled findings list (row at the bottom). */
+function revealBox(box) {
+    try { box.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } catch (_) { /* detached */ }
+}
+
 async function analyzeJSON(wf) {
     const r = await fetch("/c2c/doctor/analyze", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow: wf }),
+        body: doctorRequestBody(wf),
     });
     const j = await r.json();
     if (!j || j.success === false || !j.data) throw new Error(j?.error || `analyze HTTP ${r.status}`);
@@ -64,6 +85,7 @@ export function openFixFlow(fix, host, { onApplied } = {}) {
         const refuse = (reason) => {
             box.innerHTML = `<div style="color:${C.yellow}">Fix not applicable: ${esc(reason)}</div>
               <div style="margin-top:4px"><button class="c2c-fix-close" style="${btnCss()}">Close</button></div>`;
+            revealBox(box);
             box.querySelector(".c2c-fix-close").onclick = () => { box.remove(); done("refused"); };
         };
 
@@ -88,6 +110,7 @@ export function openFixFlow(fix, host, { onApplied } = {}) {
                <button class="c2c-fix-apply" disabled style="${btnCss(true)}">Apply (one undo step)</button>
                <button class="c2c-fix-cancel" style="${btnCss()}">Cancel</button>
              </div>`;
+        revealBox(box);
         const dryEl = box.querySelector(".c2c-fix-dry");
         const applyBtn = box.querySelector(".c2c-fix-apply");
         const cancelBtn = box.querySelector(".c2c-fix-cancel");
@@ -108,6 +131,7 @@ export function openFixFlow(fix, host, { onApplied } = {}) {
                 dryEl.innerHTML = `Dry run: fixes ${d.fixed.length}, introduces ${d.introduced.length}${esc(shared)}` +
                     (d.introduced.length ? `<div style="color:${C.sub}">new: ${d.introduced.map((f) => esc(f.title || f.id)).join(", ")}</div>` : "");
                 applyBtn.disabled = false;
+                revealBox(box);
             } catch (e) {
                 if (closed) return;
                 dryEl.style.color = C.red;

@@ -48,6 +48,10 @@ model-family mismatches, CFG/steps/denoise extremes, orphans, cycles.
 from __future__ import annotations
 
 import logging
+import os
+import re
+import shutil
+import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 log = logging.getLogger("MEC.workflow_doctor")
@@ -141,6 +145,16 @@ RULES: List[Dict[str, str]] = [
     {"id": "vault_protected", "severity": "info",
      "title": "Protected (Vault), not analysed",
      "description": "C2C Vault contents are never read by the Doctor."},
+    # ---- L9.83 S3: dependency checks (server-side truth: NODE_CLASS_MAPPINGS, INPUT_TYPES, folder_paths)
+    {"id": "missing_node_type", "severity": "error",
+     "title": "Node type is not installed",
+     "description": "The workflow uses a node class this server does not know (custom node pack missing or failed to import)."},
+    {"id": "missing_model", "severity": "error",
+     "title": "Model file not found",
+     "description": "A model selector (checkpoint, LoRA, VAE, encoder, ...) names a file that is not in its model folder."},
+    {"id": "missing_executable", "severity": "error",
+     "title": "Required program not found",
+     "description": "A node needs an external program (e.g. ffmpeg) that is not on PATH or configured."},
 ]
 
 _RULES_BY_ID = {r["id"]: r for r in RULES}
@@ -221,7 +235,7 @@ def _widget_layout_for(node_type: str) -> List[str]:
                     if isinstance(t, (list, tuple)):
                         layout.append(name)
                         continue
-                    if t in ("INT", "FLOAT", "STRING", "BOOLEAN"):
+                    if t in ("INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"):  # "COMBO" = V3 combo spec
                         layout.append(name)
                         # seed widgets emit a hidden control_after_generate slot
                         if t == "INT" and name in ("seed", "noise_seed"):
@@ -756,7 +770,7 @@ def _check_instances(nodes: List[Dict[str, Any]], defs: Dict[str, Dict[str, Any]
     return out
 
 
-def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
+def analyze(workflow: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Run all static checks on the root graph and, recursively, inside every
     subgraph instance (L9.83 S1). Root findings keep their historic shape; a
     finding inside a subgraph carries a composite node_id ("7:5") and
@@ -765,6 +779,7 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
     defs: Dict[str, Dict[str, Any]] = {}
     _collect_definitions(workflow, defs)
     root_nodes = _normalize_nodes(workflow)
+    dep = _DepContext(context)
     vault_root = [n for n in root_nodes if _is_vault_node(n)]
     if vault_root:
         workflow = {**workflow, "nodes": [n for n in root_nodes if not _is_vault_node(n)]}
@@ -773,6 +788,7 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
     stats = res["stats"]
     for n in vault_root:
         findings.append(_vault_finding(n, int(n.get("id", -1))))
+    findings.extend(_check_dependencies([n for n in root_nodes if not _is_vault_node(n)], dep))
     if not defs:
         res["summary"] = _summarize(findings)
         return res
@@ -809,6 +825,7 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
             local = [f for f in sub["findings"] if f["id"] not in _ROOT_ONLY_RULES]
             local.extend(_check_interface(defn, inner_all, inner_links, name))
             local.extend(_check_instances(inner, defs))
+            local.extend(_check_dependencies(inner, dep))
             for n in inner_all:
                 if _is_vault_node(n):
                     local.append(_vault_finding(n, int(n.get("id", -1))))
@@ -825,6 +842,9 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
                     # L9.83 S2: the fix targets the same composite id as the finding (a local id
                     # would hit the root node with that number)
                     f["fix"] = {**fx, "node_id": f["node_id"], "graph_path": list(ipath)}
+                    # L9.83 S3: the label names the same composite id as the preview ("#7:8:5")
+                    if nid is not None and isinstance(fx.get("label"), str):
+                        f["fix"]["label"] = re.sub(rf"#{nid}(?![\d:])", f"#{f['node_id']}", fx["label"])
                 findings.append(f)
             walk(inner, ipath, depth + 1)
 
@@ -1124,6 +1144,198 @@ def _upstream_has(nodes: List[Dict[str, Any]],
     return False
 
 
+# ------------------------------------------------- L9.83 S3: dependency rules
+# Frontend-only node types (never in NODE_CLASS_MAPPINGS). The client adds the virtual types it has
+# registered (LiteGraph `isVirtualNode`) in body.client.virtual_types, so other packs' virtual nodes pass too.
+_FRONTEND_ONLY_TYPES = frozenset(("Reroute", "Note", "MarkdownNote", "PrimitiveNode", "GroupNode"))
+_MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pt2", ".pth", ".bin", ".pkl", ".sft", ".gguf", ".onnx")
+_MODEL_FOLDERS = ("checkpoints", "loras", "vae", "text_encoders", "clip", "diffusion_models", "unet",
+                  "controlnet", "clip_vision", "upscale_models", "style_models", "gligen", "hypernetworks",
+                  "embeddings", "photomaker", "model_patches", "audio_encoders", "vae_approx")
+# node type -> programs it cannot run without. Packs add entries with register_executable_need().
+_EXECUTABLE_NEEDS: Dict[str, Tuple[str, ...]] = {
+    "VHS_VideoCombine": ("ffmpeg",),
+    "VHS_LoadVideoFFmpeg": ("ffmpeg",),
+    "VHS_LoadVideoFFmpegPath": ("ffmpeg",),
+}
+_EXE_PROBE_TTL = 300.0
+_EXE_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
+
+
+def register_executable_need(node_type: str, *programs: str) -> None:
+    """Pack hook: declare that `node_type` cannot run without `programs` (looked up on PATH, cached)."""
+    _EXECUTABLE_NEEDS[str(node_type)] = tuple(dict.fromkeys(_EXECUTABLE_NEEDS.get(node_type, ()) + programs))
+
+
+def _probe_program(name: str) -> Optional[str]:
+    """Cached (5 min) lookup; ffmpeg also honours C2C_FFMPEG / VHS_FORCE_FFMPEG_PATH and imageio-ffmpeg."""
+    now = time.monotonic()
+    hit = _EXE_CACHE.get(name)
+    if hit is not None and now - hit[0] < _EXE_PROBE_TTL:
+        return hit[1]
+    found: Optional[str] = None
+    if name == "ffmpeg":
+        for env in ("C2C_FFMPEG", "VHS_FORCE_FFMPEG_PATH"):
+            if os.environ.get(env):
+                found = os.environ[env]
+                break
+    if found is None:
+        found = shutil.which(name)
+    if found is None and name == "ffmpeg":
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe  # type: ignore
+            found = get_ffmpeg_exe()
+        except Exception:  # noqa: BLE001 - not installed or its binary is missing
+            found = None
+    _EXE_CACHE[name] = (now, found)
+    return found
+
+
+def _class_mappings() -> Optional[Dict[str, Any]]:
+    """Core's NODE_CLASS_MAPPINGS, or None when not running inside ComfyUI (then the
+    missing-type and missing-model rules are skipped instead of guessing)."""
+    import sys
+    mod = sys.modules.get("nodes")
+    if mod is None or not hasattr(mod, "init_extra_nodes"):   # CNP's own nodes/ package is not core
+        return None
+    m = getattr(mod, "NODE_CLASS_MAPPINGS", None)
+    return m if isinstance(m, dict) else None
+
+
+def _folder_paths() -> Any:
+    try:
+        import folder_paths  # type: ignore
+        return folder_paths
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class _DepContext:
+    """Per-analyze cache: class mappings, combo specs per class, folder file sets."""
+
+    def __init__(self, client: Optional[Dict[str, Any]]):
+        self.mappings = _class_mappings()
+        self.fp = _folder_paths()
+        vt = (client or {}).get("virtual_types") if isinstance(client, dict) else None
+        self.virtual = set(_FRONTEND_ONLY_TYPES) | {str(t) for t in (vt or []) if isinstance(t, str)}
+        self._combos: Dict[str, List[Tuple[str, List[str]]]] = {}
+        self._folders: Optional[Dict[str, set]] = None
+
+    def combos(self, ntype: str) -> List[Tuple[str, List[str]]]:
+        if ntype in self._combos:
+            return self._combos[ntype]
+        out: List[Tuple[str, List[str]]] = []
+        cls = (self.mappings or {}).get(ntype)
+        try:
+            it = cls.INPUT_TYPES() if cls is not None and hasattr(cls, "INPUT_TYPES") else {}
+            for section in ("required", "optional"):
+                for name, spec in ((it or {}).get(section) or {}).items():
+                    if not isinstance(spec, (list, tuple)) or not spec:
+                        continue
+                    opts = None
+                    if isinstance(spec[0], (list, tuple)):
+                        opts = list(spec[0])
+                    elif spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
+                        opts = list(spec[1].get("options") or [])
+                    if opts is not None:
+                        out.append((name, [str(o) for o in opts]))
+        except Exception:  # noqa: BLE001 - a broken INPUT_TYPES must not break the Doctor
+            log.debug("[workflow_doctor] INPUT_TYPES failed for %s", ntype, exc_info=True)
+        self._combos[ntype] = out
+        return out
+
+    def folder_of(self, options: List[str]) -> Optional[str]:
+        """The model folder whose file list covers this combo's options (None if not a model combo)."""
+        if self.fp is None or not options:
+            return None
+        if self._folders is None:
+            self._folders = {}
+            for f in _MODEL_FOLDERS:
+                try:
+                    self._folders[f] = set(self.fp.get_filename_list(f))
+                except Exception:  # noqa: BLE001 - folder not registered in this core
+                    continue
+        opts = set(options)
+        best, score = None, 0
+        for f, files in self._folders.items():
+            hit = len(opts & files)
+            if hit > score:
+                best, score = f, hit
+        return best if score and score * 2 >= len([o for o in opts if o.lower().endswith(_MODEL_EXTS)]) else None
+
+
+def _looks_like_model_file(v: Any) -> bool:
+    return isinstance(v, str) and v.lower().endswith(_MODEL_EXTS)
+
+
+def _check_dependencies(nodes: List[Dict[str, Any]], ctx: "_DepContext") -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for n in nodes:
+        ntype = str(n.get("type", "") or n.get("class_type", ""))
+        if not ntype or _looks_like_subgraph_ref(ntype) or ntype in ctx.virtual:
+            continue
+        nid = int(n.get("id", -1))
+        if n.get("mode") in (2, 4):          # muted / bypassed nodes do not run
+            continue
+        # --- missing node type
+        if ctx.mappings is not None and ntype not in ctx.mappings:
+            props = n.get("properties") if isinstance(n.get("properties"), dict) else {}
+            pack = props.get("cnr_id") or props.get("aux_id")
+            out.append(_finding(
+                "missing_node_type", node_id=nid, node_type=ntype,
+                detail=f"Node type '{ntype}' is not installed on this server"
+                       + (f" (saved from pack '{pack}')." if pack else "."),
+                fix_hint="Install the pack that provides it (ComfyUI-Manager: Install Missing Custom Nodes), "
+                         "or check the server log for an import error."))
+            continue
+        # --- missing model file (per model combo widget)
+        if ctx.mappings is not None:
+            values = n.get("widgets_values")
+            combos = dict(ctx.combos(ntype))
+            if combos and values:
+                if isinstance(values, dict):
+                    pairs = list(values.items())
+                else:
+                    layout = _widget_layout_for(ntype)
+                    pairs = list(zip(layout, values)) if isinstance(values, list) else []
+                for name, val in pairs:
+                    opts = combos.get(name)
+                    if opts is None or not _looks_like_model_file(val) or val in opts:
+                        continue
+                    folder = ctx.folder_of(opts)
+                    if folder is None and not any(_looks_like_model_file(o) for o in opts):
+                        continue      # not a model selector
+                    if folder and ctx.fp is not None:
+                        try:
+                            if ctx.fp.get_full_path(folder, val):
+                                continue  # on disk, list just not refreshed
+                        except Exception:  # noqa: BLE001
+                            pass
+                    base = re.split(r"[\\/]", val)[-1].lower()
+                    same = [o for o in opts if re.split(r"[\\/]", o)[-1].lower() == base]
+                    where = f"models/{folder}" if folder else "its model folder"
+                    fix = None
+                    if len(same) == 1:
+                        fix = {"kind": "set_widget", "node_id": nid, "widget": name, "value": same[0],
+                               "label": f"Use '{same[0]}' for {name} on {ntype} #{nid}"}
+                    out.append(_finding(
+                        "missing_model", node_id=nid, node_type=ntype,
+                        detail=f"{name} = '{val}' is not in {where}"
+                               + (f"; a file with the same name exists as '{same[0]}'." if fix else "."),
+                        fix_hint=("Point it at the moved file." if fix else
+                                  f"Download the file into {where}, or pick an installed one."),
+                        fix=fix))
+        # --- missing executable
+        for prog in _EXECUTABLE_NEEDS.get(ntype, ()):
+            if _probe_program(prog) is None:
+                out.append(_finding(
+                    "missing_executable", node_id=nid, node_type=ntype,
+                    detail=f"{ntype} needs '{prog}', which is not on PATH"
+                           + (" (nor C2C_FFMPEG / VHS_FORCE_FFMPEG_PATH / imageio-ffmpeg)." if prog == "ffmpeg" else "."),
+                    fix_hint=f"Install {prog} and put it on PATH, then restart ComfyUI."))
+    return out
+
+
 # ------------------------------------------------------------ aiohttp routes
 def register_routes(server: Any) -> None:
     try:
@@ -1144,8 +1356,9 @@ def register_routes(server: Any) -> None:
         if not isinstance(wf, dict):
             return web.json_response(
                 {"success": False, "error": "missing_workflow"}, status=400)
+        client = body.get("client") if isinstance(body.get("client"), dict) else None
         try:
-            data = analyze(wf)
+            data = analyze(wf, client)
         except Exception as e:
             log.exception("[workflow_doctor] analyze failed")
             return web.json_response(

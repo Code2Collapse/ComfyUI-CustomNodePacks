@@ -15,7 +15,7 @@ import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
 import { streamAI } from "./_c2c_ai_client.js";
 import { buildPanel, esc, C } from "./_c2c_window.js";
 import { getPrompt } from "./_c2c_prompts.js";
-import { openFixFlow, applyPlanned } from "./_c2c_doctor_fix_flow.js";
+import { openFixFlow, applyPlanned, doctorRequestBody } from "./_c2c_doctor_fix_flow.js";
 import { planFix } from "./_c2c_doctor_fix.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
@@ -59,7 +59,7 @@ async function analyze() {
         const r = await fetch("/c2c/doctor/analyze", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ workflow: wf }),
+            body: doctorRequestBody(wf),
         });
         return await r.json();
     } catch (exc) {

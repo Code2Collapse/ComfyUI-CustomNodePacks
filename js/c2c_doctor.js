@@ -32,7 +32,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
-import { openFixFlow } from "./_c2c_doctor_fix_flow.js";
+import { openFixFlow, doctorRequestBody } from "./_c2c_doctor_fix_flow.js";
 import { api } from "../../scripts/api.js";
 import { attachWindowChrome } from "./_c2c_window.js";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
@@ -515,7 +515,7 @@ async function runLint() {
     const j = await fetchJSON("/c2c/doctor/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow: wf }),
+        body: doctorRequestBody(wf),
     });
     // L9.164: the route answers {success, data: {summary, findings, stats}} (workflow_doctor.py routes); V3 read
     // `findings` at the top level, so every graph showed "All clear" and the status stayed green. Unwrap once here so
