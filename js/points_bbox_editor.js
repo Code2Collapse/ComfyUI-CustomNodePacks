@@ -676,6 +676,16 @@ function installEditor(node) {
     const menuBtn = mkIcon("≡", "More actions", () => toggleMenu());
     tb.appendChild(menuBtn);
 
+    // L9.462 slice 1: the shared pop-out window (js/c2c_editor). Host 1 = SAMMaskGeneratorMEC; it writes back only
+    // points_json / bbox_json / bboxes_json, so this in-node editor keeps working unchanged. Loaded on first click.
+    if (node.comfyClass === "SAMMaskGeneratorMEC") {
+        tb.appendChild(mkIcon("⤢", "Open editor window (full-size points and boxes)", () => {
+            import("./c2c_editor/hosts/sam_points.mjs")
+                .then((m) => m.openSamPointsEditor(node))
+                .catch((e) => __c2cReport("points_bbox_editor", e));
+        }));
+    }
+
     // ≡ menu — mounted on document.body with position:fixed and a top-level
     // z-index. Inside the node it sat UNDER third-party overlays (rgthree's
     // <rgthree-progress-bar> intercepted the clicks — "menu does nothing").
