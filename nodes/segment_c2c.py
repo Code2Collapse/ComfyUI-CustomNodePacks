@@ -737,6 +737,30 @@ APPENDED_D048_S4 = ("bboxes_list", "expand_ratio", "score_threshold", "existing_
 # D0.48 slice 5 (L7.66): appended after those, in order (Semantic Segment's inputs)
 APPENDED_D048_S5 = ("parse_mode", "threshold", "keep_model_loaded", "temporal_smooth", "class_report")
 
+# A28 (owner rule: only the controls the current target uses), read by js/_c2c_node_layout.js in classic, Nodes 2.0
+# and subgraphs. Display only: every input keeps its name, order, type and default, is saved and reaches execute().
+# Decided from execute(): the parsing targets never read model / picks / max_objects / video / seed_frame / refine /
+# recover_lost / bboxes_list / expand_ratio / score_threshold; objects never reads allow_download / groups_json /
+# parse_mode / threshold / keep_model_loaded / temporal_smooth / class_report; keep_model_loaded, threshold,
+# temporal_smooth and class_report are read only by parse_mode = classes together (_parse_together).
+try:
+    from ._layout_decl import declare_layout
+except ImportError:  # pragma: no cover - loaded outside the pack
+    declare_layout = None
+if declare_layout is not None:
+    _OBJ = {"target": ["objects"]}
+    _PARSE = {"target": list(_PARSERS)}
+    _TOGETHER = {**_PARSE, "parse_mode": [PARSE_MODES[1]]}
+    _TRACK = {**_OBJ, "video": ["track whole clip"]}
+    declare_layout(SegmentC2C, {
+        **{n: {"c2c_show_if": _OBJ} for n in ("model", "picks", "max_objects", "video", "refine", "score_threshold")},
+        **{n: {"c2c_show_if": _TRACK} for n in ("seed_frame", "recover_lost")},
+        "expand_ratio": {"c2c_show_if": _OBJ, "c2c_show_if_linked": ["bboxes_list"]},
+        **{n: {"c2c_show_if": _PARSE} for n in ("allow_download", "groups_json", "parse_mode")},
+        **{n: {"c2c_show_if": _TOGETHER} for n in ("threshold", "keep_model_loaded", "temporal_smooth",
+                                                     "class_report")},
+    })
+
 
 NODE_CLASS_MAPPINGS = {"SegmentC2C": SegmentC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"SegmentC2C": "Segment (C2C)"}
