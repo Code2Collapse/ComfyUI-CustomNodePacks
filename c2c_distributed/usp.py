@@ -298,9 +298,11 @@ class S2VWanAdapter(WanAdapter):
 
 class MiniMaxH3Adapter(Adapter):
     name = "MiniMax H3"
-    classes = ("MiniMaxH3Model",)
+    # L9.481: core 0.46.3 MiniMaxH3ImageModel subclasses MiniMaxH3Model and reuses its _run_blocks / DiTBlock
+    # unchanged (one latent frame, no audio stream, batch 1); older cores never build it, so the name is inert there
+    classes = ("MiniMaxH3Model", "MiniMaxH3ImageModel")
     img_dim = 0                         # packed stream [N, C], batch 1
-    cfg_groups = True                   # core runs batch 1 only (MiniMaxH3Model._forward raises otherwise), so cond and
+    cfg_groups = True                   # core runs batch 1 only (both H3 _forward methods raise otherwise), so cond and
                                         # uncond are two calls: each goes to its own GPU group, which token-splits it
     self_attention_first_only = False   # the block's only attention is self-attention
 
