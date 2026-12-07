@@ -56,12 +56,12 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **109** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **107** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
 | Vault | 6 |
-| Folder Incrementer | 5 |
+| Folder Incrementer | 3 |
 | Render farm | 3 |
 | C2C Distributed | 4 |
 | Fluid Shots/Audio | 3 |
@@ -104,7 +104,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 109 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 107 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -509,10 +509,8 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Folder Version Check (deprecated) | [`FolderIncrementerReset`](NODE_REFERENCE.md#folderincrementerreset) | Report the current version state for a label/date folder. |
 | Folder Version Control (check / set) | [`FolderVersionControl`](NODE_REFERENCE.md#folderversioncontrol) | Check or set the version counter for a label/date folder. |
 | Folder Version Incrementer | [`FolderIncrementer`](NODE_REFERENCE.md#folderincrementer) | Auto-incrementing per-label / per-date version counter. |
-| Folder Version Set (deprecated) | [`FolderIncrementerSet`](NODE_REFERENCE.md#folderincrementerset) | Reserve version slots by creating empty placeholder directories under <base>/<label>/<MM-DD-YYYY>/. |
 | Folder Version Variant (per output) | [`FolderVersionVariant`](NODE_REFERENCE.md#folderversionvariant) | Give one output its own prefix or suffix while keeping the version the Folder Version Incrementer decided. |
 | Parameter History | [`ParameterHistoryMEC`](NODE_REFERENCE.md#parameterhistorymec) | Query the parameter history database. |
 

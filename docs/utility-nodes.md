@@ -539,15 +539,10 @@ Reads or moves the version counter of `<base>/<label>/<date>/`. Put the folder n
   say what will really come next.
 - To really reset a label, delete its date folder from disk. This node never deletes.
 
-## Folder Version Check (deprecated) (`FolderIncrementerReset`)
-Hidden from the menu; kept so old workflows load. Use
-[Folder Version Control](#folder-version-control-check--set-folderversioncontrol) with `action` `check`. Note that it
-always assumes `v` and 3 digits. [NODE_REFERENCE](../NODE_REFERENCE.md#folderincrementerreset)
-
-## Folder Version Set (deprecated) (`FolderIncrementerSet`)
-Hidden from the menu; kept so old workflows load. Use
-[Folder Version Control](#folder-version-control-check--set-folderversioncontrol) with `action` `set`.
-[NODE_REFERENCE](../NODE_REFERENCE.md#folderincrementerset)
+## Folder Version Check / Set (removed: `FolderIncrementerReset`, `FolderIncrementerSet`)
+Absorbed into [Folder Version Control](#folder-version-control-check--set-folderversioncontrol) (D0.48). Saved
+workflows and API prompts migrate on load: Check becomes `action` `check` (outputs unchanged), Set becomes
+`action` `set` (its `next_version` output moves to output 2).
 
 ---
 

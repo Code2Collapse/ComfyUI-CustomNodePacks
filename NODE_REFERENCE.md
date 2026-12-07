@@ -1,12 +1,12 @@
 # C2C / MEC Custom Node Packs — Node Reference
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **109** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **107** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
 | Vault | 6 |
-| Folder Incrementer | 5 |
+| Folder Incrementer | 3 |
 | Render farm | 3 |
 | C2C Distributed | 4 |
 | Fluid Shots/Audio | 3 |
@@ -49,7 +49,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 109 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 107 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 
@@ -180,8 +180,6 @@ Regenerate them after changing any node's inputs, outputs or source header:
   - [Tile Split](#tilesplitmec)
 - **🐺 C2C/🧰 Core/Utils** (6)
   - [Folder Version Incrementer](#folderincrementer)
-  - [Folder Version Check (deprecated)](#folderincrementerreset)
-  - [Folder Version Set (deprecated)](#folderincrementerset)
   - [Folder Version Control (check / set)](#folderversioncontrol)
   - [Folder Version Variant (per output)](#folderversionvariant)
   - [Parameter History](#parameterhistorymec)
@@ -4008,75 +4006,6 @@ Auto-incrementing per-label / per-date version counter. Scans the output directo
 | 9 | `next_version_stem` | `STRING` | Source stem with its version token incremented, e.g. `B_0151C002_260527_134258_a1IE7_v002`. Empty when the source name has no trailing version token. |
 | 10 | `version_path` | `STRING` | Absolute path of the version folder (show / shot / task layout: the folder it allocated, forward slashes unless path_style says otherwise). |
 | 11 | `info_json` | `STRING` | JSON: what was allocated - folder, version, paths, whether it was reserved. |
-
-
----
-
-### FolderIncrementerReset
-
-**Shown in the menu as:** Folder Version Check (deprecated) *(deprecated: kept so saved workflows load)*
-
-Report the current version state for a label/date folder. Scans <base>/<label>/<MM-DD-YYYY>/ and returns how many vNNN folders already exist plus the highest version number. To truly 'reset' a label, delete its date subfolder from disk.
-
-**Source:** `ComfyUI-CustomNodePacks/folder_incrementer.py`  
-**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
-
-**Required inputs**
-
-| Parameter | Type | Constraints | What it does |
-|---|---|---|---|
-| `label` | `STRING` | default `"default"` | Folder name to inspect |
-| `date_format` | choice: `MM-DD-YYYY`, `DD-MM-YYYY`, `YYYY-MM-DD` | default `"MM-DD-YYYY"` | Date format (must match what FolderIncrementer uses) |
-
-**Optional inputs**
-
-| Parameter | Type | Constraints | What it does |
-|---|---|---|---|
-| `trigger` | `*` |  | Optional any-type trigger input. Connect any upstream output here to force this node to re-run after that node finishes (e.g. wire it to a SaveImage filename to recheck the version state after a save). |
-| `base_path` | `STRING` | default `""` | Override base directory. Leave empty → ComfyUI output dir. |
-
-**Outputs**
-
-| # | Name | Type | What it is |
-|---|---|---|---|
-| 0 | `status` | `STRING` | Human-readable status describing how many versions exist for this label/date. |
-| 1 | `current_version` | `INT` | Highest existing version number (0 if none yet). |
-
-
----
-
-### FolderIncrementerSet
-
-**Shown in the menu as:** Folder Version Set (deprecated) *(deprecated: kept so saved workflows load)*
-
-Reserve version slots by creating empty placeholder directories under <base>/<label>/<MM-DD-YYYY>/. Creates v001 ... v{value} so the next FolderIncrementer run will produce v{value+1}. Useful for skipping ahead or reserving a known version range.
-
-**Source:** `ComfyUI-CustomNodePacks/folder_incrementer.py`  
-**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
-
-**Required inputs**
-
-| Parameter | Type | Constraints | What it does |
-|---|---|---|---|
-| `label` | `STRING` | default `"default"` | Folder name under the output directory |
-| `value` | `INT` | default `1`, range 1…999999 | Create placeholder dirs up to this version number |
-
-**Optional inputs**
-
-| Parameter | Type | Constraints | What it does |
-|---|---|---|---|
-| `trigger` | `*` |  | Optional any-type trigger input. Wire any upstream output here to control when this node runs in the graph. |
-| `prefix` | `STRING` | default `"v"` | Version-folder prefix. Default 'v' produces v001, v002, ... Must match what FolderIncrementer is using. |
-| `padding` | `INT` | default `3`, range 1…10 | Zero-pad width for the version number (3 → v001, 4 → v0001). Must match what FolderIncrementer is using. |
-| `base_path` | `STRING` | default `""` | Override base directory. Leave empty → ComfyUI output dir. |
-| `date_format` | choice: `MM-DD-YYYY`, `DD-MM-YYYY`, `YYYY-MM-DD` | default `"MM-DD-YYYY"` | Date format (must match what FolderIncrementer uses) |
-
-**Outputs**
-
-| # | Name | Type | What it is |
-|---|---|---|---|
-| 0 | `status` | `STRING` | Status message confirming how many placeholder version dirs were created. |
-| 1 | `next_version` | `INT` | The version number the *next* FolderIncrementer run will produce (value+1). |
 
 
 ---

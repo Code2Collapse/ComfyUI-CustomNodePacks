@@ -274,10 +274,8 @@ Deprecated, kept so saved workflows load. No guide: each has a migration page wi
 
 | Node | id | Guide | Parameters |
 |---|---|---|---|
-| Folder Version Check (deprecated) | `FolderIncrementerReset` | [utility-nodes](./utility-nodes.md#folder-version-check-deprecated-folderincrementerreset) | [ref](../NODE_REFERENCE.md#folderincrementerreset) |
 | Folder Version Control (check / set) | `FolderVersionControl` | [utility-nodes](./utility-nodes.md#folder-version-control-check--set-folderversioncontrol) | [ref](../NODE_REFERENCE.md#folderversioncontrol) |
 | Folder Version Incrementer | `FolderIncrementer` | [utility-nodes](./utility-nodes.md#folder-version-incrementer-folderincrementer) | [ref](../NODE_REFERENCE.md#folderincrementer) |
-| Folder Version Set (deprecated) | `FolderIncrementerSet` | [utility-nodes](./utility-nodes.md#folder-version-set-deprecated-folderincrementerset) | [ref](../NODE_REFERENCE.md#folderincrementerset) |
 | Folder Version Variant (per output) | `FolderVersionVariant` | [utility-nodes](./utility-nodes.md#folder-version-variant-per-output-folderversionvariant) | [ref](../NODE_REFERENCE.md#folderversionvariant) |
 | Parameter History | `ParameterHistoryMEC` | [utility-nodes](./utility-nodes.md#parameter-history-parameterhistorymec) | [ref](../NODE_REFERENCE.md#parameterhistorymec) |
 
