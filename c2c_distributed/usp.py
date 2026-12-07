@@ -94,6 +94,17 @@ class Adapter:
         """Why this call cannot be token-split (it then runs on one GPU, with a warning); None = it can."""
         return None
 
+    control_split = False               # True: ControlNet residuals are cut per rank (take_control + the block)
+
+    def control(self, args, kwargs):
+        """The call's ControlNet residual dict (core model_base passes `control=` as a keyword), or None."""
+        return kwargs.get("control")
+
+    def take_control(self, a: list, kw: dict, ctx: "RankCtx") -> None:
+        """Per rank, before a token-split call: move the residuals into ctx so the family's block adds them to
+        the shard. Only for adapters with control_split."""
+        return None
+
 
 def _cut(t, dim: int, sl: slice, total: int):
     """Slice `t` along `dim` when that dim is the token axis (length == total); otherwise leave it."""
@@ -346,11 +357,42 @@ def _flux_block(ctx: "RankCtx", args: dict, original):
         out = original({**args, "img": img, "pe": pe})
     finally:
         ctx.prefix = 0
-    if i >= n - 1:
+    last = i >= n - 1
+    if last:
         out = dict(out)
         out["img"] = A.unshard(ctx.comm, out["img"], dim=1)
         ctx.sharded = False
+    if ctx.control is not None:
+        _flux_add_control(ctx, out["img"], kind, i, sl, 0 if kind == "double" else int(to["img_slice"][0]), last)
     return out
+
+
+def _flux_control_rows(sl: slice, start: int, n_res: int) -> Optional[Tuple[slice, slice]]:
+    """(shard rows, residual rows) where a residual covering global rows [start, start + n_res) meets the shard
+    holding global rows `sl` - None when they do not meet."""
+    lo, hi = max(sl.start, start), min(sl.stop, start + n_res)
+    if lo >= hi:
+        return None
+    return slice(lo - sl.start, hi - sl.start), slice(lo - start, hi - start)
+
+
+def _flux_add_control(ctx: "RankCtx", img, kind: str, i: int, sl: slice, start: int, whole: bool):
+    """L9.43: core Flux forward_orig adds ControlNet residuals right after each block, per token: double block i
+    `img[:, :R] += input[i]` (image rows), single block i `img[:, txt : txt + R] += output[i]` (joint rows). Under
+    the token split the stream is a shard, so this rank adds the residual rows of its own shard (uneven shards,
+    residual shorter than the stream, e.g. reference tokens after it) - the same elementwise in-place add, so the
+    values equal core's. After the last block the stream is whole again and the whole residual is added, as in core.
+    take_control blanked these entries in the copy core sees, so nothing is added twice."""
+    res = ctx.control.get("input" if kind == "double" else "output")
+    if not res or i >= len(res) or res[i] is None:
+        return
+    add = res[i]
+    if whole:
+        img[:, start:start + add.shape[1]] += add
+        return
+    rows = _flux_control_rows(sl, start, int(add.shape[1]))
+    if rows is not None:
+        img[:, rows[0]] += add[:, rows[1]]
 
 
 class FluxAdapter(Adapter):
@@ -396,9 +438,24 @@ class FluxAdapter(Adapter):
         refs = self._arg(args, kwargs, "ref_latents") or []
         return tok(x) + sum(tok(r) for r in refs if isinstance(r, torch.Tensor))
 
+    control_split = True
+
+    def control(self, args, kwargs):
+        return self._arg(args, kwargs, "control")
+
+    def take_control(self, a, kw, ctx):
+        c = self._arg(a, kw, "control")
+        if not isinstance(c, dict):
+            return
+        ctx.control = c
+        blank = {k: ([None] * len(v) if k in ("input", "output") and isinstance(v, (list, tuple)) else v)
+                 for k, v in c.items()}
+        if len(a) > self._POS["control"]:
+            a[self._POS["control"]] = blank
+        else:
+            kw["control"] = blank
+
     def refuse(self, dm, args, kwargs):
-        if self._arg(args, kwargs, "control") is not None:
-            return "Flux ControlNet residuals are added per token outside the blocks"
         method = kwargs.get("ref_latents_method", getattr(getattr(dm, "params", None), "default_ref_method", None))
         if self._arg(args, kwargs, "ref_latents") and method == "index_timestep_zero":
             return "Flux reference latents with 'index_timestep_zero' modulate token ranges"
@@ -661,6 +718,7 @@ class RankCtx:
     prefix: int = 0                     # replicated leading tokens in self-attention (Flux double-block text)
     in_self: bool = False               # inside the marked self-attention module (LTX attn1)
     passthrough: bool = False           # this call runs whole on every rank (not exactly splittable)
+    control: Optional[dict] = None      # this rank's ControlNet residuals (adapters with control_split)
     extra: dict = dataclasses.field(default_factory=dict)
 
 
@@ -891,6 +949,8 @@ def _process_call(executor, args, kwargs, to: dict, pos, state: "UspState"):
     g = state.group
     world = g.world
     why = ad.refuse(dm, args, kwargs)
+    if not why and ad.control(args, kwargs) is not None:
+        why = "ControlNet / control conditioning on the process backend"
     if why:
         state.note(f"{why}: ran on one GPU", warn=True)
         return executor(*args, **kwargs)
@@ -936,6 +996,8 @@ def diffusion_model_wrapper(executor, *args, **kwargs):
                            + ". Put C2C Multi-GPU Split last in the model chain, or remove the conflicting node.")
     world = len(ranks)
     why = ad.refuse(dm, args, kwargs) if ad.sequence else None
+    if not why and ad.sequence and not ad.control_split and ad.control(args, kwargs) is not None:
+        why = f"{ad.name}: ControlNet / control conditioning is not token-split for this model"
     if why:
         state.note(f"{why}: ran on one GPU", warn=True)
         return executor(*args, **kwargs)
@@ -987,6 +1049,8 @@ def diffusion_model_wrapper(executor, *args, **kwargs):
             ad.prepare(dm if r == 0 else ranks[r][1].model.diffusion_model)
             _tls.ctx = RankCtx(comm=sub, mesh=A.Mesh.build(sub, plan.ulysses, plan.ring), adapter=ad,
                                n_blocks=ad.n_blocks(dm), prev_override=state.prev_override)
+            if ad.control_split:
+                ad.take_control(a, kw, _tls.ctx)
         try:
             if r == 0:
                 out = executor(*a, **kw)
@@ -1078,11 +1142,8 @@ def calc_cond_batch_wrapper(executor, model, conds, x_in, timestep, model_option
         ranks = [(x_in.device, None)] + [(c.load_device, c) for c in state.sim]
     else:
         return executor(model, conds, x_in, timestep, model_options)
-    for cond in conds if not state.batch_only else []:      # batch split cuts ControlNet residuals with the batch
-        for c in cond or []:
-            if isinstance(c, dict) and c.get("control") is not None:
-                raise RuntimeError("C2C Multi-GPU Split: ControlNet / control conditioning is not supported "
-                                   "with sequence parallelism yet - remove C2C Multi-GPU Split for this run.")
+    # ControlNet: batch split cuts the residuals with the batch; on the token split the adapter decides per call
+    # (Flux: exact per-shard residuals; other families: the call runs on one GPU with a warning)
     mo = dict(model_options)
     mo.pop("multigpu_clones", None)
     to = dict(to)
@@ -1135,7 +1196,8 @@ LIMITS = (
     "model sharding - a model that does not fit on one GPU does not fit here either)",
     "physical multi-GPU speed-up has not been measured on real multi-GPU hardware yet",
     "C2C_DISTRIBUTED_SIMULATE runs ranks on one device to test correctness; it says nothing about speed",
-    "ControlNet / control conditioning is refused on the sequence-parallel path",
+    "ControlNet / control conditioning on the token split: Flux residuals are cut per shard (exact); for other "
+    "models, and on the process backend, a call with ControlNet runs on one GPU with a warning",
     "an attention mask passed to self-attention on the sequence-parallel path stops the run with an error",
     "models without a token-split adapter (Wan 2.1 / 2.2 / VACE / Animate / S2V, MiniMax H3, Flux) are "
     "batch-split only, never sequence-parallel",
