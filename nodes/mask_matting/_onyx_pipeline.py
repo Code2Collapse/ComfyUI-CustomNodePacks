@@ -945,9 +945,27 @@ def combine_alphas(
     return combined.clamp(0, 1)
 
 
-def pack_object_alphas(alpha_obhw: torch.Tensor, objects: Sequence[ObjectSpec]) -> torch.Tensor:
+#: L9.463 P4: object_alphas plane order. "as before" = the enabled objects in scene order (disabling or reordering
+#: an object renumbers the ones after it); "by object id" = object id N on planes (N-1)*B..N*B-1, ids 1..max id of the
+#: scene, a disabled or missing id = empty planes (MaskPlacementMEC z_keys object N-1 is always object id N).
+OBJECT_ORDERS = ("as before (scene order)", "by object id")
+
+
+def pack_object_alphas(alpha_obhw: torch.Tensor, objects: Sequence[ObjectSpec],
+                       order: str = OBJECT_ORDERS[0]) -> torch.Tensor:
+    if order not in OBJECT_ORDERS:
+        raise ValueError(f"ONYX: object_order {order!r} is not one of {list(OBJECT_ORDERS)}.")
     planes: List[torch.Tensor] = []
     enabled = _enabled_objects(list(objects))
+    if order == OBJECT_ORDERS[1]:
+        objs = list(objects)
+        n_ids = max((int(o.id) for o in objs), default=0)
+        B, h, w = alpha_obhw.shape[1], alpha_obhw.shape[2], alpha_obhw.shape[3]
+        out = torch.zeros((n_ids * B, h, w), dtype=alpha_obhw.dtype)
+        for i, obj in enumerate(enabled):
+            k = int(obj.id) - 1
+            out[k * B:(k + 1) * B] = alpha_obhw[i]
+        return out
     for i, _obj in enumerate(enabled):
         for b in range(alpha_obhw.shape[1]):
             planes.append(alpha_obhw[i, b])
@@ -1032,6 +1050,7 @@ def run_onyx_pipeline(
     refine_iterations: int = 5,
     motion_blur_band: bool = False,
     bidirectional_merge: str = "nearest",
+    object_order: str = OBJECT_ORDERS[0],
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -1070,7 +1089,7 @@ def run_onyx_pipeline(
             pipeline_info["stage_cache"] = {"track": "reused", "edge": "reused"}
             return _onyx_finish(img_bhwc, scene, cached_edge["coarse"], cached_edge["obj_scores"],
                                 cached_edge["trimaps"], cached_edge["alpha_o"], band_scale, external_trimap,
-                                pipeline_info)
+                                pipeline_info, object_order=object_order)
         cached_track = stage_cache.get(track_key)
         if cached_track is not None:
             pipeline_info.update(cached_track["info"])
@@ -1087,7 +1106,7 @@ def run_onyx_pipeline(
                                        "trimaps": trimaps, "alpha_o": alpha_o,
                                        "info": {**cached_track["info"], **edge_info}})
             return _onyx_finish(img_bhwc, scene, cached_track["coarse"], cached_track["obj_scores"], trimaps,
-                                alpha_o, band_scale, external_trimap, pipeline_info)
+                                alpha_o, band_scale, external_trimap, pipeline_info, object_order=object_order)
 
     seg_inst = None
     model = video_model
@@ -1174,7 +1193,7 @@ def run_onyx_pipeline(
         stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
                                    "alpha_o": alpha_o, "info": {**track_info, **edge_info}})
     return _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
-                        pipeline_info)
+                        pipeline_info, object_order=object_order)
 
 
 def _scene_key(scene: SceneSpec) -> List[Any]:
@@ -1283,7 +1302,7 @@ def _apply_external_trimap(trimaps_obhw: torch.Tensor, external, B: int) -> torc
 
 
 def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
-                 pipeline_info) -> OnyxResult:
+                 pipeline_info, object_order: str = OBJECT_ORDERS[0]) -> OnyxResult:
     """The objects combined into the node's outputs (cheap; runs on every call, cached or not)."""
     B, H, W, _ = img_bhwc.shape
     mask_combined = combined_coarse_mask(coarse, scene.objects)
@@ -1297,7 +1316,7 @@ def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_sca
         )[0]
 
     alpha_combined = combine_alphas(alpha_o, scene.objects)
-    object_alphas = pack_object_alphas(alpha_o, scene.objects)
+    object_alphas = pack_object_alphas(alpha_o, scene.objects, order=object_order)
     mean_score = float(sum(obj_scores.values()) / max(len(obj_scores), 1))
 
     objects_meta = [
@@ -1311,6 +1330,10 @@ def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_sca
         }
         for o in scene.objects
     ]
+    if object_order != OBJECT_ORDERS[0]:                   # L9.463 P4: say which planes hold which id
+        for m in objects_meta:
+            m["object_alphas_planes"] = (int(m["id"]) - 1) * B, int(m["id"]) * B - 1
+        pipeline_info["object_order"] = object_order
     pipeline_info["objects"] = objects_meta
     pipeline_info["tracking"] = {
         "direction": scene.tracking.direction,

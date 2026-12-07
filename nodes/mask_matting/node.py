@@ -34,6 +34,8 @@ from . import _wave2                  # L9.429: SAM-box crop, boundary band, lic
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
 _ONYX_MERGE_CHOICES = ("nearest keyframe", "crossfade")
+#: L9.463 P4: MaskOpsMEC object_order (same tuple as _onyx_pipeline.OBJECT_ORDERS, kept here for the same reason)
+_ONYX_OBJECT_ORDERS = ("as before (scene order)", "by object id")
 # Re-anchoring (DINOv2 / optical-flow mask tracking) is an OPTIONAL advanced
 # feature. Guard its import so a missing/unsynced `_reanchor.py` (or its lazy
 # deps) degrades this one feature to a clear runtime error instead of taking
@@ -549,7 +551,7 @@ _SECTIONS = {
     **dict.fromkeys(("individual_objects", "tracking_direction", "frame_annotation", "object_id", "max_frames_to_track",
                      "memory_size", "start_frame", "end_frame", "temporal_stabilise", "robust_propagation",
                      "robust_confidence_threshold", "robust_reanchor_method", "robust_blend_alpha",
-                     "bidirectional_merge"), "Video"),
+                     "bidirectional_merge", "object_order"), "Video"),
     **dict.fromkeys(("tta_flip", "multiscale", "auto_disambiguate", "quality_mode"), "Accuracy"),
     **dict.fromkeys(("lightwrap_strength", "lightwrap_radius", "edge_band_radius", "premultiply", "split_masks"),
                     "Output"),
@@ -666,7 +668,8 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
 APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
                       "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
-                     "bidirectional_merge")                                                        # + L9.462
+                     "bidirectional_merge",                                                        # + L9.462
+                      "object_order")                                                               # + L9.463 P4
 
 
 class MaskOpsMEC:
@@ -1085,6 +1088,14 @@ class MaskOpsMEC:
                                "there is no pop at the switch; two passes that found different shapes still keep "
                                "the nearer one.",
                 }),
+                # L9.463 P4 (2026-12-07): appended last; "as before" = exactly the old object_alphas
+                "object_order": (list(_ONYX_OBJECT_ORDERS), {
+                    "default": _ONYX_OBJECT_ORDERS[0],
+                    "tooltip": "ONYX: the order of the objects in object_alphas (object 0, 1, ... - the numbers "
+                               "Mask Placement's z_keys_json uses). as before = the enabled objects in scene order, "
+                               "so disabling or reordering one renumbers the rest; by object id = object id N is "
+                               "always object N-1 (a disabled id stays as empty frames).",
+                }),
             },
         })
 
@@ -1188,12 +1199,14 @@ class MaskOpsMEC:
                 video_cross_check="off", motion_blur_band="off",
                 output_mode="soft",
                 sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
-                bidirectional_merge="nearest keyframe"):
+                bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0]):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
-        w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge")
+        w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
+                    "object_order")
+        self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
@@ -1836,6 +1849,7 @@ class MaskOpsMEC:
                     temporal_stabilise=bool(temporal_stabilise),
                     motion_blur_band=bool(getattr(self, "_motion_band", False)),
                     bidirectional_merge=str(getattr(self, "_bidir_merge", "nearest")),
+                    object_order=str(getattr(self, "_obj_order", _ONYX_OBJECT_ORDERS[0])),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),

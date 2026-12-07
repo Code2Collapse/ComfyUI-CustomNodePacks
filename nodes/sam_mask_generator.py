@@ -27,6 +27,9 @@ from .model_manager import get_or_load_model, MODEL_REGISTRY, scan_model_dir
 
 # ── L9.172 (A25 spec item 49): candidate refinement + several objects ──────────────────────────────
 CANDIDATE_MODES = ["mask_index (as before)", "best score", "best quality"]
+#: L9.463 P4: object_masks plane order. "as before" = order of first appearance in objects_json; "by name" = sorted
+#: names, so reordering the entries never moves an object to another plane (MaskPlacementMEC z_keys object numbers).
+OBJECT_ORDERS = ["as before (first appearance)", "by name"]
 _OBJECTS_FORMAT = ('objects_json must be a JSON list like [{"name": "cup", "frame": 0, "points": [{"x": 120, "y": 80, '
                    '"label": 1}], "bbox": [x1, y1, x2, y2]}, ...]: "name" is required, "frame" defaults to 0, and each '
                    'entry needs "points" or "bbox" (or both).')
@@ -370,6 +373,14 @@ class SAMMaskGeneratorMEC:
                                "box / spline / text prompts are not used. Each object's frames go to object_masks; "
                                "frames without a prompt stay empty (no tracking). Empty = off.",
                 }),
+                # L9.463 P4 (2026-12-07): appended last; the default is the old order
+                "object_order": (OBJECT_ORDERS, {
+                    "default": OBJECT_ORDERS[0],
+                    "tooltip": "objects_json: the order of the objects in object_masks (object 0, 1, ... - the "
+                               "numbers Mask Placement's z_keys_json uses). as before = the order each name first "
+                               "appears in objects_json; by name = alphabetical, so reordering or adding entries "
+                               "never renumbers an object.",
+                }),
             },
         }
 
@@ -420,14 +431,15 @@ class SAMMaskGeneratorMEC:
                  apply_bbox_crop, refine_iterations=1,
                  auto_negative_points=False, edge_refine="guided", edge_radius=8,
                  bbox=None, bboxes_json="", spline_json="", existing_mask=None, allow_download=False,
-                 candidate_select=CANDIDATE_MODES[0], objects_json=""):
+                 candidate_select=CANDIDATE_MODES[0], objects_json="", object_order=OBJECT_ORDERS[0]):
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._generate_entry(sam_model, image, points_json, bbox_json, text_prompt,
                                         negative_text_prompt, grounding_model, text_threshold, text_box_threshold,
                                         multimask_output, mask_index, score_threshold, apply_bbox_crop,
                                         refine_iterations, auto_negative_points, edge_refine, edge_radius, bbox,
-                                        bboxes_json, spline_json, existing_mask, candidate_select, objects_json)
+                                        bboxes_json, spline_json, existing_mask, candidate_select, objects_json,
+                                        object_order)
 
     def _generate_entry(self, sam_model, image, points_json, bbox_json,
                         text_prompt, negative_text_prompt, grounding_model,
@@ -436,7 +448,7 @@ class SAMMaskGeneratorMEC:
                         apply_bbox_crop, refine_iterations=1,
                         auto_negative_points=False, edge_refine="guided", edge_radius=8,
                         bbox=None, bboxes_json="", spline_json="", existing_mask=None,
-                        candidate_select=CANDIDATE_MODES[0], objects_json=""):
+                        candidate_select=CANDIDATE_MODES[0], objects_json="", object_order=OBJECT_ORDERS[0]):
 
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("SAMMaskGeneratorMEC expects IMAGE tensor [B,H,W,C]")
@@ -447,7 +459,13 @@ class SAMMaskGeneratorMEC:
         if candidate_select not in CANDIDATE_MODES:
             raise ValueError(f"SAM Mask Generator: candidate_select {candidate_select!r} is not one of "
                              f"{CANDIDATE_MODES}.")
+        object_order = object_order or OBJECT_ORDERS[0]      # a save from before the input existed
+        if object_order not in OBJECT_ORDERS:
+            raise ValueError(f"SAM Mask Generator: object_order {object_order!r} is not one of {OBJECT_ORDERS}.")
         objects = parse_objects_json(objects_json, int(image.shape[0]))   # L9.172: checked before any model work
+        by_name = object_order == OBJECT_ORDERS[1]
+        if objects and by_name:            # L9.463 P4: stable sort keeps each name's entries in their own order
+            objects = sorted(objects, key=lambda e: e["name"])
 
         with torch.no_grad():
             r = self._generate_impl(
@@ -461,6 +479,13 @@ class SAMMaskGeneratorMEC:
                 candidate_select, objects,
             )
         if objects:                        # objects_json path: already (..., object_masks, quality)
+            if by_name:
+                try:
+                    info_d = json.loads(r[4])
+                    info_d["object_order"] = object_order
+                    r = (*r[:4], json.dumps(info_d, indent=2), *r[5:])
+                except (TypeError, ValueError):
+                    pass
             return r
         info_s = r[4]
         B = int(image.shape[0])
@@ -1080,7 +1105,8 @@ if declare_layout is not None:
         # L9.172: typed by the user, so shown (never c2c_hidden)
         "candidate_select": {"c2c_section": "Candidates"},
         "objects_json": {"c2c_section": "Objects"},
+        "object_order": {"c2c_section": "Objects"},
     })
 
 # L9.172 (A25 spec item 49): inputs appended after the A28 audit, in order (read by tests/test_a28_cnp_a_layout.py)
-APPENDED_AFTER_A28 = ("candidate_select", "objects_json")
+APPENDED_AFTER_A28 = ("candidate_select", "objects_json", "object_order")   # + L9.463 P4
