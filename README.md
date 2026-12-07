@@ -2414,6 +2414,9 @@ behaviour and speed are still not measured on real hardware.
 - `c2c_distributed/jobgraph.py` (2026-12-08, groundwork, no node yet): a job graph where a step runs only after every
   step it depends on is **accepted** (by an automatic check or a manual approve / reject), with retries on a new seed
   and a JSON report. Verified on CPU with unit tests only; which nodes use it is still open.
+- `c2c_distributed/workers.py`, `raylight.py`, `bench.py` (2026-12-08, groundwork, no node yet): job-graph steps run
+  on one worker per GPU (results identical to a single worker; a lost worker's step reruns elsewhere); Raylight is
+  detected without importing it; benchmark reports write "null + reason" for anything not measured. CPU-simulated only.
 - The multi-process (Linux / NCCL) rank runtime has a self-test: `python -m c2c_distributed.procrun --world 2`. It
   is verified on CPU ranks only; GPUs are not verified yet.
 - **C2C Multi-GPU Split** has a new optional input, **rank_backend**, at the end. The default, `threads`, matches every
