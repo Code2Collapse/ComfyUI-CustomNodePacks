@@ -138,6 +138,7 @@ export function openCanvasEditor(opts) {
     // ── DOM ───────────────────────────────────────────────────────────────────────────────────────────────────
     const dlg = el("dialog", "c2c-ui c2c-ed");
     dlg.setAttribute("aria-label", opts.title);
+    dlg.tabIndex = -1;                                         // focus target when the focused control gets disabled
     const header = el("div", "c2c-ed__header");
     const title = el("h2", "c2c-ed__title", opts.title);
     const sub = el("span", "c2c-ed__sub", opts.subtitle || "");
@@ -243,6 +244,9 @@ export function openCanvasEditor(opts) {
     function paintChrome() {
         hud.textContent = `${Math.round(vp.zoom * 100)} %`;
         undoBtn.disabled = !history.canUndo; redoBtn.disabled = !history.canRedo;
+        // a focused button that becomes disabled drops focus to <body> (showModal focuses Undo, the first paint then
+        // disables it): keep keyboard focus in the window so Enter / Esc / typed keys never fall through to ComfyUI
+        if (state.open && !dlg.contains(document.activeElement)) dlg.focus?.({ preventScroll: true });
         for (const t of ALL_TOOLS) toolBtns[t].setAttribute("aria-pressed", String(state.tool === t));
         paintStatus();
     }
