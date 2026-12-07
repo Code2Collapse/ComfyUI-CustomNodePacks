@@ -1665,6 +1665,10 @@ read any file path. Through an SSH tunnel the page still counts as local.
   GGUF model if one is installed, else the built-in text; your cloud key is used only when you pick `api`.
 - **Image Mask Editor**: pressing Enter on a focused button (for example Cancel) no longer saves and overwrites the mask;
   Ctrl+Shift+Z redo and Caps Lock undo work in every C2C editor (2026-11-07).
+- **Old nodes keep their settings and links when a saved workflow updates them** (2026-12-08). A migrated node no
+  longer gets its old widget values put back after load (a renamed choice such as `union` -> `union (max)` stayed
+  on the old name and failed to queue), and links now land on inputs that grow as you connect them (for example
+  `masks.mask_0`, `masks.mask_1`).
 - **Workflow Doctor finds missing pieces** (2026-12-08): node types this server lacks (with the saved pack name), model
   files missing from their folder (if the same file sits elsewhere in that folder, a reversible fix points to it), and
   missing ffmpeg. Checked at every subgraph level; bypassed and muted nodes are skipped.
