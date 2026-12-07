@@ -175,7 +175,7 @@ def rank_call(c, payload: dict):
     dev = procrun.device()
     ad = usp.adapter_for(dm)
     to = usp._move(payload["options"], dev)
-    to["patches_replace"] = {"dit": {("double_block", i): usp.block_patch for i in range(len(dm.blocks))}}
+    to["patches_replace"] = {"dit": {k: usp.block_patch for k in ad.patch_keys(dm)}}
     to["optimized_attention_override"] = usp.attention_override
     args = [usp._move(a, dev) for a in payload["args"]]
     kwargs = {k: usp._move(v, dev) for k, v in payload["kwargs"].items()}
@@ -185,7 +185,7 @@ def rank_call(c, payload: dict):
         args[payload["pos"]] = to
     u, r = payload["plan"]
     ad.prepare(dm)
-    usp._tls.ctx = usp.RankCtx(comm=c, mesh=A.Mesh.build(c, u, r), adapter=ad, n_blocks=len(dm.blocks))
+    usp._tls.ctx = usp.RankCtx(comm=c, mesh=A.Mesh.build(c, u, r), adapter=ad, n_blocks=ad.n_blocks(dm))
     try:
         with torch.no_grad():
             getattr(dm, payload["method"])(*args, **kwargs)

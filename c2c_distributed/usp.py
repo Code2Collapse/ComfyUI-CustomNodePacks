@@ -80,6 +80,19 @@ class Adapter:
         """Hook run on each rank's model copy before a split call (idempotent). Default: nothing."""
         return None
 
+    custom_block = None                 # callable(ctx, args, original) -> out: the family's own shard / gather
+
+    def n_blocks(self, dm) -> int:
+        return len(dm.blocks)
+
+    def patch_keys(self, dm) -> List[Tuple[str, int]]:
+        """The `patches_replace["dit"]` keys of every transformer block."""
+        return [("double_block", i) for i in range(self.n_blocks(dm))]
+
+    def refuse(self, dm, args, kwargs) -> Optional[str]:
+        """Why this call cannot be token-split (it then runs on one GPU, with a warning); None = it can."""
+        return None
+
 
 def _cut(t, dim: int, sl: slice, total: int):
     """Slice `t` along `dim` when that dim is the token axis (length == total); otherwise leave it."""
@@ -297,6 +310,100 @@ class MiniMaxH3Adapter(Adapter):
         return out
 
 
+def _flux_block(ctx: "RankCtx", args: dict, original):
+    """L9.43: one Flux block under the token split (core flux/model.py forward_orig: double blocks run joint
+    attention over cat(txt, img), single blocks over the joint stream cat(txt, img); `pe` always covers txt + img).
+
+    Double blocks: the image stream is cut at the first double block and gathered after the last one; the text
+    stream stays whole on every rank, its rows enter the attention exchange once (ctx.prefix, see
+    attention_override). Single blocks: the joint stream is cut at the first single block and gathered after the
+    last one. `pe` is cut to the same rows. Modulation `vec` is per sample, never per token."""
+    to = args["transformer_options"]
+    kind = to.get("block_type")
+    i = int(to.get("block_index", 0))
+    n = int(to.get("total_blocks", 0))
+    img, pe = args["img"], args.get("pe")
+    if kind not in ("double", "single"):
+        raise RuntimeError(f"C2C Multi-GPU Split: unknown Flux block type {kind!r} - remove the node for this model.")
+    if not ctx.sharded:
+        ctx.total = int(img.shape[1])
+        sizes = A.shard_sizes(ctx.total, ctx.comm.world)
+        start = sum(sizes[:ctx.comm.rank])
+        ctx.sl = slice(start, start + sizes[ctx.comm.rank])
+        ctx.sharded = True
+        img = img[:, ctx.sl]
+    sl, total = ctx.sl, ctx.total
+    lt = int(args["txt"].shape[1]) if kind == "double" else 0
+    if isinstance(pe, torch.Tensor):
+        if pe.dim() < 3 or pe.shape[2] != lt + total:
+            raise RuntimeError("C2C Multi-GPU Split: Flux position table does not match the token stream - remove "
+                               "the node for this model.")
+        pe = torch.cat((pe[:, :, :lt], pe[:, :, lt + sl.start:lt + sl.stop]), dim=2) if lt else pe[:, :, sl]
+    ctx.prefix = lt
+    ctx.attn_calls = 0
+    try:
+        out = original({**args, "img": img, "pe": pe})
+    finally:
+        ctx.prefix = 0
+    if i >= n - 1:
+        out = dict(out)
+        out["img"] = A.unshard(ctx.comm, out["img"], dim=1)
+        ctx.sharded = False
+    return out
+
+
+class FluxAdapter(Adapter):
+    """Flux (core comfy/ldm/flux/model.py `Flux`: Flux.1, Kontext, Flux.2): double + single stream blocks."""
+
+    name = "Flux"
+    classes = ("Flux",)
+    img_dim = 1
+    self_attention_first_only = False   # every attention call in a Flux block is the joint self-attention
+    batch_split = True
+    custom_block = staticmethod(_flux_block)
+
+    def batch(self, args, kwargs):
+        if kwargs.get("view_grid") is not None:     # UltraTex views of one sample attend jointly: keep together
+            return 1
+        x = self._arg(args, kwargs, "x")
+        return int(x.shape[0]) if isinstance(x, torch.Tensor) and x.dim() > 0 else 1
+
+    def heads(self, dm):
+        return int(getattr(dm, "num_heads", 0)) or None
+
+    def n_blocks(self, dm):
+        return len(dm.double_blocks) + len(dm.single_blocks)
+
+    def patch_keys(self, dm):
+        return ([("double_block", i) for i in range(len(dm.double_blocks))]
+                + [("single_block", i) for i in range(len(dm.single_blocks))])
+
+    # core Flux.forward hands _forward (x, timestep, context, y, guidance, ref_latents, control, transformer_options)
+    # POSITIONALLY to the diffusion-model wrappers; direct callers may use keywords
+    _POS = {"x": 0, "ref_latents": 5, "control": 6}
+
+    def _arg(self, args, kwargs, name):
+        i = self._POS[name]
+        return args[i] if len(args) > i else kwargs.get(name)
+
+    def tokens_estimate(self, dm, args, kwargs):
+        x = self._arg(args, kwargs, "x")
+        ps = int(getattr(dm, "patch_size", 0) or 0)
+        if not isinstance(x, torch.Tensor) or x.dim() != 4 or ps <= 0:
+            return None
+        tok = lambda t: ((t.shape[-2] + ps // 2) // ps) * ((t.shape[-1] + ps // 2) // ps)
+        refs = self._arg(args, kwargs, "ref_latents") or []
+        return tok(x) + sum(tok(r) for r in refs if isinstance(r, torch.Tensor))
+
+    def refuse(self, dm, args, kwargs):
+        if self._arg(args, kwargs, "control") is not None:
+            return "Flux ControlNet residuals are added per token outside the blocks"
+        method = kwargs.get("ref_latents_method", getattr(getattr(dm, "params", None), "default_ref_method", None))
+        if self._arg(args, kwargs, "ref_latents") and method == "index_timestep_zero":
+            return "Flux reference latents with 'index_timestep_zero' modulate token ranges"
+        return None
+
+
 class BatchOnlyAdapter(Adapter):
     """Any other model: no token split (that needs a per-family adapter), but the call's batch items - cond /
     uncond, image batches, Tile Split's tiles - still go to different GPUs, which needs no model knowledge."""
@@ -312,7 +419,7 @@ class BatchOnlyAdapter(Adapter):
 
 
 ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), AnimateWanAdapter(), S2VWanAdapter(),
-                               MiniMaxH3Adapter())
+                               MiniMaxH3Adapter(), FluxAdapter())
 BATCH_ONLY = BatchOnlyAdapter()
 
 
@@ -341,6 +448,7 @@ class RankCtx:
     sl: slice = slice(0, 0)
     sharded: bool = False
     attn_calls: int = 0
+    prefix: int = 0                     # replicated leading tokens in self-attention (Flux double-block text)
 
 
 def _ctx() -> Optional[RankCtx]:
@@ -356,6 +464,8 @@ def block_patch(args: dict, extra: dict) -> dict:
         return original(args)
     i = int(args["transformer_options"].get("block_index", 0))
     ad = ctx.adapter
+    if ad.custom_block is not None:
+        return ad.custom_block(ctx, args, original)
     img = args["img"]
     if not ctx.sharded:
         ctx.total = int(img.shape[ad.img_dim])
@@ -395,7 +505,8 @@ def attention_override(func, q, k, v, heads, mask=None, skip_reshape=False, skip
                       skip_output_reshape=skip_output_reshape, **kw)
     ctx.attn_calls += 1
     tok_dim = 2 if skip_reshape else 1
-    local_len = ctx.sl.stop - ctx.sl.start
+    pre = ctx.prefix
+    local_len = ctx.sl.stop - ctx.sl.start + pre
     is_self = (q.shape[tok_dim] == k.shape[tok_dim] == local_len
                and (not ctx.adapter.self_attention_first_only or ctx.attn_calls == 1))
     if not is_self:                                         # cross-attention to replicated context: no exchange
@@ -414,7 +525,19 @@ def attention_override(func, q, k, v, heads, mask=None, skip_reshape=False, skip
             out = out.view(b, n, qq.shape[1], hd // qq.shape[1]).transpose(1, 2)
         return out
 
+    if not pre:
+        out = A.usp_attention(ctx.mesh, qb, kb, vb, local_fn=local_fn)
+        return A.from_bhld(out, skip_output_reshape)
+    # joint attention over [replicated text, sharded image] (Flux double blocks): the text rows enter the exchange
+    # once, on the group's first rank, and their output is broadcast back - so every rank keeps the same text stream
+    lead = ctx.comm.rank == 0
+    if not lead:
+        qb, kb, vb = (t[:, :, pre:] for t in (qb, kb, vb))
     out = A.usp_attention(ctx.mesh, qb, kb, vb, local_fn=local_fn)
+    head = out[:, :, :pre].contiguous() if lead else out.new_empty(out.shape[0], out.shape[1], pre, out.shape[3])
+    head = ctx.comm.broadcast(head, src=0)
+    if not lead:
+        out = torch.cat((head.to(out.dtype), out), dim=2)
     return A.from_bhld(out, skip_output_reshape)
 
 
@@ -551,6 +674,10 @@ def _process_call(executor, args, kwargs, to: dict, pos, state: "UspState"):
                            f"node and would run on the first GPU only - use rank_backend 'threads' or remove them")
     g = state.group
     world = g.world
+    why = ad.refuse(dm, args, kwargs)
+    if why:
+        state.note(f"{why}: ran on one GPU", warn=True)
+        return executor(*args, **kwargs)
     tokens = ad.tokens_estimate(dm, args, kwargs)
     if tokens is not None and not worth_splitting(tokens, world, state.min_tokens_per_gpu):
         state.note(f"{tokens} tokens: below {state.min_tokens_per_gpu} per GPU, ran on one GPU", warn=True)
@@ -565,7 +692,7 @@ def _process_call(executor, args, kwargs, to: dict, pos, state: "UspState"):
     def rank0(comm):
         ad.prepare(dm)
         _tls.ctx = RankCtx(comm=comm, mesh=A.Mesh.build(comm, plan.ulysses, plan.ring), adapter=ad,
-                           n_blocks=len(dm.blocks), prev_override=None)
+                           n_blocks=ad.n_blocks(dm), prev_override=None)
         try:
             return executor(*args, **kwargs)
         finally:
@@ -592,6 +719,10 @@ def diffusion_model_wrapper(executor, *args, **kwargs):
         raise RuntimeError("C2C Multi-GPU Split cannot run with: " + "; ".join(bad)
                            + ". Put C2C Multi-GPU Split last in the model chain, or remove the conflicting node.")
     world = len(ranks)
+    why = ad.refuse(dm, args, kwargs) if ad.sequence else None
+    if why:
+        state.note(f"{why}: ran on one GPU", warn=True)
+        return executor(*args, **kwargs)
     tokens = ad.tokens_estimate(dm, args, kwargs)
     batch = ad.batch(args, kwargs) if ad.batch_split else 1
     bdeg, seq = _layout(world, batch, tokens, ad, state.min_tokens_per_gpu)
@@ -639,7 +770,7 @@ def diffusion_model_wrapper(executor, *args, **kwargs):
         if seq > 1 and ad.sequence:
             ad.prepare(dm if r == 0 else ranks[r][1].model.diffusion_model)
             _tls.ctx = RankCtx(comm=sub, mesh=A.Mesh.build(sub, plan.ulysses, plan.ring), adapter=ad,
-                               n_blocks=len(dm.blocks), prev_override=state.prev_override)
+                               n_blocks=ad.n_blocks(dm), prev_override=state.prev_override)
         try:
             if r == 0:
                 out = executor(*a, **kw)
@@ -790,8 +921,10 @@ LIMITS = (
     "C2C_DISTRIBUTED_SIMULATE runs ranks on one device to test correctness; it says nothing about speed",
     "ControlNet / control conditioning is refused on the sequence-parallel path",
     "an attention mask passed to self-attention on the sequence-parallel path stops the run with an error",
-    "models without an adapter (anything but Wan 2.1 / 2.2 and MiniMax H3) are batch-split only, never "
-    "sequence-parallel",
+    "models without a token-split adapter (Wan 2.1 / 2.2 / VACE / Animate / S2V, MiniMax H3, Flux) are "
+    "batch-split only, never sequence-parallel",
+    "Flux: reference latents with ref_latents_method 'index_timestep_zero' and UltraTex view grids are not "
+    "token-split (index_timestep_zero runs on one GPU, view grids keep their views together)",
 )
 
 
@@ -824,7 +957,7 @@ def layout_report(m, ad, n: int, sim: int, simulating: bool) -> list:
 PROCESS_LIMITS = (
     "one PROCESS per GPU, each loading its own full model copy from the loader's reload recipe; weight memory is "
     "NOT pooled (not FSDP / model sharding)",
-    "Wan 2.1 / 2.2 and MiniMax H3 only (token split); other models stay on the thread path",
+    "models with a token-split adapter only (Wan family, MiniMax H3, Flux); other models stay on the thread path",
     "refused: hook patches, object patches on the diffusion model, other model wrappers or patches after this "
     "node, an attention override set before it, options that cannot be sent to another process",
     "the call's tensors travel through a file store each step (correct, not the fastest transport)",
@@ -886,8 +1019,8 @@ def apply_processes(model, gpus: int = 0, prefer: str = "auto", min_tokens_per_g
         to[STATE_KEY] = state
         to["parallel_layout"] = "sequence"
         to["optimized_attention_override"] = attention_override
-        for i in range(len(dm.blocks)):
-            m.set_model_patch_replace(block_patch, "dit", "double_block", i)
+        for kind, i in ad.patch_keys(dm):
+            m.set_model_patch_replace(block_patch, "dit", kind, i)
         m.remove_wrappers_with_key("diffusion_model", WRAPPER_KEY)
         m.add_wrapper_with_key("diffusion_model", WRAPPER_KEY, diffusion_model_wrapper)
     else:
@@ -975,8 +1108,8 @@ def apply(model, gpus: int = 0, prefer: str = "auto", min_tokens_per_gpu: int = 
     to["parallel_layout"] = "sequence" if ad.sequence else "batch"
     if ad.sequence and not passthrough:
         to["optimized_attention_override"] = attention_override
-        for i in range(len(dm.blocks)):
-            m.set_model_patch_replace(block_patch, "dit", "double_block", i)
+        for kind, i in ad.patch_keys(dm):
+            m.set_model_patch_replace(block_patch, "dit", kind, i)
     m.remove_wrappers_with_key("diffusion_model", WRAPPER_KEY)
     m.remove_wrappers_with_key("calc_cond_batch", WRAPPER_KEY)
     m.add_wrapper_with_key("diffusion_model", WRAPPER_KEY, diffusion_model_wrapper)
