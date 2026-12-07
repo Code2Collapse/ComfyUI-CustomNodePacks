@@ -2362,6 +2362,7 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
   - **Wan 2.2 S2V** (2026-12-07): token-split adapter for video + reference + motion tokens and the audio injector. CPU exactness vs one device: max error <= 4.8e-07. Not verified on GPUs.
   - **Flux / Flux.2 / Kontext** (2026-12-07): token-split adapter (image tokens split, text stream kept whole; Ulysses and Ring). CPU exactness vs one device: max error <= 3.8e-05. Flux ControlNet and `index_timestep_zero` references fall back to one GPU with a warning. Not verified on GPUs.
   - **LTX / LTX-2 and LTX audio-video** (2026-12-07): token-split adapter (video tokens incl. keyframe/guide tokens split; text and audio kept whole). CPU exactness vs one device: max error <= 1.2e-05. A guide strength other than 1 (attention bias mask) falls back to full compute on every GPU with a warning. Not verified on GPUs.
+  - **Flux ControlNet under the token split** (2026-12-07): each GPU adds the ControlNet residual rows of its own token shard. CPU exactness vs one device: max error <= 1.9e-05. Other model families run a ControlNet call on one GPU with a warning (they take control through their inputs instead). Not verified on GPUs.
   - **Speed-up has not been measured yet** (that needs a machine with two or more GPUs).
   - **Limits:**
     - every GPU holds the whole model, so this does not pool memory: a model too big for one GPU does not fit here
