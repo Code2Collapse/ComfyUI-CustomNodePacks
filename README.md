@@ -2586,3 +2586,17 @@ A drop-down with a long option no longer runs past the node edge.
 Node panels from this pack were checked in both renderers, light and dark themes, two display scales and three zoom
 levels. Dim text, badges and chips now reach the WCAG contrast of 4.5:1, and the C2C colours apply wherever a panel is
 shown. Saved workflows are unchanged.
+
+## Stable object numbers, Segment (C2C) outputs, Multi-GPU for MiniMax H3 (2026-12-07)
+
+- **Object numbers stay put.** SAM Mask Generator and Mask + Matting (ONYX) have a new last input, `object_order`.
+  The default keeps the old order. `by name` (SAM) or `by object id` (ONYX) keeps each object on the same number
+  after you reorder, rename or disable objects, so Mask Placement `z_keys_json` keeps pointing at the right object.
+  With ONYX, a disabled or missing id gives empty frames.
+- **Segment (C2C)** has new outputs: `preview`, `scores`, `score`, `selected_index` and `bboxes_list`. It also has new
+  optional inputs: `bboxes_list`, `expand_ratio`, `score_threshold`, `existing_mask` and `invert`. The old inputs and
+  outputs keep their places, and at the defaults the old four outputs are identical to before.
+- **C2C Multi-GPU Split with MiniMax H3** now runs the positive and negative prompt (cond / uncond) on separate GPU
+  groups at the same time, each group splitting its own call. With one prompt (turbo / CFG 1), an odd GPU count or
+  ControlNet, it falls back to the old path. Results match a single GPU (checked on CPU). The speed-up has not been
+  measured on real GPUs yet.
