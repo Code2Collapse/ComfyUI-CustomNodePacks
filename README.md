@@ -1665,6 +1665,9 @@ read any file path. Through an SSH tunnel the page still counts as local.
   GGUF model if one is installed, else the built-in text; your cloud key is used only when you pick `api`.
 - **Image Mask Editor**: pressing Enter on a focused button (for example Cancel) no longer saves and overwrites the mask;
   Ctrl+Shift+Z redo and Caps Lock undo work in every C2C editor (2026-11-07).
+- **Workflow Doctor fixes show a preview first** (2026-12-08). Both Doctor panels now show each change before and after
+  (with the full subgraph path, e.g. `#7:8:5`), dry-run it on a copy and report "fixes N, introduces M", then apply it
+  as one undo step (Ctrl+Z restores it). Fixes inside subgraphs now hit the right node; Vault subgraphs are never changed.
 - **Workflow Doctor (panel)** shows its findings again - it showed "All clear" for every graph - with working Apply-fix
   buttons that can be undone; the workflow wizard no longer keeps the canvas repainting after you close it (2026-11-07).
 - **Control AOV (C2C)** has a new last input, `allow_download` (off by default; saved workflows keep their values).
