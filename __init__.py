@@ -850,6 +850,14 @@ except Exception as _dist_exc:  # pragma: no cover
         group="nodes",
     )
 
+# L9.82 s5: read-only worker health route, loopback-only (GET /c2c/distributed/health; built on request, no polling).
+try:
+    import server as _dist_server
+    from .c2c_distributed.health import register_routes as _dist_health_routes
+    _dist_health_routes(_dist_server.PromptServer.instance)
+except Exception:  # noqa: BLE001 - no server (import-only tests) or no aiohttp
+    pass
+
 # ── Legacy nodes (deprecated — kept so old workflows load) ────────────
 try:
     from .nodes.legacy_compat import (

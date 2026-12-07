@@ -271,6 +271,11 @@ class ProcessRanks:
         self.broken: Optional[str] = None
         self.closed = False
         self._cmds = None
+        try:
+            from .health import track_ranks
+            track_ranks(self)                           # L9.82 s5: /c2c/distributed/health
+        except Exception:  # noqa: BLE001 - health is optional
+            pass
         atexit.register(self.close)
 
     # ---- lifetime ------------------------------------------------------------------------------------------------

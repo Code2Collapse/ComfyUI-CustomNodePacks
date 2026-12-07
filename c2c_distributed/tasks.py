@@ -216,6 +216,11 @@ class TileService:
             self.register_worker(f"w{i}", dev, tot, slots)
         self._monitor = threading.Thread(target=self._monitor_loop, name="c2c-tasks-monitor", daemon=True)
         self._monitor.start()
+        try:
+            from .health import track_service
+            track_service(self)                         # L9.82 s5: /c2c/distributed/health
+        except Exception:  # noqa: BLE001 - health is optional
+            pass
 
     # ── registration ────────────────────────────────────────────────────────────────────────────────────────────
     @staticmethod
