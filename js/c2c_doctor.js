@@ -32,7 +32,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
-import { asOneUndoAsync } from "./_c2c_undo.js";
+import { openFixFlow } from "./_c2c_doctor_fix_flow.js";
 import { api } from "../../scripts/api.js";
 import { attachWindowChrome } from "./_c2c_window.js";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
@@ -552,36 +552,6 @@ function _focusNode(nid) {
     revealNode(nid);
 }
 
-async function _applyFix(fix) {
-    if (!fix || fix.node_id == null) return;
-    const n = findNodeAnywhere(fix.node_id)?.node;
-    if (!n) return;
-    const set = (w, v) => {
-        w.value = v;
-        try { w.callback?.(v, app.canvas, n); } catch (exc) { console.error("[c2c-doctor] widget callback", exc); }
-    };
-    try {
-        // L9.164: one undo step, like the v2 Doctor (an applied fix could not be undone)
-        await asOneUndoAsync(`doctor: ${fix.label || fix.kind}`, () => {
-            if (fix.kind === "set_widget" && fix.widget) {
-                const w = (n.widgets || []).find((w) => w.name === fix.widget);
-                if (w) set(w, fix.value);
-            } else if (fix.kind === "set_widget_many" && Array.isArray(fix.changes)) {
-                for (const ch of fix.changes) {
-                    const w = (n.widgets || []).find((w) => w.name === ch.widget);
-                    if (w) set(w, ch.value);
-                }
-            } else if (fix.kind === "set_mode") {
-                n.mode = fix.value;
-            }
-        });
-        app.graph.setDirtyCanvas(true, true);
-    } catch (exc) {
-        // eslint-disable-next-line no-console
-        console.error("[c2c-doctor] autofix failed", exc);
-    }
-}
-
 async function renderLint(body) {
     if (!_lastLint) await runLint();
     const rep = _lastLint && _lastLint.report;
@@ -654,10 +624,10 @@ async function renderLint(body) {
             const f = flat[idx];
             const fix = f && f._fixes && f._fixes[Number(b.dataset.fix)];
             if (!fix) return;
-            b.disabled = true; b.textContent = "applying...";
-            await _applyFix(fix);
-            b.textContent = "applied";
-            setTimeout(runLint, 300);
+            // L9.83 S2: preview -> dry run -> confirm -> one native undo step (never silent)
+            b.disabled = true;
+            const state = await openFixFlow(fix, card, { onApplied: () => setTimeout(runLint, 300) });
+            if (state !== "applied") b.disabled = false;
         });
     });
 }

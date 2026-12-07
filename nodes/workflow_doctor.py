@@ -820,6 +820,11 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
                 f["graph_path"] = list(ipath)
                 f["subgraph_id"] = ntype
                 f["subgraph_name"] = name
+                fx = f.get("fix")
+                if isinstance(fx, dict) and fx.get("node_id") is not None:
+                    # L9.83 S2: the fix targets the same composite id as the finding (a local id
+                    # would hit the root node with that number)
+                    f["fix"] = {**fx, "node_id": f["node_id"], "graph_path": list(ipath)}
                 findings.append(f)
             walk(inner, ipath, depth + 1)
 

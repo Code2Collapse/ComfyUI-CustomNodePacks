@@ -15,7 +15,8 @@ import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
 import { streamAI } from "./_c2c_ai_client.js";
 import { buildPanel, esc, C } from "./_c2c_window.js";
 import { getPrompt } from "./_c2c_prompts.js";
-import { asOneUndoAsync } from "./_c2c_undo.js";
+import { openFixFlow, applyPlanned } from "./_c2c_doctor_fix_flow.js";
+import { planFix } from "./_c2c_doctor_fix.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 const BTN_ID = "c2c-doctor-btn";
@@ -158,63 +159,28 @@ function _renderFindings(refs) {
         a.onclick = () => focusNode(a.dataset.id);
     });
     body.querySelectorAll(".c2c-apply-fix").forEach(btn => {
+        // L9.83 S2: preview -> dry run -> confirm -> one native undo step (never silent)
         btn.onclick = async () => {
-            const i = parseInt(btn.dataset.idx, 10);
-            const f = sorted[i];
+            const f = sorted[parseInt(btn.dataset.idx, 10)];
             if (!f || !f.fix) return;
             btn.disabled = true;
-            btn.textContent = "Applying…";
-            try {
-                const ok = await _applyDoctorFix(f.fix);
-                if (ok) {
-                    refs.setStatus("fix applied");
-                    setTimeout(() => refresh(refs), 100);
-                } else {
-                    btn.disabled = false;
-                    btn.textContent = "Apply fix failed — retry";
-                    refs.setStatus("fix failed");
-                }
-            } catch (e) {
-                btn.disabled = false;
-                btn.textContent = "Apply fix error — retry";
-                refs.setStatus("fix error: " + (e?.message || e));
-            }
+            const state = await openFixFlow(f.fix, btn.parentElement, {
+                onApplied: () => { refs.setStatus("fix applied (Ctrl+Z reverts)"); setTimeout(() => refresh(refs), 100); },
+            });
+            if (state !== "applied") btn.disabled = false;
+            if (state === "cancelled") refs.setStatus("fix cancelled, nothing changed");
         };
     });
 }
 
 /**
- * Apply a server-emitted `fix` payload to the live LiteGraph, wrapped in a
- * single undo step. Supported kinds: set_widget, set_widget_many, set_mode.
- * Returns true on success, false on no-op / target missing.
+ * Programmatic apply (kept for window.__C2C_DOCTOR__ callers): plan from the live node and apply
+ * as one native undo step, without the panel preview. Returns true on success, false otherwise.
  */
 async function _applyDoctorFix(fix) {
-    if (!fix || typeof fix !== "object") return false;
-    const node = findNodeAnywhere(fix.node_id)?.node;
-    if (!node) return false;
-    let mutated = false;
-    await asOneUndoAsync(`doctor: ${fix.label || fix.kind}`, () => {
-        if (fix.kind === "set_widget") {
-            const w = node.widgets?.find(w => w.name === fix.widget);
-            if (!w) return;
-            w.value = fix.value;
-            try { w.callback?.(fix.value, app.canvas, node); } catch (__c2cErr) { __c2cReport("c2c_workflow_doctor", __c2cErr); }
-            mutated = true;
-        } else if (fix.kind === "set_widget_many") {
-            for (const change of (fix.changes || [])) {
-                const w = node.widgets?.find(w => w.name === change.widget);
-                if (!w) continue;
-                w.value = change.value;
-                try { w.callback?.(change.value, app.canvas, node); } catch (__c2cErr) { __c2cReport("c2c_workflow_doctor", __c2cErr); }
-                mutated = true;
-            }
-        } else if (fix.kind === "set_mode") {
-            node.mode = fix.value;
-            mutated = true;
-        }
-        node.setDirtyCanvas?.(true, true);
-    });
-    return mutated;
+    const plan = planFix(fix, findNodeAnywhere(fix?.node_id)?.node);
+    if (!plan.ok) return false;
+    return (await applyPlanned(fix, plan.ops)) === true;
 }
 
 function _renderAITab(refs) {
