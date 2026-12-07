@@ -904,7 +904,9 @@ export class IMEEditor {
         this._releaseBitmap();
         const url = this.frameUrl(idx, true);
         try {
+            if (!url) return;
             const r = await fetch(url);
+            if (!r.ok) throw new Error(`frame ${idx | 0} HTTP ${r.status}`);   // L7.151: no bitmap from an error page
             const blob = await r.blob();
             this.imageBitmap = await createImageBitmap(blob);
             const c = document.createElement("canvas");

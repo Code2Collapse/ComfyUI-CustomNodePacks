@@ -1,6 +1,7 @@
 /** Resolve frame source for ImageMaskEditorC2C (loaders, last run, upstream). */
 import { app } from "../../../scripts/app.js";
 import { PLAN_LOADER_TYPES, findUpstreamFrameSource } from "../_frame_finder.js";
+import { apiUrl } from "./api.js";
 
 const RUN_NOTE = "Frames from the last run - queue again after changing the input.";
 const UPSTREAM_NOTE =
@@ -38,10 +39,10 @@ function _runSource(payload) {
         width: payload.width | 0,
         height: payload.height | 0,
         url(i) {
-            return `/view?filename=${pad(i)}.png&subfolder=${sub}&type=${typ}&v=${ver}`;
+            return apiUrl(`/view?filename=${pad(i)}.png&subfolder=${sub}&type=${typ}&v=${ver}`);
         },
         thumbUrl(i) {
-            return `/view?filename=t_${pad(i)}.jpg&subfolder=${sub}&type=${typ}&v=${ver}`;
+            return apiUrl(`/view?filename=t_${pad(i)}.jpg&subfolder=${sub}&type=${typ}&v=${ver}`);
         },
         sampled: false,
         note: RUN_NOTE,

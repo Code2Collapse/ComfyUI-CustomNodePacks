@@ -370,6 +370,10 @@ class ImageMaskEditorC2C:
         if mode == "video":                      # keyframe edits live in the session store, not in the prompt
             from ..video_mask_editor import session_digest
             extra = extra + (session_digest(str(kwargs.get("video_session_id") or "").strip()),)
+        # L7.151: the tensor hash is SAMPLED (and bytes only), so a same-data reshape or a resize that samples
+        # alike could collide; the shapes make any size / frame-count change re-run the node.
+        shapes = tuple(tuple(getattr(t, "shape", ())) for t in (image, input_mask))
+        extra = extra + (repr(shapes),)
         return hash_args_and_kwargs(
             image, editor_id, frame_mode, grow, feather, threshold, invert,
             input_mask, combine, mode,
