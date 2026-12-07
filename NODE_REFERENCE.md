@@ -132,10 +132,12 @@ Regenerate them after changing any node's inputs, outputs or source header:
   - [OmniScale Upscale Image](#magnificupscaleimage)
   - [OmniScale Upscale Video](#magnificupscalevideo)
   - [OmniScale Voiceover (TTS)](#magnificvoiceover)
-- **🐺 C2C/🧰 Core/Mask** (3)
+- **🐺 C2C/🧰 Core/Mask** (5)
   - [Image Mask Editor (C2C)](#imagemaskeditorc2c)
+  - [Mask Combine (C2C)](#maskcombinemec)
   - [Mask Placement — Prompt/Ref → Place → Track](#maskplacementmec)
   - [Mask Tools (C2C)](#masktoolsmec)
+  - [Sectional Split Mask (Latent / Comp)](#sectionalsplitmaskmec)
 - **🐺 C2C/🧰 Core/Model Analysis** (1)
   - [VAE Inspect](#vaeblockinspectormec)
 - **🐺 C2C/🧰 Core/Paint** (1)
@@ -146,6 +148,8 @@ Regenerate them after changing any node's inputs, outputs or source header:
 - **🐺 C2C/🧰 Core/Plate** (2)
   - [PAR Desqueeze (C2C, anamorphic → square px)](#pardesqueezemec)
   - [PAR Resqueeze (C2C, back to plate)](#parresqueezemec)
+- **🐺 C2C/🧰 Core/Pose** (1)
+  - [Foot-Anchored Pose & Mask Scale](#footanchoredposeandmaskscalemec)
 - **🐺 C2C/🧰 Core/Preview** (2)
   - [Video Comparer — Player + Wipe/Diff/Scopes](#videocomparerc2c)
   - [Video Frame Player](#videoframeplayermec)
@@ -2346,6 +2350,34 @@ Paint a mask over the image that actually reaches this node. Open the editor to 
 
 ---
 
+### MaskCombineMEC
+
+**Shown in the menu as:** Mask Combine (C2C)
+
+Combine any number of masks into one. Connect a mask to the last empty socket and another socket appears (up to 100; chain a second node for more). Soft edges are kept.
+
+**Source:** `ComfyUI-CustomNodePacks/nodes/mask_combine.py`  
+**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
+
+**Required inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `masks` | `COMFY_AUTOGROW_V3` |  | The masks to combine: a new socket appears each time you connect the last one (up to 100). |
+| `operation` | choice: `union (max)`, `add (clamped)`, `subtract (first minus rest)`, `intersect (min)`, `multiply`, `screen`, `difference`, `average` | default `"union (max)"` | union (max): Keep the strongest value at each pixel. The usual way to merge selections. add (clamped): Sum all masks, clipped at 1. Soft edges build up where masks overlap. subtract (first minus rest): Start from the first mask and cut every other mask out of it: first x (1 - rest) for each, so soft holdouts give soft holes. intersect (min): Keep only what every mask covers (the weakest value at each pixel). multiply: Product of all masks. Like intersect, but soft values darken each other. screen: 1 - (1 - a)(1 - b)...: a soft union that brightens overlaps without hard clipping. difference: Absolute difference, chained in socket order (\|a - b\|, then against c...). Shows where masks disagree. average: Mean of all masks. |
+| `size_mismatch` | choice: `resize to first mask`, `error` | default `"resize to first mask"` | Masks whose size differs from the first connected mask: resize them to it (bilinear, soft) or stop with an error. |
+| `invert_result` | `BOOLEAN` | default `False` | Output 1 - result. |
+
+**Outputs**
+
+| # | Name | Type | What it is |
+|---|---|---|---|
+| 0 | `mask` | `MASK` | The combined mask, 0..1, the size of the first connected mask. |
+| 1 | `mask_count` | `INT` | How many masks were connected and combined. |
+
+
+---
+
 ### MaskPlacementMEC
 
 **Shown in the menu as:** Mask Placement — Prompt/Ref → Place → Track
@@ -2510,6 +2542,44 @@ Keyers and matte operations in one node: colour, luma and difference keys; grade
 | 0 | `mask` | `MASK` | The matte (shuffle: the new alpha; edge spread: the matte it used). |
 | 1 | `image` | `IMAGE` | edge spread / shuffle: the processed picture. Other modes: the matte as a grey image, to look at. |
 | 2 | `report` | `STRING` | What the node did, and anything worth knowing (clamped values, resized inputs). |
+
+
+---
+
+### SectionalSplitMaskMEC
+
+**Shown in the menu as:** Sectional Split Mask (Latent / Comp)
+
+Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, dhoti, the other actor at full resolution).
+
+**Source:** `ComfyUI-CustomNodePacks/nodes/sectional_split_mask.py`  
+**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
+
+**Required inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `pos_mask` | `MASK` |  | What should be regenerated (the body). |
+| `latent_dilate` | `INT` | default `16`, range 0…128 | Grow the latent mask so muscles can change shape (px). |
+| `patch_stride` | `INT` | default `32`, range 1…64 | VAE stride x model patch in pixels (16 or 32 for most video models; 1 = no snapping). |
+| `block_coverage` | `FLOAT` | default `0.05`, range 0.0…1.0, step 0.01 | A grid block is regenerated when at least this share of it is in the mask (doc: 0.05). |
+| `comp_feather` | `FLOAT` | default `3.0`, range 0.0…32.0, step 0.5 | Feather of the pixel composite mask (px; doc: 2-4). |
+
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `neg_large` | `MASK` |  | LARGE regions that stay original: lower dhoti, the foreground actor, an untouched head. Cut from both outputs. |
+| `neg_fine` | `MASK` |  | THIN details that stay original where they did not move: beads, threads, jewellery. Cut from the pixel composite only. |
+
+**Outputs**
+
+| # | Name | Type | What it is |
+|---|---|---|---|
+| 0 | `latent_regen_mask` | `MASK` | Mask for the model's regeneration (latent): body grown, large regions cut, snapped to the patch grid. |
+| 1 | `pixel_comp_mask` | `MASK` | Mask for the final composite / uncrop: body minus every protected region, feathered on the body side only. |
+| 2 | `holdout_mask` | `MASK` | Everything that keeps its original pixels (large + fine regions). |
+| 3 | `report` | `STRING` | JSON: areas of each mask and how much of the fine detail sits on the body. |
 
 
 ---
@@ -2945,6 +3015,52 @@ Return an AI-processed square-pixel frame to the plate's original pixel dimensio
 | 2 | `pixel_aspect` | `FLOAT` | The plate's original pixel aspect ratio from par_info, to wire into a writer / format. |
 | 3 | `metadata` | `STRING` | The plate's metadata restored as JSON: size, pixel aspect, display aspect, a Nuke format line, the lens metadata given to PAR Desqueeze, the overscan removed and, with reference wired, the round-trip check. |
 | 4 | `difference` | `MASK` | With reference wired: \|result - reference\| per pixel (mean of the channels, clipped to 0..1). All 0 without a reference. |
+
+
+---
+
+## 🐺 C2C/🧰 Core/Pose
+
+
+### FootAnchoredPoseAndMaskScaleMEC
+
+**Shown in the menu as:** Foot-Anchored Pose & Mask Scale
+
+Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, the skeleton is re-drawn crisp, and the regeneration mask grows with the body (original + scaled, minus an occluder in front).
+
+**Source:** `ComfyUI-CustomNodePacks/nodes/foot_anchor_scale.py`  
+**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
+
+**Required inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `pose_keypoint` | `POSE_KEYPOINT` |  | OpenPose JSON frames (COCO-18), e.g. DWPose Estimator's POSE_KEYPOINT output. |
+| `scale` | `FLOAT` | default `1.15`, range 0.5…2.0, step 0.01 | Size of the chosen person relative to the plate (1.15 = 15% taller). |
+| `person` | choice: `largest`, `leftmost`, `rightmost`, `index`, `mask` | default `"largest"` | Which person to scale. mask = the one inside target_mask on every frame (safest in a two-shot). The others are picked on the first frame, then followed (never jumping to another actor). |
+| `person_index` | `INT` | default `0`, range 0…32 | Used when person = index (order in the first frame). |
+| `anchor` | choice: `auto`, `feet`, `mask`, `floor` | default `"auto"` | auto: planted ankle, else the bottom of target_mask (unless it is cut by the frame edge), else a virtual floor from hips and neck (waist-up shots). |
+| `smoothing` | `INT` | default `5`, range 1…31, step 2 | Frames in the Gaussian smoothing of the anchor (1 = off). |
+| `mask_dilate` | `INT` | default `8`, range 0…128 | Pixels the union mask grows before the occluder is removed. |
+| `line_width` | `INT` | default `4`, range 1…16 | Skeleton stroke in output pixels (not scaled with the body). |
+
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `target_mask` | `MASK` |  | The chosen person's mask (e.g. from SeC / SAM). Enables regen_mask, the mask anchor and person = mask. |
+| `occluder_mask` | `MASK` |  | Anyone in FRONT of the chosen person (e.g. Babu); removed from regen_mask so nothing bleeds onto them. |
+| `coord_space` | choice: `auto`, `pixel`, `normalized` | default `"auto"` | Keypoint units. auto detects 0..1 vs pixels from the canvas size. |
+
+**Outputs**
+
+| # | Name | Type | What it is |
+|---|---|---|---|
+| 0 | `pose_keypoint` | `POSE_KEYPOINT` | The pose with the chosen person scaled (other people unchanged) - wire to a pose-driven model. |
+| 1 | `pose_image` | `IMAGE` | The scaled pose re-drawn as a crisp OpenPose skeleton (native line width). |
+| 2 | `regen_mask` | `MASK` | Where the model may regenerate: original + scaled body, grown, minus the occluder. |
+| 3 | `scaled_mask` | `MASK` | The chosen person's mask after the same scale (empty when no target_mask). |
+| 4 | `report` | `STRING` | JSON: frames, how each anchor was found (feet / mask / floor), coordinate space, canvas. |
 
 
 ---

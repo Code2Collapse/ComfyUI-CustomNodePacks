@@ -407,8 +407,9 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | Image Mask Editor (C2C) | [`ImageMaskEditorC2C`](NODE_REFERENCE.md#imagemaskeditorc2c) | Paint a mask over the image that actually reaches this node. |
 | Mask Placement — Prompt/Ref → Place → Track | [`MaskPlacementMEC`](NODE_REFERENCE.md#maskplacementmec) | Universal mask placement: source an alpha (wire a mask, or give a text prompt + SAM model and it segments the object for you), place it with a draggable 4-corner perspective quad, and propagate across the video. |
-| Mask Combine (C2C) | `MaskCombineMEC` | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
+| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
 | Mask Tools (C2C) | [`MaskToolsMEC`](NODE_REFERENCE.md#masktoolsmec) | Keyers and matte operations in one node: colour, luma and difference keys; grade (gain, gamma, clamp, invert, black / white point, lift, offset - as Nuke Grade); grow or shrink each side (left / right / up / down) with a feather; combine two mattes; gradient; grain; motion blur; edge spread; channel |
+| Sectional Split Mask (Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, the other actor at full resolution). |
 
 ### 🐺 C2C/🧰 Core/Model Analysis
 
@@ -436,6 +437,12 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | PAR Desqueeze (C2C, anamorphic → square px) | [`PARDesqueezeMEC`](NODE_REFERENCE.md#pardesqueezemec) | Convert an anamorphic plate to SQUARE pixels before AI processing (Nuke: 4448x3840 @ PAR 1.7266 → 7680x3840 at 2:1). |
 | PAR Resqueeze (C2C, back to plate) | [`PARResqueezeMEC`](NODE_REFERENCE.md#parresqueezemec) | Return an AI-processed square-pixel frame to the plate's original pixel dimensions (PAR metadata is reapplied in Nuke). |
+
+### 🐺 C2C/🧰 Core/Pose
+
+| Node | id | What it does |
+|---|---|---|
+| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. |
 
 ### 🐺 C2C/🧰 Core/Preview
 

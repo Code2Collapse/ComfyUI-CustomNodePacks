@@ -294,14 +294,19 @@ def _domain_transform(m: np.ndarray, rgb: np.ndarray,
     try:
         dt = cv2.ximgproc.dtFilter  # type: ignore[attr-defined]
     except Exception:
+        _domain_transform.last_error = "cv2.ximgproc.dtFilter unavailable"
         return m
     guide = (rgb * 255.0).clip(0, 255).astype(np.uint8)
     src = m.astype(np.float32)
     try:
         return np.clip(dt(guide, src, float(sigma_s), float(sigma_r),
                           mode=cv2.ximgproc.DTF_RF), 0.0, 1.0)
-    except Exception:
+    except Exception as exc:  # L7.55: the caller records this as skipped, not ran
+        _domain_transform.last_error = f"{type(exc).__name__}: {exc}"[:120]
         return m
+
+
+_domain_transform.last_error = None
 
 
 def _color_decontaminate(m: np.ndarray, rgb: np.ndarray,
@@ -1359,11 +1364,15 @@ class MaskRefineMEC:
             # 8a. NEW: Domain Transform (sharper than guided on hair)
             if enable_domain_transform:
                 if _CV2 and _HAS_XIMG:
+                    _domain_transform.last_error = None
                     m = _domain_transform(m, rgb,
                                            float(cfg["dt_sigma_s"]),
                                            float(cfg["dt_sigma_r"]))
                     if rec:
-                        ran.append("domain_transform")
+                        if _domain_transform.last_error:
+                            skipped.append(f"domain_transform(error: {_domain_transform.last_error})")
+                        else:
+                            ran.append("domain_transform")
                 elif rec:
                     skipped.append("domain_transform(missing:cv2.ximgproc)")
 

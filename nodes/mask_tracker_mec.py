@@ -480,9 +480,10 @@ class MaskTrackerMEC:
             return self._mode_consistency(
                 metric, video, mask, binarize_threshold,
             )
-        # Fallback
-        return (_empty_mask_like(video, mask), _empty_image_like(video),
-                0.0, "{}", mode)
+        # L7.55: an unknown (stale / hand-edited) mode used to return an all-black mask; stop instead.
+        raise ValueError(
+            f"Mask Track (MEC): unknown mode {mode!r}. Valid modes: {', '.join(map(str, self.MODES))}."
+        )
 
     # ── motion ───────────────────────────────────────────────────────
     def _mode_motion(self, video, *args):
@@ -557,7 +558,7 @@ class MaskTrackerMEC:
 
 NODE_CLASS_MAPPINGS = {"MaskTrackerMEC": MaskTrackerMEC}
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MaskTrackerMEC": "Mask Tracker — Motion/Propagate/Anchor/Consistency",
+    "MaskTrackerMEC": "Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize",
 }
 
 
