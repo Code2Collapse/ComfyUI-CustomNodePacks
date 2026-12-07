@@ -6042,5 +6042,179 @@
   ],
   "dropped": [],
   "note": "D0.48 slice 1 (L7.66): Folder Version Set (deprecated) -> Folder Version Control action=set (same folders created). next_version moves to output 2; it equals the old value+1 unless higher versions already exist on disk, where the control reports the real next (L9.264)."
+ },
+ {
+  "old_node_id": "SemanticSegmentMEC",
+  "new_node_id": "SegmentC2C",
+  "old_widget_ids": [
+   "model_name",
+   "classes_csv",
+   "threshold",
+   "invert",
+   "keep_model_loaded",
+   "allow_download",
+   "groups_json",
+   "temporal_smooth",
+   "class_report"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "image",
+    "old_id": "image"
+   },
+   {
+    "new_id": "prompt",
+    "old_id": "classes_csv"
+   },
+   {
+    "new_id": "threshold",
+    "old_id": "threshold"
+   },
+   {
+    "new_id": "invert",
+    "old_id": "invert"
+   },
+   {
+    "new_id": "keep_model_loaded",
+    "old_id": "keep_model_loaded"
+   },
+   {
+    "new_id": "allow_download",
+    "old_id": "allow_download"
+   },
+   {
+    "new_id": "groups_json",
+    "old_id": "groups_json"
+   },
+   {
+    "new_id": "temporal_smooth",
+    "old_id": "temporal_smooth"
+   },
+   {
+    "new_id": "class_report",
+    "old_id": "class_report"
+   },
+   {
+    "new_id": "target",
+    "set_value": "face parts"
+   },
+   {
+    "new_id": "parse_mode",
+    "set_value": "classes together"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 0
+   },
+   {
+    "old_idx": 1,
+    "new_idx": 3
+   }
+  ],
+  "dropped": [],
+  "c2c_by_value": {
+   "widget": "model_name",
+   "cases": {
+    "segformer_face": {
+     "input_mapping": [
+      {
+       "new_id": "image",
+       "old_id": "image"
+      },
+      {
+       "new_id": "prompt",
+       "old_id": "classes_csv"
+      },
+      {
+       "new_id": "threshold",
+       "old_id": "threshold"
+      },
+      {
+       "new_id": "invert",
+       "old_id": "invert"
+      },
+      {
+       "new_id": "keep_model_loaded",
+       "old_id": "keep_model_loaded"
+      },
+      {
+       "new_id": "allow_download",
+       "old_id": "allow_download"
+      },
+      {
+       "new_id": "groups_json",
+       "old_id": "groups_json"
+      },
+      {
+       "new_id": "temporal_smooth",
+       "old_id": "temporal_smooth"
+      },
+      {
+       "new_id": "class_report",
+       "old_id": "class_report"
+      },
+      {
+       "new_id": "target",
+       "set_value": "face parts"
+      },
+      {
+       "new_id": "parse_mode",
+       "set_value": "classes together"
+      }
+     ]
+    },
+    "segformer_clothes": {
+     "input_mapping": [
+      {
+       "new_id": "image",
+       "old_id": "image"
+      },
+      {
+       "new_id": "prompt",
+       "old_id": "classes_csv"
+      },
+      {
+       "new_id": "threshold",
+       "old_id": "threshold"
+      },
+      {
+       "new_id": "invert",
+       "old_id": "invert"
+      },
+      {
+       "new_id": "keep_model_loaded",
+       "old_id": "keep_model_loaded"
+      },
+      {
+       "new_id": "allow_download",
+       "old_id": "allow_download"
+      },
+      {
+       "new_id": "groups_json",
+       "old_id": "groups_json"
+      },
+      {
+       "new_id": "temporal_smooth",
+       "old_id": "temporal_smooth"
+      },
+      {
+       "new_id": "class_report",
+       "old_id": "class_report"
+      },
+      {
+       "new_id": "target",
+       "set_value": "clothes"
+      },
+      {
+       "new_id": "parse_mode",
+       "set_value": "classes together"
+      }
+     ]
+    }
+   }
+  },
+  "note": "D0.48 slice 5 (L7.66): Semantic Segment is Segment (C2C) target face parts (segformer_face) or clothes (segformer_clothes) with parse_mode 'classes together' - the same parser call, mask bit-exact. info (old slot 1) moves to Segment's info (3), which carries the old info under parser_info. Inert while SemanticSegmentMEC is still registered (removal = slice 8)."
  }
 ]
