@@ -866,6 +866,7 @@ export class IMEEditor {
         const needStore = this.storedFrames.has(idx) && !this.frameLayers.has(idx);
         if (needStore) {
             await this._loadFrameFromStore(idx);
+            if (!this._tileCache) return;   // L7.143: disposed while loading
         } else if (!this.frameLayers.has(idx)) {
             const m = new Map();
             for (const layer of this.layerManifest.layers) {
@@ -883,6 +884,7 @@ export class IMEEditor {
             this.masks.set(idx, this.merged);
         }
         await this._loadImageFrame(idx);
+        if (!this._tileCache) { this._releaseBitmap(); return; }   // L7.143: the modal closed while the frame loaded
         this._tileCache.markAllStale();
         this._outlineBufStale = true;
         this._outlineDirty = null;
