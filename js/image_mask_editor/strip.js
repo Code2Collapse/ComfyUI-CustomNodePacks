@@ -1,5 +1,6 @@
 /** Virtualized horizontal frame strip for multi-frame mask editing. */
 import { C } from "./palette.js";
+import { apiUrl } from "./api.js";
 
 const CELL_W = 96;
 const CELL_H = 54;
@@ -73,7 +74,7 @@ export class FrameStrip {
         if (src.kind === "plan") {
             const tok = src.url(0).match(/token=([^&]+)/);
             if (tok) {
-                return `/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${i | 0}&max=128&fmt=jpeg`;
+                return apiUrl(`/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${i | 0}&max=128&fmt=jpeg`);
             }
         }
         return src.url(i);

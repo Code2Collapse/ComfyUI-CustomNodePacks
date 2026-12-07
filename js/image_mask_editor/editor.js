@@ -764,7 +764,7 @@ export class IMEEditor {
         if (src.kind === "plan" && native) {
             const tok = src.url(0).match(/token=([^&]+)/);
             if (tok) {
-                return `/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${idx | 0}&max=0&fmt=png`;
+                return api.apiUrl(`/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${idx | 0}&max=0&fmt=png`);
             }
         }
         return src.url(idx);
