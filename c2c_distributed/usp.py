@@ -64,6 +64,7 @@ class Adapter:
     classes: Tuple[str, ...] = ()
     img_dim = 1                         # token dim of the block stream ("img")
     self_attention_first_only = True    # True: only the first attention call per block is self-attention
+    self_attention_marked = False       # True: self-attention is the call made while ctx.in_self is set
     batch_split = False                 # True: a call's batch items (cond / uncond, images) may go to different GPUs
     sequence = True                     # False: never split tokens (batch split only)
 
@@ -404,6 +405,215 @@ class FluxAdapter(Adapter):
         return None
 
 
+def _ltx_cut_pe(pe, sl: slice, total: int):
+    """LTX RoPE: (rotation matrix [B, T, H, D/2, 2, 2], split_mode) - cut the token rows. None if it does not fit."""
+    if pe is None:
+        return None
+    if (not isinstance(pe, tuple) or len(pe) != 2 or not isinstance(pe[0], torch.Tensor) or pe[0].dim() < 2
+            or pe[0].shape[1] != total):
+        raise ValueError("position table does not match the video tokens")
+    return (pe[0][:, sl], pe[1])
+
+
+def _ltx_cut_timestep(t, sl: slice, total: int):
+    """LTX per-token modulation for the token slice: a tensor [B, 1 | T, C] (cut when per token) or core's
+    av_model.CompressedTimestep (one row per latent frame, `patches_per_frame` tokens each) -> the same per-token
+    rows as a plain tensor [B, n, C]. Core's get_ada_values computes `table + row` either way, elementwise, so the
+    values are identical to what the unsplit block uses for those tokens."""
+    if t is None:
+        return None
+    if isinstance(t, torch.Tensor):
+        if t.dim() < 2 or t.shape[1] == 1:
+            return t
+        if t.shape[1] != total:
+            raise ValueError("modulation rows do not match the video tokens")
+        return t[:, sl]
+    data, ppf = getattr(t, "data", None), getattr(t, "patches_per_frame", None)
+    if not isinstance(data, torch.Tensor) or data.dim() != 3 or not isinstance(ppf, int) or ppf < 1:
+        raise ValueError(f"unknown modulation type {type(t).__name__}")
+    n = int(data.shape[1])
+    if ppf == 1:
+        if n == 1:
+            return data
+        if n != total:
+            raise ValueError("modulation rows do not match the video tokens")
+        return data[:, sl]
+    if n * ppf != total:
+        raise ValueError("compressed modulation frames do not match the video tokens")
+    idx = torch.arange(sl.start, sl.stop, device=data.device) // ppf
+    return data.index_select(1, idx)
+
+
+def _ltx_attn1_forward(self, *a, **kw):
+    """L9.43: marks the LTX video self-attention (block.attn1) so the attention override exchanges exactly this
+    call - text cross-attention, audio self-attention and the audio <-> video cross-attentions stay local."""
+    fwd = type(self).forward
+    ctx = _ctx()
+    if ctx is None:
+        return fwd(self, *a, **kw)
+    prev, ctx.in_self = ctx.in_self, True
+    try:
+        return fwd(self, *a, **kw)
+    finally:
+        ctx.in_self = prev
+
+
+def _ltx_v2a_forward(self, x, context=None, mask=None, pe=None, k_pe=None, transformer_options={}):
+    """L9.43: LTX-2 AV video_to_audio_attn under the token split. The (replicated) audio queries attend to ALL
+    video tokens: the video keys / values are gathered from every rank (and their cross RoPE is the full table kept
+    at the first block), so every rank computes the same, whole audio update - exact."""
+    fwd = type(self).forward
+    ctx = _ctx()
+    if (ctx is not None and ctx.sharded and not ctx.passthrough and isinstance(context, torch.Tensor)
+            and context.shape[1] != ctx.total):
+        context = A.unshard(ctx.comm, context, dim=1)
+        if k_pe is not None:
+            k_pe = ctx.extra.get("v_cross_pe_full", k_pe)
+    return fwd(self, x, context=context, mask=mask, pe=pe, k_pe=k_pe, transformer_options=transformer_options)
+
+
+def _ltx_block(ctx: "RankCtx", args: dict, original):
+    """L9.43: one LTX block under the token split (core lightricks/model.py LTXVModel and av_model.py LTXAVModel
+    `_process_transformer_blocks`, block replace key ("double_block", i)).
+
+    LTXV: the video stream (incl. appended keyframe / guide tokens) is cut at the first block and gathered after
+    the last; RoPE `pe` and the per-token timestep modulation `vec` (keyframe-conditioned latents carry per-token
+    timesteps) are cut with it; text context / mask / prompt timestep stay whole. LTX-2 AV (`img` = (video, audio)):
+    only the video stream is cut; the audio stream stays whole on every rank (replicated compute); the audio ->
+    video cross-attention is local (video queries, whole audio keys), video -> audio gathers the video keys.
+    Anything not exactly splittable (guide attention mask, unexpected shapes) runs every block whole on every rank
+    (same result, no speed-up) with a warning."""
+    to = args["transformer_options"]
+    i = int(ctx.extra.get("next_block", 0))           # core LTX does not set block_index: count the calls
+    ctx.extra["next_block"] = i + 1
+    last = i >= ctx.n_blocks - 1
+    av = isinstance(args["img"], (tuple, list))
+    if not ctx.sharded and not ctx.passthrough:
+        vx = args["img"][0] if av else args["img"]
+        total = int(vx.shape[1])
+        sizes = A.shard_sizes(total, ctx.comm.world)
+        start = sum(sizes[:ctx.comm.rank])
+        sl = slice(start, start + sizes[ctx.comm.rank])
+        why = None
+        if args.get("self_attention_mask") is not None:
+            why = "LTX guide attention strength / mask (per-guide self-attention bias)"
+        elif min(sizes) < 1:
+            why = f"{total} video tokens over {ctx.comm.world} GPUs"
+        else:
+            try:
+                if av:
+                    _ltx_cut_pe(args.get("v_pe"), sl, total)
+                    _ltx_cut_pe(args.get("v_cross_pe"), sl, total)
+                    for k in ("v_timestep", "v_cross_scale_shift_timestep", "v_cross_gate_timestep"):
+                        _ltx_cut_timestep(args.get(k), sl, total)
+                else:
+                    _ltx_cut_pe(args.get("pe"), sl, total)
+                    _ltx_cut_timestep(args.get("vec"), sl, total)
+            except ValueError as e:
+                why = f"LTX {e}"
+        if why:
+            ctx.passthrough = True
+            st = to.get(STATE_KEY)
+            if ctx.comm.rank == 0 and st is not None:
+                st.note(f"{why}: every GPU ran the whole call (no split, same result)", warn=True)
+        else:
+            ctx.total, ctx.sl, ctx.sharded = total, sl, True
+    if ctx.passthrough:
+        out = original(args)
+        if last:
+            ctx.passthrough = False
+            ctx.extra.clear()
+        return out
+    sl, total = ctx.sl, ctx.total
+    local = dict(args)
+    if av:
+        vx, ax = args["img"]
+        if vx.shape[1] == total:
+            vx = vx[:, sl]
+        local["img"] = (vx, ax)
+        if args.get("v_cross_pe") is not None and args["v_cross_pe"][0].shape[1] == total:
+            ctx.extra["v_cross_pe_full"] = args["v_cross_pe"]
+        local["v_pe"] = _ltx_cut_pe(args.get("v_pe"), sl, total)
+        local["v_cross_pe"] = _ltx_cut_pe(args.get("v_cross_pe"), sl, total)
+        for k in ("v_timestep", "v_cross_scale_shift_timestep", "v_cross_gate_timestep"):
+            local[k] = _ltx_cut_timestep(args.get(k), sl, total)
+    else:
+        img = args["img"]
+        local["img"] = img[:, sl] if img.shape[1] == total else img
+        local["pe"] = _ltx_cut_pe(args.get("pe"), sl, total)
+        local["vec"] = _ltx_cut_timestep(args.get("vec"), sl, total)
+    ctx.attn_calls = 0
+    out = original(local)
+    if last:
+        out = dict(out)
+        if av:
+            vx, ax = out["img"]
+            out["img"] = (A.unshard(ctx.comm, vx, dim=1), ax)
+        else:
+            out["img"] = A.unshard(ctx.comm, out["img"], dim=1)
+        ctx.sharded = False
+        ctx.extra.clear()
+    return out
+
+
+class LTXAdapter(Adapter):
+    """LTX-Video / LTX-2 (core comfy/ldm/lightricks/model.py `LTXVModel`) and LTX-2 audio-video
+    (av_model.py `LTXAVModel`): one transformer block list, video tokens split, audio replicated."""
+
+    name = "LTX-Video / LTX-2 (+ audio-video)"
+    classes = ("LTXVModel", "LTXAVModel")
+    img_dim = 1
+    self_attention_marked = True        # only block.attn1 (video self-attention) is exchanged, see _ltx_attn1_forward
+    batch_split = True
+    custom_block = staticmethod(_ltx_block)
+
+    # core LTXBaseModel.forward hands _forward (x, timestep, context, attention_mask, frame_rate,
+    # transformer_options, keyframe_idxs) POSITIONALLY to the diffusion-model wrappers, denoise_mask as a keyword
+    _POS = {"x": 0, "keyframe_idxs": 6}
+
+    def _arg(self, args, kwargs, name):
+        i = self._POS[name]
+        return args[i] if len(args) > i else kwargs.get(name)
+
+    def _video(self, args, kwargs):
+        x = self._arg(args, kwargs, "x")
+        if isinstance(x, (list, tuple)):
+            x = x[0] if x else None
+        return x if isinstance(x, torch.Tensor) else None
+
+    def batch(self, args, kwargs):
+        kf = self._arg(args, kwargs, "keyframe_idxs")
+        if isinstance(kf, torch.Tensor) and kf.dim() > 2 and kf.shape[2] > 0:
+            return 1                    # keyframe / guide tokens: keep the call whole (its grid mask is per call)
+        x = self._video(args, kwargs)
+        return int(x.shape[0]) if x is not None and x.dim() > 0 else 1
+
+    def heads(self, dm):
+        return int(getattr(dm, "num_attention_heads", 0)) or None
+
+    def n_blocks(self, dm):
+        return len(dm.transformer_blocks)
+
+    def tokens_estimate(self, dm, args, kwargs):
+        x = self._video(args, kwargs)
+        if x is None or x.dim() != 5:
+            return None
+        ps = getattr(getattr(dm, "patchifier", None), "patch_size", (1, 1, 1)) or (1, 1, 1)
+        return (x.shape[2] // ps[0]) * (x.shape[3] // ps[1]) * (x.shape[4] // ps[2])
+
+    def prepare(self, dm):
+        import types
+        for b in getattr(dm, "transformer_blocks", None) or []:
+            a1 = getattr(b, "attn1", None)
+            if a1 is not None and not getattr(a1, "_c2c_ltx_self", False):
+                a1.forward = types.MethodType(_ltx_attn1_forward, a1)      # deepcopy re-binds to the copy
+                a1._c2c_ltx_self = True
+            v2a = getattr(b, "video_to_audio_attn", None)
+            if v2a is not None and not getattr(v2a, "_c2c_ltx_v2a", False):
+                v2a.forward = types.MethodType(_ltx_v2a_forward, v2a)
+                v2a._c2c_ltx_v2a = True
+
+
 class BatchOnlyAdapter(Adapter):
     """Any other model: no token split (that needs a per-family adapter), but the call's batch items - cond /
     uncond, image batches, Tile Split's tiles - still go to different GPUs, which needs no model knowledge."""
@@ -419,7 +629,7 @@ class BatchOnlyAdapter(Adapter):
 
 
 ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), AnimateWanAdapter(), S2VWanAdapter(),
-                               MiniMaxH3Adapter(), FluxAdapter())
+                               MiniMaxH3Adapter(), FluxAdapter(), LTXAdapter())
 BATCH_ONLY = BatchOnlyAdapter()
 
 
@@ -449,6 +659,9 @@ class RankCtx:
     sharded: bool = False
     attn_calls: int = 0
     prefix: int = 0                     # replicated leading tokens in self-attention (Flux double-block text)
+    in_self: bool = False               # inside the marked self-attention module (LTX attn1)
+    passthrough: bool = False           # this call runs whole on every rank (not exactly splittable)
+    extra: dict = dataclasses.field(default_factory=dict)
 
 
 def _ctx() -> Optional[RankCtx]:
@@ -507,8 +720,11 @@ def attention_override(func, q, k, v, heads, mask=None, skip_reshape=False, skip
     tok_dim = 2 if skip_reshape else 1
     pre = ctx.prefix
     local_len = ctx.sl.stop - ctx.sl.start + pre
-    is_self = (q.shape[tok_dim] == k.shape[tok_dim] == local_len
-               and (not ctx.adapter.self_attention_first_only or ctx.attn_calls == 1))
+    if ctx.adapter.self_attention_marked:
+        is_self = ctx.in_self and q.shape[tok_dim] == k.shape[tok_dim] == local_len
+    else:
+        is_self = (q.shape[tok_dim] == k.shape[tok_dim] == local_len
+                   and (not ctx.adapter.self_attention_first_only or ctx.attn_calls == 1))
     if not is_self:                                         # cross-attention to replicated context: no exchange
         return _local(func, prev, q, k, v, heads, mask=mask, skip_reshape=skip_reshape,
                       skip_output_reshape=skip_output_reshape, **kw)
