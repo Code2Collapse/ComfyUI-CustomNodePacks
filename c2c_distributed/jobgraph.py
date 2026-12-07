@@ -1,7 +1,8 @@
 """L9.82 slice 3: distributed job graph with the accept gate (A20 Part 16 dependency rule).
 
-Pure Python DAG over job units; no node code, no backend. Units run serially here; later slices hand READY units to a
-backend. The dependency rule lives ONLY in this module, so every backend follows it:
+Pure Python DAG over job units; no node code, no backend. ``run`` executes units serially; ``workers.run_graph``
+(slice 4) hands READY units to TileService workers through ``_begin`` / ``_finish``. The dependency rule lives ONLY in
+this module, so every backend follows it:
 
 * a unit becomes READY only when every dependency is ACCEPTED (PRODUCED is not enough), so continuation segment k+1
   never starts before segment k's last frame / latent state has been accepted;
@@ -110,18 +111,21 @@ class JobGraph:
             if u.state not in (ACCEPTED, REJECTED, BLOCKED):
                 u._set(BLOCKED, why)
 
-    def _execute(self, u: JobUnit) -> None:
+    def _begin(self, u: JobUnit) -> Tuple[Dict[str, Any], int]:
+        """Mark a READY unit RUNNING; return its inputs (accepted dependency results) and this attempt's seed."""
         seed = u.seed + u.attempts * self.seed_step
         u.attempts += 1
         u.seeds_tried.append(seed)
         u._set(RUNNING)
-        inputs = {d: self.units[d].result for d in u.deps}
-        try:
-            u.result = u.fn(inputs, seed)
-        except Exception as exc:                          # a failed run is a rejection, with the reason kept
+        return {d: self.units[d].result for d in u.deps}, seed
+
+    def _finish(self, u: JobUnit, result: Any, error: Optional[str] = None) -> None:
+        """Apply one attempt's outcome: an error is a rejection (reason kept), else PRODUCED then the accept gate."""
+        if error is not None:                             # a failed run is a rejection, with the reason kept
             u.result = None
-            self._rejected(u, f"{type(exc).__name__}: {exc}")
+            self._rejected(u, error)
             return
+        u.result = result
         u._set(PRODUCED)
         if u.accept == MANUAL:
             return
@@ -131,6 +135,15 @@ class JobGraph:
             self._accepted(u)
         else:
             self._rejected(u, why or "rejected by accept predicate")
+
+    def _execute(self, u: JobUnit) -> None:
+        inputs, seed = self._begin(u)
+        try:
+            result = u.fn(inputs, seed)
+        except Exception as exc:
+            self._finish(u, None, f"{type(exc).__name__}: {exc}")
+            return
+        self._finish(u, result)
 
     def _accepted(self, u: JobUnit) -> None:
         u._set(ACCEPTED, "")
