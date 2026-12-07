@@ -288,7 +288,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 

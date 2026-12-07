@@ -126,6 +126,25 @@ def _load_layer_batch(editor_id: str, batch: int, target_hw: Tuple[int, int], fr
     return out, [f"layer_output: {what}; stack (bottom to top): {desc}"]
 
 
+def _as_bhw(mask: torch.Tensor, b: int) -> torch.Tensor:
+    """A MASK as [B,H,W]: [H,W] gains a batch, a [B,1,H,W] channel axis is dropped, one frame repeats to b frames.
+    L7.55 follow-up: a [B,1,H,W] mask used to broadcast into a 5-D preview, and a batch that is neither 1 nor b
+    failed with a bare torch size error."""
+    m = mask
+    if m.ndim == 4 and m.shape[1] == 1:
+        m = m[:, 0]
+    if m.ndim == 2:
+        m = m.unsqueeze(0)
+    if m.ndim != 3:
+        raise ValueError(f"Image Mask Editor: input_mask must be a MASK [B,H,W]; got shape {list(mask.shape)}.")
+    if m.shape[0] == 1 and b > 1:
+        m = m.expand(b, -1, -1)
+    if m.shape[0] != b:
+        raise ValueError(f"Image Mask Editor: input_mask has {m.shape[0]} frames but the image has {b} - give one "
+                         f"mask frame (used for every frame) or exactly {b}.")
+    return m
+
+
 def _combine_masks(
     painted: torch.Tensor,
     input_mask: Optional[torch.Tensor],
@@ -138,11 +157,7 @@ def _combine_masks(
     base = painted.float() / 255.0
     if input_mask is None or input_mask.numel() == 0:
         return base
-    im = input_mask
-    if im.ndim == 2:
-        im = im.unsqueeze(0)
-    if im.shape[0] == 1 and batch > 1:
-        im = im.expand(batch, -1, -1)
+    im = _as_bhw(input_mask, batch)
     im = im.detach().to(base.device).float().clamp(0.0, 1.0)   # masks may arrive on the GPU
     if im.shape[-2:] != (h, w):
         im = torch.nn.functional.interpolate(
@@ -175,11 +190,7 @@ def _MODE_DEFAULTS() -> dict:
 
 def _fit(mask: torch.Tensor, b: int, h: int, w: int) -> torch.Tensor:
     """A mask [B,H,W] (or [H,W]) brought to b frames of h x w; unchanged when it already fits."""
-    m = mask.float()
-    if m.ndim == 2:
-        m = m.unsqueeze(0)
-    if m.shape[0] == 1 and b > 1:
-        m = m.expand(b, -1, -1)
+    m = _as_bhw(mask, b).float()
     if tuple(m.shape[-2:]) != (h, w):
         m = torch.nn.functional.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear",
                                             align_corners=False).squeeze(1)
@@ -202,7 +213,8 @@ def _combine_float(base: torch.Tensor, input_mask: Optional[torch.Tensor], combi
 
 
 def _preview_overlay(image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """IMAGE [B,H,W,3] with fixed-colour mask overlay."""
+    """IMAGE [B,H,W,3] with fixed-colour mask overlay (an RGBA image previews its RGB; L7.55 follow-up)."""
+    image = image[..., :3]
     m = mask.to(image.device, image.dtype).unsqueeze(-1)
     r, g, b = _PREVIEW_RGB
     overlay = torch.tensor([r, g, b], device=image.device, dtype=image.dtype).view(1, 1, 1, 3)
