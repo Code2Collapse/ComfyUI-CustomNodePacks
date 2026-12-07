@@ -17,11 +17,15 @@ Reply:
     {
         "success": true,
         "data": {
-            "summary": {"errors": int, "warnings": int, "infos": int},
+            "summary": {"errors": int, "warnings": int, "infos": int,
+                        "optimizations": int},
             "findings": [
                 {
                     "id": "missing_input",
-                    "severity": "error" | "warning" | "info",
+                    "severity": "error" | "warning" | "info" | "optimization",
+                    # L9.83 S1, findings inside a subgraph only:
+                    # "node_id": "7:5" (composite instance path),
+                    # "graph_path": [7], "subgraph_id": "...", "subgraph_name": "..."
                     "node_id": 12,
                     "node_type": "KSampler",
                     "title": "Required input 'model' is not connected",
@@ -125,6 +129,18 @@ RULES: List[Dict[str, str]] = [
     {"id": "vae_unet_family_mismatch", "severity": "error",
      "title": "VAE model family differs from UNet/checkpoint family",
      "description": "Wiring an SDXL VAE to an SD1.5 UNet (or vice-versa) yields broken latents."},
+    # ---- L9.83 S1: subgraph-aware checks
+    {"id": "broken_subgraph_interface", "severity": "error",
+     "title": "Broken subgraph interface",
+     "description": "A subgraph instance points at a missing definition, or a link uses an interface slot "
+                    "(subgraph input/output) or an inner node that does not exist."},
+    {"id": "subgraph_unused_input", "severity": "optimization",
+     "title": "Subgraph input is not used inside",
+     "description": "A subgraph interface input is not wired to any node inside the subgraph; "
+                    "remove it to simplify the interface."},
+    {"id": "vault_protected", "severity": "info",
+     "title": "Protected (Vault), not analysed",
+     "description": "C2C Vault contents are never read by the Doctor."},
 ]
 
 _RULES_BY_ID = {r["id"]: r for r in RULES}
@@ -162,6 +178,9 @@ def _normalize_links(wf: Dict[str, Any]) -> List[Tuple[int, int, int, int, int, 
     """LiteGraph links are arrays: [link_id, src_node, src_slot, dst_node, dst_slot, type]."""
     out: List[Tuple[int, int, int, int, int, str]] = []
     for ln in wf.get("links", []) or []:
+        if isinstance(ln, dict):  # subgraph definitions serialize links as objects
+            ln = [ln.get("id"), ln.get("origin_id"), ln.get("origin_slot"),
+                  ln.get("target_id"), ln.get("target_slot"), ln.get("type") or ""]
         if isinstance(ln, list) and len(ln) >= 5:
             try:
                 out.append((int(ln[0]), int(ln[1]), int(ln[2]),
@@ -303,8 +322,8 @@ _CHECKPOINT_TYPES = ("CheckpointLoaderSimple", "CheckpointLoader",
                      "UNETLoader")
 
 
-def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
-    """Run all static checks. Returns the response payload (see module docstring)."""
+def _analyze_flat(workflow: Dict[str, Any]) -> Dict[str, Any]:
+    """Run all static checks on ONE graph level (root or one subgraph definition)."""
     nodes = _normalize_nodes(workflow)
     links = _normalize_links(workflow)
     findings: List[Dict[str, Any]] = []
@@ -595,17 +614,220 @@ def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
             fix_hint="Add a KSampler if you intended to generate an image."))
 
     # ---------- summary
-    summary = {"errors": 0, "warnings": 0, "infos": 0}
+    return {"summary": _summarize(findings), "findings": findings, "stats": stats}
+
+
+def _summarize(findings: List[Dict[str, Any]]) -> Dict[str, int]:
+    summary = {"errors": 0, "warnings": 0, "infos": 0, "optimizations": 0}
     for f in findings:
         s = f["severity"]
         if s == "error":
             summary["errors"] += 1
         elif s == "warning":
             summary["warnings"] += 1
+        elif s == "optimization":
+            summary["optimizations"] += 1
         else:
             summary["infos"] += 1
+    return summary
 
-    return {"summary": summary, "findings": findings, "stats": stats}
+
+# ------------------------------------------------- L9.83 S1: subgraph walk
+_VAULT_TYPES = frozenset(("C2C_SecureSubgraph", "C2C_SecureSubgraphOutput",
+                          "C2C_VaultLocked", "C2C_VaultSealed"))
+_SG_INPUT_NODE = -10    # subgraph interface pseudo-nodes in definition links
+_SG_OUTPUT_NODE = -20
+# whole-workflow rules that are meaningless for one subgraph on its own
+_ROOT_ONLY_RULES = frozenset(("no_sampler", "orphan_output"))
+_MAX_SUBGRAPH_DEPTH = 32
+_UUID_RE = None
+
+
+def _looks_like_subgraph_ref(ntype: str) -> bool:
+    global _UUID_RE
+    if _UUID_RE is None:
+        import re
+        _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    return bool(_UUID_RE.match(ntype))
+
+
+def _is_vault_node(n: Dict[str, Any]) -> bool:
+    props = n.get("properties")
+    if isinstance(props, dict) and "c2c_vault" in props:
+        return True
+    return str(n.get("type", "") or n.get("class_type", "")) in _VAULT_TYPES
+
+
+def _is_vault_definition(d: Dict[str, Any]) -> bool:
+    for key in ("extra", "properties"):
+        v = d.get(key)
+        if isinstance(v, dict) and "c2c_vault" in v:
+            return True
+    return False
+
+
+def _collect_definitions(wf: Dict[str, Any], out: Dict[str, Dict[str, Any]], depth: int = 0) -> None:
+    defs = wf.get("definitions")
+    if depth > _MAX_SUBGRAPH_DEPTH or not isinstance(defs, dict):
+        return
+    for d in defs.get("subgraphs") or []:
+        if isinstance(d, dict) and d.get("id") is not None and str(d["id"]) not in out:
+            out[str(d["id"])] = d
+            _collect_definitions(d, out, depth + 1)
+
+
+def _vault_finding(n: Dict[str, Any], node_id: Any) -> Dict[str, Any]:
+    # type and id only: no widget, property or payload of the vault is read
+    ntype = str(n.get("type", "") or n.get("class_type", ""))
+    return _finding("vault_protected", node_id=node_id, node_type=ntype,
+                    detail="C2C Vault: protected, not analysed.",
+                    fix_hint="Open the vault (with its password) to edit what is inside.")
+
+
+def _check_interface(defn: Dict[str, Any], nodes: List[Dict[str, Any]],
+                     links: List[Tuple[int, int, int, int, int, str]], name: str
+                     ) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    n_in = len(defn.get("inputs") or [])
+    n_out = len(defn.get("outputs") or [])
+    ids = {int(n.get("id", -1)) for n in nodes}
+    used_inputs = set()
+    for lid, sn, ss, dn, ds, _t in links:
+        problems = []
+        if sn == _SG_INPUT_NODE:
+            if ss >= n_in:
+                problems.append(f"link #{lid} reads subgraph input slot {ss}, but '{name}' has {n_in} input(s)")
+            used_inputs.add(ss)
+        elif sn not in ids:
+            problems.append(f"link #{lid} starts at node #{sn}, which is not inside '{name}'")
+        if dn == _SG_OUTPUT_NODE:
+            if ds >= n_out:
+                problems.append(f"link #{lid} writes subgraph output slot {ds}, but '{name}' has {n_out} output(s)")
+        elif dn not in ids:
+            problems.append(f"link #{lid} ends at node #{dn}, which is not inside '{name}'")
+        for p in problems:
+            out.append(_finding("broken_subgraph_interface", detail=p + ".",
+                                fix_hint="Open the subgraph and re-wire or remove the broken link."))
+    for i, sin in enumerate(defn.get("inputs") or []):
+        if i in used_inputs:
+            continue
+        label = (sin or {}).get("label") or (sin or {}).get("name") or f"input {i}"
+        out.append(_finding("subgraph_unused_input",
+                            detail=f"Input '{label}' of subgraph '{name}' is not connected to anything inside.",
+                            fix_hint="Remove the input from the subgraph interface, or wire it inside."))
+    return out
+
+
+def _check_instances(nodes: List[Dict[str, Any]], defs: Dict[str, Dict[str, Any]]
+                     ) -> List[Dict[str, Any]]:
+    """Instance-side interface checks at one graph level (node_id = local id)."""
+    out: List[Dict[str, Any]] = []
+    for n in nodes:
+        ntype = str(n.get("type", "") or "")
+        if _is_vault_node(n):
+            continue
+        nid = int(n.get("id", -1))
+        defn = defs.get(ntype)
+        if defn is None:
+            if _looks_like_subgraph_ref(ntype):
+                out.append(_finding(
+                    "broken_subgraph_interface", node_id=nid, node_type=ntype,
+                    detail=f"Node #{nid} is a subgraph instance, but its definition {ntype} is missing "
+                           f"from the workflow.",
+                    fix_hint="Re-import the subgraph or replace the node."))
+            continue
+        name = str(defn.get("name") or ntype)
+        n_in = len(defn.get("inputs") or [])
+        n_out = len(defn.get("outputs") or [])
+        for i, inp in enumerate(n.get("inputs") or []):
+            if i >= n_in and isinstance(inp, dict) and inp.get("link") is not None:
+                out.append(_finding(
+                    "broken_subgraph_interface", node_id=nid, node_type=name,
+                    detail=f"Instance #{nid} has a wire into input {i} ('{inp.get('name', i)}'), "
+                           f"but subgraph '{name}' declares {n_in} input(s).",
+                    fix_hint="Remove the stale wire, or add the input back to the subgraph."))
+        for j, o in enumerate(n.get("outputs") or []):
+            if j >= n_out and isinstance(o, dict) and o.get("links"):
+                out.append(_finding(
+                    "broken_subgraph_interface", node_id=nid, node_type=name,
+                    detail=f"Instance #{nid} has wires from output {j} ('{o.get('name', j)}'), "
+                           f"but subgraph '{name}' declares {n_out} output(s).",
+                    fix_hint="Remove the stale wire, or add the output back to the subgraph."))
+    return out
+
+
+def analyze(workflow: Dict[str, Any]) -> Dict[str, Any]:
+    """Run all static checks on the root graph and, recursively, inside every
+    subgraph instance (L9.83 S1). Root findings keep their historic shape; a
+    finding inside a subgraph carries a composite node_id ("7:5") and
+    graph_path/subgraph_id/subgraph_name. Vault-protected nodes and
+    definitions are never read."""
+    defs: Dict[str, Dict[str, Any]] = {}
+    _collect_definitions(workflow, defs)
+    root_nodes = _normalize_nodes(workflow)
+    vault_root = [n for n in root_nodes if _is_vault_node(n)]
+    if vault_root:
+        workflow = {**workflow, "nodes": [n for n in root_nodes if not _is_vault_node(n)]}
+    res = _analyze_flat(workflow)
+    findings = res["findings"]
+    stats = res["stats"]
+    for n in vault_root:
+        findings.append(_vault_finding(n, int(n.get("id", -1))))
+    if not defs:
+        res["summary"] = _summarize(findings)
+        return res
+
+    findings.extend(_check_instances(root_nodes, defs))
+    seen: set = set()
+    sg_nodes = 0
+
+    def walk(nodes: List[Dict[str, Any]], path: List[int], depth: int) -> None:
+        nonlocal sg_nodes
+        if depth > _MAX_SUBGRAPH_DEPTH:
+            return
+        for inst in nodes:
+            ntype = str(inst.get("type", "") or "")
+            defn = defs.get(ntype)
+            if defn is None or _is_vault_node(inst):
+                continue
+            ipath = path + [int(inst.get("id", -1))]
+            prefix = ":".join(str(p) for p in ipath)
+            if _is_vault_definition(defn):
+                if ntype not in seen:
+                    seen.add(ntype)
+                    findings.append(_vault_finding(inst, prefix if path else ipath[-1]))
+                continue
+            if ntype in seen:      # each definition is reported once (first instance)
+                continue
+            seen.add(ntype)
+            name = str(defn.get("name") or ntype)
+            inner_all = _normalize_nodes(defn)
+            inner = [n for n in inner_all if not _is_vault_node(n)]
+            sg_nodes += len(inner)
+            inner_links = _normalize_links(defn)
+            sub = _analyze_flat({"nodes": inner, "links": inner_links})
+            local = [f for f in sub["findings"] if f["id"] not in _ROOT_ONLY_RULES]
+            local.extend(_check_interface(defn, inner_all, inner_links, name))
+            local.extend(_check_instances(inner, defs))
+            for n in inner_all:
+                if _is_vault_node(n):
+                    local.append(_vault_finding(n, int(n.get("id", -1))))
+            for f in local:
+                nid = f.get("node_id")
+                f["node_id"] = f"{prefix}:{nid}" if nid is not None else prefix
+                if nid is None:
+                    f["node_type"] = name
+                f["graph_path"] = list(ipath)
+                f["subgraph_id"] = ntype
+                f["subgraph_name"] = name
+                findings.append(f)
+            walk(inner, ipath, depth + 1)
+
+    walk(_normalize_nodes(workflow), [], 0)
+    stats["subgraphs"] = len(seen)
+    stats["subgraph_nodes"] = sg_nodes
+    res["summary"] = _summarize(findings)
+    return res
 
 
 # ----------------------------------------------------- v2 P0.5 rule checks

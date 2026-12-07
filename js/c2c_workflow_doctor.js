@@ -22,8 +22,9 @@ const BTN_ID = "c2c-doctor-btn";
 const PANEL_ID = "c2c-doctor-panel";
 const SETTING_SHOW_BTN = "c2c.doctor.showButton";
 
-const SEV_COLOR = { error: C.red, warning: C.yellow, info: C.blue };
-const SEV_ICON  = { error: "✖", warning: "⚠", info: "ℹ" };
+// L9.83 S1: "optimization" = a simplification hint, ranked after info
+const SEV_COLOR = { error: C.red, warning: C.yellow, info: C.blue, optimization: C.green };
+const SEV_ICON  = { error: "✖", warning: "⚠", info: "ℹ", optimization: "⚙" };
 
 function focusNode(nid) {
     // Subgraph-aware: nid may be inside a nested subgraph the root
@@ -46,7 +47,7 @@ function focusNode(nid) {
 }
 
 function severityChip(sev, count) {
-    const cls = sev === "error" ? "error" : sev === "warning" ? "warn" : "info";
+    const cls = sev === "error" ? "error" : sev === "warning" ? "warn" : sev === "optimization" ? "ok" : "info";
     return `<span class="c2c-win-chip ${cls}" style="margin-right:6px">${SEV_ICON[sev]} ${count} ${sev}</span>`;
 }
 
@@ -126,7 +127,7 @@ function _renderFindings(refs) {
              </div>`;
         return;
     }
-    const order = { error: 0, warning: 1, info: 2 };
+    const order = { error: 0, warning: 1, info: 2, optimization: 3 };
     const sorted = [...findings].sort((a, b) => (order[a.severity] - order[b.severity]) || a.id.localeCompare(b.id));
     body.innerHTML = "";
     sorted.forEach((f, idx) => {
@@ -146,13 +147,15 @@ function _renderFindings(refs) {
                <span style="flex:1"></span>
                ${nodeLink}
              </div>
+             ${f.subgraph_name ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
              <div style="margin-top:3px;color:${C.fg};font-size:11px">${esc(f.detail || "")}</div>
              ${f.fix_hint ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">💡 ${esc(f.fix_hint)}</div>` : ""}
              ${fixBtn}`;
         body.appendChild(row);
     });
     body.querySelectorAll(".nodelink").forEach(a => {
-        a.onclick = () => focusNode(parseInt(a.dataset.id, 10));
+        // subgraph findings carry a composite id ("7:5"): keep it a string (L9.83 S1)
+        a.onclick = () => focusNode(a.dataset.id);
     });
     body.querySelectorAll(".c2c-apply-fix").forEach(btn => {
         btn.onclick = async () => {
@@ -251,7 +254,8 @@ async function refresh(refs) {
     refs.setSubtitle(
         severityChip("error", summary.errors) +
         severityChip("warning", summary.warnings) +
-        severityChip("info", summary.infos));
+        severityChip("info", summary.infos) +
+        (summary.optimizations ? severityChip("optimization", summary.optimizations) : ""));
     refs.setMeta(`${stats.nodes}n · ${stats.links}l · ${stats.samplers}s`);
     refs.setStatus("");
     _renderActiveTab(refs);

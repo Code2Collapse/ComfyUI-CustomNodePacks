@@ -225,15 +225,16 @@ let _lastLint = null;
 
 function _doctorStatus() {
     const f = (_lastLint && _lastLint.report && _lastLint.report.findings) || [];
-    let err = 0, warn = 0, info = 0;
+    let err = 0, warn = 0, info = 0, opt = 0;
     for (const x of f) {
         const s = (x.severity || "info").toLowerCase();
         if (s === "error" || s === "critical") err++;
         else if (s === "warning" || s === "warn") warn++;
+        else if (s === "optimization") opt++;
         else info++;
     }
     const sev = err > 0 ? "err" : warn > 0 ? "warn" : "ok";
-    return { sev, error: err, warning: warn, info, total: f.length };
+    return { sev, error: err, warning: warn, info, optimization: opt, total: f.length };
 }
 
 function _broadcastStatus() {
@@ -535,7 +536,8 @@ function updateCounts() {
     _panelRefs.counts.innerHTML =
         `<span class="c2c-doc-pill pill-err">err ${s.error}</span> ` +
         `<span class="c2c-doc-pill pill-warn">warn ${s.warning}</span> ` +
-        `<span class="c2c-doc-pill pill-info">info ${s.info}</span>`;
+        `<span class="c2c-doc-pill pill-info">info ${s.info}</span>` +
+        (s.optimization ? ` <span class="c2c-doc-pill pill-ok">opt ${s.optimization}</span>` : "");
     // Toolbar button colour
     const btn = document.getElementById(BTN_ID);
     if (btn) {
@@ -598,15 +600,16 @@ async function renderLint(body) {
             `</div>`;
         return;
     }
-    const bySev = { error: [], warning: [], info: [] };
+    const bySev = { error: [], warning: [], info: [], optimization: [] };
     for (const f of findings) {
         const k = (f.severity || "info").toLowerCase();
         (bySev[k === "critical" ? "error" : k === "warn" ? "warning" : k] || bySev.info).push(f);
     }
-    const sevName = { error: "Errors", warning: "Warnings", info: "Info" };
-    const sevPill = { error: "err", warning: "warn", info: "info" };
+    // L9.83 S1: optimization = simplification hints, listed after info
+    const sevName = { error: "Errors", warning: "Warnings", info: "Info", optimization: "Optimizations" };
+    const sevPill = { error: "err", warning: "warn", info: "info", optimization: "ok" };
     let html = `<div class="c2c-doc-section"><h3>Workflow Lint</h3>`;
-    for (const sev of ["error", "warning", "info"]) {
+    for (const sev of ["error", "warning", "info", "optimization"]) {
         const arr = bySev[sev];
         if (!arr.length) continue;
         html += `<div style="margin: 6px 0 8px;"><b>${esc(sevName[sev])}</b> <span class="c2c-doc-pill pill-${sevPill[sev]}">${arr.length}</span></div>`;
@@ -622,6 +625,7 @@ async function renderLint(body) {
                 <span class="ftitle">${esc(f.message || f.title || "")}</span>
                 ${nid != null ? `<button class="c2c-doc-iconbtn" data-jump="${esc(nid)}" title="Focus node">Node #${esc(nid)}</button>` : ""}
               </div>
+              ${f.subgraph_name ? `<div class="fbody" style="opacity:.75">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
               ${f.detail ? `<div class="fbody">${esc(f.detail)}</div>` : ""}
               ${fixes.length ? `<div class="ffix">${
                   fixes.map((fx, i) =>
@@ -646,7 +650,7 @@ async function renderLint(body) {
             // find this finding by index in flat order
             const allCards = Array.from(body.querySelectorAll(".c2c-doc-finding"));
             const idx = allCards.indexOf(card);
-            const flat = [...bySev.error, ...bySev.warning, ...bySev.info];
+            const flat = [...bySev.error, ...bySev.warning, ...bySev.info, ...bySev.optimization];
             const f = flat[idx];
             const fix = f && f._fixes && f._fixes[Number(b.dataset.fix)];
             if (!fix) return;
