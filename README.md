@@ -2350,7 +2350,8 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
   here until the onnx/protobuf install is fixed. No quality claim is made from it yet.
 - **Control AOV weight-free modes** (2026-12-07): `id_matte_model = classical_regions` (k-means colour regions; IDs
   follow colour, not objects) and `normal_model = classical_from_image` (Sobel normals of the classical depth
-  heuristic). Both need no weights, are APPROXIMATE, not model inference, and say so in `info`.
+  heuristic), plus `depth_model = classical_approx` (vertical position + sharpness + haze). All three need no
+  weights, are APPROXIMATE, not model inference, and say so in `info`.
 - **C2C Multi-GPU Split** splits each model call over the GPUs of one machine, on Windows and Linux (no NCCL
   needed). Each GPU holds a full copy of the model, made by ComfyUI's own multi-GPU loader. Put it last in the model
   chain. With one GPU the model passes through unchanged.

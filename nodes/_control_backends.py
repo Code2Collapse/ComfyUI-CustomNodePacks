@@ -245,8 +245,18 @@ def _assign(feat, centres, chunk=131072):
 def classical_region_labels(frames_rgb, k=8, pos_weight=0.35, iters=12, sample=20000):
     """List of [H,W,3] float frames -> list of [H,W] int labels. k-means (k-means++ seeded with a fixed RNG) on a
     subsample of frame 0; every frame is then assigned to those centres. Pure NumPy, deterministic."""
+    centres = _classical_region_centres(frames_rgb[0], k, pos_weight, iters, sample)
+    out = []
+    for fr in frames_rgb:
+        fr = np.asarray(fr, np.float32)[..., :3]
+        out.append(_assign(_region_features(fr, pos_weight), centres).reshape(fr.shape[:2]))
+    return out
+
+
+def _classical_region_centres(frame0, k=8, pos_weight=0.35, iters=12, sample=20000):
+    """k-means centres (luma-sorted) fitted on a subsample of one [H,W,3] frame."""
     rng = np.random.default_rng(0)
-    f0 = _region_features(np.asarray(frames_rgb[0], np.float32)[..., :3], pos_weight)
+    f0 = _region_features(np.asarray(frame0, np.float32)[..., :3], pos_weight)
     pts = f0[rng.choice(len(f0), size=min(sample, len(f0)), replace=False)]
     k = max(2, min(int(k), len(_REGION_PALETTE), len(pts)))
     centres = [pts[rng.integers(len(pts))]]
@@ -261,12 +271,7 @@ def classical_region_labels(frames_rgb, k=8, pos_weight=0.35, iters=12, sample=2
             break
         centres = new.astype(np.float32)
     # stable ID order: sort clusters by luma so the palette assignment does not depend on seeding order
-    centres = centres[np.argsort(centres[:, 0], kind="stable")]
-    out = []
-    for fr in frames_rgb:
-        fr = np.asarray(fr, np.float32)[..., :3]
-        out.append(_assign(_region_features(fr, pos_weight), centres).reshape(fr.shape[:2]))
-    return out
+    return centres[np.argsort(centres[:, 0], kind="stable")]
 
 
 def run_classical_regions(image_bhwc, k=8):
@@ -274,10 +279,20 @@ def run_classical_regions(image_bhwc, k=8):
     image_bhwc = _bhwc(image_bhwc)
     if image_bhwc is None:
         return None, "classical_regions: no image"
-    frames = [image_bhwc[i].detach().cpu().float().numpy() for i in range(image_bhwc.shape[0])]
-    labels = classical_region_labels(frames, k=k)
-    out = torch.from_numpy(np.stack([_REGION_PALETTE[l] for l in labels]).astype(np.float32))
-    return out, "WARNING " + CLASSICAL_REGIONS_NOTE
+    # L7.28: one frame at a time into a preallocated float32 output (was a float copy of every frame + int64 labels
+    # + palette list + np.stack + astype copy, ~45 B/pixel of whole-clip temporaries). Output is identical.
+    b, h, w = int(image_bhwc.shape[0]), int(image_bhwc.shape[1]), int(image_bhwc.shape[2])
+
+    def frame(i):
+        return image_bhwc[i].detach().cpu().float().numpy()[..., :3]
+
+    centres = _classical_region_centres(frame(0), k=k)
+    out = np.empty((b, h, w, 3), np.float32)
+    for i in range(b):
+        lab = _assign(_region_features(frame(i), 0.35), centres).reshape(h, w)
+        np.take(_REGION_PALETTE, lab, axis=0, out=out[i])
+        del lab
+    return torch.from_numpy(out), "WARNING " + CLASSICAL_REGIONS_NOTE
 
 
 def run_classical_normals(image_bhwc):
