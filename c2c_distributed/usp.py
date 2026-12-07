@@ -95,6 +95,8 @@ class Adapter:
         return None
 
     control_split = False               # True: ControlNet residuals are cut per rank (take_control + the block)
+    cfg_groups = False                  # True: cond / uncond run as separate model calls (the model takes batch 1
+                                        # only), so they go to separate GPU groups at the calc_cond_batch level
 
     def control(self, args, kwargs):
         """The call's ControlNet residual dict (core model_base passes `control=` as a keyword), or None."""
@@ -298,6 +300,8 @@ class MiniMaxH3Adapter(Adapter):
     name = "MiniMax H3"
     classes = ("MiniMaxH3Model",)
     img_dim = 0                         # packed stream [N, C], batch 1
+    cfg_groups = True                   # core runs batch 1 only (MiniMaxH3Model._forward raises otherwise), so cond and
+                                        # uncond are two calls: each goes to its own GPU group, which token-splits it
     self_attention_first_only = False   # the block's only attention is self-attention
 
     def heads(self, dm):
@@ -1150,7 +1154,89 @@ def calc_cond_batch_wrapper(executor, model, conds, x_in, timestep, model_option
     to[RANKS_KEY] = ranks
     to[POOL_KEY] = model_options.get("multigpu_thread_pool")
     mo["transformer_options"] = to
+    groups = _cfg_group_count(model, conds, ranks)
+    if groups >= 2:
+        return _cfg_group_call(executor, model, conds, x_in, timestep, mo, ranks, groups, state)
     return executor(model, conds, x_in, timestep, mo)
+
+
+# ── cond / uncond on separate GPU groups (models that take batch 1: MiniMax H3) ───────────────────────────────
+
+def _cfg_group_count(model, conds, ranks) -> int:
+    """How many GPU groups the call's conds go to: the largest divisor of the GPU count that is <= the number of
+    live conds; 1 = no group split (one cond, e.g. turbo at CFG 1, an adapter without cfg_groups, ControlNet)."""
+    dm = getattr(model, "diffusion_model", None)
+    ad = adapter_for(dm) if dm is not None else None
+    if ad is None or not ad.cfg_groups:
+        return 1
+    live = [c for c in conds if c]
+    if len(live) < 2 or len(ranks) < 2:
+        return 1
+    if any(isinstance(x, dict) and x.get("control") is not None for c in live for x in c):
+        return 1                            # control objects are per device: keep the one-call-at-a-time path
+    world = len(ranks)
+    return max(d for d in range(1, min(len(live), world) + 1) if world % d == 0)
+
+
+def _cfg_assign(conds, groups: int) -> List[List[int]]:
+    """cond indices per group: the live conds round-robin (cond -> group 0, uncond -> group 1, ...)."""
+    live = [i for i, c in enumerate(conds) if c]
+    return [live[g::groups] for g in range(groups)]
+
+
+def _cfg_merge(conds, x_in, outs, assign):
+    """Each cond's output from the group that ran it; conds no group ran (None) keep group 0's zeros."""
+    merged = list(outs[0])
+    for g, idx in enumerate(assign):
+        for i in idx:
+            merged[i] = outs[g][i].to(x_in.device) if hasattr(outs[g][i], "to") else outs[g][i]
+    return merged
+
+
+def _cfg_group_call(executor, model, conds, x_in, timestep, mo, ranks, groups: int, state):
+    size = len(ranks) // groups
+    assign = _cfg_assign(conds, groups)
+    group_ranks = [ranks[g * size:(g + 1) * size] for g in range(groups)]
+    to = mo["transformer_options"]
+    state.note(f"CFG groups: {groups} groups x {size} GPU{'s' if size > 1 else ''} (cond / uncond in parallel) "
+               f"over {groups * size} GPUs")
+    models = [model]
+    for g in range(1, groups):
+        patcher = group_ranks[g][0][1]
+        bm = getattr(patcher, "model", None)
+        if bm is not None and getattr(bm, "current_patcher", None) is None and patcher in (state.sim or []):
+            patcher.pre_run()               # simulated copies are not run by the sampler (core pre_runs real clones)
+        if bm is None or getattr(bm, "current_patcher", None) is None:
+            state.note("CFG groups: a GPU group's model copy is not loaded, cond / uncond ran one after the other",
+                       warn=True)
+            return executor(model, conds, x_in, timestep, mo)
+        models.append(bm)
+
+    def group_fn(comm: Comm):
+        g = comm.rank
+        dev = torch.device(group_ranks[g][0][0])
+        own = [c if i in assign[g] else None for i, c in enumerate(conds)]
+        g_to = dict(to)
+        g_to[RANKS_KEY] = group_ranks[g]
+        g_mo = dict(mo)
+        g_mo["transformer_options"] = g_to
+        if g == 0:
+            return executor(model, own, x_in, timestep, g_mo)
+        try:
+            import comfy.model_management as mm
+            mm.set_torch_device(dev)
+        except Exception:  # noqa: BLE001 - CPU / older core: nothing to select
+            pass
+        xi = x_in.to(dev) if x_in.device != dev else x_in
+        ts = timestep.to(dev) if isinstance(timestep, torch.Tensor) and timestep.device != dev else timestep
+        g_to = _move_options(g_to, dev)
+        g_mo["transformer_options"] = g_to
+        with torch.no_grad():
+            return executor(models[g], own, xi, ts, g_mo)
+
+    devices = [torch.device(gr[0][0]) for gr in group_ranks]
+    outs = run_ranks(groups, group_fn, devices=devices, timeout=state.timeout)
+    return _cfg_merge(conds, x_in, outs, assign)
 
 
 # ── node-side setup ─────────────────────────────────────────────────────────────────────────────────────────
