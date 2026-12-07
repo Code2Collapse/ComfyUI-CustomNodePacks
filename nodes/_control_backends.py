@@ -210,6 +210,85 @@ def run_classical_depth(image_bhwc):
     return _clip_norm(frames), "WARNING " + CLASSICAL_DEPTH_NOTE
 
 
+# ----------------------------------------------------------------- classical ID matte (L7.89, no weights)
+CLASSICAL_REGIONS_NOTE = ("classical_regions: APPROXIMATE ID matte, NOT model inference - k-means colour+position "
+                          "clusters (numpy, no weights). Regions follow colour, not objects: one object can split, two "
+                          "similar-coloured objects can merge. Cluster centres come from frame 0 and are reused for "
+                          "later frames, so IDs stay stable while the colours do.")
+# Fixed, high-contrast ID colours (index = cluster id); deterministic so a re-run gives the same matte.
+_REGION_PALETTE = np.array([
+    [230, 25, 75], [60, 180, 75], [255, 225, 25], [0, 130, 200], [245, 130, 48], [145, 30, 180],
+    [70, 240, 240], [240, 50, 230], [210, 245, 60], [250, 190, 212], [0, 128, 128], [170, 110, 40]],
+    dtype=np.float32) / 255.0
+
+
+def _region_features(rgb, pos_weight):
+    """[H,W,3] 0..1 -> [H*W,5] features: approximately perceptual colour (opponent space) + weighted x,y."""
+    h, w = rgb.shape[:2]
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    f = np.stack([luma, (r - g), 0.5 * (r + g) - b,
+                  pos_weight * np.repeat(np.linspace(0, 1, w, dtype=np.float32)[None, :], h, 0),
+                  pos_weight * np.repeat(np.linspace(0, 1, h, dtype=np.float32)[:, None], w, 1)], -1)
+    return f.reshape(-1, 5).astype(np.float32)
+
+
+def _assign(feat, centres, chunk=131072):
+    """Nearest centre per row, chunked so a 4K frame never builds an N x k x 5 temporary (low RAM)."""
+    out = np.empty(len(feat), np.int64)
+    for i in range(0, len(feat), chunk):
+        f = feat[i:i + chunk]
+        out[i:i + chunk] = ((f[:, None, :] - centres[None, :, :]) ** 2).sum(-1).argmin(1)
+    return out
+
+
+def classical_region_labels(frames_rgb, k=8, pos_weight=0.35, iters=12, sample=20000):
+    """List of [H,W,3] float frames -> list of [H,W] int labels. k-means (k-means++ seeded with a fixed RNG) on a
+    subsample of frame 0; every frame is then assigned to those centres. Pure NumPy, deterministic."""
+    rng = np.random.default_rng(0)
+    f0 = _region_features(np.asarray(frames_rgb[0], np.float32)[..., :3], pos_weight)
+    pts = f0[rng.choice(len(f0), size=min(sample, len(f0)), replace=False)]
+    k = max(2, min(int(k), len(_REGION_PALETTE), len(pts)))
+    centres = [pts[rng.integers(len(pts))]]
+    for _ in range(1, k):  # k-means++ seeding
+        d = ((pts[:, None, :] - np.asarray(centres)[None]) ** 2).sum(-1).min(1)
+        centres.append(pts[rng.choice(len(pts), p=d / d.sum())] if d.sum() > 0 else pts[rng.integers(len(pts))])
+    centres = np.asarray(centres, np.float32)
+    for _ in range(iters):
+        lab = _assign(pts, centres)
+        new = np.stack([pts[lab == j].mean(0) if np.any(lab == j) else centres[j] for j in range(k)])
+        if np.allclose(new, centres, atol=1e-5):
+            break
+        centres = new.astype(np.float32)
+    # stable ID order: sort clusters by luma so the palette assignment does not depend on seeding order
+    centres = centres[np.argsort(centres[:, 0], kind="stable")]
+    out = []
+    for fr in frames_rgb:
+        fr = np.asarray(fr, np.float32)[..., :3]
+        out.append(_assign(_region_features(fr, pos_weight), centres).reshape(fr.shape[:2]))
+    return out
+
+
+def run_classical_regions(image_bhwc, k=8):
+    """Weight-free approximate ID matte for every frame -> ([B,H,W,3] palette colours, note)."""
+    image_bhwc = _bhwc(image_bhwc)
+    if image_bhwc is None:
+        return None, "classical_regions: no image"
+    frames = [image_bhwc[i].detach().cpu().float().numpy() for i in range(image_bhwc.shape[0])]
+    labels = classical_region_labels(frames, k=k)
+    out = torch.from_numpy(np.stack([_REGION_PALETTE[l] for l in labels]).astype(np.float32))
+    return out, "WARNING " + CLASSICAL_REGIONS_NOTE
+
+
+def run_classical_normals(image_bhwc):
+    """Weight-free approximate normals: Sobel normals of the classical_approx depth heuristic."""
+    d, _ = run_classical_depth(image_bhwc)
+    if d is None:
+        return None, "classical_from_image: no image"
+    return normals_from_depth(d), ("WARNING classical_from_image: APPROXIMATE normals, NOT model inference - Sobel "
+                                   "normals of the classical_approx depth heuristic (see its limits).")
+
+
 # ----------------------------------------------------------------- transformers depth
 _HF_DEPTH_MODELS = {
     ("v2", "small"): "depth-anything/Depth-Anything-V2-Small-hf",

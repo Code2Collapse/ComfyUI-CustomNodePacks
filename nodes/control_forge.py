@@ -155,7 +155,7 @@ except Exception:  # pragma: no cover
 _VENDORED_DEPTH = ("da_v2", "da_v1", "midas", "da3", "depth_pro", "depthcrafter", "dvd")
 # L7.89: weight-free approximate depth, appended LAST in the combo so saved values never shift.
 _CLASSICAL_DEPTH = "classical_approx"
-_NORMAL_MODELS = ("off", "sobel_from_depth", "normalcrafter")
+_NORMAL_MODELS = ("off", "sobel_from_depth", "normalcrafter", "classical_from_image")  # L7.89: appended
 
 
 # ---- model-file pickers: surface the user's OWN installed models as dropdowns ----
@@ -465,7 +465,9 @@ class ControlAOVC2C:
                                            "in info; not model inference."}),
                 "normal_model": (list(_NORMAL_MODELS), {"default": "off",
                                 "tooltip": "Normal backend (vendored): sobel_from_depth (no model) or normalcrafter (video). "
-                                           "'off' = wire an external normal map."}),
+                                           "'off' = wire an external normal map. classical_from_image = NO weights, "
+                                           "APPROXIMATE: Sobel normals of the classical_approx depth heuristic "
+                                           "(labelled in info)."}),
                 "depth_size": (list(_DEPTH_SIZES), {"default": "small",
                                "tooltip": "DepthAnything backbone: small=ViT-S (fastest, test default), medium=ViT-B, "
                                           "large=ViT-L. giant: only DA3 has one; da_v2 / da_v1 / midas use large and the "
@@ -477,9 +479,11 @@ class ControlAOVC2C:
                                "tooltip": "Pose backend. vitpose = WanV2 ViTPose chain (uses models/detection/*.onnx). "
                                           "dwpose/openpose/... delegate to comfyui_controlnet_aux."}),
                 "pose_ckpt": _ckpt_field(_pose_ckpt_options(), "ViTPose .onnx pose"),
-                "id_matte_model": (["off", "sam_auto"], {"default": "off",
+                "id_matte_model": (["off", "sam_auto", "classical_regions"], {"default": "off",
                                "tooltip": "ID/segmentation matte. sam_auto = automatic SAM segmentation (controlnet_aux "
-                                          "SAMPreprocessor). 'off' = wire an external matte."}),
+                                          "SAMPreprocessor). 'off' = wire an external matte. classical_regions = NO "
+                                          "weights, APPROXIMATE: k-means colour regions (IDs follow colour, not "
+                                          "objects; labelled in info)."}),
                 "edge_model": (["internal_canny", "off"] + list(_EDGE_MAP.keys()), {"default": "internal_canny",
                                "tooltip": "internal_canny = OpenCV (no model). Others delegate to controlnet_aux."}),
                 "run_canny": ("BOOLEAN", {"default": True, "tooltip": "Used only when edge_model = internal_canny."}),
@@ -661,11 +665,17 @@ class ControlAOVC2C:
             elif normal_model == "normalcrafter" and image is not None:
                 normal_t, nt = _cb.run_normalcrafter(image)
                 notes.append(nt)
+            elif normal_model == "classical_from_image" and image is not None:
+                normal_t, nt = _cb.run_classical_normals(image)  # L7.89: weight-free, labelled approximate
+                notes.append(nt)
 
         # ID-MATTE: external wins; else automatic SAM segmentation.
         id_t = _as_bhwc3(id_matte)
         if id_t is None and image is not None and id_matte_model == "sam_auto":
             id_t, nt = _run_aux("SAMPreprocessor", image, res)
+            notes.append(nt)
+        elif id_t is None and image is not None and id_matte_model == "classical_regions" and _cb is not None:
+            id_t, nt = _cb.run_classical_regions(image)  # L7.89: weight-free, labelled approximate
             notes.append(nt)
 
         # A22 L9.135: a pass the user asked for (backend selected, no external map wired) that produced nothing
@@ -680,8 +690,8 @@ class ControlAOVC2C:
             if normal is None and normal_model != "off" and normal_t is None:
                 failed.append(f"normal ({normal_model}" + (", needs a depth pass" if normal_model == "sobel_from_depth"
                                                            and depth_t is None else "") + ")")
-            if id_matte is None and id_matte_model == "sam_auto" and id_t is None:
-                failed.append("id_matte (sam_auto)")
+            if id_matte is None and id_matte_model != "off" and id_t is None:
+                failed.append(f"id_matte ({id_matte_model})")
             # L9.264 (CNP-NODES-2 audit): edge and motion were missing here - without OpenCV they became black maps
             if canny is None and edge_model != "off" and canny_t is None and (edge_model != "internal_canny"
                                                                             or run_canny):
