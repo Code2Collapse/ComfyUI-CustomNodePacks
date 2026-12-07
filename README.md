@@ -414,6 +414,7 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
+| LoRA Inspect | `LoRAInspectorMEC` | Reads a LoRA file (nothing is applied) and reports which keys the connected `model` / `clip` would really apply (same key map as Load LoRA), unmatched keys and the size of each change; `base_weights` also compares each change with the base weight. Outputs `report`, `report_json`, `verdict`. |
 | VAE Inspect | [`VAEBlockInspectorMEC`](NODE_REFERENCE.md#vaeblockinspectormec) | Inspect a VAE's per-block weight statistics and outlier tensors, or compare two VAEs block by block (cosine similarity) - for checking merges and broken checkpoints. |
 
 ### 🐺 C2C/🧰 Core/Paint
@@ -2328,6 +2329,17 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
     NO_GPU or FAILED.
   - On Windows, torch has no NCCL and its gloo cannot connect processes, so the multi-process part runs on Linux
     (or WSL).
+- **LoRA Inspect** (2026-12-07, `LoRAInspectorMEC`, 🐺 C2C/🧰 Core/Model Analysis): model-level report on whether a
+  LoRA reaches the model and how large its change is. Inputs `lora_name`, optional `model`, `clip`, `base_weights`.
+  It does not judge image quality. A separate with/without A/B scorecard (`nodes/_lora_ab.py`, no node; workspace
+  CLI `tools/c2c_lora_ab.py --with <dir> --without <dir> [--refs] [--prompts] [--embedders dino,clip,lpips,arcface]`)
+  scores saved paired outputs of the same graph (same prompt, seed, sampler) and returns EFFECTIVE /
+  EFFECTIVE_WITH_COSTS / NO_MEASURABLE_EFFECT / INSUFFICIENT_SAMPLES with prompt-level bootstrap CIs and
+  Holm-adjusted guards. A missing embedder is reported NOT RUN, never 0. The ArcFace identity metric is NOT RUN
+  here until the onnx/protobuf install is fixed. No quality claim is made from it yet.
+- **Control AOV weight-free modes** (2026-12-07): `id_matte_model = classical_regions` (k-means colour regions; IDs
+  follow colour, not objects) and `normal_model = classical_from_image` (Sobel normals of the classical depth
+  heuristic). Both need no weights, are APPROXIMATE, not model inference, and say so in `info`.
 - **C2C Multi-GPU Split** splits each model call over the GPUs of one machine, on Windows and Linux (no NCCL
   needed). Each GPU holds a full copy of the model, made by ComfyUI's own multi-GPU loader. Put it last in the model
   chain. With one GPU the model passes through unchanged.
@@ -2336,6 +2348,7 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
   - **Wan 2.1 / 2.2 and MiniMax H3 (text-to-video verified):** the tokens of one item are split too, and attention is
     exchanged between the GPUs (Ulysses all-to-all, Ring, or both). The result is the same as on one GPU:
     bit-identical for Ulysses at 2 and 4 GPUs, and within the precision's own rounding otherwise.
+  - **Wan 2.2 S2V** (2026-12-07): token-split adapter for video + reference + motion tokens and the audio injector. CPU exactness vs one device: max error <= 4.8e-07. Not verified on GPUs.
   - **Speed-up has not been measured yet** (that needs a machine with two or more GPUs).
   - **Limits:**
     - every GPU holds the whole model, so this does not pool memory: a model too big for one GPU does not fit here
