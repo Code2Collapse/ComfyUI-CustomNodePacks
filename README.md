@@ -698,6 +698,12 @@ Runs SAM 2.1 / SAM 3 inference with point + bbox prompts, iterative refinement, 
 
 **Outputs:** `masks`, `best_score`, `info`
 
+**Editor window (2026-12-07, L9.462 slice 1):** the **⤢ Open editor window** button in the node's points toolbar opens
+the points and boxes full size. It writes only `points_json`, `bbox_json` and `bboxes_json` (same formats as the
+in-node editor). Keys: **W / P / R** pick / points / boxes (**B / E** brush / erase are not used by this node yet),
+**F / 1** fit / 100%, **X** flip the selected prompt between positive and negative, **Del** delete, **Ctrl+Z**
+undo, **Space** + drag pan, **Enter** apply, **Esc** cancel. Cancel (or a click outside) leaves the workflow unchanged.
+
 ---
 
 #### SAM Multi-Mask Picker (MEC)
@@ -1511,6 +1517,11 @@ follows the plate's motion (optical flow) to the frames around it, fading out ov
 (default 8). Painted and tweened frames are never touched; the nearest painted frame wins. Off by default; the two
 controls show only while `input_mask` is wired. Checked on synthetic motion only - real footage (blur, occlusion)
 is not verified yet.
+
+**Layer order lane (2026-12-07, L9.463 P3, video mode):** under the timeline, set per object number at a frame
+whether the placement or the object is in front (or `auto`); a key holds until that object's next key. Stored in
+the hidden widget `video_z_keys`; sent out on the new 13th output `z_keys_json` - wire it to Mask Placement's
+`z_keys_json`. Empty in other modes or without keys; the mask is never changed.
 
 - **What you edit:**
   - a directly wired LoadImage or C2C/VHS loader shows its frames without a run;
