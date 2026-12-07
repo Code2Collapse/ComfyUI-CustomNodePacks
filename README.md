@@ -2349,6 +2349,7 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
     exchanged between the GPUs (Ulysses all-to-all, Ring, or both). The result is the same as on one GPU:
     bit-identical for Ulysses at 2 and 4 GPUs, and within the precision's own rounding otherwise.
   - **Wan 2.2 S2V** (2026-12-07): token-split adapter for video + reference + motion tokens and the audio injector. CPU exactness vs one device: max error <= 4.8e-07. Not verified on GPUs.
+  - **Flux / Flux.2 / Kontext** (2026-12-07): token-split adapter (image tokens split, text stream kept whole; Ulysses and Ring). CPU exactness vs one device: max error <= 3.8e-05. Flux ControlNet and `index_timestep_zero` references fall back to one GPU with a warning. Not verified on GPUs.
   - **Speed-up has not been measured yet** (that needs a machine with two or more GPUs).
   - **Limits:**
     - every GPU holds the whole model, so this does not pool memory: a model too big for one GPU does not fit here
