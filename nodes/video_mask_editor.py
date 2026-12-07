@@ -507,6 +507,79 @@ TWEEN_MODES = ["distance_transform", "linear", "hold", "none"]
 OUTSIDE_MODES = ["empty", "hold"]
 
 
+def normalize_z_lane(blob, n_frames: int) -> Tuple[str, List[str]]:
+    """L9.463 P3: the editor's layer-order lane (hidden widget video_z_keys) -> MaskPlacementMEC z_keys_json.
+
+    Same format as MaskPlacementMEC's z_keys_json: {"<frame>": [[front, back], ...]}, each pair the placement
+    against one object ("placement" vs an object index) or ["auto", object]. Returns (compact JSON sorted by frame,
+    or "" for an empty lane; notes). Frames outside the clip are dropped with a note (the clip may have been trimmed
+    upstream); malformed entries raise a clear error. One entry per object per frame (the last one wins)."""
+    if blob is None:
+        return "", []
+    text = str(blob).strip()
+    if not text or text == "null":
+        return "", []
+    fix = " Fix: open the Video Mask Editor and re-key the Layer order lane, or clear video_z_keys."
+    try:
+        data = json.loads(text)
+    except Exception as exc:
+        raise ValueError(f"Image Mask Editor (video): video_z_keys is not valid JSON ({exc}).{fix}") from exc
+    if data is None:
+        return "", []
+    if not isinstance(data, dict):
+        raise ValueError("Image Mask Editor (video): video_z_keys must be an object {frame: [[front, back], ...]}." + fix)
+
+    def obj(name) -> str:
+        s = str(name).strip().lower()
+        if s.startswith("obj"):
+            s = s[3:].strip(" _#")
+        if not s.isdigit():
+            raise ValueError(f"Image Mask Editor (video): video_z_keys object {name!r} is not an object number "
+                             f"(0, 1, ...).{fix}")
+        return str(int(s))
+
+    out: Dict[int, Dict[str, list]] = {}
+    dropped: List[int] = []
+    for fk, pairs in data.items():
+        try:
+            f = int(str(fk).strip())
+        except Exception as exc:
+            raise ValueError(f"Image Mask Editor (video): video_z_keys frame {fk!r} is not a frame number.{fix}") from exc
+        if f < 0:
+            raise ValueError(f"Image Mask Editor (video): video_z_keys frame {f} is negative.{fix}")
+        if not isinstance(pairs, list) or (pairs and not isinstance(pairs[0], list)):
+            pairs = [pairs]
+        row: Dict[str, list] = {}
+        for p in pairs:
+            if not isinstance(p, list) or len(p) != 2:
+                raise ValueError(f"Image Mask Editor (video): video_z_keys frame {f}: each entry must be [front, back] "
+                                 f"or [\"auto\", object]; got {p!r}.{fix}")
+            a, b = (str(x).strip().lower() for x in p)
+            if a == "auto":
+                k = obj(b); pair = ["auto", k]
+            elif a == "placement" and b != "placement":
+                k = obj(b); pair = ["placement", k]
+            elif b == "placement" and a != "placement":
+                k = obj(a); pair = [k, "placement"]
+            else:
+                raise ValueError(f"Image Mask Editor (video): video_z_keys frame {f}: {p!r} - every entry is the "
+                                 f"placement against one object.{fix}")
+            row.pop(k, None)
+            row[k] = pair
+        if f >= int(n_frames):
+            dropped.append(f)
+            continue
+        if row:
+            out[f] = row
+    notes = []
+    if dropped:
+        notes.append(f"video_z_keys: frame(s) {', '.join(str(x) for x in sorted(dropped))} outside the clip "
+                     f"(0..{int(n_frames) - 1}) dropped")
+    if not out:
+        return "", notes
+    return json.dumps({str(f): list(out[f].values()) for f in sorted(out)}, separators=(",", ":")), notes
+
+
 def _base_getter(input_mask, target_hw: Tuple[int, int]):
     """frame -> uint8 (H, W) of input_mask's own frame (a shorter batch repeats its last frame), or None."""
     if input_mask is None:

@@ -21,6 +21,7 @@ import { c2cAlert, c2cConfirm } from "./_c2c_dialog.js";
 import { setHidden } from "./_widget_visibility.js";
 import { installModeGated } from "./_mode_gate.js";
 import { findWidget, IME } from "./_ime_names.js";
+import { mountZLane } from "./_vme_zlane.js";
 // NOTE: do NOT import { C } from './_c2c_theme.js': this module defines its own `C` (a duplicate declaration once
 // made the browser drop the whole extension).
 
@@ -956,6 +957,7 @@ class VideoMaskEditor {
     }
 
     drawTimeline() {
+        try { this.zlane?.refresh(); } catch (e) { __c2cReport("video_mask_editor.zlane", e); }
         const c = this.ui.timeline;
         if (!c) return;
         const r = c.getBoundingClientRect(), dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -1314,6 +1316,21 @@ function openEditor(node) {
     bottom.append(btnFirst, btnPrevKey, btnPrev, btnPlay, btnNext, btnNextKey, btnLast, frameField, frameTotal, timeline, btnOnion, btnFit);
 
     overlay.append(header, optsBar, body, bottom);
+    // L9.463 P3: Layer order lane (front / behind keys for Mask Placement) - only where the node stores it
+    const zWidget = findWidget(node, "z_keys", "video");
+    if (zWidget) {
+        ed.zlane = mountZLane(overlay, {
+            el: _el, C, btnCss: () => btnCss() + "height:28px;font-size:12px;padding:0 10px;",
+            getFrame: () => Math.max(0, ed.cur), getCount: () => ed.count,
+            read: () => zWidget.value,
+            write: (v) => {
+                zWidget.value = v;
+                try { zWidget.callback?.(v); } catch (e) { __c2cReport("video_mask_editor.zlane_write", e); }
+                node.graph?.setDirtyCanvas?.(true, true);
+            },
+            onSeek: (f) => { if (ed.playing) ed.togglePlay(); ed.goto(f); },
+        });
+    }
     document.body.appendChild(overlay);
     ed.ui = { canvas, viewport, timeline, saveChip, stateChip, hint, kfList, kfCount, btnDelKey, btnMakeKey, frameField, frameTotal,
               zoomLabel, btnPlay };
@@ -1542,6 +1559,7 @@ function openEditor(node) {
                 return;
             }
         } catch (e) { __c2cReport("video_mask_editor.close", e); }
+        try { ed.zlane?.destroy(); ed.zlane = null; } catch (e) { __c2cReport("video_mask_editor.zlane_close", e); }
         overlay.remove();
         node.setDirtyCanvas?.(true, true);
         node.__vmeRefresh?.();

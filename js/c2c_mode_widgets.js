@@ -27,7 +27,7 @@ const defInputs = (type) => {
 // feather, threshold and invert apply to every mode and are not managed here.
 const IME_PREFIX = [["canvas_", "paint"], ["points_", "points + box"], ["shape_", "shape"], ["spline_", "spline"],
                     ["roto_", "roto"], ["video_", "video"]];
-const IME_DATA = new Set(["editor_id", "points_editor_data", "spline_data", "roto_json", "video_session_id",
+const IME_DATA = new Set(["editor_id", "points_editor_data", "spline_data", "roto_json", "video_session_id", "video_z_keys",
                           "canvas_data"]);
 // the Paint Canvas edits these in its own panel (js/mec_advanced_paint.js hides them)
 const IME_CANVAS_PANEL = new Set(["canvas_brush_color", "canvas_brush_opacity", "canvas_brush_hardness",

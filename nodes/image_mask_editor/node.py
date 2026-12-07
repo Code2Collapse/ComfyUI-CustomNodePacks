@@ -304,14 +304,20 @@ class ImageMaskEditorC2C:
                 "video_propagate_frames": ("INT", {
                     "default": 8, "min": 1, "max": 240, "step": 1,
                     "tooltip": "[video] How many frames before and after a painted frame its correction reaches."}),
+                # L9.463 P3 (appended LAST): the editor's Layer order lane, written by its UI (never shown)
+                "video_z_keys": ("STRING", {
+                    "default": "",
+                    "tooltip": "[video] Layer order keys from the editor's Layer order lane: {frame: [[front, back]]}, "
+                               "the placement against an object number. Sent out on z_keys_json for Mask Placement. "
+                               "Empty = none (as before)."}),
             },
             "hidden": {"node_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE", "STRING", "STRING", "STRING", "BBOX", "BBOX", "STRING", "STRING", "BBOX",
-                    "SPLINE_DATA", "IMAGE")
+                    "SPLINE_DATA", "IMAGE", "STRING")
     RETURN_NAMES = ("mask", "preview", "info", "positive_coords", "negative_coords", "bboxes", "neg_bboxes",
-                    "points_json", "bbox_json", "primary_bbox", "spline_data_out", "painted_image")
+                    "points_json", "bbox_json", "primary_bbox", "spline_data_out", "painted_image", "z_keys_json")
     OUTPUT_TOOLTIPS = (
         "The final mask [B,H,W] in 0-1: the active mode's mask, combined with input_mask, then grow, feather, "
         "threshold and invert.",
@@ -326,6 +332,8 @@ class ImageMaskEditorC2C:
         "points + box: the first positive box [x,y,w,h]; spline: the spline's box. [0,0,0,0] otherwise.",
         "spline: the spline data, for a tracker or another spline node.",
         "paint: the colour layer composited over the image (the image itself without colour strokes).",
+        "video: the Layer order lane as z_keys_json (front / behind keys per frame) - wire it to Mask Placement's "
+        "z_keys_json. Empty in other modes or without keys.",
     )
     FUNCTION = "execute"
 
@@ -374,8 +382,31 @@ class ImageMaskEditorC2C:
         layer_output: str = "",
         spline_keyframes: str = "",
         spline_keyframe_easing: str = "linear",
+        video_z_keys: Optional[str] = "",
         **mode_kw,
     ):
+        r = self._execute_modes(image, editor_id, frame_mode, grow, feather, threshold, invert, input_mask, combine,
+                                mode, node_id, layer_output, spline_keyframes, spline_keyframe_easing, **mode_kw)
+        return self._append_z_keys(r, mode, video_z_keys)
+
+    @staticmethod
+    def _append_z_keys(r, mode, video_z_keys):
+        """L9.463 P3: the appended z_keys_json output (the video lane; "" otherwise). Never changes the mask."""
+        res = list(r["result"] if isinstance(r, dict) else r)
+        z = ""
+        if (mode or "paint") == "video":
+            from ..video_mask_editor import normalize_z_lane
+            z, notes = normalize_z_lane(video_z_keys, int(res[0].shape[0]))
+            if notes:
+                res[2] = f"{res[2]}; {'; '.join(notes)}"
+        res.append(z)
+        if isinstance(r, dict):
+            r["result"] = tuple(res)
+            return r
+        return tuple(res)
+
+    def _execute_modes(self, image, editor_id, frame_mode, grow, feather, threshold, invert, input_mask, combine,
+                       mode, node_id, layer_output, spline_keyframes, spline_keyframe_easing, **mode_kw):
         if image is not None and (not isinstance(image, torch.Tensor) or image.ndim != 4):
             raise ValueError("ImageMaskEditorC2C: image must be IMAGE tensor [B,H,W,C]")
         mode = mode or "paint"                 # a node saved before the modes existed (or a prompt without it)
