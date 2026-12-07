@@ -1665,6 +1665,9 @@ read any file path. Through an SSH tunnel the page still counts as local.
   GGUF model if one is installed, else the built-in text; your cloud key is used only when you pick `api`.
 - **Image Mask Editor**: pressing Enter on a focused button (for example Cancel) no longer saves and overwrites the mask;
   Ctrl+Shift+Z redo and Caps Lock undo work in every C2C editor (2026-11-07).
+- **Workflow Doctor finds missing pieces** (2026-12-08): node types this server lacks (with the saved pack name), model
+  files missing from their folder (if the same file sits elsewhere in that folder, a reversible fix points to it), and
+  missing ffmpeg. Checked at every subgraph level; bypassed and muted nodes are skipped.
 - **Workflow Doctor fixes show a preview first** (2026-12-08). Both Doctor panels now show each change before and after
   (with the full subgraph path, e.g. `#7:8:5`), dry-run it on a copy and report "fixes N, introduces M", then apply it
   as one undo step (Ctrl+Z restores it). Fixes inside subgraphs now hit the right node; Vault subgraphs are never changed.
