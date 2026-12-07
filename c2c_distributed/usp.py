@@ -198,6 +198,77 @@ class AnimateWanAdapter(WanAdapter):
                 b._c2c_face_split = True
 
 
+def _expand_e_slice(e, sl: slice, total: int):
+    """Per-token rows of a frame-level modulation tensor `e` [B, F, ...] for the token slice `sl` of a `total`-token
+    stream - exactly what core wan `repeat_e(e, x_full)` would give for those rows (token j -> row j // r, with
+    r = total // F, or r + 1 when F does not divide total). Per-token `e` (F == total) is cut; F == 1 broadcasts."""
+    if not isinstance(e, torch.Tensor) or e.dim() < 3:
+        return e
+    f = int(e.shape[1])
+    if f == total:
+        return _cut(e, 1, sl, total)
+    if f <= 1:
+        return e
+    r = total // f
+    if r <= 1:
+        raise RuntimeError("C2C Multi-GPU Split: Wan S2V modulation is longer than the token stream - remove the "
+                           "node for this model.")
+    if r * f != total:
+        r += 1
+    idx = torch.arange(sl.start, sl.stop, device=e.device) // r
+    return e.index_select(1, idx)
+
+
+def _audio_injector_forward(self, x, block_id, audio_emb, audio_emb_global, seq_len, scale=1.0):
+    """L9.43: Wan S2V AudioInjector_WAN.forward under the token split. WanModel_S2V runs the audio injector after
+    the injected blocks, OUTSIDE the block-replace patch, on the (sharded) main stream: the first `seq_len` (video)
+    tokens are viewed per latent frame (`b (t n) c`) and each frame cross-attends to its own audio tokens. A shard
+    is cut into per-frame runs over the video tokens it holds, each injected with its own frame's audio (and AdaIN
+    global) row - exact, every row's softmax is over its own frame's keys alone; reference / motion tokens past
+    seq_len are untouched as in core. No split or after the gather: unchanged."""
+    fwd = type(self).forward
+    ctx = _ctx()
+    if (ctx is None or not ctx.sharded or not isinstance(x, torch.Tensor) or x.shape[1] == ctx.total
+            or self.injected_block_id.get(block_id, None) is None):
+        return fwd(self, x, block_id, audio_emb, audio_emb_global, seq_len, scale)
+    frames = int(audio_emb.shape[1])
+    if frames <= 0 or seq_len % frames:
+        raise RuntimeError("C2C Multi-GPU Split: Wan S2V audio token count is not a whole number of frames - "
+                           "remove the node for this model.")
+    per = seq_len // frames
+    pos, stop = ctx.sl.start, min(ctx.sl.stop, int(seq_len))
+    while pos < stop:
+        f = pos // per
+        end = min(stop, (f + 1) * per)
+        a, b = pos - ctx.sl.start, end - ctx.sl.start
+        g = audio_emb_global[:, f:f + 1] if isinstance(audio_emb_global, torch.Tensor) else audio_emb_global
+        x[:, a:b] = fwd(self, x[:, a:b].clone(), block_id, audio_emb[:, f:f + 1], g, b - a, scale)
+        pos = end
+    return x
+
+
+class S2VWanAdapter(WanAdapter):
+    """Wan 2.2 S2V: token stream = video + reference + FramePack motion tokens, frame-level modulation `e0`
+    expanded per token before the cut, audio injector run per frame on the shard."""
+
+    name = "Wan S2V"
+    classes = ("WanModel_S2V",)
+
+    def shard_args(self, args, sl, total):
+        out = dict(args)
+        out["img"] = _cut(args["img"], 1, sl, total)
+        out["pe"] = _cut(args.get("pe"), 1, sl, total)
+        out["vec"] = _expand_e_slice(args.get("vec"), sl, total)
+        return out
+
+    def prepare(self, dm):
+        import types
+        inj = getattr(dm, "audio_injector", None)
+        if inj is not None and not getattr(inj, "_c2c_audio_split", False):
+            inj.forward = types.MethodType(_audio_injector_forward, inj)   # deepcopy re-binds to the copy
+            inj._c2c_audio_split = True
+
+
 class MiniMaxH3Adapter(Adapter):
     name = "MiniMax H3"
     classes = ("MiniMaxH3Model",)
@@ -240,7 +311,8 @@ class BatchOnlyAdapter(Adapter):
         return int(x.shape[0]) if isinstance(x, torch.Tensor) and x.dim() > 0 else 1
 
 
-ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), AnimateWanAdapter(), MiniMaxH3Adapter())
+ADAPTERS: Tuple[Adapter, ...] = (WanAdapter(), VaceWanAdapter(), AnimateWanAdapter(), S2VWanAdapter(),
+                               MiniMaxH3Adapter())
 BATCH_ONLY = BatchOnlyAdapter()
 
 
