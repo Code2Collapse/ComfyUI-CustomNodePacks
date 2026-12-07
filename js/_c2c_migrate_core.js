@@ -18,6 +18,9 @@
  *               went to different successors (L7.65 P01): the saved value of that old widget picks the case, whose
  *               fields replace the row's (new_node_id, input_mapping, output_mapping, c2c_values, c2c_note, ...).
  *               No matching case (or no saved value) = the row itself, which is also what core gets registered.
+ * Unlike core, an input_mapping new_id that names an Autogrow socket ("masks.mask_0") is honoured: the link moves
+ * onto that socket, growing the group in the saved JSON when needed (growAutogrow, L7.146). Other dotted ids
+ * (DynamicCombo) are still not mapped, and their links are removed and reported.
  * A seed's control_after_generate travels with the seed; when the old node had none it becomes "fixed", because the
  * old node never changed its seed by itself.
  */
@@ -47,6 +50,43 @@ function translate(v, ov) {
     }
     if (Array.isArray(v.clamp) && typeof nv === "number") nv = Math.min(v.clamp[1], Math.max(v.clamp[0], nv));
     return { ok: true, value: nv };
+}
+
+/**
+ * Make sure an Autogrow socket `group.<prefix><n>` exists in a survivor's slot list (frontend 1.59.6 names Autogrow
+ * slots `${group}.${prefix}${ordinal}`, creates ordinals 0..min and grows one at a time; core 0.46 expands the same ids).
+ * Missing ordinals up to n are cloned from the group's last slot and inserted after it, where addAutogrowGroup puts
+ * them. No-op when the name exists, the group has no slot here, or the name carries no ordinal.
+ * @param {object[]} inputs - the survivor's slot list (mutated)
+ * @param {string} name - dotted socket id
+ * @returns {boolean} the socket exists afterwards
+ */
+export function growAutogrow(inputs, name) {
+    if (inputs.some((i) => i.name === name)) return true;
+    const dot = name.lastIndexOf(".");
+    const group = name.slice(0, dot);
+    const m = /^(.*?)(\d+)$/.exec(name.slice(dot + 1));
+    if (dot <= 0 || !m) return false;
+    const [, prefix, nStr] = m;
+    const want = parseInt(nStr, 10);
+    if (want > 99) return false;                                  // core Autogrow._MaxNames
+    const ordOf = (i) => {
+        if (!i.name.startsWith(`${group}.`) || i.name.lastIndexOf(".") !== group.length) return -1;
+        const r = /^(.*?)(\d+)$/.exec(i.name.slice(group.length + 1));
+        return r && r[1] === prefix ? parseInt(r[2], 10) : -1;
+    };
+    let last = -1;
+    inputs.forEach((inp, k) => { if (ordOf(inp) >= 0 && (last < 0 || ordOf(inp) >= ordOf(inputs[last]))) last = k; });
+    if (last < 0) return false;
+    const tpl = inputs[last];
+    const added = [];
+    for (let o = ordOf(tpl) + 1; o <= want; o++) {
+        const short = `${prefix}${o}`;
+        const { widget: _w, label: _l, ...rest } = tpl;
+        added.push({ ...rest, name: `${group}.${short}`, label: short, link: null });
+    }
+    inputs.splice(last + 1, 0, ...added);
+    return inputs.some((i) => i.name === name);
 }
 
 /**
@@ -144,8 +184,14 @@ export function migrateGraph(graph, byOld, isRegistered, describe) {
             else newVals[nw + 1] = "fixed";
         };
 
+        // Autogrow (L7.146): a dotted new_id that names a socket of a grown group gets that socket first, so every
+        // slot index below is final. Dotted ids that are not Autogrow sockets (DynamicCombo) stay unmapped (reported).
         for (const m of row.input_mapping || []) {
-            if (String(m.new_id).includes(".")) continue;        // Autogrow / DynamicCombo: as core, skipped
+            if ("old_id" in m && String(m.new_id).includes(".")) growAutogrow(newInputs, String(m.new_id));
+        }
+        for (const m of row.input_mapping || []) {
+            const dotted = String(m.new_id).includes(".");
+            if (dotted && !("old_id" in m && newInputs.some((i) => i.name === m.new_id))) continue;
             if ("old_id" in m) {
                 const oi = oldInputs.findIndex((i) => i.name === m.old_id);
                 const ni = newInputs.findIndex((i) => i.name === m.new_id);
