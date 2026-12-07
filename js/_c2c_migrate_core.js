@@ -268,6 +268,14 @@ export function migrateGraph(graph, byOld, isRegistered, describe) {
             // Comfy.Workflow.NamedValuesRestore restores by name from this map when it exists: keep it in step
             node.widgets_values_named = Object.fromEntries(info.widgets.map((n, i) => [n, newVals[i]]));
         }
+        // C2C's own by-name guard (_c2c_widget_guard.js) re-applies this map after configure: left as the OLD node's
+        // map it puts old values back over the migrated ones (L7.146, measured: operation "union (max)" -> "union")
+        const guardMap = { ...Object.fromEntries(info.widgets.map((n, i) => [n, newVals[i]])),
+                           __c2c_names: info.widgets.slice() };
+        if (node.c2c_widgets_named && typeof node.c2c_widgets_named === "object") node.c2c_widgets_named = guardMap;
+        if (node.extensions?.c2c_widgets_named && typeof node.extensions.c2c_widgets_named === "object") {
+            node.extensions.c2c_widgets_named = { ...guardMap, __c2c_names: info.widgets.slice() };
+        }
         if (node.properties && "Node name for S&R" in node.properties) {
             node.properties["Node name for S&R"] = row.new_node_id;
         }
