@@ -476,7 +476,7 @@ function openPlacementWindow(node) {
         onSave: (live) => {
             const w = live.widgets?.find((x) => x.name === "placement_json");
             if (!w) throw new Error("this node has no placement_json widget");
-            w.value = working;   // quiet write: no callback, same as the on-node panel
+            w.value = working;   // a normal edit (fires the widget callback), same as the on-node panel
             live._mpEditor?.load(); live._mpEditor?.render();
         },
         onRestore: (live) => { live._mpEditor?.load(); live._mpEditor?.render(); },

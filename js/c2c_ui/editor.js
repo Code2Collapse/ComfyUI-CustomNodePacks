@@ -309,13 +309,26 @@ export function restoreWidgets(node, snap, customSnap, opts = {}) {
         if (!w?.name || !snap?.has(w.name)) continue;
         const v = snap.get(w.name);
         if (w.value === v) continue;
-        w.value = cloneValue(v);
+        quietSet(w, cloneValue(v));
     }
     try { opts.onRestore?.(node, customSnap); } catch (_e) { /* ignore */ }
     for (const w of node.widgets || []) {
         if (notify.has(w?.name)) { try { w.callback?.(w.value); } catch (_e) { /* ignore */ } }
     }
     try { node.setDirtyCanvas?.(true, true); } catch (_e) { /* ignore */ }
+}
+
+/**
+ * Write a widget value without firing its callback. DOM widgets (multiline text etc.) call the callback from their
+ * value setter (frontend 1.61 domWidget.js), so they are written through options.setValue, which is what that setter
+ * uses underneath.
+ */
+export function quietSet(w, v) {
+    if (typeof w?.options?.setValue === "function" && typeof w?.options?.getValue === "function") {
+        w.options.setValue(v);
+    } else {
+        w.value = v;
+    }
 }
 
 async function saveAsOneUndoStep(node, fn) {
