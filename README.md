@@ -572,6 +572,13 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **Mask + Matting**: `bidirectional_merge` and `object_order` can now be reached. With `pipeline` = onyx they show in All settings, under Video. They were folded away in every mode before.
 - **Image Mask Editor**: the editor gets the frames from the last run again. Recording them failed on every run ("Inference tensors do not track version counter"), so the editor had no frames to show. Frame and thumbnail URLs now go through ComfyUI's API base, so they also work when ComfyUI is served under a sub-path. A frame request that fails is reported as an error instead of being drawn as an image. A change in image or mask size always re-runs the node.
 
+## Fixes 2026-12-09: Identity Lock, SAM Model Loader, Vault buttons, Video Frame Player height
+
+- **Identity Lock (IdentityLockMEC)**: runs again on the images ComfyUI passes between nodes. Its blur cache read a version counter those images do not have, so every run stopped with "Inference tensors do not track version counter". Results are unchanged.
+- **SAM Model Loader (MEC)**: a SeC checkpoint picked from the list now stops with a plain message (pick a sam2.1 or sam3 file, or use Mask + Matting with the SeC engine) instead of an unrelated "needs the sam2 package" error.
+- **C2C Vault, Locked and Sealed**: the buttons on the node are real buttons in the Vault style (they were bare text), a press on them no longer reaches the canvas behind, and Edit is hidden on an empty vault.
+- **Video Frame Player**: the frame area is capped at half the node's width (the clip is letterboxed into it), so a new node is about 910 px tall instead of about 1250 px and fits a 1000 px window at 100 % zoom. Widening the node still makes the player bigger. Outputs and saved values are unchanged.
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
