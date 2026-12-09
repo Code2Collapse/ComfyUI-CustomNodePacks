@@ -572,6 +572,11 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **Mask + Matting**: `bidirectional_merge` and `object_order` can now be reached. With `pipeline` = onyx they show in All settings, under Video. They were folded away in every mode before.
 - **Image Mask Editor**: the editor gets the frames from the last run again. Recording them failed on every run ("Inference tensors do not track version counter"), so the editor had no frames to show. Frame and thumbnail URLs now go through ComfyUI's API base, so they also work when ComfyUI is served under a sub-path. A frame request that fails is reported as an error instead of being drawn as an image. A change in image or mask size always re-runs the node.
 
+## Editor window pilot 2026-12-10: Mask Placement
+
+- **Open editor (Mask Placement)**: a new "Open editor" button, and the command "C2C: Open editor window for the selected node" (Alt+Shift+J), open the quad editor in a large window. Save writes the placement once (one undo step); Cancel or Esc puts back exactly what the node had. If the node was deleted while the window was open, nothing is written and the window says so. The button is not saved, so existing workflows load unchanged.
+- **Mask Placement in Nodes 2.0**: the on-node editor stays inside its own slot. It used to grow past the node's bottom edge, with the Open editor button and the "More:" row drawn on top of it.
+
 ## Fixes 2026-12-09: Identity Lock, SAM Model Loader, Vault buttons, Video Frame Player height
 
 - **Identity Lock (IdentityLockMEC)**: runs again on the images ComfyUI passes between nodes. Its blur cache read a version counter those images do not have, so every run stopped with "Inference tensors do not track version counter". Results are unchanged.
