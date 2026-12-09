@@ -469,7 +469,7 @@ function openPlacementWindow(node) {
     ed = openEditor({
         node,
         pack: "cnp",
-        title: `Mask Placement - ${node.title || TARGET}`,
+        title: node.title || "Mask Placement",
         centre: panel.root,
         hints: ["Drag inside: move", "Corner: warp (Shift = uniform scale)", "Edge dot: move edge", "Top dot: rotate",
             "R reset", "F fit", "Esc cancel"],
