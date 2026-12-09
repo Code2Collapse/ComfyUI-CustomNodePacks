@@ -29,6 +29,7 @@ Forbidden Vision is used. Behavioural inspiration only.
 from __future__ import annotations
 
 import logging
+import os
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -77,8 +78,14 @@ except Exception:  # pragma: no cover - older Comfy may differ
     pass
 
 
+# L7.89: weight-free face finder - OpenCV's Haar cascades ship inside opencv-python (cv2.data, BSD/Intel licence),
+# nothing is downloaded. Appended LAST so 'none' stays the default and saved choices keep their meaning.
+FACE_MODEL_CLASSICAL = "classical_haar (OpenCV, no weights, approximate)"
+_HAAR_CACHE: dict = {}
+
+
 def _list_face_models() -> List[str]:
-    """Return all installed face-detection weights, with a 'none' sentinel."""
+    """Return all installed face-detection weights, with a 'none' sentinel and the weight-free finder last."""
     items: List[str] = ["none"]
     for key in ("ultralytics_bbox", "ultralytics", "yolo"):
         try:
@@ -88,7 +95,56 @@ def _list_face_models() -> List[str]:
                         items.append(name)
         except Exception:
             continue
+    items.append(FACE_MODEL_CLASSICAL)
     return items
+
+
+def _detect_faces_haar(image_np: np.ndarray, conf_threshold: float, max_faces: int
+                       ) -> List[Tuple[int, int, int, int, float]]:
+    """L7.89: classical frontal + profile face finder (Viola-Jones Haar cascades bundled with OpenCV). APPROXIMATE:
+    frontal and side faces only, misses strong tilts / occlusion / small faces. The score is the cascade's
+    level-weight squashed to 0..1 (not a calibrated probability); confidence filters on it like the YOLO score."""
+    try:
+        import cv2
+        root = cv2.data.haarcascades
+    except Exception as exc:  # noqa: BLE001
+        raise _DetectorUnavailable(f"OpenCV with its bundled Haar cascades is not available ({exc}), so faces were "
+                                   "not detected") from None
+    H, W = image_np.shape[:2]
+    rgb = (np.asarray(image_np[..., :3], dtype=np.float32) * 255.0).clip(0, 255).astype(np.uint8)
+    gray = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    min_side = max(24, int(round(min(H, W) * 0.04)))
+    found: List[Tuple[int, int, int, int, float]] = []
+    for name, flip in (("haarcascade_frontalface_default.xml", False), ("haarcascade_profileface.xml", False),
+                       ("haarcascade_profileface.xml", True)):
+        casc = _HAAR_CACHE.get(name)
+        if casc is None:
+            casc = cv2.CascadeClassifier(os.path.join(root, name))
+            if casc.empty():
+                raise _DetectorUnavailable(f"OpenCV Haar cascade {name} could not be loaded from {root}")
+            _HAAR_CACHE[name] = casc
+        g = cv2.flip(gray, 1) if flip else gray
+        rects, _levels, weights = casc.detectMultiScale3(g, scaleFactor=1.1, minNeighbors=5,
+                                                         minSize=(min_side, min_side), outputRejectLevels=True)
+        for (x, y, w, h), wt in zip(np.asarray(rects).reshape(-1, 4), np.asarray(weights).reshape(-1)):
+            x0 = int(W - (x + w)) if flip else int(x)
+            score = float(1.0 / (1.0 + np.exp(-float(wt) / 2.0)))
+            found.append((max(0, x0), max(0, int(y)), min(W, x0 + int(w)), min(H, int(y) + int(h)), score))
+    found = [b for b in found if b[4] >= float(conf_threshold)]
+    found.sort(key=lambda b: -b[4])
+    keep: List[Tuple[int, int, int, int, float]] = []   # greedy NMS: frontal + profile fire on the same face
+    for b in found:
+        if all(_box_overlap(b, k) < 0.5 for k in keep):
+            keep.append(b)
+    return keep[: int(max_faces)] if max_faces > 0 else keep
+
+
+def _box_overlap(a, b) -> float:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / smaller if smaller > 0 else 0.0     # overlap of the smaller box: a box nested in a face goes too
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -111,6 +167,8 @@ def _detect_faces_yolo(
     """
     if model_name == "none":
         return []
+    if model_name == FACE_MODEL_CLASSICAL:
+        return _detect_faces_haar(image_np, conf_threshold, max_faces)
     cache_key = ("ultra", model_name)
     det = _DETECTOR_CACHE.get(cache_key)
     if det is None:
@@ -243,7 +301,7 @@ class MECFaceFixer:
                 "vae":       ("VAE", {"tooltip": "VAE used to encode/decode the per-face crops."}),
                 "face_model": (_list_face_models(), {
                     "default": "none",
-                    "tooltip": "YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead.",
+                    "tooltip": "YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead. classical_haar = NO weights: OpenCV's bundled Haar face finder (frontal + profile), APPROXIMATE - misses tilted, small or occluded faces; info_json says when it ran.",
                 }),
                 "confidence":   ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.01, "tooltip": "Minimum detection confidence."}),
                 "max_faces":    ("INT", {"default": 8, "min": 0, "max": 32, "step": 1, "tooltip": "Maximum number of faces to process per frame (0 = all)."}),
@@ -310,6 +368,8 @@ class MECFaceFixer:
             boxes = []
         if boxes:
             notes["source"] = "detector"
+            if face_model == FACE_MODEL_CLASSICAL:   # L7.89: label approximate, weight-free boxes
+                notes["detector"] = "classical_haar (OpenCV, no weights, approximate)"
             return boxes
         if fallback_mask is not None:
             ys, xs = np.where(fallback_mask > 0.5)
@@ -440,6 +500,8 @@ class MECFaceFixer:
                 boxes = self._detect(frame, face_model, float(confidence), int(max_faces), fb_mask, notes)
                 if notes.get("reason"):
                     info.setdefault("detection", notes["reason"])
+                if notes.get("detector"):        # L7.89: weight-free boxes are labelled approximate in info_json
+                    info.setdefault("detector", notes["detector"])
                 # Region sizes for [ASC-SIZE] / [DSC-SIZE].
                 region_sizes = [(x1 - x0) * (y1 - y0) for (x0, y0, x1, y1, _s) in boxes]
                 # skip="[SKIP]": the parser's default turns a [SKIP] face into an empty prompt, i.e. the base

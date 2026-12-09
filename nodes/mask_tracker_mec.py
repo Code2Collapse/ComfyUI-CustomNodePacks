@@ -213,10 +213,12 @@ class MaskTrackerMEC:
                     "tooltip": "[propagate sam2_video mode] point prompts",
                 }),
                 # [stabilize] - appended after the existing inputs so saved Mask Tracker values keep their positions
-                "stabilize_temporal_mode": (["none", "gaussian", "raft_flow"], {
+                "stabilize_temporal_mode": (["none", "gaussian", "raft_flow", "dis_flow"], {
                     "default": "none",
                     "tooltip": "[stabilize] none = integrity report only; gaussian = smooth across frames; "
-                               "raft_flow = blend each frame with the flow-warped previous one."}),
+                               "raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent "
+                               "it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, "
+                               "NO weights, approximate (L7.89)."}),
                 "stabilize_blend": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "[stabilize] mix factor: 1.0 = pure warped-previous, 0.0 = current only."}),
@@ -436,8 +438,10 @@ class MaskTrackerMEC:
                 a.get("stabilize_sigma", 1.0), a.get("stabilize_device", "cuda"),
                 a.get("stabilize_drop_threshold", 0.40), a.get("stabilize_jump_threshold", 0.15))
         label = f"stabilize:{a.get('stabilize_temporal_mode', 'none')}"
-        if "[raft_flow] not applied" in (warning or ""):     # audit 2026-11-27: never label a passthrough as raft_flow
+        if "] not applied" in (warning or ""):     # audit 2026-11-27: never label a passthrough as raft_flow
             label += " (NOT applied - mask passed through, see warning)"
+        elif "[raft_flow -> dis_flow]" in (warning or ""):   # L7.89: say which flow really ran
+            label += " (ran as dis_flow: RAFT weights absent, classical approximate - see warning)"
         return (out, video, 0.0, integrity, label, warning)
 
     def _execute_impl(self, mode,
