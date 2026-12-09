@@ -1148,7 +1148,9 @@ app.registerExtension({
                 }
                 ctx.drawImage(S.previewAlpha ? channelView(S, cur, mode) : cur, px, py, pw, ph);
             } else if (!S.images || !S.images.length) {
-                // Nothing connected/queued yet → a helpful empty state (matches the
+                if (this._emptyEl) { /* the HTML empty state is showing */ } else {
+                // L9.493: the HTML empty state (emptyEl) already says this; drawing both overlapped once the frame
+                // area was capped. Nothing connected/queued yet → a helpful empty state (matches the
                 // spline tracker) instead of a permanent "loading..." on a black
                 // void, which read as broken. Literal hex — canvas-safe.
                 ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -1156,6 +1158,7 @@ app.registerExtension({
                 ctx.fillText("Connect a video or image batch, then Queue once", px + pw / 2, py + ph / 2 - 9);
                 ctx.fillStyle = C.dim; ctx.font = "11px sans-serif";
                 ctx.fillText("frames appear here to scrub, trim & crop", px + pw / 2, py + ph / 2 + 11);
+                }
             } else {
                 ctx.fillStyle = C.overlay1;
                 ctx.font = "12px sans-serif";
