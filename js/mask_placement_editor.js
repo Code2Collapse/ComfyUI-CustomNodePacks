@@ -20,6 +20,7 @@ import { app } from "../../scripts/app.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { C } from "./_c2c_theme.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
 
 const TARGET = "MaskPlacementMEC";
 const HANDLE_R = 7;           // corner hit radius (screen px)
@@ -50,12 +51,18 @@ const COLOR = {
 
 function _clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-function installEditor(node) {
-    if (node._mpEditor) return;
-    ensureC2CKit();
+// Anchor-frame size + backdrop are shared by the on-node panel and the editor window (one per node).
+function sharedOf(node) {
+    return (node._mpShared ??= { srcW: 512, srcH: 512, bdImg: null, statusText: "", panels: new Set() });
+}
 
-    const wPlacement = node.widgets?.find((w) => w.name === "placement_json");
-    const wFeather = node.widgets?.find((w) => w.name === "feather_px");
+/**
+ * The quad editor panel. io.read() returns the placement JSON string, io.write(str) stores it; the on-node panel
+ * writes the widget directly, the editor window writes a working copy that only reaches the widget on Save.
+ */
+function buildQuadPanel(node, io) {
+    const sh = sharedOf(node);
+    const wFeather = () => node.widgets?.find((w) => w.name === "feather_px");
     // A28: placement_json (the editor writes it) is hidden by js/_c2c_node_layout.js, the node's one visibility
     // owner (c2c_hidden in nodes/mask_placement.py); its value stays live and saved.
 
@@ -95,8 +102,8 @@ function installEditor(node) {
     const ctx = cvs.getContext("2d");
 
     // ── state ────────────────────────────────────────────────────────
-    let srcW = 512, srcH = 512;      // anchor-frame pixel dims
-    let bdImg = null;                 // backdrop Image
+    let srcW = sh.srcW, srcH = sh.srcH;   // anchor-frame pixel dims
+    let bdImg = sh.bdImg;                 // backdrop Image
     let corners = null;               // [[x,y] x4] in SOURCE pixel coords
     let drag = null;                  // {kind:'move'|'corner'|'mid'|'rot', idx, ...}
     let hover = -1;
@@ -114,7 +121,7 @@ function installEditor(node) {
     function load() {
         let ok = false;
         try {
-            const raw = wPlacement?.value;
+            const raw = io.read();
             if (raw && String(raw).trim()) {
                 const d = JSON.parse(raw);
                 if (Array.isArray(d?.corners) && d.corners.length === 4) {
@@ -127,14 +134,12 @@ function installEditor(node) {
     }
 
     function commit() {
-        if (!wPlacement || !corners) return;
+        if (!corners) return;
         const payload = {
             corners: corners.map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]),
-            feather: Number(wFeather?.value ?? 6),
+            feather: Number(wFeather()?.value ?? 6),
         };
-        wPlacement.value = JSON.stringify(payload);
-        // Mark the graph dirty so the value is serialized with the workflow.
-        node.graph?.setDirtyCanvas(true, true);
+        io.write(JSON.stringify(payload));
     }
 
     // ── coordinate mapping (source px <-> canvas px, letterboxed) ────
@@ -355,7 +360,48 @@ function installEditor(node) {
         }
     }
 
-    // ── DOM widget + lifecycle ───────────────────────────────────────
+    const ro = new ResizeObserver(() => render());
+    ro.observe(stage);
+
+    // Called when a run brings a new anchor frame / size (shared state already updated).
+    function sync() {
+        const sizeChanged = sh.srcW !== srcW || sh.srcH !== srcH;
+        srcW = sh.srcW; srcH = sh.srcH; bdImg = sh.bdImg;
+        if (sizeChanged) { const raw = io.read(); if (!raw || !String(raw).trim()) resetQuad(); }
+        if (sh.statusText) { status.textContent = sh.statusText; status.className = "c2ck-pill on"; }
+        render();
+    }
+    function destroy() {
+        sh.panels.delete(api);
+        try { ro.disconnect(); } catch (_) {}
+        if (raf) cancelAnimationFrame(raf);
+    }
+    const api = { root, load, render, commit, sync, destroy, focus: () => { try { cvs.focus({ preventScroll: true }); } catch (_) {} } };
+    sh.panels.add(api);
+    load();
+    if (sh.statusText) { status.textContent = sh.statusText; status.className = "c2ck-pill on"; }
+    return api;
+}
+
+function installEditor(node) {
+    if (node._mpEditor) return;
+    ensureC2CKit();
+
+    const wPlacement = node.widgets?.find((w) => w.name === "placement_json");
+    // A28: placement_json (the editor writes it) is hidden by js/_c2c_node_layout.js, the node's one visibility
+    // owner (c2c_hidden in nodes/mask_placement.py); its value stays live and saved.
+    const panel = buildQuadPanel(node, {
+        read: () => wPlacement?.value,
+        write: (v) => {
+            if (!wPlacement) return;
+            wPlacement.value = v;
+            // Mark the graph dirty so the value is serialized with the workflow.
+            node.graph?.setDirtyCanvas(true, true);
+        },
+    });
+    const root = panel.root;
+    const { load, render, commit } = panel;
+
     node.addDOMWidget("mask_placement_editor", "canvas", root, {
         getValue: () => "",
         setValue: () => {},
@@ -371,29 +417,24 @@ function installEditor(node) {
         node.size = [Math.max(node.size?.[0] || 0, 380), Math.max(node.size?.[1] || 0, 420)];
     }
 
-    const ro = new ResizeObserver(() => render());
-    ro.observe(stage);
-
     const origExec = node.onExecuted;
     node.onExecuted = function (out) {
         origExec?.apply(this, arguments);
         try {
+            const sh = sharedOf(node);
             const sz = out?.mp_size?.[0];
             if (Array.isArray(sz) && sz.length === 2) {
-                const newW = Number(sz[0]) || srcW, newH = Number(sz[1]) || srcH;
-                if (newW !== srcW || newH !== srcH) {
-                    srcW = newW; srcH = newH;
-                    if (!wPlacement?.value || !String(wPlacement.value).trim()) resetQuad();
-                }
+                sh.srcW = Number(sz[0]) || sh.srcW;
+                sh.srcH = Number(sz[1]) || sh.srcH;
             }
             const b64 = out?.mp_preview?.[0];
             if (b64) {
                 const im = new Image();
-                im.onload = () => { bdImg = im; render(); };
+                im.onload = () => { sh.bdImg = im; for (const p of sh.panels) p.sync(); };
                 im.src = b64;
-                status.textContent = `anchor frame ${out?.mp_anchor?.[0] ?? 0} · ${srcW}×${srcH}`;
-                status.className = "c2ck-pill on";
+                sh.statusText = `anchor frame ${out?.mp_anchor?.[0] ?? 0} · ${sh.srcW}×${sh.srcH}`;
             }
+            for (const p of sh.panels) p.sync();
         } catch (err) {
             __c2cReport?.("MaskPlacement.onExecuted", err, "mask_placement_editor");
         }
@@ -403,18 +444,48 @@ function installEditor(node) {
     const origRemoved = node.onRemoved;
     node.onRemoved = function () {
         origRemoved?.apply(this, arguments);
-        try { ro.disconnect(); } catch (_) {}
-        if (raf) cancelAnimationFrame(raf);
+        panel.destroy();
     };
 
-    load();
     // L9.18: no commit here. With an empty placement the default quad is built for a 512 x 512 placeholder frame
     // (the real size arrives with the first run); writing it made the backend place the matte off-frame on any other
     // size (a 160 x 120 clip got corners 102..410). Empty stays empty -> the backend centres the quad on the real
     // frame; the first real edit commits in real frame pixels.
     node._mpEditor = { load, render, commit };
+    // L9.493 pilot: uniform "Open editor" button, appended LAST and serialize:false (saved values never shift).
+    addOpenEditorButton(node);
     setTimeout(render, 50);
 }
+
+/** L9.493 window-type editor: a large copy of the panel on a working copy; Save writes placement_json once. */
+function openPlacementWindow(node) {
+    let working = node.widgets?.find((w) => w.name === "placement_json")?.value ?? "";
+    let ed = null;
+    const panel = buildQuadPanel(node, {
+        read: () => working,
+        write: (v) => { if (v !== working) { working = v; ed?.setDirty(true); } },
+    });
+    panel.root.style.height = "100%";
+    ed = openEditor({
+        node,
+        pack: "cnp",
+        title: `Mask Placement - ${node.title || TARGET}`,
+        centre: panel.root,
+        hints: ["Drag inside: move", "Corner: warp (Shift = uniform scale)", "Edge dot: move edge", "Top dot: rotate",
+            "R reset", "F fit", "Esc cancel"],
+        onSave: (live) => {
+            const w = live.widgets?.find((x) => x.name === "placement_json");
+            if (!w) throw new Error("this node has no placement_json widget");
+            w.value = working;   // quiet write: no callback, same as the on-node panel
+            live._mpEditor?.load(); live._mpEditor?.render();
+        },
+        onRestore: (live) => { live._mpEditor?.load(); live._mpEditor?.render(); },
+        onClose: () => panel.destroy(),
+    });
+    ed.el.dataset.cuPack = "cnp";
+    setTimeout(() => { panel.render(); panel.focus(); }, 30);
+}
+registerWindowEditor(TARGET, openPlacementWindow);
 
 // Guard so a duplicate copy of this file in another pack can't double-register.
 if (!(app.extensions || []).some((e) => e?.name === "C2C.MaskPlacementEditor")) {
