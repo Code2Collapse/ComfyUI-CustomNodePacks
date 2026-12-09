@@ -96,7 +96,9 @@ function buildQuadPanel(node, io) {
     const stage = document.createElement("div");
     stage.style.cssText = "position:relative;flex:1 1 auto;min-height:120px;overflow:hidden;border-radius:5px;";
     const cvs = document.createElement("canvas");
-    cvs.style.cssText = "width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;";
+    // L9.493 r2 (D5): absolute, so the canvas's pixel size never feeds back into the stage height. In-flow it
+    // grew the stage on every ResizeObserver pass under Nodes 2.0 (panel 618 px in a 260 px slot, Open editor on top).
+    cvs.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;";
     stage.appendChild(cvs);
     root.appendChild(stage);
     const ctx = cvs.getContext("2d");
