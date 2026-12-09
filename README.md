@@ -567,6 +567,11 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 On Linux, ComfyUI could hang forever at startup when the Python `keyring` package was installed but the system keyring could not answer, for example over SSH or while it was locked. The pack no longer reads the keyring while it loads. Every keyring call now gives up after 2 seconds (change with `C2C_KEYRING_TIMEOUT`) and falls back to the environment variable or the encrypted secrets file. Measured on Ubuntu 24.04 over SSH: before, startup stopped for 39 minutes; after, ComfyUI was up in 23 seconds.
 
+## Fixes 2026-12-09: Mask + Matting ONYX controls, Image Mask Editor frames
+
+- **Mask + Matting**: `bidirectional_merge` and `object_order` can now be reached. With `pipeline` = onyx they show in All settings, under Video. They were folded away in every mode before.
+- **Image Mask Editor**: the editor gets the frames from the last run again. Recording them failed on every run ("Inference tensors do not track version counter"), so the editor had no frames to show. Frame and thumbnail URLs now go through ComfyUI's API base, so they also work when ComfyUI is served under a sub-path. A frame request that fails is reported as an error instead of being drawn as an image. A change in image or mask size always re-runs the node.
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
