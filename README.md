@@ -576,6 +576,7 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 
 - **Open editor (Mask Placement)**: a new "Open editor" button, and the command "C2C: Open editor window for the selected node" (Alt+Shift+J), open the quad editor in a large window. Save writes the placement once (one undo step); Cancel or Esc puts back exactly what the node had. If the node was deleted while the window was open, nothing is written and the window says so. The button is not saved, so existing workflows load unchanged.
 - **Mask Placement in Nodes 2.0**: the on-node editor stays inside its own slot. It used to grow past the node's bottom edge, with the Open editor button and the "More:" row drawn on top of it.
+- **Mask + Matting viewer, fullscreen**: works in Nodes 2.0. Before, the button covered the page with an empty screen. The fullscreen background now follows the C2C palette.
 
 ## Fixes 2026-12-09: Identity Lock, SAM Model Loader, Vault buttons, Video Frame Player height
 

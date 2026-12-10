@@ -67,6 +67,8 @@ const STYLE_ID = "c2c-viewer-v1";
 const CSS = `
 .c2cv { display:flex; flex-direction:column; gap:${GAP}px; padding:${PAD}px; height:100%; box-sizing:border-box;
   min-width:0; user-select:none; }
+.c2cv-host { display:flex; flex-direction:column; height:100%; min-width:0; box-sizing:border-box; }
+.c2cv-host > .c2cv { flex:1 1 auto; min-height:0; }
 .c2cv-head { display:flex; align-items:center; gap:6px; height:${ROWS[0]}px; min-width:0; flex:none; }
 .c2cv-steps { display:flex; gap:4px; flex:none; }
 .c2cv-step { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 8px; border-radius:10px;
@@ -291,6 +293,10 @@ export function createViewer(node, opts) {
     // ── DOM ─────────────────────────────────────────────────────────────────────────────────────────────────────
     const root = el("div", "c2c-ui c2cv");          // c2c-ui: the --cu tokens and the primitives' styles live there
     keepEvents(root);
+    // What the frontend mounts. Nodes 2.0 puts the widget element back into the node on every update, which pulled the
+    // viewer out of the fullscreen overlay and left a blank page; the host stays in the node and only `root` moves.
+    const host = el("div", "c2cv-host");
+    host.append(root);
 
     const head = el("div", "c2cv-head");
     const steps = el("div", "c2cv-steps");
@@ -1818,6 +1824,6 @@ export function createViewer(node, opts) {
     setStatus("");
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
-    return { root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
+    return { root: host, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
         get live() { return !!st.live; }, get busy() { return st.busy; } };
 }
