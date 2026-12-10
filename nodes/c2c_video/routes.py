@@ -285,9 +285,10 @@ def build_handle_from_params(params: dict[str, Any]) -> tuple[C2CVideo, C2CVideo
 def _codec_name(raw: C2CVideo) -> str:
     if raw.source.kind == "file":                          # by kind, not class (vendored copies)
         import av
+        from .media_report import _av_open_lenient
 
         try:
-            with av.open(raw.source.path) as container:
+            with _av_open_lenient(av, raw.source.path) as container:
                 vs = container.streams.video[raw.stream_index]
                 name = getattr(vs.codec_context.codec, "name", None) or vs.codec_context.name
                 return str(name or "unknown")

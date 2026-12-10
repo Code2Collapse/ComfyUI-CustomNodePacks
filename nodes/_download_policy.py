@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import time
 from typing import Iterator, List, Optional
 
 _ALLOWED: contextvars.ContextVar[bool] = contextvars.ContextVar("c2c_downloads_allowed", default=False)
@@ -30,7 +31,8 @@ def _saved_never_download() -> bool:
     try:
         import folder_paths  # type: ignore
         path = os.path.join(folder_paths.get_user_directory(), "default", "comfy.settings.json")
-        mtime = os.path.getmtime(path)
+        st = os.stat(path)
+        mtime = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     except Exception:  # noqa: BLE001 - no ComfyUI / no settings file yet
         return False
     if _SAVED_CACHE["path"] != path or _SAVED_CACHE["mtime"] != mtime:
@@ -40,7 +42,8 @@ def _saved_never_download() -> bool:
                 val = json.load(fh).get("c2c.models.neverDownload", False)
         except Exception:  # noqa: BLE001
             val = False
-        _SAVED_CACHE.update(path=path, mtime=mtime, value=val is True)
+        settled = abs(time.time_ns() - st.st_mtime_ns) > 1_000_000_000   # just written: re-read next time
+        _SAVED_CACHE.update(path=path, mtime=mtime if settled else None, value=val is True)
     return bool(_SAVED_CACHE["value"])
 
 

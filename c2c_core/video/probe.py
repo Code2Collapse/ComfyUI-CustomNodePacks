@@ -224,6 +224,16 @@ def _all_on_grid(table: IndexTable, pts: list[int], *, contiguous: str) -> list[
     return idx  # type: ignore[return-value]
 
 
+def av_open_lenient(path: str):
+    """Open for reading; tag bytes that are not UTF-8 never stop it. PyAV 19 dropped the metadata_errors keyword."""
+    import av
+
+    try:
+        return av.open(path, metadata_errors="ignore")
+    except TypeError:
+        return av.open(path)
+
+
 def _cfr_confirmed(path: str, stream_index: int, table: IndexTable, claimed: int) -> int | None:
     """Is the file really constant-rate? Metadata alone cannot say: a phone
     or screen recording can declare 30 fps and stamp frames irregularly.
@@ -232,10 +242,8 @@ def _cfr_confirmed(path: str, stream_index: int, table: IndexTable, claimed: int
     index + 1, which also corrects an estimated or stale nb_frames), or None
     to demand an exact index. Irregularity between the samples is caught at
     read time: a timestamp the grid cannot place rebuilds the exact index."""
-    import av
-
     try:
-        container = av.open(path)
+        container = av_open_lenient(path)
     except Exception:
         return None
     try:
@@ -352,9 +360,7 @@ def _build_exact_index_table(path: str, stat_key: tuple[str, int, int], *, strea
 def _demux_exact_index_table(path: str, stat_key: tuple[str, int, int], *, stream_index: int = 0) -> IndexTable:
     global _DEMUX_CALLS
     _DEMUX_CALLS += 1
-    import av
-
-    container = av.open(path)
+    container = av_open_lenient(path)
     try:
         vs = container.streams.video[stream_index]
         tb = Fraction(vs.time_base.numerator, vs.time_base.denominator)
@@ -557,7 +563,7 @@ def probe_file(
 
     path = os.path.abspath(path)
     sk = stat_key_for(path)
-    container = av.open(path)
+    container = av_open_lenient(path)
     try:
         vs = container.streams.video[stream_index]
         tb = Fraction(vs.time_base.numerator, vs.time_base.denominator)

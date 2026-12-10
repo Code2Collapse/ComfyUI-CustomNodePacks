@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Optional
 
 _CACHE: dict = {"path": None, "mtime": None, "data": {}}
 _LOCK = threading.Lock()
+_SETTLE_NS = 1_000_000_000   # a file changed less than 1 s ago is always re-read (coarse filesystem clocks)
 _WARNED: set = set()
 _LOG = logging.getLogger(__name__)
 
@@ -54,9 +56,10 @@ def _saved() -> dict:
     if not path:
         return {}
     try:
-        mtime = os.path.getmtime(path)
+        st = os.stat(path)
     except OSError:
         return {}
+    mtime = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     with _LOCK:
         if _CACHE["path"] == path and _CACHE["mtime"] == mtime:
             return _CACHE["data"]
@@ -66,7 +69,8 @@ def _saved() -> dict:
             data = data if isinstance(data, dict) else {}
         except Exception:  # noqa: BLE001 - a broken file means nothing saved
             data = {}
-        _CACHE.update(path=path, mtime=mtime, data=data)
+        settled = abs(time.time_ns() - st.st_mtime_ns) > _SETTLE_NS
+        _CACHE.update(path=path, mtime=mtime if settled else None, data=data)
         return data
 
 
