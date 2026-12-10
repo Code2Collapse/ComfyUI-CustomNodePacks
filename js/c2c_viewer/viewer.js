@@ -430,7 +430,7 @@ export function createViewer(node, opts) {
             root.parentNode?.insertBefore(fsMark, root);
             fsOverlay = el("div", "c2c-ui c2cv-fs");
             Object.assign(fsOverlay.style, { position: "fixed", inset: "0", zIndex: "10000", display: "flex",
-                flexDirection: "column", padding: "8px", boxSizing: "border-box", background: "var(--cu-bg, #0b0d18)" });
+                flexDirection: "column", padding: "8px", boxSizing: "border-box", background: "var(--cu-ground)" });
             keepEvents(fsOverlay);
             root.classList.add("c2cv--fs");
             Object.assign(root.style, { flex: "1 1 auto", height: "100%", minHeight: "0" });
