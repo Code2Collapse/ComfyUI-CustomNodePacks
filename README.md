@@ -579,6 +579,13 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **C2C Vault, Locked and Sealed**: the buttons on the node are real buttons in the Vault style (they were bare text), a press on them no longer reaches the canvas behind, and Edit is hidden on an empty vault.
 - **Video Frame Player**: the frame area is capped at half the node's width (the clip is letterboxed into it), so a new node is about 910 px tall instead of about 1250 px and fits a 1000 px window at 100 % zoom. Widening the node still makes the player bigger. Outputs and saved values are unchanged.
 
+## Fixes 2026-12-10: PyAV 19 and OpenCV 5, settings read fresh
+
+- **Load Video (C2C) info and the video reports**: work with PyAV 19, which dropped an option the pack used to read file tags; stream, tag and packet details failed before. Tag bytes that cannot be decoded are dropped, as before.
+- **Load Video, ProRes on PyAV 19**: the file's colour tags (for example bt709) are kept; the new decoder clears them after the first frame.
+- **Video Comparer**: the labels on the change report work with OpenCV 5, which draws text on 8-bit images only, and the dark outline lines up with the white text. Output with OpenCV 4 is unchanged.
+- **C2C settings**: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
