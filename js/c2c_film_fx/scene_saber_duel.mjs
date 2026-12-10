@@ -1,30 +1,35 @@
-/** Saber duel: foggy hall, two cloaked fencers, two crossing cuts, an overhead lock, and the title cut out of the flash. */
+/** Saber duel: foggy hall, two cloaked fencers, two exchanges and an overhead lock where the blades really cross, and the title cut out of the flash. */
 import { clamp, ease, hash, keys, mix, rgba, seg } from "./lib.mjs";
 import { figure } from "./figure.mjs";
 
-const FLOOR = 250, BLUE = "#1a8cff", RED = "#ff2438", HIT = 1390, LEN = 305;
+const FLOOR = 250, BLUE = "#1a8cff", RED = "#ff2438", HIT = 1560, LEN = 305;
+/* Every exchange has one point where both blades cross. The blade angle at that moment is worked out from the hand to that
+ * point, so the two blades always meet there: [from, to, point y, strength]. */
+const MEET = [[700, 830, 70, 0.55], [1130, 1250, -120, 0.6], [HIT, HIT + 190, -190, 1]];
+const aim = (h, y) => Math.atan2(y - h[1], -h[0]);
+const hold = (i, hip, lean, h1, h2, f1, f2) => MEET[i].slice(0, 2).map((t, n) => { const h = n ? h2 : h1; return [t, [...hip, lean, ...h, aim(h, MEET[i][2]), f1, f2], n ? ease.out2 : ease.inOutExpo]; });
 // key = [hipX, hipY, lean, handX, handY, bladeAngle, foot1X, foot2X]; x grows towards the opponent
 const A = [
     [0, [-345, 52, -0.06, -288, -20, -1.15, -300, -398]],
-    [560, [-352, 66, -0.14, -318, -92, -2.15, -300, -410]],
-    [760, [-196, 84, 0.3, -102, -14, 0.42, -118, -300], ease.inOutExpo],
-    [880, [-190, 82, 0.28, -96, 12, 0.74, -118, -296], ease.out3],
-    [1060, [-224, 66, -0.1, -214, -150, -2.35, -160, -300], ease.inOut],
-    [HIT, [-142, 66, 0.2, -78, -96, -0.86, -84, -252], ease.inOutExpo],
-    [1560, [-134, 70, 0.24, -70, -92, -0.84, -84, -252], ease.out2],
-    [1880, [-500, 78, 0.06, -452, 66, 0.5, -430, -580], ease.out4],
-    [3400, [-512, 72, 0.03, -462, 72, 0.56, -440, -590], ease.out2],
+    [470, [-352, 66, -0.14, -330, -96, -2.15, -300, -410]],
+    ...hold(0, [-206, 92], 0.26, [-118, -52], [-108, -46], -126, -312),
+    [980, [-262, 64, -0.1, -236, -112, -2.3, -190, -330], ease.inOut],
+    ...hold(1, [-204, 82], 0.22, [-112, 4], [-104, -2], -122, -304),
+    [1370, [-232, 62, -0.12, -214, -150, -2.3, -164, -306], ease.inOut],
+    ...hold(2, [-158, 70], 0.2, [-86, -96], [-82, -92], -92, -262),
+    [2060, [-520, 104, 0.1, -452, 92, 0.42, -418, -612], ease.out4],
+    [3560, [-530, 100, 0.07, -462, 96, 0.46, -428, -620], ease.out2],
 ];
 const B = [
     [0, [-345, 52, -0.04, -292, 6, -0.9, -300, -404]],
-    [560, [-356, 70, -0.1, -300, 62, 0.95, -302, -418]],
-    [760, [-190, 80, 0.26, -106, 4, -0.42, -120, -298], ease.inOutExpo],
-    [880, [-186, 82, 0.26, -100, -22, -0.8, -120, -294], ease.out3],
-    [1060, [-230, 62, -0.16, -206, -160, -2.2, -164, -306], ease.inOut],
-    [HIT, [-142, 64, 0.22, -80, -90, -0.9, -86, -256], ease.inOutExpo],
-    [1560, [-136, 70, 0.26, -72, -84, -0.88, -86, -256], ease.out2],
-    [1880, [-500, 80, 0.06, -456, 60, 0.44, -428, -584], ease.out4],
-    [3400, [-514, 74, 0.02, -466, 68, 0.52, -440, -594], ease.out2],
+    [470, [-356, 70, -0.1, -322, -70, -2.0, -302, -418]],
+    ...hold(0, [-200, 88], 0.22, [-112, -70], [-104, -60], -128, -306),
+    [980, [-266, 70, -0.14, -232, 40, 1.1, -196, -336], ease.inOut],
+    ...hold(1, [-198, 86], 0.2, [-106, 22], [-98, 14], -120, -300),
+    [1370, [-238, 60, -0.16, -208, -160, -2.2, -168, -312], ease.inOut],
+    ...hold(2, [-156, 68], 0.22, [-88, -88], [-84, -84], -92, -266),
+    [2060, [-520, 106, 0.1, -456, 86, 0.38, -416, -616], ease.out4],
+    [3560, [-532, 102, 0.06, -466, 92, 0.42, -428, -624], ease.out2],
 ];
 const LOOK_A = { body: "#0a1220", limb: "#0c1626", back: "#060b14", skin: "#1b2736", cloak: "#070d18", hood: "#0b1422", rim: "#3f9dff", rim2: "#12365f", d1: [3.2, -1.6], d2: [-2, -1.6], s: 1 };
 const LOOK_B = { body: "#170a10", limb: "#1c0c12", back: "#0d0508", skin: "#2b1a1d", cloak: "#120609", hair: "#0c0507", belt: "#3a1218", rim: "#ff4655", rim2: "#5a1420", d1: [-3.2, -1.6], d2: [2, -1.6], s: 1.04 };
@@ -40,15 +45,34 @@ const blade = (p, on) => {
     return [[p.hand[0] + c * 26, p.hand[1] + s * 26], [p.hand[0] + c * (26 + LEN * on), p.hand[1] + s * (26 + LEN * on)]];
 };
 
+/** Where the two blades cross, or null. (Also used by the check script.) */
+export function crossing(t) {
+    const [[a, b], [c, d]] = [blade(pose(A, t, 1), 1), blade(pose(B, t, -1), 1)], r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], q = r[0] * s[1] - r[1] * s[0];
+    if (Math.abs(q) < 1e-6) return null;
+    const u = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / q, v = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / q;
+    return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? [a[0] + r[0] * u, a[1] + r[1] * u] : null;
+}
+export const meets = MEET;
+
+/** A real face in profile: brow, nose, lips, chin, one lit eye. Drawn in front of the hood. */
+function face(c, h, f, look, col, lit) {
+    const s = look.s || 1, at = (x, y) => [h[0] + f * x * s, h[1] + y * s];
+    const shape = () => { c.beginPath(); c.moveTo(...at(4, -22)); c.quadraticCurveTo(...at(18, -21), ...at(20, -10)); c.lineTo(...at(19, -5)); c.quadraticCurveTo(...at(25, 1), ...at(28.5, 6)); c.quadraticCurveTo(...at(27, 9.5), ...at(21.5, 9)); c.lineTo(...at(24, 13)); c.lineTo(...at(21.5, 15.5)); c.lineTo(...at(23, 18.5)); c.quadraticCurveTo(...at(21, 20.5), ...at(21.5, 23)); c.quadraticCurveTo(...at(21, 30), ...at(12, 30)); c.quadraticCurveTo(...at(2, 27), ...at(-2, 14)); c.closePath(); };
+    c.save(); c.translate(f * 2.6, -1.2); c.fillStyle = col; shape(); c.fill(); c.restore();
+    const g = c.createLinearGradient(...at(-4, 0), ...at(27, 0)); g.addColorStop(0, look.skin); g.addColorStop(0.55, look.skin); g.addColorStop(1, lit); c.fillStyle = g; shape(); c.fill();
+    c.strokeStyle = "rgba(0,0,0,0.75)"; c.lineWidth = 2.4 * s; c.beginPath(); c.moveTo(...at(8, -9)); c.lineTo(...at(19, -6)); c.moveTo(...at(14, 15)); c.lineTo(...at(21, 14.5)); c.stroke();
+    c.fillStyle = "#f2f6ff"; c.beginPath(); c.ellipse(...at(15, -2), 3 * s, 1.5 * s, f * 0.15, 0, 7); c.fill();
+}
+
 export default {
-    id: "film-saber-duel", dur: 3300, hit: HIT, hold: 80,
+    id: "film-saber-duel", dur: 3500, hit: HIT, hold: 80,
     draw(S, t) {
         const { ctx } = S, hw = S.hw, after = t - HIT;
-        const shake = after >= 0 ? 20 * Math.exp(-after / 95) : t > 740 ? 7 * Math.exp(-(t - 740) / 70) : 0;
-        const cam = { x: Math.sin(t * 0.0012) * 16, shake, y: keys(t, [[0, 40], [1100, 10], [HIT, -105], [1600, -90], [2100, 0]]),
-            zoom: keys(t, [[0, 1.0], [900, 1.07], [1150, 1.1], [HIT + 40, 1.2, ease.in3], [1560, 1.2], [2000, 1.0, ease.out3], [3300, 1.05]]),
-            roll: keys(t, [[0, -0.014], [1100, -0.03], [1500, -0.04], [2000, 0]]) };
-        const on = seg(t, 120, 470, ease.out4) * (1 - seg(t, 2960, 3150, ease.in2)), dim = seg(t, 1600, 1900);
+        const shake = after >= 0 ? 20 * Math.exp(-after / 95) : t > 1130 ? 8 * Math.exp(-(t - 1130) / 70) : t > 700 ? 7 * Math.exp(-(t - 700) / 70) : 0;
+        const cam = { x: Math.sin(t * 0.0012) * 16, shake, y: keys(t, [[0, 40], [700, 50], [1130, 0], [HIT, -105], [HIT + 210, -90], [2250, 0]]),
+            zoom: keys(t, [[0, 1.06], [700, 1.14], [1130, 1.12], [HIT + 40, 1.24, ease.in3], [HIT + 190, 1.24], [2170, 1.0, ease.out3], [3500, 1.03]]),
+            roll: keys(t, [[0, -0.014], [1100, 0.024], [1660, -0.035], [2170, 0]]) };
+        const on = seg(t, 120, 470, ease.out4) * (1 - seg(t, 3180, 3360, ease.in2)), dim = seg(t, 1770, 2070);
         const pa = pose(A, t, 1), pb = pose(B, t, -1);
 
         // place: tall hall, window slits, columns in three depths
@@ -94,7 +118,8 @@ export default {
             for (const [p, K, f, look] of both) {                   // cloth lags behind the hips
                 const q = pose(K, Math.max(0, t - 110), f), v = clamp((p.hip[0] - q.hip[0]) * f / 60, -1.4, 1.4);
                 p.hem = [v * 70, -Math.abs(v) * 34]; p.wind = Math.sin(t * 0.005 + f) * 0.5;
-                figure(c, p, black ? { ...look, ...BLACK, hood: look.hood && "#000", hair: look.hair && "#000", d1: [look.d1[0] * 1.8, -3] } : look, f);
+                const fg = figure(c, p, black ? { ...look, ...BLACK, hood: look.hood && "#000", hair: look.hair && "#000", d1: [look.d1[0] * 1.8, -3] } : look, f);
+                if (!black) face(c, fg.head, f, look, look.rim, f > 0 ? "#5f95c8" : "#c25a5c");
             }
             for (const [p, K, f, , col, core] of both) {
                 const [h, e] = blade(p, on), cs = Math.cos(p.ang), sn = Math.sin(p.ang);
@@ -104,9 +129,9 @@ export default {
                 for (const [k, a] of [[c, 0.3], [gg, 0.16]]) {      // the sweep: where the blade was a moment ago
                     k.save(); k.globalCompositeOperation = "lighter"; k.fillStyle = col;
                     let prev = [h, e];
-                    for (let i = 1; i <= 9; i++) {
-                        const q = blade(pose(K, Math.max(0, t - i * 7), f), on);
-                        k.globalAlpha = a * (1 - i / 10); k.beginPath(); k.moveTo(...mix(prev[0], prev[1], 0.25)); k.lineTo(...prev[1]); k.lineTo(...q[1]); k.lineTo(...mix(q[0], q[1], 0.25)); k.fill();
+                    for (let i = 1; i <= 6; i++) {
+                        const q = blade(pose(K, Math.max(0, t - i * 10), f), on);
+                        k.globalAlpha = a * (1 - i / 7); k.beginPath(); k.moveTo(...mix(prev[0], prev[1], 0.25)); k.lineTo(...prev[1]); k.lineTo(...q[1]); k.lineTo(...mix(q[0], q[1], 0.25)); k.fill();
                         prev = q;
                     }
                     k.restore();
@@ -114,19 +139,21 @@ export default {
                 S.beam((k) => { k.moveTo(h[0], h[1]); k.lineTo(e[0], e[1]); }, col, 13 * (0.94 + 0.06 * Math.sin(t * 0.09 + f)), 1, core);
                 gg.save(); gg.strokeStyle = col; gg.globalAlpha = 0.5; gg.lineWidth = 60; gg.beginPath(); gg.moveTo(h[0], h[1]); gg.lineTo(e[0], e[1]); gg.stroke(); gg.restore();
             }
-            S.sparks({ t0: 748, n: 46, x: 0, y: 30, speed: [200, 1100], dir: -1.2, spread: 1.2, cols: ["#fff3d0", "#ffd27a", "#ffffff"], seed: 3, floor: FLOOR + 14 });
-            if (t > 745 && t < 1000) S.flare(0, 30, 0.6 * (1 - (t - 745) / 255), "#ffd9a0", 0.5);
-            S.sparks({ t0: HIT, n: 190, x: 0, y: -182, speed: [160, 1900], cols: ["#fff8f0", "#ffd27a", "#9fd0ff", "#ff9aa4"], seed: 5, life: [260, 1200], w: 4, floor: FLOOR + 16 });
-            if (after >= 0) S.flare(0, -205, after < 34 ? 0.9 : 0.62 * Math.exp(-(after - 34) / 240), "#9cc4ff", after < 34 ? 0.8 : 0.62);
+            for (const [t0, t1, y, k] of MEET.slice(0, 2)) {        // sparks fly from the exact point where the blades cross
+                S.sparks({ t0, n: 60, x: 0, y, speed: [200, 1200], dir: -1.57, spread: 2.2, cols: ["#fff3d0", "#ffd27a", "#ffffff"], seed: 3 + y, floor: FLOOR + 14 });
+                const p = crossing(t); if (p && t >= t0 - 12 && t < t1 + 40) S.flare(p[0], p[1], k * (1 - 0.45 * seg(t, t0, t1)), "#ffd9a0", 0.34);
+            }
+            S.sparks({ t0: HIT, n: 190, x: 0, y: -190, speed: [160, 1900], cols: ["#fff8f0", "#ffd27a", "#9fd0ff", "#ff9aa4"], seed: 5, life: [260, 1200], w: 4, floor: FLOOR + 16 });
+            if (after >= 0) S.flare(0, -190, after < 34 ? 0.9 : 0.62 * Math.exp(-(after - 34) / 240), "#9cc4ff", after < 34 ? 0.8 : 0.62);
         });
         if (dim) { ctx.fillStyle = `rgba(2,4,10,${0.35 * dim})`; ctx.fillRect(-hw - 60, -560, S.w + 120, 1120); }
-        S.cam(cam, 1.35, (c) => { for (let i = 0; i < 9; i++) S.puff(c, ((i * 331 + t * (0.03 + i * 0.006)) % (S.w + 700)) - hw - 350, 310 + (i % 3) * 66, 360, i % 2 ? "#5a86b0" : "#8a6f92", 0.2, 80); });
+        S.cam(cam, 1.35, (c) => { for (let i = 0; i < 6; i++) S.puff(c, ((i * 331 + t * (0.03 + i * 0.006)) % (S.w + 700)) - hw - 350, 310 + (i % 3) * 66, 360, i % 2 ? "#5a86b0" : "#8a6f92", 0.2, 80); });
         for (let i = 0; i < 34 * S.I; i++) {                        // embers
             const x = (hash(i) - 0.5) * S.w, y = 480 - ((t * (0.05 + hash(i + 50) * 0.14) + hash(i + 9) * 1000) % 1000);
-            S.puff(ctx, x + Math.sin(t * 0.002 + i) * 18, y, 3 + hash(i + 3) * 5, i % 2 ? "#ffb27a" : "#9cc9ff", 0.5 * seg(t, 700, 1500));
+            S.puff(ctx, x + Math.sin(t * 0.002 + i) * 18, y, 3 + hash(i + 3) * 5, i % 2 ? "#ffb27a" : "#9cc9ff", 0.5 * seg(t, 600, 1500));
         }
         S.bloom(after >= 0 && after < 300 ? 0.85 : 1.1);
-        if (t > 1470) title(S, t);
+        if (t > HIT + 80) title(S, t);
         S.flash(after >= 0 && after < 260 ? 0.4 * Math.exp(-after / 60) : 0, "#dfe9ff");
         S.bars = seg(t, 0, 260, ease.out3);
     },
@@ -134,8 +161,8 @@ export default {
 
 /** The word is cut in two halves along the clash line; the halves slide shut and the seam cools. */
 function title(S, t) {
-    const { ctx, g } = S, Y = -110, a = 0.11, W = S.w * 0.46, wd = { size: 124, track: 1.75, w: 23 };
-    const inK = seg(t, 1500, 1760, ease.outExpo), out = 1 - seg(t, 3020, 3240), off = (1 - inK) * 300, heat = 1 - seg(t, 1760, 2500);
+    const { ctx, g } = S, a = 0.06, W = S.w * 0.46, wd = { size: 112, track: 1.9, w: 20 }, Y = -Math.min(500, S.w / 4.78) + 92;
+    const inK = seg(t, HIT + 110, HIT + 370, ease.outExpo), out = 1 - seg(t, 3230, 3450), off = (1 - inK) * 300, heat = 1 - seg(t, HIT + 370, HIT + 1100);
     const half = (c, top, fn) => {
         const q = top ? -1 : 1;
         c.save(); c.translate(top ? off : -off, Y + q * (1 - inK) * 24); c.beginPath(); c.moveTo(-W, 200 * q); c.lineTo(W, 200 * q); c.lineTo(W, -W * a); c.lineTo(-W, W * a); c.closePath(); c.clip(); fn(c); c.restore();
@@ -147,7 +174,7 @@ function title(S, t) {
     g.save(); g.globalAlpha = inK * out * (0.22 + heat * 0.5);
     for (const top of [true, false]) half(g, top, (c) => S.word(c, { ...wd, col: heat > 0.4 ? "#ffb070" : "#5f9fe8" }));
     g.restore();
-    const X = W * 1.1 * seg(t, 1470, 1700, ease.outExpo);
+    const X = W * 1.1 * seg(t, HIT + 80, HIT + 310, ease.outExpo);
     S.both((c) => {                                                 // the glowing cut
         c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = out * heat;
         const lg = c.createLinearGradient(-X, 0, X, 0); lg.addColorStop(0, rgba("#1a8cff", 0)); lg.addColorStop(0.3, "#8fc4ff"); lg.addColorStop(0.5, "#ffffff"); lg.addColorStop(0.7, "#ff9c62"); lg.addColorStop(1, rgba("#ff2438", 0));

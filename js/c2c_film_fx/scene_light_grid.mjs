@@ -1,10 +1,11 @@
-/** Light grid: two racers of our own design leave solid light walls, three discs (red, blue, white) collide, a finish gate opens. */
+/** Light grid: two helmeted riders on racers of our own design leave solid light walls, three discs (red, blue, white) collide, a finish gate opens and both riders stop under it. */
 import { TAU, clamp, ease, hash, keys, lerp, rgba, seg } from "./lib.mjs";
 
 const HIT = 1490, BLUE = "#00d5ff", ORANGE = "#ff6a00", REDD = "#ff2e3d", F = 880, HY = -60;
-const V = 0.033;                                                     // racer speed, metres per ms
-const PA = [[-3.1, -13], [-3.1, 13.5], [4.2, 13.5], [4.2, 30], [-1.8, 30], [-1.8, 160]];
-const PB = [[3.0, -15.5], [3.0, 8.6], [-4.4, 8.6], [-4.4, 24], [1.8, 24], [1.8, 160]];
+const STILL = HIT + 1010;                                            // both riders stand still from here
+const V = 0.027;                                                     // racer speed, metres per ms
+const PA = [[-2.9, -5.5], [-2.9, 13.5], [4.2, 13.5], [4.2, 30], [-1.8, 30], [-1.8, 160]];
+const PB = [[2.9, -6.5], [2.9, 8.6], [-4.4, 8.6], [-4.4, 24], [1.8, 24], [1.8, 160]];
 
 /** Point, heading and travelled corners of a path after d metres. */
 function along(P, d) {
@@ -21,7 +22,7 @@ export default {
     id: "film-light-grid", dur: 3500, hit: HIT, hold: 65,
     draw(S, t) {
         const { ctx, g } = S, hw = S.hw, after = t - HIT;
-        const cz = keys(t, [[0, -9], [650, -1.5, ease.out3], [1450, 4], [3500, 11, ease.out2]]), cy = keys(t, [[0, 5.2], [700, 1.75, ease.out3], [1250, 2.5], [1900, 2.7], [3500, 2.9]]);
+        const cz = keys(t, [[0, -10], [650, 0.5, ease.out3], [1450, 6.5], [3500, 10, ease.out2]]), cy = keys(t, [[0, 4.4], [600, 2.0, ease.out3], [1250, 2.7], [1900, 2.5]]);
         const cam = { roll: keys(t, [[0, 0.05], [560, -0.075], [980, 0.07], [1400, -0.02], [1750, 0]]), shake: after >= 0 ? 14 * Math.exp(-after / 110) : 0, zoom: keys(t, [[0, 1], [1400, 1.05], [HIT + 30, 1.12, ease.in3], [1900, 1]]) };
         const P = (x, y, z) => { const d = Math.max(0.4, z - cz); return [(x * F) / d, HY - ((y - cy) * F) / d, d]; };
         const power = 1 - seg(t, 3080, 3460);
@@ -54,30 +55,43 @@ export default {
                     c.globalAlpha = clamp(a0 * rise * (1 - off) * (1.1 - d / 95) * (0.25 + 5 / (d + 4))); c.lineWidth = w0 * clamp(16 / d, 0.8, 5);
                     c.beginPath(); c.moveTo(-hw - 250, y); c.lineTo(hw + 250, y); c.stroke();
                 }
-                for (let x = -60; x <= 60; x += 3) {
-                    const a = P(x, 0, cz + 1.1), m = P(x, 0, cz + 14), b = P(x, 0, cz + 92);
-                    c.globalAlpha = a0 * rise * power * 0.5; c.lineWidth = w0 * 2.4; c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(m[0], m[1]); c.stroke();
-                    c.globalAlpha = a0 * rise * power * 0.3; c.lineWidth = w0; c.beginPath(); c.moveTo(m[0], m[1]); c.lineTo(b[0], b[1]); c.stroke();
+                for (const [z0, z1, al, lw] of [[1.1, 14, 0.5, 2.4], [14, 92, 0.3, 1]]) {      // lengthways lines: near part, far part
+                    c.globalAlpha = a0 * rise * power * al; c.lineWidth = w0 * lw; c.beginPath();
+                    for (let x = -60; x <= 60; x += 3) { const p = P(x, 0, cz + z0), q = P(x, 0, cz + z1); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); }
+                    c.stroke();
                 }
                 c.globalAlpha = 1;
             }
         });
         S.cam(cam, 1, () => {
-            const A = along(PA, Math.max(0, t - 60) * V), B = along(PB, Math.max(0, t - 130) * V * 1.04);
-            const wallA = 1 - seg(t, 1500, 2000) * 0.62;
+            const A = along(PA, t * V), B = along(PB, t * V * 1.02);
+            const wallA = 1 - seg(t, HIT, 2000);
             const list = [];
-            for (const [q, col, core] of [[A, BLUE, "#e4fdff"], [B, ORANGE, "#fff0dd"]]) {
+            if (wallA > 0.01) for (const [q, col, core] of [[A, BLUE, "#e4fdff"], [B, ORANGE, "#fff0dd"]]) {
                 const pts = [...q.done, q.p];
                 for (let i = 1; i < pts.length; i++) list.push({ d: (pts[i][1] + pts[i - 1][1]) / 2, wall: [pts[i - 1], pts[i]], col, core });
-                if (t < 2600) list.push({ d: q.p[1] - 0.6, bike: q, col, core });
+                if (t < HIT + 260) list.push({ d: q.p[1] - 0.6, bike: q, col, core });
             }
             list.sort((a, b) => b.d - a.d);
             for (const o of list) o.wall ? wall(S, P, cz, o, wallA * power) : racer(S, P, cz, o.bike, o.col, o.core, t);
         });
+        if (after > 120) S.cam(cam, 1, () => {                      // hero shot: both riders stop under the gate
+            const pair = (at) => {
+                for (const i of [0, 1]) {
+                    const q = arrive(at, cz, i), col = i ? ORANGE : BLUE, core = i ? "#fff0dd" : "#e4fdff", far = [q.p[0] + q.sg * 16, q.p[1] + 3.5];
+                    wall(S, P, cz, { wall: [[q.p[0] - q.h[0] * 1.9, q.p[1] - q.h[1] * 1.9], far], col, core }, 0.8);
+                    racer(S, P, cz, q, col, core, at, 0.34 * seg(at, HIT + 620, HIT + 1000, ease.inOut));
+                }
+            };
+            if (t < STILL) return pair(t);
+            const W = S.w + 80;                                     // parked: painted once, then only copied (picture and its light)
+            const still = S.bake("pair", W, 1000, (k) => { S.ctx = k; S.g = S.bake("pairGlow", W, 1000, (q) => { q.globalCompositeOperation = "lighter"; }, 0.25).getContext("2d"); try { pair(STILL); } finally { S.ctx = ctx; S.g = g; } });
+            for (const [c, im] of [[ctx, still], [g, S.baked.get("pairGlow")]]) { c.save(); c.globalAlpha = power; c.drawImage(im, -W / 2, -500, W, 1000); c.restore(); }
+        });
         if (t > 1060 && t < 2300) S.cam(cam, 1, () => discs(S, t));
         S.cam(cam, 1, () => gate(S, t, power));
-        S.bloom(1.2);
         if (t > 1620) S.cam(cam, 1, () => title(S, t));
+        S.bloom(1.2);
         for (let i = 0; i < 40 * S.I; i++) {                        // speed streaks while racing, slow dust after
             const a = hash(i) * TAU, r = 200 + ((t * (0.7 + hash(i + 4)) + hash(i + 8) * 900) % 900), k = 1 - seg(t, 1200, 1600);
             if (k <= 0) break;
@@ -104,40 +118,109 @@ function wall(S, P, cz, { wall: [a, b], col, core }, k) {
     const w = clamp(60 / Math.min(a1[2], b1[2]), 1.4, 9);
     S.beam((c) => { c.moveTo(a1[0], a1[1]); c.lineTo(b1[0], b1[1]); }, col, w, k, core);
     S.beam((c) => { c.moveTo(a0[0], a0[1]); c.lineTo(b0[0], b0[1]); }, col, w * 0.35, k * 0.6, core);
-    for (let i = 1; i <= 4; i++) {                                  // the floor mirrors it, fading down
-        const u = i * 0.16; ctx.strokeStyle = rgba(col, 0.2 * k * (1 - i / 5)); ctx.lineWidth = Math.max(a0[1] - a1[1], b0[1] - b1[1]) * 0.15; ctx.lineCap = "butt";
+    for (let i = 1; i <= 3; i++) {                                  // the floor mirrors it, fading down
+        const u = i * 0.17; ctx.strokeStyle = rgba(col, 0.2 * k * (1 - i / 5)); ctx.lineWidth = Math.max(a0[1] - a1[1], b0[1] - b1[1]) * 0.15; ctx.lineCap = "butt";
         ctx.beginPath(); ctx.moveTo(a0[0], a0[1] + (a0[1] - a1[1]) * u); ctx.lineTo(b0[0], b0[1] + (b0[1] - b1[1]) * u); ctx.stroke(); ctx.lineCap = "round";
     }
 }
 
-/** Our own low racer: a wedge body with a canopy between two light wheels, drawn in real perspective. */
-function racer(S, P, cz, q, col, core, t) {
-    const [hx, hz] = q.h, s = 1.5, lean = q.turn ? 0.5 * Math.exp(-q.since / 5) : 0;
-    if (q.p[1] - cz < 1.6) return;
+/** Outline round a cloud of projected points: the silhouette of any solid shape, seen from anywhere. */
+function hull(pts) {
+    const s = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), o = [];
+    for (const list of [s, [...s].reverse()]) { const n = o.length; for (const p of list) { while (o.length >= n + 2 && (o[o.length - 1][0] - o[o.length - 2][0]) * (p[1] - o[o.length - 2][1]) - (o[o.length - 1][1] - o[o.length - 2][1]) * (p[0] - o[o.length - 2][0]) <= 0) o.pop(); o.push(p); } o.pop(); }
+    return o;
+}
+const CHASSIS = [[-1.5, 0.66], [-1.3, 1.02], [-0.75, 1.1], [-0.25, 0.9], [0.35, 0.94], [0.72, 1.16], [1.12, 1.0], [1.55, 0.66], [0.9, 0.34], [-0.95, 0.34]];
+const HELM = [[-0.17, 0.02], [-0.155, 0.12], [-0.08, 0.2], [0.04, 0.215], [0.14, 0.15], [0.185, 0.04], [0.195, -0.07], [0.13, -0.175], [-0.02, -0.17], [-0.13, -0.11]];
+
+/**
+ * Our own low racer with its rider, built from real 3D parts and drawn back to front: two thick light wheels, a wedge
+ * chassis, and a suited rider (boots, legs, torso with a light ring on the back, arms on the bars, full-face helmet).
+ * sit = 0 lies flat for speed, 1 sits up.
+ */
+function racer(S, P, cz, q, col, core, t, sit = 0) {
+    if (q.p[1] - cz < 1.9) return;
+    const { ctx, g } = S, [hx, hz] = q.h, s = 1.5, lean = q.lean ?? (q.turn ? 0.5 * Math.exp(-q.since / 5) : 0), cx = S.camX || 0;
     const M = (a, u, w) => { const W = w + u * lean; return P(q.p[0] + (hx * a + hz * W) * s, u * s, q.p[1] + (hz * a - hx * W) * s); };
-    const { ctx, g } = S, sc = F / Math.max(1, q.p[1] - cz);
-    const near = hx !== 0 ? (hx > 0 ? 1 : -1) : q.p[0] > 0 ? -1 : 1;  // the side that faces the camera
-    const shape = [[-1.55, 0.62], [-1.2, 0.98], [-0.55, 1.12], [-0.1, 1.42], [0.45, 1.36], [0.95, 0.98], [1.6, 0.62], [0.9, 0.36], [-0.95, 0.36]];
-    const side = (w) => shape.map(([a, u]) => M(a, u, w));
-    const draw = (c, pts) => { c.beginPath(); pts.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.closePath(); };
-    const ring = (a, w, r) => Array.from({ length: 22 }, (_, i) => M(a + Math.cos((i / 22) * TAU) * r, 0.66 + Math.sin((i / 22) * TAU) * r, w));
-    S.puff(ctx, ...P(q.p[0], 0, q.p[1]).slice(0, 2), sc * 3, col, 0.5, sc * 0.45);
-    for (const w of [-near, near]) {
-        for (const a of [-1.15, 1.15]) {
-            ctx.fillStyle = "#03080f"; draw(ctx, ring(a, w * 0.17, 0.66)); ctx.fill();
-            if (w === near) S.beam((c) => { ring(a, w * 0.17, 0.54).forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.closePath(); }, col, clamp(sc * 0.045, 1.6, 12), 1, core);
-        }
-        ctx.fillStyle = w === near ? "#12283e" : "#081422"; draw(ctx, side(w * 0.24)); ctx.fill();
+    const vx = cx - q.p[0], vz = cz - q.p[1], vl = Math.hypot(vx, vz), front = (hx * vx + hz * vz) / vl, sideways = (hz * vx - hx * vz) / vl, near = sideways >= 0 ? 1 : -1;
+    const sc = F / Math.max(1, q.p[1] - cz), fine = clamp(sc * 0.016, 1, 4.5), big = sc > 70, parts = [];
+    const add = (a, u, w, fn) => parts.push([M(a, u, w)[2], fn]);
+    const path = (c, pts) => { c.beginPath(); pts.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.closePath(); };
+    const soft = (c, pts) => { const n = pts.length, m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; c.beginPath(); c.moveTo(...m(pts[n - 1], pts[0])); for (let i = 0; i < n; i++) c.quadraticCurveTo(pts[i][0], pts[i][1], ...m(pts[i], pts[(i + 1) % n])); c.closePath(); };
+    const solid = (pts, top, low, edge = 0.5, way = path) => {      // dark body, light falls from above, coloured rim
+        let y0 = 1e9, y1 = -1e9; for (const p of pts) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+        const lg = ctx.createLinearGradient(0, y0, 0, y1); lg.addColorStop(0, top); lg.addColorStop(1, low); ctx.fillStyle = lg; way(ctx, pts); ctx.fill();
+        if (big) { g.globalCompositeOperation = "source-over"; g.fillStyle = "#000000"; path(g, pts); g.fill(); g.globalCompositeOperation = "lighter"; }   // a solid body hides the glow behind it
+        if (edge) { ctx.strokeStyle = rgba(col, edge); ctx.lineWidth = fine; ctx.stroke(); }
+    };
+    const ball = (p, r, n = 10) => { const R = (r * s * F) / p[2]; return Array.from({ length: n }, (_, i) => [p[0] + Math.cos((i / n) * TAU) * R, p[1] + Math.sin((i / n) * TAU) * R]); };
+    const bone = (a, ra, b, rb, top = "#34546f", low = "#0a1420", edge = 0.4) => solid(hull([...ball(M(...a), ra), ...ball(M(...b), rb)]), top, low, edge);
+    const light = (pts, w, a = 1) => big && S.beam((c) => pts.forEach((p, i) => { const m = M(...p); i ? c.lineTo(m[0], m[1]) : c.moveTo(m[0], m[1]); }), col, clamp(sc * w, 1, 9), a, core);
+    const mixJ = (a, b) => a.map((v, i) => lerp(v, b[i], sit));
+
+    for (const a of [-1.12, 1.12]) add(a, 0.66, 0, () => {          // thick tyre, lit rim, dark hub
+        const ring = (w, r) => Array.from({ length: 20 }, (_, i) => M(a + Math.cos((i / 20) * TAU) * r, 0.66 + Math.sin((i / 20) * TAU) * r, w));
+        solid(hull([...ring(-0.19, 0.6), ...ring(0.19, 0.6), ...ring(0, 0.66)]), "#15293c", "#02060c", 0.35);
+        const R = ring(near * 0.2, 0.5); S.beam((c) => { R.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.closePath(); }, col, clamp(sc * 0.05 * (0.3 + Math.abs(sideways)), 1.2, 11), 1, core);
+        solid(ring(near * 0.2, 0.34), "#0d1c2b", "#03080f", 0.5);
+        const tread = []; for (let i = -5; i <= 5; i++) { const b = (front > 0 ? 0 : Math.PI) + i * 0.2; tread.push([a + Math.cos(b) * 0.665, 0.66 + Math.sin(b) * 0.665, 0]); } if (Math.abs(front) > 0.35) light(tread, 0.035, Math.abs(front));
+    });
+    add(0, 0.6, 0, () => {
+        const side = (w) => CHASSIS.map(([a, u]) => M(a, u, w)), n = side(near * 0.2);
+        solid(hull([...side(-0.2), ...n]), "#2a4a64", "#050b13", 0.45); solid(n, "#1e3a52", "#060d16", 0.7);
+        light([[-1.38, 0.78, near * 0.21], [-0.5, 0.74, near * 0.21], [0.2, 0.62, near * 0.21], [0.95, 0.72, near * 0.21], [1.4, 0.7, near * 0.21]], 0.026);
+        light([[0.6, 1.12, -0.12], [1.15, 0.97, 0], [0.6, 1.12, 0.12]], 0.022);
+    });
+    const hip = mixJ([-0.62, 1.2, 0], [-0.5, 1.22, 0]), sh = mixJ([0.06, 1.56, 0], [-0.24, 1.86, 0]), hd = mixJ([0.36, 1.76, 0], [-0.13, 2.22, 0]);
+    for (const w of [-1, 1]) {
+        const knee = [0.02, 1.0, w * 0.34], foot = [-0.52, 0.6, w * 0.3], elbow = mixJ([0.42, 1.24, w * 0.36], [0.14, 1.5, w * 0.36]), hand = [0.7, 1.2, w * 0.28], shoulder = [sh[0], sh[1] - 0.02, w * 0.22];
+        add(-0.3, 0.9, w * 0.34, () => {
+            bone([hip[0], hip[1], w * 0.14], 0.17, knee, 0.11); bone(knee, 0.105, foot, 0.075); bone([foot[0] - 0.06, foot[1] - 0.03, foot[2]], 0.075, [foot[0] + 0.2, foot[1] - 0.06, foot[2]], 0.055, "#4a6f8e");
+            if (w === near || Math.abs(front) > 0.6) light([[hip[0] + 0.1, hip[1] + 0.07, w * 0.28], [knee[0], knee[1] + 0.05, w * 0.43]], 0.018);
+        });
+        add(0.4, 1.4, w * 0.36, () => {
+            bone(shoulder, 0.125, elbow, 0.08); bone(elbow, 0.08, hand, 0.055); bone(hand, 0.065, [hand[0] + 0.05, hand[1], w * 0.2], 0.06, "#5a809f");
+            if (w === near || Math.abs(front) > 0.6) { light([[lerp(shoulder[0], elbow[0], 0.25), lerp(shoulder[1], elbow[1], 0.25) + 0.05, w * 0.36], [elbow[0], elbow[1] + 0.04, w * 0.44], [hand[0], hand[1] + 0.04, w * 0.33]], 0.018); }
+        });
     }
-    const n = side(near * 0.24), far = side(-near * 0.24);
-    ctx.fillStyle = "#274863"; for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.moveTo(n[i][0], n[i][1]); ctx.lineTo(n[i + 1][0], n[i + 1][1]); ctx.lineTo(far[i + 1][0], far[i + 1][1]); ctx.lineTo(far[i][0], far[i][1]); ctx.fill(); }
-    ctx.strokeStyle = rgba(col, 0.95); ctx.lineWidth = clamp(sc * 0.02, 1.5, 6); draw(ctx, n); ctx.stroke();
-    const body = [[-0.75, 1.0], [-0.5, 1.5], [0.15, 1.62], [0.7, 1.12], [0.3, 0.95]].map(([a, u]) => M(a, u, 0));        // rider, lying forward
-    ctx.fillStyle = "#1b3853"; draw(ctx, body); ctx.fill(); ctx.stroke();
-    const hd = M(0.42, 1.68, 0), hr = sc * 0.31; ctx.fillStyle = "#0a1826"; ctx.beginPath(); ctx.arc(hd[0], hd[1], hr, 0, TAU); ctx.fill(); ctx.stroke();
-    S.beam((c) => { const a = M(-0.5, 1.46, 0), b = M(0.1, 1.5, 0); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); }, col, clamp(sc * 0.03, 1.2, 8), 1, core);
-    S.beam((c) => { const a = M(-1.35, 0.74, near * 0.25), b = M(0.2, 0.86, near * 0.25), d = M(1.3, 0.66, near * 0.25); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.lineTo(d[0], d[1]); }, col, clamp(sc * 0.03, 1.2, 9), 1, core);
-    const tail = M(-1.6, 0.66, 0); S.both((c) => S.puff(c, tail[0], tail[1], sc * 0.55, col, 0.9 + 0.1 * Math.sin(t * 0.07)));
+    add((hip[0] + sh[0]) / 2, 1.4, 0, () => {                       // torso: pelvis, ribs, shoulders in one hull, then panels
+        const mid = [lerp(hip[0], sh[0], 0.55) - 0.05, lerp(hip[1], sh[1], 0.55) + 0.03];
+        solid(hull([...ball(M(hip[0], hip[1], 0.1), 0.15), ...ball(M(hip[0], hip[1], -0.1), 0.15), ...ball(M(mid[0], mid[1], 0.1), 0.19), ...ball(M(mid[0], mid[1], -0.1), 0.19), ...ball(M(sh[0], sh[1], 0.2), 0.13), ...ball(M(sh[0], sh[1], -0.2), 0.13)]), "#406583", "#0a1522", 0.6);
+        const nx = -(sh[1] - hip[1]), nu = sh[0] - hip[0], nl = Math.hypot(nx, nu), bx = nx / nl, bu = nu / nl, ux = nu / nl, uu = -nx / nl;
+        if (front < 0.45) {                                         // light ring on the back
+            const C = [mid[0] + bx * 0.2, mid[1] + bu * 0.2], R = (r) => Array.from({ length: 15 }, (_, i) => { const b = (i / 14) * TAU; return [C[0] + ux * Math.cos(b) * r, C[1] + uu * Math.cos(b) * r, Math.sin(b) * r]; });
+            solid(R(0.17).map((p) => M(...p)), "#0b1a28", "#040a12", 0.6); light(R(0.13), 0.026);
+        } else {
+            light([[sh[0] + 0.12, sh[1] + 0.02, -0.16], [mid[0] + 0.2, mid[1] - 0.02, 0], [sh[0] + 0.12, sh[1] + 0.02, 0.16]], 0.022);
+        }
+    });
+    add(hd[0], hd[1] + 0.3, 0, () => {                              // full-face helmet with a wrap-round visor
+        bone([sh[0], sh[1] + 0.04, 0], 0.1, [hd[0] - 0.03, hd[1] - 0.1, 0], 0.085, "#1b3042", "#0a1420", 0);
+        const tilt = lerp(-0.12, 0, sit), H = (a, u, w) => M(hd[0] + (a * Math.cos(tilt) - u * Math.sin(tilt)) * 1.12, hd[1] + (u * Math.cos(tilt) + a * Math.sin(tilt)) * 1.12, w * 1.12);
+        const cloud = []; for (const [w, k] of [[-0.145, 0.72], [-0.09, 0.95], [0, 1], [0.09, 0.95], [0.145, 0.72]]) for (const [a, u] of HELM) cloud.push(H(a * k, u * k, w));
+        solid(hull(cloud), "#4c7592", "#08121d", 0.85, soft);
+        if (front < 0.3 && big) {                                   // seen from behind: neck guard and two vents
+            solid(hull([H(-0.15, -0.02, -0.1), H(-0.15, -0.02, 0.1), H(-0.12, -0.13, -0.11), H(-0.12, -0.13, 0.11), H(-0.17, -0.05, 0)]), "#16293a", "#050b12", 0.5);
+            ctx.strokeStyle = rgba(col, 0.6); ctx.lineWidth = fine; ctx.beginPath(); for (const w of [-0.07, 0.07]) { ctx.moveTo(...H(-0.09, 0.17, w).slice(0, 2)); ctx.lineTo(...H(-0.16, 0.05, w).slice(0, 2)); } ctx.stroke();
+        }
+        const jaw = []; for (const w of [-0.1, 0, 0.1]) for (const [a, u] of [[0.17, -0.055], [0.13, -0.165], [0.02, -0.15], [0.02, -0.07]]) jaw.push(H(a * (w ? 0.95 : 1), u, w)); if (front > -0.5) solid(hull(jaw), "#3c5e79", "#0a1522", 0.3);
+        for (const w of [-near, near]) {
+            if (0.75 * front + 0.66 * w * sideways < 0.05) continue;
+            const V = hull([H(-0.02, 0.085, w * 0.14), H(-0.02, -0.02, w * 0.14), H(0.14, 0.11, w * 0.085), H(0.175, -0.05, w * 0.085), H(0.165, 0.115, 0), H(0.2, -0.055, 0)]);
+            solid(V, "#16324a", "#02060b", 0.95); g.fillStyle = col; g.globalAlpha = 0.3; path(g, V); g.fill(); g.globalAlpha = 1;
+            S.beam((c) => [[-0.01, 0.06, w * 0.142], [0.13, 0.085, w * 0.09], [0.17, 0.09, 0]].forEach((p, i) => { const m = H(...p); i ? c.lineTo(m[0], m[1]) : c.moveTo(m[0], m[1]); }), col, clamp(sc * 0.014, 1, 5), 0.95, core);
+        }
+        S.beam((c) => [[0.1, 0.19, 0], [0, 0.222, 0], [-0.09, 0.2, 0], [-0.165, 0.1, 0], [-0.17, 0, 0]].forEach((p, i) => { const m = H(...p); i ? c.lineTo(m[0], m[1]) : c.moveTo(m[0], m[1]); }), col, clamp(sc * 0.016, 1, 5), 0.9, core);
+    });
+    const fl = P(q.p[0], 0, q.p[1]); S.puff(ctx, fl[0], fl[1], sc * 3, col, 0.5, sc * 0.45); S.puff(ctx, fl[0], fl[1], sc * 2, "#000000", 0.7, sc * 0.16);
+    parts.sort((a, b) => b[0] - a[0]); for (const p of parts) p[1]();
+    const tail = M(-1.5, 0.75, 0); if (front < 0.5) S.both((c) => S.puff(c, tail[0], tail[1], sc * 0.34, col, 0.8 + 0.1 * Math.sin(t * 0.07)));
+}
+
+/** After the hit both riders slide in from the sides and stop in front of the gate, facing us. */
+function arrive(t, cz, i) {
+    const sg = i ? 1 : -1, k = seg(t, HIT + 120 + i * 70, HIT + 780 + i * 70, ease.out4), a = lerp(0.1, 0.6, k), h = [-sg * Math.cos(a), -Math.sin(a)];
+    return { p: [sg * lerp(14, 4.1, k), cz + lerp(10, 8.2, k)], h, lean: sg * -0.42 * Math.sin(Math.PI * Math.min(1, k * 1.02)) * (1 - k * 0.6), k, sg };
 }
 
 function discs(S, t) {
@@ -188,12 +271,11 @@ function gate(S, t, power) {
 function title(S, t) {
     const { ctx, g } = S, k = seg(t, 1650, 2050, ease.inOut), out = 1 - seg(t, 3160, 3420), dip = t > 2090 && t < 2135 ? 0.35 : 1, a = out * dip * seg(t, 1650, 1700);
     if (a <= 0) return;
-    const o = { size: 128, track: 1.9, k, r: 0, cap: "round", join: "round" };
-    ctx.save(); ctx.translate(0, -60);
+    const o = { size: 112, track: 1.9, k, r: 0, cap: "round", join: "round" };
+    const Y = -Math.min(500, S.w / 4.78) + 98;
+    ctx.save(); ctx.translate(0, Y);
     ctx.globalAlpha = a * 0.75; S.word(ctx, { ...o, w: 34, col: "#020a14" });
     ctx.globalAlpha = a; S.word(ctx, { ...o, w: 24, col: "#14b4e6" }); S.word(ctx, { ...o, w: 17, col: "#03101c" }); S.word(ctx, { ...o, w: 5.5, col: "#f4feff" });
-    ctx.globalAlpha = a * 0.13; ctx.scale(1, -0.8); ctx.translate(0, -380); S.word(ctx, { ...o, w: 22, col: "#35d3ff" });
     ctx.restore();
-    g.save(); g.translate(0, -60); g.globalAlpha = a * 0.6; S.word(g, { ...o, w: 22, col: "#00b4ea" }); g.restore();
-    S.bloom(1);
+    g.save(); g.translate(0, Y); g.globalAlpha = a * 0.6; S.word(g, { ...o, w: 22, col: "#00b4ea" }); g.restore();
 }
