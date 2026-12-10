@@ -1,53 +1,55 @@
 /**
  * Rooftop swing: our own masked hero (helmet with one wrap-round visor, split tail streamers, chevron suit) waits low on a
- * ledge in front of the sun, drops into the city, swings from tower to tower on a grapple cable, then rides the hanging
- * title board. Printed-comic finish: dot screens and slightly shifted inks. Two suits; one is picked for each play.
+ * ledge in front of the sun, dives into open sky, swings from tower to tower on a grapple cable, then hangs under the
+ * title board, which rocks in the upper middle. Printed-comic finish: dot screens and slightly shifted inks. Two suits; one is picked for each play.
  */
 import { TAU, clamp, ease, hash, ik, keys, lerp, rgba, seg } from "./lib.mjs";
 
-const HIT = 2200, JUMP = 600, CATCH = 1080, LET = 1580, CATCH2 = 1750, END = 3920;
+const HIT = 2200, JUMP = 540, CATCH = 1080, LET = 1580, CATCH2 = 1750, END = 3920, SC = 1.25;                    // SC = body size
 const INK = "#120a26", PINK = "#ff3d7f", CYAN = "#22dbe8", GOLD = "#ffc247";
 const SUITS = [
     { base: "#2b2a4c", dark: "#171530", lite: "#50508a", plate: "#ff9a2e", plate2: "#c85a1c", boot: "#ffb347", visor: "#9ffcff", glow: "#22dbe8", tail: "#ff9a2e", rim: "#ff7fa6", rim2: "#35d9ee" },
     { base: "#e9dcc6", dark: "#a58f86", lite: "#fff8e8", plate: "#0f8f8c", plate2: "#0a5a64", boot: "#12706f", visor: "#ffe27a", glow: "#ffb13d", tail: "#12a39c", rim: "#ffb27f", rim2: "#58e6ee" },
 ];
 /* A pose is measured from the hips: [torso, spine, head, near hand x y, far hand x y, near foot x y, far foot x y, near / far foot angle] */
-const CROUCH = [1.0, 0.2, 0.3, 78, 64, 124, 4, 22, 72, 122, 72, 0, 0];
-const COIL = [1.2, 0.1, 0.5, -40, -8, 20, 20, 10, 60, 70, 66, 0, 0];
-const SPREAD = [0.02, -0.24, -0.42, -92, -116, 84, -158, -34, 160, 34, 112, 1.2, 1.0];
-const REACH = [0.1, -0.1, -0.2, 26, -204, -84, -70, -62, 150, 4, 132, 1.1, 1.0];
-const HANG = [0.16, -0.05, 0.16, 14, -207, -86, -42, 76, 78, -34, 156, 0.5, 1.2];
-const KICK = [-0.16, 0.2, 0.3, 2, -205, -88, -76, 128, 70, 98, 112, -0.3, -0.1];
-const TUCK = [0.62, 0.42, 0.9, 78, 22, 92, 10, 58, 48, 74, 40, 0.9, 0.9];
-const RIDE = [0.34, 0.12, 0.08, 94, -146, -58, -16, 18, 84, 108, 84, 0, 0];
+const CROUCH = [0.98, 0.34, -0.1, 74, 46, -96, -34, 20, 42, 118, 42, 0, 0];
+const COIL = [1.22, 0.2, -0.05, -76, -30, -92, -12, 6, 42, 96, 42, 0, 0];
+const SPREAD = [0.04, -0.3, -0.5, -104, -118, 106, -150, -86, 128, 74, 128, 1.0, 0.7];
+const DIVE = [0.02, -0.06, -0.3, -64, 18, 84, -34, -24, 166, 26, 138, 1.4, 1.3];
+const REACH = [0.12, -0.16, -0.2, 30, -206, -78, -96, -78, 138, 24, 138, 1.2, 1.0];
+const LOW = [0.3, 0.2, 0.1, 20, -205, -70, -66, 66, 46, 84, 20, 0.7, 0.8];
+const APEX = [-0.3, 0.16, 0.4, 0, -203, -96, -92, 150, 34, -38, 158, -0.5, 0.9];
+const TRAIL = [0.2, -0.24, 0.1, 20, -206, -92, -52, -96, 120, 92, 92, 1.5, 0.5];
+const TUCK = [0.62, 0.5, 0.7, 74, 34, 92, 20, 46, 36, 66, 26, 0.9, 0.9];
+const EASY = [-0.1, -0.06, 0.1, 44, -200, -92, -58, 8, 170, 64, 98, 1.0, 1.15];
 
-const A1 = [-470, -720], A2 = [640, -760], LEN = 620, LEDGE = -660, START = [-1232, LEDGE - 84];
+const A1 = [-470, -720], A2 = [860, -760], LEN = 620, LEDGE = -660, START = [-1244, LEDGE - 54 * SC];
 const turn = (p, r) => [p[0] * Math.cos(r) - p[1] * Math.sin(r), p[0] * Math.sin(r) + p[1] * Math.cos(r)];
 const swing = (A, th, pose) => {                                    // hang the body under a hand that rides the circle
-    const hand = [A[0] + Math.sin(th) * LEN, A[1] + Math.cos(th) * LEN], rot = -th * 0.9, o = turn([pose[3], pose[4]], rot);
+    const hand = [A[0] + Math.sin(th) * LEN, A[1] + Math.cos(th) * LEN], rot = -th * 0.9, o = turn([pose[3] * SC, pose[4] * SC], rot);
     return { hip: [hand[0] - o[0], hand[1] - o[1]], rot, pose, line: A };
 };
 const arc = (k, a, b) => lerp(a, b, k * 0.35 + 0.65 * (1 - Math.cos(Math.PI * k)) / 2);
 const bez = (a, b, c, d, k) => a.map((_, i) => (1 - k) ** 3 * a[i] + 3 * k * (1 - k) ** 2 * b[i] + 3 * k * k * (1 - k) * c[i] + k ** 3 * d[i]);
-const s1 = (t) => swing(A1, arc(seg(t, CATCH, LET), -1.02, 0.94), keys(t, [[CATCH, REACH], [CATCH + 220, HANG], [LET, KICK]]));
-const s2 = (t) => swing(A2, arc(seg(t, CATCH2, HIT + 60), -0.96, 0.9), keys(t, [[CATCH2, REACH], [CATCH2 + 200, HANG], [HIT + 60, KICK]]));
+const s1 = (t) => swing(A1, arc(seg(t, CATCH, LET), -1.02, 0.94), keys(t, [[CATCH, REACH], [CATCH + 240, LOW], [LET - 40, APEX, ease.out2]]));
+const s2 = (t) => swing(A2, arc(seg(t, CATCH2, HIT + 60), -0.96, 0.9), keys(t, [[CATCH2, REACH], [CATCH2 + 200, TRAIL], [HIT + 40, APEX, ease.out2]]));
 const IN1 = s1(CATCH), OUT1 = s1(LET), IN2 = s2(CATCH2);
 
 function state(t) {
     if (t < JUMP) {
-        const k = seg(t, 380, JUMP);
-        return { hip: [START[0] + 16 * k, START[1] + Math.sin(t * 0.004) * 1.5 + 13 * Math.sin(Math.PI * 0.5 * k)], rot: 0, pose: keys(t, [[380, CROUCH], [JUMP, COIL]]) };
+        const k = seg(t, 360, JUMP);
+        return { hip: [START[0] + 16 * k, START[1] + Math.sin(t * 0.004) * 1.5 + 6 * Math.sin(Math.PI * 0.5 * k)], rot: 0, pose: keys(t, [[360, CROUCH], [JUMP, COIL]]) };
     }
     if (t < CATCH) {                                                // out from the ledge, a still moment at the top, then head first
-        const k = keys(t, [[JUMP, 0], [770, 0.36, ease.out2], [CATCH, 1, (x) => 0.45 * x + 0.55 * x * x]]);
-        return { hip: bez([START[0] + 16, START[1] + 13], [-1080, -960], [-1120, -560], IN1.hip, k), rot: keys(t, [[JUMP, 0.1], [800, 1.55, ease.out2], [920, 2.0], [CATCH, IN1.rot, ease.inOut]]),
-            pose: keys(t, [[JUMP, COIL], [720, SPREAD, ease.out3], [930, SPREAD], [CATCH, REACH]]), shot: seg(t, 960, CATCH, ease.out3), line: A1 };
+        const k = keys(t, [[JUMP, 0], [740, 0.4, ease.out2], [930, 0.56, (x) => x], [CATCH, 1, (x) => 0.5 * x + 0.5 * x * x]]);
+        return { hip: bez([START[0] + 16, START[1] + 6], [-1120, -1330], [-1010, -1010], IN1.hip, k), rot: keys(t, [[JUMP, 0.1], [740, 1.2, ease.out2], [880, 1.42], [985, 2.2], [CATCH, IN1.rot, ease.inOut]]),
+            pose: keys(t, [[JUMP, COIL], [690, SPREAD, ease.out3], [890, SPREAD], [980, DIVE], [CATCH, REACH]]), shot: seg(t, 980, CATCH, ease.out3), line: t > 978 ? A1 : null };
     }
     if (t < LET) return s1(t);
     if (t < CATCH2) {
         const k = seg(t, LET, CATCH2);
         return { hip: bez(OUT1.hip, [OUT1.hip[0] + 110, OUT1.hip[1] - 120], [IN2.hip[0] - 120, IN2.hip[1] - 150], IN2.hip, k), rot: lerp(OUT1.rot, IN2.rot - TAU, k * k * (3 - 2 * k)),
-            pose: keys(t, [[LET, KICK], [LET + 60, TUCK], [CATCH2 - 50, TUCK], [CATCH2, REACH]]), shot: seg(t, CATCH2 - 80, CATCH2, ease.out3), line: A2 };
+            pose: keys(t, [[LET, APEX], [LET + 60, TUCK], [CATCH2 - 50, TUCK], [CATCH2, REACH]]), shot: seg(t, CATCH2 - 80, CATCH2, ease.out3), line: A2 };
     }
     return s2(t);
 }
@@ -60,8 +62,8 @@ export default {
         const L = SUITS[S._suit], tt = Math.min(t, HIT + 60);
         const m = [0, 0]; let n = 0;                                // the camera follows a smoothed path, a little behind
         for (let i = -3; i <= 2; i++) { const h = state(clamp(tt + i * 55, 0, HIT + 60)).hip, w = 4 - Math.abs(i); m[0] += h[0] * w; m[1] += h[1] * w; n += w; }
-        const lead = keys(t, [[0, [150, -2]], [JUMP, [110, 0]], [850, [80, 120]], [1150, [130, 60]], [HIT, [60, 0]]]);
-        const cam = { x: m[0] / n + lead[0], y: m[1] / n + lead[1], zoom: keys(t, [[0, 1.62], [JUMP, 1.42], [860, 1.2], [1300, 1.14], [LET, 1.2], [HIT, 1.28], [2700, 1.02]]),
+        const lead = keys(t, [[0, [170, -40]], [JUMP, [150, -30]], [830, [120, 10]], [CATCH + 20, [260, 110]], [LET, [-230, 60]], [CATCH2 + 40, [230, 70]], [HIT, [-90, 20]]]);
+        const cam = { x: m[0] / n + lead[0], y: m[1] / n + lead[1], zoom: keys(t, [[0, 1.6], [JUMP, 1.44], [860, 1.16], [1300, 1.04], [LET, 1.1], [HIT, 1.16], [2700, 1.02]]),
             roll: keys(t, [[0, 0.02], [JUMP, -0.02], [880, 0.12], [1300, -0.03], [LET, 0.06], [CATCH2 + 180, -0.03], [2500, 0]]), shake: after >= 0 ? 12 * Math.exp(-after / 110) : 0 };
         if (after > 0) { cam.x += 46 * (1 - Math.exp(-after / 500)); cam.y = lerp(cam.y, -150, seg(after, 0, 700, ease.inOut)); }
         if (t < JUMP) panel(S);                                     // painted ahead, so the hit does not stutter
@@ -69,15 +71,10 @@ export default {
         S.cam(cam, 1, (c) => towers(S, c));
         if (after < 40) S.cam(cam, 1, () => {
             const q = state(t);
-            for (let i = 3; i > 0; i--) if (t > 820) {              // fast move: shifted ink ghosts, no blur
-                const g = state(t - i * 24); ctx.save(); ctx.globalAlpha = 0.07 * (4 - i) * seg(t, 820, 940); hero(ctx, g, L, t, i % 2 ? CYAN : PINK); ctx.restore();
-            }
+            if (t > 960) for (const [d, col, a] of [[52, PINK, 0.2], [28, CYAN, 0.26]]) ghost(S, state(t - d), L, t, col, a * seg(t, 960, 1060) * (1 - seg(t, LET - 30, LET + 20) + seg(t, CATCH2 + 50, CATCH2 + 120)));   // fast move: two clean shifted inks
             const hand = handOf(q), k = q.line ? q.shot ?? 1 : 0;
             if (k > 0) { cable(S, [lerp(hand[0], q.line[0], k), lerp(hand[1], q.line[1], k)], hand, t, L); if (k > 0.97) S.both((c) => S.puff(c, ...q.line, 34, L.glow, 0.8)); }
             hero(ctx, q, L, t); visorGlow(S, q, L, t);
-        });
-        S.cam(cam, 1.55, (c) => {                                   // dark foreground passes very near the camera
-            for (const x of [-1330, 330]) { c.fillStyle = "#0b0620"; c.fillRect(x, -1900, 120, 3200); c.fillStyle = "#1d1140"; c.fillRect(x + 108, -1900, 12, 3200); for (let y = -1800; y < 1200; y += 210) c.fillRect(x - 14, y, 148, 20); }
         });
         speed(S, t);
         if (after >= 0) burst(S, after);
@@ -106,7 +103,7 @@ function blob(c, P) {
     for (let i = 0; i < n; i++) { const q = P[(i + 1) % n]; c.quadraticCurveTo(P[i][0], P[i][1], (P[i][0] + q[0]) / 2, (P[i][1] + q[1]) / 2); }
     c.closePath();
 }
-const THIGH = [[-0.14, 16, 17], [0.02, 25, 28], [0.35, 27, 25], [0.72, 19, 18], [0.98, 15, 13], [1.08, 9, 8]];
+const THIGH = [[-0.14, 14, 15], [0.02, 21, 24], [0.35, 22, 21], [0.72, 16, 15], [0.98, 13, 12], [1.08, 8, 8]];
 const SHIN = [[-0.08, 10, 9], [0.06, 15, 13], [0.3, 14, 22], [0.62, 10, 15], [0.9, 8, 9], [1.04, 7, 7]];
 const UPPER = [[-0.2, 9, 10], [0.02, 18, 18], [0.4, 15, 14], [0.72, 12, 13], [1.06, 9, 10]];
 const FORE = [[-0.1, 8, 8], [0.16, 13, 12], [0.45, 12, 11], [0.85, 7, 7], [1.02, 7, 7]];
@@ -118,13 +115,20 @@ function joints(p) {
     const ha = p[2], h = up((p[0] + p[1] * 1.4 + ha) * 0.5), head = [neck[0] + h[0] * 33, neck[1] + h[1] * 33];
     return { u1, u2, side, waist, chest, neck, sN, sF, head, ha, aN: ik(sN, [p[3], p[4]], 62, 62, 1), aF: ik(sF, [p[5], p[6]], 62, 62, 1), lN: ik([-3, 3], [p[7], p[8]], 88, 86, -1), lF: ik([7, 2], [p[9], p[10]], 88, 86, -1) };
 }
-const handOf = (q) => { const o = turn(joints(q.pose).aN.end, q.rot); return [q.hip[0] + o[0], q.hip[1] + o[1]]; };
+const handOf = (q) => { const o = turn(joints(q.pose).aN.end, q.rot); return [q.hip[0] + o[0] * SC, q.hip[1] + o[1] * SC]; };
+/** One flat, see-through copy of the hero. Painted solid on its own small picture first, so limbs do not add up. */
+function ghost(S, q, L, t, col, a) {
+    const R = 330, b = S.bake("ghost", R * 2, R * 2, () => {}, 0.5), c = b.getContext("2d");
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, b.width, b.height); c.restore();
+    hero(c, { ...q, hip: [0, 0] }, L, t, col);
+    S.ctx.save(); S.ctx.globalAlpha = a; S.ctx.drawImage(b, q.hip[0] - R, q.hip[1] - R, R * 2, R * 2); S.ctx.restore();
+}
 
 /** q = { hip, rot, pose }. flat = one colour only (the ink ghosts). */
 function hero(c, q, L, t, flat) {
     const p = q.pose, J = joints(p);
-    c.save(); c.translate(...q.hip); c.rotate(q.rot);
-    let dR = turn([-3.4, -2.6], -q.rot), dC = turn([3.2, 2.2], -q.rot), lit = turn([5, 5], -q.rot);
+    c.save(); c.translate(...q.hip); c.rotate(q.rot); c.scale(SC, SC);
+    let dR = turn([-2.2, -1.9], -q.rot), dC = turn([2.2, 1.6], -q.rot), lit = turn([5, 5], -q.rot);
     const part = (path, fill, lite) => {
         if (flat) { c.fillStyle = flat; c.beginPath(); path(); c.fill(); return; }
         for (const [d, col] of [[dC, L.rim2], [dR, L.rim]]) { c.save(); c.translate(...d); c.fillStyle = col; c.beginPath(); path(); c.fill(); c.restore(); }
@@ -141,7 +145,7 @@ function hero(c, q, L, t, flat) {
         part(() => flesh(c, hip, l.mid, THIGH), b, hi);
         part(() => flesh(c, at(0.46), at(1.02), [[-0.04, 15, 18], [0.2, 13, 16], [0.8, 9, 10], [1, 9, 10]]), far ? L.plate2 : L.boot);
         foot(l.end, a, far ? L.plate2 : L.boot);
-        part(() => c.ellipse(l.mid[0], l.mid[1], 12, 14, Math.atan2(l.end[1] - hip[1], l.end[0] - hip[0]) + 1.57, 0, TAU), far ? L.plate2 : L.plate);
+        if (!flat) { c.strokeStyle = far ? L.plate2 : L.plate; c.lineWidth = 3; c.beginPath(); c.moveTo(lerp(hip[0], l.mid[0], 0.25), lerp(hip[1], l.mid[1], 0.25)); c.quadraticCurveTo(l.mid[0], l.mid[1], ...at(0.46)); c.stroke(); }
     };
     const arm = (sh, a, far) => {
         const b = far ? L.dark : L.base, hi = far ? null : L.lite, g = Math.atan2(a.end[1] - a.mid[1], a.end[0] - a.mid[0]), m = [lerp(a.mid[0], a.end[0], 0.45), lerp(a.mid[1], a.end[1], 0.45)];
@@ -181,14 +185,13 @@ function hero(c, q, L, t, flat) {
         line(L.visor, [24.5, -9], [-8, -8], [-12, -2], [-5, 1.5], [24.5, 4]);
         line("#ffffff", [24, -7.5], [6, -7], [2, -3.5], [24, -3]);
         c.strokeStyle = rgba(INK, 0.5); c.lineWidth = 2; c.beginPath(); c.moveTo(22, 15); c.lineTo(8, 14); c.lineTo(-6, 8); c.stroke();
-        c.fillStyle = L.plate2; c.beginPath(); c.arc(-12, 3, 6.5, 0, TAU); c.fill();
     }
     c.restore(); [dR, dC, lit] = keep;
     arm(J.sN, J.aN, false);
     c.restore();
 }
 function visorGlow(S, q, L, t) {
-    const J = joints(q.pose), o = turn([J.head[0] + Math.cos(J.ha) * 16, J.head[1] + Math.sin(J.ha) * 16], q.rot), x = q.hip[0] + o[0], y = q.hip[1] + o[1], gl = Math.max(0, 1 - Math.abs(t - 330) / 130);
+    const J = joints(q.pose), o = turn([J.head[0] + Math.cos(J.ha) * 16, J.head[1] + Math.sin(J.ha) * 16], q.rot), x = q.hip[0] + o[0] * SC, y = q.hip[1] + o[1] * SC, gl = Math.max(0, 1 - Math.abs(t - 330) / 130);
     S.puff(S.g, x, y, 46, L.glow, 0.6 + gl * 0.4); if (gl > 0) S.flare(x, y, 0.28 * gl, L.glow, 0.28);
 }
 
@@ -306,18 +309,24 @@ function board(S, t, L) {
     const { ctx } = S, s = (t - HIT - 40) / 1000, drop = ease.outBack(clamp(s / 0.4)), out = seg(t, END - 360, END - 20, ease.in3);
     const th = 0.17 * Math.exp(-0.5 * s) * Math.cos(s * 4.6), R = 1050, W = boardW(S), H = BH;
     ctx.save(); S.g.save();
-    for (const c of [ctx, S.g]) { c.translate(0, -40 - R - (1 - drop) * 700 - out * 1000); c.rotate(-th); c.translate(0, R); }
-    const ring = [0, -400];
+    for (const c of [ctx, S.g]) { c.translate(0, -236 - R - (1 - drop) * 700 - out * 1050); c.rotate(-th); c.translate(0, R); }
+    const ring = [0, -190], tilt = -0.045 * Math.sin(s * 4.6) * Math.exp(-0.5 * s), hx = W * 0.13;
+    const grip = turn([hx, H + 44], tilt);
     cable(S, [0, -1100], ring, t, L);
-    for (const x of [-1, 1]) cable(S, ring, [x * W * 0.42, -4], t + 60, L);
-    cable(S, ring, [0, -4], t, L);
-    ctx.save(); ctx.rotate(-0.045 * Math.sin(s * 4.6) * Math.exp(-0.5 * s));
+    cable(S, turn([hx, H - 10], tilt), grip, t, L);
+    ctx.save(); ctx.rotate(tilt);
     ctx.drawImage(panel(S), -W / 2 - 40, -40, W + 80, H + 80);
     const sh = clamp((s - 0.45) / 0.5);
     if (sh > 0 && sh < 1) { ctx.beginPath(); ctx.rect(-W / 2, 0, W, H); ctx.clip(); ctx.globalAlpha = 0.5 * Math.sin(Math.PI * sh); ctx.fillStyle = "#fffbe8"; const x = lerp(-W * 0.7, W * 0.7, sh); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 90, 0); ctx.lineTo(x + 10, H); ctx.lineTo(x - 80, H); ctx.fill(); }
     ctx.restore();
-    for (const c of [ctx, S.g]) c.scale(1.28, 1.28);
-    const q = { hip: [-94, -94 + Math.sin(s * 9.2) * 2.5 * Math.exp(-s)], rot: 0, pose: RIDE, wind: [-0.9, 0.12 - th * 1.6] };
+    for (const x of [-1, 1]) {                                      // the cables are tied to the corner bolts
+        const p = turn([x * (W / 2 - 28), 26], tilt); cable(S, ring, p, t + 60, L);
+        ctx.strokeStyle = INK; ctx.lineWidth = 9; ctx.beginPath(); ctx.arc(...p, 11, 0, TAU); ctx.stroke(); ctx.strokeStyle = GOLD; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(...p, 11, 0, TAU); ctx.stroke();
+    }
+    ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(...ring, 15, 0, TAU); ctx.fill(); ctx.strokeStyle = GOLD; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(...ring, 11, 0, TAU); ctx.stroke();
+    const pose = keys(s, [[0.1, LOW], [0.7, EASY, ease.outBack]]), rot = 0.26 * Math.exp(-0.45 * s) * Math.cos(s * 4.6 - 0.7), o = turn([pose[3] * SC, pose[4] * SC], rot);
+    const q = { hip: [grip[0] - o[0], grip[1] - o[1]], rot, pose, wind: [-0.9, 0.3 - th] };   // he hangs by one hand and lags behind the board
+    for (const c of [ctx, S.g]) { c.translate(...grip); c.scale(0.86, 0.86); c.translate(-grip[0], -grip[1]); }
     hero(ctx, q, L, t * 0.6); visorGlow(S, q, L, 0);
     ctx.restore(); S.g.restore();
 }
