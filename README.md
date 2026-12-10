@@ -591,6 +591,7 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **Mask Track**: `stabilize_temporal_mode` has a new choice, `dis_flow`. It smooths the mask along OpenCV's classical optical flow, so it needs no weights. It is approximate, unreliable on very fast motion and motion blur, and takes about 2 s per 1080p frame on the CPU. `raft_flow` uses it when the RAFT weights are missing or cannot be downloaded, and says so in `warning`, `metric` and `info_json`.
 - **Face Fixer**: new detector choice `classical_haar` (OpenCV Haar cascades, no weights). It is approximate: in local picture tests it missed about one face in ten, mostly sunglasses, closed eyes, hard light and profiles, and it sometimes takes another object for a face.
 - **Load Video (C2C)**: a file whose title or other tags are not UTF-8 now loads instead of failing.
+- **Faster start on slow or broken DNS**: the pack no longer imports `ultralytics` while ComfyUI starts; that import looked up an internet address. With a simulated 10 s DNS timeout the pack loads in 12-13 s instead of 32 s.
 - **C2C settings**: more nodes now pick up two quick saves of the settings file that carry the same file time.
 
 Defaults and saved workflows are unchanged.
