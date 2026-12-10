@@ -499,14 +499,20 @@ def _first_frame(container, vs):
         return None
 
 
-def _colour_tags_raw(vs, frame) -> dict[str, object]:
+def _stream_colour_tags(vs) -> dict[str, object]:
+    cc = vs.codec_context
+    return {k: getattr(cc, k, None) for k in ("colorspace", "color_primaries", "color_trc", "color_range")}
+
+
+def _colour_tags_raw(vs, frame, pre: dict[str, object] | None = None) -> dict[str, object]:
     """Colour tags of the stream, completed from the first decoded frame.
     Some codecs carry them only in the bitstream (ProRes: the frame header),
     so the stream-level fields read "unspecified" until a frame is decoded -
-    ffprobe hides this by decoding during probing. One frame costs ~ms."""
-    cc = vs.codec_context
-    raw: dict[str, object] = {k: getattr(cc, k, None) for k in
-                              ("colorspace", "color_primaries", "color_trc", "color_range")}
+    ffprobe hides this by decoding during probing. One frame costs ~ms.
+    ``pre`` is the stream-level snapshot taken BEFORE decoding, used only for tags
+    still unspecified: with PyAV 19 the ProRes decoder resets the context (and frame)
+    tags to "unspecified" once a frame is decoded."""
+    raw = _stream_colour_tags(vs)
     unspecified = {"colorspace": 2, "color_primaries": 2, "color_trc": 2, "color_range": 0}
 
     def missing(k: str) -> bool:
@@ -520,6 +526,10 @@ def _colour_tags_raw(vs, frame) -> dict[str, object]:
         for k in raw:
             if missing(k):
                 raw[k] = getattr(frame, k, None)
+    if pre is not None:
+        for k, v in pre.items():
+            if missing(k) and v is not None:
+                raw[k] = v
     return raw
 
 
@@ -582,12 +592,13 @@ def probe_file(
         fps = _stream_fps(vs) or Fraction(24, 1)
         pix_fmt = str(vs.codec_context.pix_fmt or "unknown")
         bit_depth, has_alpha, is_rgb = _pix_info(pix_fmt)
+        pre_tags = _stream_colour_tags(vs)  # before decoding (see _colour_tags_raw)
         first = _first_frame(container, vs)
         rot = _rotation_cw(first) if first is not None else 0
         w, h = int(vs.codec_context.width), int(vs.codec_context.height)
         if rot in (90, 270):
             w, h = h, w
-        tags = _colour_tags_raw(vs, first)
+        tags = _colour_tags_raw(vs, first, pre_tags)
         matrix = _normalize_matrix(tags["colorspace"], h, is_rgb)
         colour = ColourTags(
             primaries=_tag(tags["color_primaries"], _PRIMARIES),

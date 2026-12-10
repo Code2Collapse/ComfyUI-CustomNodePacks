@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -47,6 +48,7 @@ class Setting:
 
 _REG: Dict[str, Setting] = {}
 _LOCK = threading.Lock()
+_SETTLE_NS = 1_000_000_000
 _SAVED: Dict[str, Any] = {"path": None, "mtime": None, "data": {}}
 _WARNED: set = set()
 
@@ -82,18 +84,22 @@ def _settings_path(user: str = "default") -> Optional[str]:
 
 
 def _saved(user: str = "default") -> Dict[str, Any]:
-    """The user's comfy.settings.json, re-read only when its modification time changes."""
+    """The user's comfy.settings.json, re-read only when the file changes."""
     path = _settings_path(user)
     if not path or not os.path.isfile(path):
         return {}
     try:
-        mtime = os.path.getmtime(path)
+        st = os.stat(path)
+        mtime = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
         if _SAVED["path"] == path and _SAVED["mtime"] == mtime:
             return _SAVED["data"]
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         data = data if isinstance(data, dict) else {}
-        _SAVED.update(path=path, mtime=mtime, data=data)
+        # A file written a moment ago can be written again within one tick of a coarse filesystem clock, with the
+        # same stamp and size: such a read is not trusted for the next call.
+        settled = abs(time.time_ns() - st.st_mtime_ns) > _SETTLE_NS
+        _SAVED.update(path=path, mtime=mtime if settled else None, data=data)
         return data
     except Exception as exc:  # noqa: BLE001 - a broken file means "nothing saved", said once
         if path not in _WARNED:

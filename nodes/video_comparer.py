@@ -967,9 +967,13 @@ def _annotate(fa: torch.Tensor, fb: torch.Tensor, thr: float, changed_small: np.
         cv2.rectangle(out, (x, y), (min(W - 1, x + bw), min(H - 1, y + bh)), (1.0, 0.15, 0.15), lw)
     fs = max(0.35, max(H, W) / 1400.0)
     txt = f"frame {idx}: {share * 100:.2f}% changed"
-    cv2.putText(out, txt, (6, int(18 * fs / 0.5)), cv2.FONT_HERSHEY_SIMPLEX, fs, (0.0, 0.0, 0.0), lw + 2,
-                cv2.LINE_AA)
-    cv2.putText(out, txt, (6, int(18 * fs / 0.5)), cv2.FONT_HERSHEY_SIMPLEX, fs, (1.0, 1.0, 1.0), lw, cv2.LINE_AA)
+    # OpenCV 5 putText accepts only CV_8U images. OpenCV 4 drew LINE_AA on a float image as plain
+    # LINE_8 (anti-aliasing is 8-bit only), so stamping an 8-bit LINE_8 coverage mask is bit-identical.
+    org = (6, int(18 * fs / 0.5))
+    for colour, thick in ((0.0, lw + 2), (1.0, lw)):
+        cover = np.zeros((H, W), dtype=np.uint8)
+        cv2.putText(cover, txt, org, cv2.FONT_HERSHEY_SIMPLEX, fs, 255, thick, cv2.LINE_8)
+        out[cover > 0] = colour
     return torch.from_numpy(out)[None]
 
 

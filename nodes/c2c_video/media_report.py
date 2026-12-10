@@ -28,6 +28,22 @@ _CACHE_MAX = 64
 SEQUENCE_HEADER_LIMIT = 10_000          # frames whose header the integrity report opens (beyond: said in the report)
 
 
+def _av_open_lenient(av, path):
+    """av.open with metadata_errors="ignore"; PyAV 19 dropped that keyword."""
+    try:
+        return av.open(path, metadata_errors="ignore")
+    except TypeError:
+        return av.open(path)
+
+
+def _clean_tags(metadata) -> dict[str, str]:
+    """Container / stream tags without undecodable bytes. PyAV 19 hands them over as lone surrogates, which cannot be
+    written as UTF-8; dropping them is what metadata_errors="ignore" does."""
+    def clean(s) -> str:
+        return str(s).encode("utf-8", "ignore").decode("utf-8")
+    return {clean(k): clean(v) for k, v in dict(metadata or {}).items()}
+
+
 def _cache_put(cache: dict, key, value) -> None:
     cache[key] = value
     while len(cache) > _CACHE_MAX:
@@ -74,7 +90,7 @@ def movie_streams(path: str) -> dict[str, Any]:
     try:
         import av
 
-        with av.open(path, metadata_errors="ignore") as c:
+        with _av_open_lenient(av, path) as c:
             out = _streams_of(c)
     except Exception as exc:  # noqa: BLE001 - a report, never a reason not to load
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -98,7 +114,7 @@ def _streams_of(c) -> dict[str, Any]:
     v_n = a_n = 0
     for st in c.streams:
         cc = getattr(st, "codec_context", None)
-        tags = {str(k): str(v) for k, v in dict(st.metadata or {}).items()}
+        tags = _clean_tags(st.metadata)
         tb = st.time_base
         row: dict[str, Any] = {
             "index": int(st.index), "type": st.type, "codec": getattr(cc, "name", None) if cc is not None else None,
@@ -131,7 +147,7 @@ def _streams_of(c) -> dict[str, Any]:
             if SMETA.parse_tc(row["tags"].get("timecode")):
                 timecode, tc_from = row["tags"]["timecode"], f"timecode track (stream {row['index']})"
                 break
-    ctags = {str(k): str(v) for k, v in dict(c.metadata or {}).items()}
+    ctags = _clean_tags(c.metadata)
     if timecode is None and SMETA.parse_tc(ctags.get("timecode")):
         timecode, tc_from = ctags["timecode"], "container"
     return {
@@ -267,7 +283,7 @@ def packet_scan(path: str, stream_index: int = 0) -> dict[str, Any]:
     keyframes = 0
     no_ts = discard = preroll = dts_back = 0
     last_dts = None
-    with av.open(path, metadata_errors="ignore") as c:
+    with _av_open_lenient(av, path) as c:
         vs = c.streams.video[int(stream_index)]
         tb = Fraction(vs.time_base.numerator, vs.time_base.denominator)
         fps = vs.average_rate or getattr(vs, "base_rate", None) or getattr(vs, "guessed_rate", None)
