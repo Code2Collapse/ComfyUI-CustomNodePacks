@@ -99,44 +99,141 @@ def _list_face_models() -> List[str]:
     return items
 
 
-def _detect_faces_haar(image_np: np.ndarray, conf_threshold: float, max_faces: int
-                       ) -> List[Tuple[int, int, int, int, float]]:
-    """L7.89: classical frontal + profile face finder (Viola-Jones Haar cascades bundled with OpenCV). APPROXIMATE:
-    frontal and side faces only, misses strong tilts / occlusion / small faces. The score is the cascade's
-    level-weight squashed to 0..1 (not a calibrated probability); confidence filters on it like the YOLO score."""
+def _haar_dirs() -> List[str]:
+    """Folders that may hold OpenCV's cascade files: the pip wheel's cv2.data first, then where source, conda and
+    Linux distribution builds put them."""
+    import sys
+    import cv2
+    here = os.path.dirname(os.path.abspath(getattr(cv2, "__file__", None) or __file__))
+    dirs = [getattr(getattr(cv2, "data", None), "haarcascades", None), os.path.join(here, "data"),
+            os.path.join(os.path.dirname(here), "cv2", "data")]
+    for root in (sys.prefix, sys.base_prefix):
+        dirs += [os.path.join(root, *p, "haarcascades") for p in (
+            ("share", "opencv4"), ("share", "opencv"), ("share", "OpenCV"), ("Library", "etc"), ("etc",))]
+    dirs += [f"{r}/share/{n}/haarcascades" for r in ("/usr", "/usr/local", "/opt/homebrew")
+             for n in ("opencv4", "opencv", "OpenCV")]
+    return [d for d in dict.fromkeys(dirs) if d]
+
+
+def _load_cascade(name: str):
+    """One bundled cascade, parsed from memory: OpenCV's own file reader cannot open a non-ASCII path on Windows."""
+    casc = _HAAR_CACHE.get(name)
+    if casc is not None:
+        return casc
     try:
         import cv2
-        root = cv2.data.haarcascades
+        dirs = _haar_dirs()
+        cv2.CascadeClassifier, cv2.FileStorage  # noqa: B018 - absent in stripped-down builds
     except Exception as exc:  # noqa: BLE001
-        raise _DetectorUnavailable(f"OpenCV with its bundled Haar cascades is not available ({exc}), so faces were "
-                                   "not detected") from None
+        raise _DetectorUnavailable(f"classical_haar needs OpenCV with Haar cascade support ({exc}), so faces were "
+                                   "not detected. Reinstall opencv-python, or pick another face_model") from None
+    problem = ""
+    for d in dirs:
+        path = os.path.join(d, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                store = cv2.FileStorage(fh.read(), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+            casc = cv2.CascadeClassifier()
+            if casc.read(store.getFirstTopLevelNode()) and not casc.empty():
+                _HAAR_CACHE[name] = casc
+                return casc
+            problem = f"{path} is not a usable cascade file"
+        except Exception as exc:  # noqa: BLE001 - try the next folder, report if none works
+            problem = f"{path}: {exc}"
+    raise _DetectorUnavailable(f"OpenCV's face cascade {name} " + (f"could not be loaded ({problem})" if problem else
+                               f"was not found (looked in {', '.join(dirs[:3])} and the system OpenCV folders)") +
+                               ", so faces were not detected. Reinstall opencv-python, or pick another face_model")
+
+
+# The detector's own score does not separate faces from look-alikes (car lights, foliage and cloth score 0.5-0.98),
+# so every box gets a second look; a box nothing else agrees with keeps at most this share of its score.
+_HAAR_UNCONFIRMED = 0.3
+
+
+def _votes(casc, gray: np.ndarray, neighbours: int, min_side: int, max_side: int = 0) -> Tuple[int, int]:
+    """(objects found, the strongest one's number of agreeing windows)."""
+    kw = {"maxSize": (max_side, max_side)} if max_side else {}
+    rects, counts = casc.detectMultiScale2(gray, scaleFactor=1.05, minNeighbors=neighbours,
+                                           minSize=(min_side, min_side), **kw)
+    return len(rects), int(max(np.asarray(counts).reshape(-1), default=0))
+
+
+def _haar_confirms(gray: np.ndarray, box) -> bool:
+    """Does something else in OpenCV's cascade set agree that `box` is a face? The box (plus a quarter around it) is
+    scaled so the face is 240 px, then any one of: both alternative frontal cascades agree strongly; two eyes found by
+    two eye cascades; the profile cascade agrees strongly. Thresholds were chosen on the labelled local photos in
+    docs/evidence/L7.89/fix_round2.md (workspace)."""
+    import cv2
+    x0, y0, x1, y1 = box[:4]
+    H, W = gray.shape
+    w = max(1, x1 - x0)
+    pad = int(w * 0.25)
+    ox, oy = max(0, x0 - pad), max(0, y0 - pad)
+    crop = gray[oy:min(H, y1 + pad), ox:min(W, x1 + pad)]
+    z = 240.0 / w
+    crop = cv2.equalizeHist(cv2.resize(crop, None, fx=z, fy=z,
+                                       interpolation=cv2.INTER_AREA if z < 1 else cv2.INTER_CUBIC))
+    alt2 = _votes(_load_cascade("haarcascade_frontalface_alt2.xml"), crop, 3, 130)[1]
+    if alt2 >= 25 and _votes(_load_cascade("haarcascade_frontalface_alt.xml"), crop, 3, 130)[1] >= 25:
+        return True
+    fx, fy = int((x0 - ox) * z), int((y0 - oy) * z)
+    upper = np.ascontiguousarray(crop[fy + 30:fy + 150, fx:fx + 240])          # where the eyes are in a face box
+    if min(upper.shape) >= 30:
+        eyes, strength = _votes(_load_cascade("haarcascade_eye.xml"), upper, 4, 30, 90)
+        if eyes >= 2:
+            again = _votes(_load_cascade("haarcascade_eye_tree_eyeglasses.xml"), upper, 4, 30, 90)[0]
+            if again >= 2 or (again == 1 and strength >= 60):
+                return True
+    profile = _load_cascade("haarcascade_profileface.xml")
+    return max(_votes(profile, crop, 3, 130)[1], _votes(profile, cv2.flip(crop, 1), 3, 130)[1]) >= 12
+
+
+def _detect_faces_haar(image_np: np.ndarray, conf_threshold: float, max_faces: int, notes: Optional[dict] = None
+                       ) -> List[Tuple[int, int, int, int, float]]:
+    """L7.89: classical frontal + profile face finder (Viola-Jones Haar cascades bundled with OpenCV). APPROXIMATE:
+    misses strong tilts / occlusion / small faces and can still take a non-face for one. The score is the cascade's
+    level-weight squashed to 0..1 (not a calibrated probability), cut to 30 % when no second check agrees
+    (_haar_confirms), so the default confidence drops those boxes and a low one brings them back. ``notes`` (when
+    given) gets 'unconfirmed': how many boxes were dropped for that reason."""
+    frontal = _load_cascade("haarcascade_frontalface_default.xml")
+    profile = _load_cascade("haarcascade_profileface.xml")
+    import cv2
     H, W = image_np.shape[:2]
     rgb = (np.asarray(image_np[..., :3], dtype=np.float32) * 255.0).clip(0, 255).astype(np.uint8)
-    gray = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    plain = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gray = cv2.equalizeHist(plain)
     min_side = max(24, int(round(min(H, W) * 0.04)))
     found: List[Tuple[int, int, int, int, float]] = []
-    for name, flip in (("haarcascade_frontalface_default.xml", False), ("haarcascade_profileface.xml", False),
-                       ("haarcascade_profileface.xml", True)):
-        casc = _HAAR_CACHE.get(name)
-        if casc is None:
-            casc = cv2.CascadeClassifier(os.path.join(root, name))
-            if casc.empty():
-                raise _DetectorUnavailable(f"OpenCV Haar cascade {name} could not be loaded from {root}")
-            _HAAR_CACHE[name] = casc
+    for casc, flip in ((frontal, False), (profile, False), (profile, True)):
         g = cv2.flip(gray, 1) if flip else gray
         rects, _levels, weights = casc.detectMultiScale3(g, scaleFactor=1.1, minNeighbors=5,
                                                          minSize=(min_side, min_side), outputRejectLevels=True)
         for (x, y, w, h), wt in zip(np.asarray(rects).reshape(-1, 4), np.asarray(weights).reshape(-1)):
             x0 = int(W - (x + w)) if flip else int(x)
-            score = float(1.0 / (1.0 + np.exp(-float(wt) / 2.0)))
-            found.append((max(0, x0), max(0, int(y)), min(W, x0 + int(w)), min(H, int(y) + int(h)), score))
-    found = [b for b in found if b[4] >= float(conf_threshold)]
-    found.sort(key=lambda b: -b[4])
-    keep: List[Tuple[int, int, int, int, float]] = []   # greedy NMS: frontal + profile fire on the same face
-    for b in found:
+            box = (max(0, x0), max(0, int(y)), min(W, x0 + int(w)), min(H, int(y) + int(h)))
+            found.append(box + (float(1.0 / (1.0 + np.exp(-float(wt) / 2.0))),))
+    sure: List[Tuple[int, int, int, int, float]] = []
+    unsure: List[Tuple[int, int, int, int, float]] = []
+    for b in sorted(found, key=lambda b: -b[4]):        # greedy NMS: frontal + profile fire on the same face
+        if any(_box_overlap(b, k) >= 0.5 for k in sure):
+            continue
+        if _haar_confirms(plain, b):                    # a confirmed face is never hidden by an unconfirmed box
+            sure.append(b)
+        else:
+            unsure.append(b[:4] + (b[4] * _HAAR_UNCONFIRMED,))
+    keep = list(sure)
+    for b in unsure:
         if all(_box_overlap(b, k) < 0.5 for k in keep):
             keep.append(b)
-    return keep[: int(max_faces)] if max_faces > 0 else keep
+    out = [b for b in keep if b[4] >= float(conf_threshold)]
+    out.sort(key=lambda b: -b[4])
+    if notes is not None:
+        dropped = sum(1 for b in keep if b[4] < float(conf_threshold) <= b[4] / _HAAR_UNCONFIRMED and b not in sure)
+        if dropped:
+            notes["unconfirmed"] = dropped
+    return out[: int(max_faces)] if max_faces > 0 else out
 
 
 def _box_overlap(a, b) -> float:
@@ -159,7 +256,7 @@ class _DetectorUnavailable(RuntimeError):
 
 
 def _detect_faces_yolo(
-    image_np: np.ndarray, model_name: str, conf_threshold: float, max_faces: int,
+    image_np: np.ndarray, model_name: str, conf_threshold: float, max_faces: int, notes: Optional[dict] = None,
 ) -> List[Tuple[int, int, int, int, float]]:
     """Run face detection. Returns [(x0,y0,x1,y1,score), ...] in pixel coords.
 
@@ -168,7 +265,7 @@ def _detect_faces_yolo(
     if model_name == "none":
         return []
     if model_name == FACE_MODEL_CLASSICAL:
-        return _detect_faces_haar(image_np, conf_threshold, max_faces)
+        return _detect_faces_haar(image_np, conf_threshold, max_faces, notes)
     cache_key = ("ultra", model_name)
     det = _DETECTOR_CACHE.get(cache_key)
     if det is None:
@@ -301,7 +398,7 @@ class MECFaceFixer:
                 "vae":       ("VAE", {"tooltip": "VAE used to encode/decode the per-face crops."}),
                 "face_model": (_list_face_models(), {
                     "default": "none",
-                    "tooltip": "YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead. classical_haar = NO weights: OpenCV's bundled Haar face finder (frontal + profile), APPROXIMATE - misses tilted, small or occluded faces; info_json says when it ran.",
+                    "tooltip": "YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead. classical_haar = NO weights: OpenCV's bundled Haar face finder (frontal + profile), APPROXIMATE - misses tilted, small or covered faces (sunglasses) and can take a non-face for a face (look at face_mask before trusting it). Each find is double-checked with the eye / alternative face cascades; unconfirmed ones score below 0.3, so keep confidence at 0.3 or higher. info_json says when it ran.",
                 }),
                 "confidence":   ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.01, "tooltip": "Minimum detection confidence."}),
                 "max_faces":    ("INT", {"default": 8, "min": 0, "max": 32, "step": 1, "tooltip": "Maximum number of faces to process per frame (0 = all)."}),
@@ -357,19 +454,21 @@ class MECFaceFixer:
     def _detect(self, frame_np: np.ndarray, face_model: str, conf: float, max_faces: int,
                 fallback_mask: Optional[np.ndarray], notes: Optional[dict] = None
                 ) -> List[Tuple[int, int, int, int, float]]:
-        """Detector boxes, else the mask's box. ``notes`` (when given) gets 'source' (detector / mask / none) and,
-        when the detector could not run, 'reason'."""
+        """Detector boxes, else the mask's box. ``notes`` (when given) gets 'source' (detector / mask / none),
+        'reason' when the detector could not run, and 'detector' / 'unconfirmed' for classical_haar."""
         notes = notes if notes is not None else {}
         try:
-            boxes = _detect_faces_yolo(frame_np, face_model, conf, max_faces)
+            if face_model == FACE_MODEL_CLASSICAL:
+                boxes = _detect_faces_yolo(frame_np, face_model, conf, max_faces, notes)
+                notes["detector"] = FACE_MODEL_CLASSICAL     # L7.89: it ran; labelled even when it finds nothing
+            else:
+                boxes = _detect_faces_yolo(frame_np, face_model, conf, max_faces)
         except _DetectorUnavailable as exc:
             logger.warning("[MECFaceFixer] %s", exc)
             notes["reason"] = str(exc)
             boxes = []
         if boxes:
             notes["source"] = "detector"
-            if face_model == FACE_MODEL_CLASSICAL:   # L7.89: label approximate, weight-free boxes
-                notes["detector"] = "classical_haar (OpenCV, no weights, approximate)"
             return boxes
         if fallback_mask is not None:
             ys, xs = np.where(fallback_mask > 0.5)
@@ -502,6 +601,8 @@ class MECFaceFixer:
                     info.setdefault("detection", notes["reason"])
                 if notes.get("detector"):        # L7.89: weight-free boxes are labelled approximate in info_json
                     info.setdefault("detector", notes["detector"])
+                if notes.get("unconfirmed"):
+                    info["unconfirmed_boxes"] = info.get("unconfirmed_boxes", 0) + int(notes["unconfirmed"])
                 # Region sizes for [ASC-SIZE] / [DSC-SIZE].
                 region_sizes = [(x1 - x0) * (y1 - y0) for (x0, y0, x1, y1, _s) in boxes]
                 # skip="[SKIP]": the parser's default turns a [SKIP] face into an empty prompt, i.e. the base
@@ -608,9 +709,13 @@ class MECFaceFixer:
             if info["frames"] and all(f.get("source") == "none" for f in info["frames"]):
                 # L9.264 (CNP-NODES-2 audit): with no detector result and no mask the picture came back untouched
                 # and nothing said why
-                info["warning"] = ("no face was fixed: " + ("face_model is 'none' and no mask is connected - pick a "
+                skipped = info.get("unconfirmed_boxes", 0)
+                info["warning"] = ("no face was fixed: " + (f"the face detector could not run ({info['detection']}) "
+                                   "and no mask is connected" if info.get("detection") else "face_model is 'none' and no mask is connected - pick a "
                                    "face detector or connect a face mask" if face_model == "none" else
-                                   "the detector found no face and no mask is connected"))
+                                   "the detector found no face and no mask is connected" +
+                                   (f" ({skipped} possible face(s) were not confirmed; a confidence below "
+                                    f"{_HAAR_UNCONFIRMED:g} includes them, with false finds)" if skipped else "")))
                 logger.warning("[MECFaceFixer] %s", info["warning"])
             return (out_b, face_mask_acc, json.dumps(info))
         finally:

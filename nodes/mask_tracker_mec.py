@@ -217,7 +217,7 @@ class MaskTrackerMEC:
                     "default": "none",
                     "tooltip": "[stabilize] none = integrity report only; gaussian = smooth across frames; "
                                "raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent "
-                               "it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, "
+                               "or not downloadable it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, "
                                "NO weights, approximate (L7.89)."}),
                 "stabilize_blend": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
@@ -262,8 +262,9 @@ class MaskTrackerMEC:
                 # L9.262: appended LAST so saved values keep their positions; the pack's download consent (L7.97)
                 "allow_download": ("BOOLEAN", {"default": False,
                     "tooltip": "[stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about "
-                               "4 MB) if they are not on this machine yet. Off: an existing copy is used; none = a "
-                               "plain message."}),
+                               "4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, "
+                               "classical DIS flow (approximate, no weights) runs instead and the warning says so "
+                               "(C2C setting 'Model-free fallbacks' off: the mask passes through unchanged)."}),
             },
         }
 
@@ -441,7 +442,9 @@ class MaskTrackerMEC:
         if "] not applied" in (warning or ""):     # audit 2026-11-27: never label a passthrough as raft_flow
             label += " (NOT applied - mask passed through, see warning)"
         elif "[raft_flow -> dis_flow]" in (warning or ""):   # L7.89: say which flow really ran
-            label += " (ran as dis_flow: RAFT weights absent, classical approximate - see warning)"
+            label += " (ran as dis_flow: RAFT weights not available, classical approximate - see warning)"
+        elif a.get("stabilize_temporal_mode") == "dis_flow" and '"flow_engine"' in (integrity or ""):
+            label += " (classical OpenCV DIS, no weights, approximate)"
         return (out, video, 0.0, integrity, label, warning)
 
     def _execute_impl(self, mode,

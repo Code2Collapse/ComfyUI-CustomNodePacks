@@ -14,7 +14,8 @@ the [last section](#old-nodes-that-were-on-this-page) says where each one went.
 **Menu:** 🐺 C2C/🧰 Core/Video, shown as "Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize" ·
 **Parameters:** [NODE_REFERENCE](../NODE_REFERENCE.md#masktrackermec)
 Most modes run on the CPU with no model. Exceptions: `propagate` with `propagate_mode` = `sam2_video` needs a SAM 2.1
-model; `stabilize` with `stabilize_temporal_mode` = `raft_flow` needs the torchvision RAFT-small weights.
+model; `stabilize` with `stabilize_temporal_mode` = `raft_flow` uses the torchvision RAFT-small
+weights, or classical optical flow (approximate) when they are missing.
 
 ### What it is for
 
@@ -102,10 +103,14 @@ The full list, with ranges, is in [NODE_REFERENCE](../NODE_REFERENCE.md#masktrac
 
 **stabilize**
 - `stabilize_temporal_mode`: `none` (only the integrity report), `gaussian` (smooth across frames with
-  `stabilize_sigma`) or `raft_flow` (blend each frame with the flow-warped previous one by `stabilize_blend`).
+  `stabilize_sigma`), `raft_flow` (blend each frame with the flow-warped previous one by `stabilize_blend`) or
+  `dis_flow` (the same blend with OpenCV's DIS optical flow: no weights, approximate, unreliable on very fast motion
+  and motion blur).
 - `stabilize_drop_threshold` and `stabilize_jump_threshold` decide which frames are flagged.
 - `raft_flow` needs torchvision's RAFT-small weights (about 4 MB). Tick `allow_download` (in **Model setup**) to let
-  the node fetch them; without them the mask passes through unchanged and `warning` says why.
+  the node fetch them. When they are missing or the download fails (offline), `dis_flow` runs instead: `metric`,
+  `warning` and `info_json` (`flow_engine`, `raft_flow_fallback`) say so. With the C2C setting **Model-free
+  fallbacks** off, the mask passes through unchanged and `warning` says why.
 - `stabilize_device` defaults to `cuda` and uses the CPU when no CUDA GPU is present.
 
 **spline_track**
@@ -171,7 +176,8 @@ What `info_json` holds per mode:
 | `the seed mask on frame N is empty` | `source_frame` points at a frame with no mask | Set `source_frame` to the frame you drew on |
 | `pixel_diff` score does not follow your mask | With `video` wired, `pixel_diff` scores the video | Disconnect `video`, or use `mask_iou` / `edge_stability` |
 | `motion` returns an empty mask, info says `need >= 2 frames` | One frame has no motion | Feed 2 or more frames |
-| `warning` starts with `[raft_flow] not applied` | RAFT-small weights missing | Tick `allow_download`, or use `gaussian` |
+| `warning` starts with `[raft_flow -> dis_flow]` | RAFT-small weights missing or not downloadable; classical DIS flow ran instead (approximate) | Tick `allow_download` while online for RAFT, or keep the result if it looks right |
+| `warning` starts with `[raft_flow] not applied` | The RAFT run failed, or its weights are missing with **Model-free fallbacks** off | Read the reason in `warning`; tick `allow_download`, or use `dis_flow` or `gaussian` |
 | No viewer after a run | No `video` wired, mode `bbox_smooth`, or `C2C_VIEWER=0` | Wire the video, or switch the viewer back on |
 
 ## Old nodes that were on this page

@@ -26,11 +26,13 @@ Modes
 * ``raft_flow``   — torchvision RAFT-small optical flow, warp prev mask
                     forward, blend with current.
 * ``dis_flow``    — L7.89: the same warp + blend with OpenCV DIS optical flow
-                    (classical, NO weights, approximate: weaker than RAFT on
-                    large or fast motion). raft_flow also falls back to it
-                    when the RAFT weights are absent (labelled in the
-                    warning / JSON; C2C setting 'Model-free fallbacks' off
-                    keeps the old passthrough).
+                    (classical, NO weights, approximate: unreliable on very
+                    large motion and motion blur), sampled along the
+                    current->previous flow with a forward/backward
+                    occlusion check. raft_flow also falls back to it when
+                    the RAFT weights are absent or cannot be downloaded
+                    (labelled in the log / warning / JSON; C2C setting
+                    'Model-free fallbacks' off keeps the old passthrough).
 
 Resource budget
 ---------------
@@ -151,19 +153,50 @@ def _raft_flow_pair(img_a_chw: torch.Tensor, img_b_chw: torch.Tensor, device: st
     return flows[-1][0]  # final iteration, drop batch
 
 
-def _dis_flow_pair(img_a_chw: torch.Tensor, img_b_chw: torch.Tensor, device: str) -> torch.Tensor:
-    """L7.89: classical img_a -> img_b flow (OpenCV DIS, no weights). Returns (2,H,W) in pixels on `device`, the
-    same convention as _raft_flow_pair (channel 0 = dx, channel 1 = dy)."""
+def _gray_u8(img_chw: torch.Tensor) -> np.ndarray:
+    a = img_chw.detach().float().clamp(0, 1).cpu().numpy()
+    g = 0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2] if a.shape[0] >= 3 else a[0]
+    return np.ascontiguousarray((g * 255.0 + 0.5).astype(np.uint8))
+
+
+def _dis_warp_mask(mask_hw: torch.Tensor, img_a_chw: torch.Tensor, img_b_chw: torch.Tensor,
+                   device: str) -> torch.Tensor:
+    """L7.89: move the mask of frame a onto frame b with classical OpenCV DIS optical flow (no weights).
+
+    grid_sample / remap need, at each pixel of b, the place it came from in a: that is the b -> a flow. Where that
+    flow and the a -> b flow disagree (the pixel was hidden in a, or it left) the b -> a flow smears the subject into
+    a trail behind it; there the a -> b flow gives a second answer and the smaller of the two is kept. Numbers:
+    docs/evidence/L7.89/fix_round2.md (workspace)."""
     import cv2
 
-    def _gray(t: torch.Tensor) -> np.ndarray:
-        a = t.detach().float().clamp(0, 1).cpu().numpy()
-        g = 0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2] if a.shape[0] >= 3 else a[0]
-        return np.ascontiguousarray((g * 255.0 + 0.5).astype(np.uint8))
-
+    g_a, g_b = _gray_u8(img_a_chw), _gray_u8(img_b_chw)
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    flow = dis.calc(_gray(img_a_chw), _gray(img_b_chw), None)          # (H,W,2) float32
-    return torch.from_numpy(flow).permute(2, 0, 1).contiguous().to(device)
+    dis.setFinestScale(0)                                  # full resolution: tighter edges than the preset's half
+    back = dis.calc(g_b, g_a, None)                        # (H,W,2) float32, b -> a
+    fwd = dis.calc(g_a, g_b, None)                         # a -> b
+    H, W = g_a.shape
+    xx, yy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    src_x, src_y = xx + back[..., 0], yy + back[..., 1]
+    m = mask_hw.detach().float().cpu().numpy()
+    moved = cv2.remap(m, src_x, src_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    other = cv2.remap(m, xx - fwd[..., 0], yy - fwd[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                      borderValue=0)
+    fwd_at_src = cv2.remap(fwd, src_x, src_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    err = ((fwd_at_src + back) ** 2).sum(-1)
+    occluded = err > 0.05 * ((fwd_at_src ** 2).sum(-1) + (back ** 2).sum(-1)) + 1.0
+    out = np.where(occluded, np.minimum(moved, other), moved)
+    return torch.from_numpy(out.astype(np.float32)).to(device).clamp(0, 1)
+
+
+def _raft_weights_unavailable(exc: BaseException) -> bool:
+    """RAFT's weights could not be had: absent without consent, or the download failed (offline, server error, cut
+    short). Anything else (out of memory, a bug) is not a reason to swap the method."""
+    import http.client
+    from . import _classic
+    if isinstance(exc, (OSError, http.client.HTTPException)):      # URLError, HTTPError, timeouts, sockets, disk
+        return True
+    return (_classic.is_missing_model_error(exc) or "not on this machine" in str(exc)
+            or "invalid hash value" in str(exc))
 
 
 def _gaussian_temporal(mask_bhw: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -296,7 +329,7 @@ class MaskTemporalMEC:
     RETURN_NAMES = ("mask", "integrity_json", "warning")
     DESCRIPTION = (
         "Temporal stabilization + integrity check for video mask batches. "
-        "Modes: none/gaussian/raft_flow. Emits a per-frame integrity report "
+        "Modes: none/gaussian/raft_flow/dis_flow (no weights, approximate). Emits a per-frame integrity report "
         "(area / centroid / IoU drift) and a human-readable warning string "
         "listing flagged frame indices."
     )
@@ -372,25 +405,26 @@ class MaskTemporalMEC:
                 # Ensure spatial alignment.
                 if img_bchw.shape[-2:] != (H, W):
                     img_bchw = F.interpolate(img_bchw, size=(H, W), mode="bilinear", align_corners=False)
-                pair = _raft_flow_pair
-                if temporal_mode == "dis_flow":
-                    pair = _dis_flow_pair
-                else:
-                    try:                       # L7.89: weights absent -> classical DIS, said on the node
+                use_dis = temporal_mode == "dis_flow"
+                if not use_dis:
+                    try:                       # L7.89: weights unavailable -> classical DIS, said on the node
                         _load_raft(dev)
-                    except Exception as exc:  # noqa: BLE001 - only a missing-model error may fall back
+                    except Exception as exc:  # noqa: BLE001 - only unavailable weights may fall back
                         from . import _classic
-                        missing = _classic.is_missing_model_error(exc) or "not on this machine" in str(exc)
-                        if not (_classic.fallback_allowed() and missing):
+                        if not (_classic.fallback_allowed() and _raft_weights_unavailable(exc)):
                             raise
-                        pair = _dis_flow_pair
+                        use_dis = True
                         fallback_note = ("[raft_flow -> dis_flow] RAFT weights not available, so classical OpenCV DIS "
-                                         "optical flow (no weights, APPROXIMATE: weaker on large/fast motion) warped "
+                                         "optical flow (no weights, APPROXIMATE: unreliable on very fast motion) warped "
                                          f"the masks instead. Why: {' '.join(str(exc).split())[:300]}")
+                        log.warning("[MaskTemporal] %s", fallback_note)
                 out_frames = [m[0].to(dev)]
                 for i in range(1, B):
-                    flow = pair(img_bchw[i - 1], img_bchw[i], dev)
-                    warped = _warp_mask_by_flow(out_frames[-1], flow)
+                    if use_dis:
+                        warped = _dis_warp_mask(out_frames[-1], img_bchw[i - 1], img_bchw[i], dev)
+                    else:
+                        flow = _raft_flow_pair(img_bchw[i - 1], img_bchw[i], dev)
+                        warped = _warp_mask_by_flow(out_frames[-1], flow)
                     fused = float(blend) * warped + (1.0 - float(blend)) * m[i].to(dev)
                     out_frames.append(fused.clamp(0, 1))
                 out = torch.stack(out_frames, dim=0).to(m.device)

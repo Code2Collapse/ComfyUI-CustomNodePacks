@@ -2685,7 +2685,7 @@ Auto face detection (YOLO11) + per-face crop + AI pre-upscale + context-aware sa
 | `positive` | `CONDITIONING` |  | Base positive conditioning. Wildcards in face_positive_prompt override per face. |
 | `negative` | `CONDITIONING` |  | Base negative conditioning. Wildcards in face_negative_prompt override per face. |
 | `vae` | `VAE` |  | VAE used to encode/decode the per-face crops. |
-| `face_model` | choice: `none` | default `"none"` | YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead. |
+| `face_model` | choice: `none`, `classical_haar (OpenCV, no weights, approximate)` | default `"none"` | YOLO11 face-detection .pt/.onnx in ComfyUI/models/ultralytics/bbox/. Choose 'none' to use the optional mask input instead. classical_haar = NO weights: OpenCV's bundled Haar face finder (frontal + profile), APPROXIMATE - misses tilted, small or covered faces (sunglasses) and can take a non-face for a face (look at face_mask before trusting it). Each find is double-checked with the eye / alternative face cascades; unconfirmed ones score below 0.3, so keep confidence at 0.3 or higher. info_json says when it ran. |
 | `confidence` | `FLOAT` | default `0.5`, range 0.05…0.95, step 0.01 | Minimum detection confidence. |
 | `max_faces` | `INT` | default `8`, range 0…32, step 1 | Maximum number of faces to process per frame (0 = all). |
 | `crop_padding` | `FLOAT` | default `1.4`, range 1.0…3.0, step 0.05 | Bbox padding multiplier so the sampler sees context around each face. |
@@ -5287,7 +5287,7 @@ Unified video-mask tracker. Pick a mode and the corresponding engine runs. All m
 | `video` | `IMAGE` |  | Video frame batch (B,H,W,C). Required by motion, propagate, anchor flow_refinement, and pixel/flow consistency. |
 | `sam_model` | `SAM_MODEL` |  | [propagate sam2_video mode] SAM2 model |
 | `points_json` | `STRING` | default `""`, multiline | [propagate sam2_video mode] point prompts |
-| `stabilize_temporal_mode` | choice: `none`, `gaussian`, `raft_flow` | default `"none"` | [stabilize] none = integrity report only; gaussian = smooth across frames; raft_flow = blend each frame with the flow-warped previous one. |
+| `stabilize_temporal_mode` | choice: `none`, `gaussian`, `raft_flow`, `dis_flow` | default `"none"` | [stabilize] none = integrity report only; gaussian = smooth across frames; raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent or not downloadable it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, NO weights, approximate (L7.89). |
 | `stabilize_blend` | `FLOAT` | default `0.5`, range 0.0…1.0, step 0.05 | [stabilize] mix factor: 1.0 = pure warped-previous, 0.0 = current only. |
 | `stabilize_sigma` | `FLOAT` | default `1.0`, range 0.0…8.0, step 0.1 | [stabilize] gaussian sigma (gaussian only). |
 | `stabilize_device` | choice: `cuda`, `cpu` | default `"cuda"` | [stabilize] where to run. |
@@ -5304,7 +5304,7 @@ Unified video-mask tracker. Pick a mode and the corresponding engine runs. All m
 | `bbox_radius` | `INT` | default `3`, range 1…30, step 1 | [bbox_smooth] smoothing window radius in frames. |
 | `bbox_method` | choice: `median_then_exponential`, `moving_average`, `exponential`, `median` | default `"median_then_exponential"` | [bbox_smooth] smoothing strategy. |
 | `bbox_alpha` | `FLOAT` | default `0.3`, range 0.05…1.0, step 0.05 | [bbox_smooth] exponential factor. |
-| `allow_download` | `BOOLEAN` | default `False` | [stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about 4 MB) if they are not on this machine yet. Off: an existing copy is used; none = a plain message. |
+| `allow_download` | `BOOLEAN` | default `False` | [stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about 4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, classical DIS flow (approximate, no weights) runs instead and the warning says so (C2C setting 'Model-free fallbacks' off: the mask passes through unchanged). |
 
 **Outputs**
 
