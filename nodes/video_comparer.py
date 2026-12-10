@@ -965,15 +965,26 @@ def _annotate(fa: torch.Tensor, fb: torch.Tensor, thr: float, changed_small: np.
     for r in _regions(changed_small, H, W):
         x, y, bw, bh = r["box_xywh"]
         cv2.rectangle(out, (x, y), (min(W - 1, x + bw), min(H - 1, y + bh)), (1.0, 0.15, 0.15), lw)
-    fs = max(0.35, max(H, W) / 1400.0)
+    cv5 = int(cv2.__version__.split(".")[0]) >= 5      # its filled font is a blob below 0.55
+    fs = max(0.55 if cv5 else 0.35, max(H, W) / 1400.0)
     txt = f"frame {idx}: {share * 100:.2f}% changed"
     # OpenCV 5 putText accepts only CV_8U images. OpenCV 4 drew LINE_AA on a float image as plain
     # LINE_8 (anti-aliasing is 8-bit only), so stamping an 8-bit LINE_8 coverage mask is bit-identical.
     org = (6, int(18 * fs / 0.5))
-    for colour, thick in ((0.0, lw + 2), (1.0, lw)):
-        cover = np.zeros((H, W), dtype=np.uint8)
-        cv2.putText(cover, txt, org, cv2.FONT_HERSHEY_SIMPLEX, fs, 255, thick, cv2.LINE_8)
-        out[cover > 0] = colour
+
+    def cover(thick: int) -> np.ndarray:
+        m = np.zeros((H, W), dtype=np.uint8)
+        cv2.putText(m, txt, org, cv2.FONT_HERSHEY_SIMPLEX, fs, 255, thick, cv2.LINE_8)
+        return m
+
+    text = cover(lw)
+    if cv5:
+        # OpenCV 5 spaces the letters by thickness: a thicker copy would not line up, so grow the text instead
+        outline = cv2.dilate(text, np.ones((3, 3), np.uint8), iterations=max(1, (lw + 1) // 2))
+    else:
+        outline = cover(lw + 2)
+    out[outline > 0] = 0.0
+    out[text > 0] = 1.0
     return torch.from_numpy(out)[None]
 
 
