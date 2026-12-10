@@ -443,6 +443,7 @@ export function createViewer(node, opts) {
             view.style.flex = "1 1 auto";
             fsOverlay.append(root);
             document.body.append(fsOverlay);
+            syncViewHeight();
             fsKey = (e) => {
                 if (e.key !== "Escape") return;
                 e.preventDefault(); e.stopPropagation();
@@ -458,6 +459,7 @@ export function createViewer(node, opts) {
             if (fsMark?.parentNode) fsMark.parentNode.replaceChild(root, fsMark);
             fsOverlay.remove();
             fsOverlay = fsMark = null;
+            syncViewHeight();
             opts.onLayout?.();
         }
         fsBtn.textContent = on ? "Close ✕" : "⛶";
@@ -1723,6 +1725,7 @@ export function createViewer(node, opts) {
     /** The view's minimum height follows the panel's own width: Nodes 2.0 fits the node to its content, so a view
      *  that only flexed into the space shrank to VIEW_MIN there (live check 2026-10-29). */
     function syncViewHeight() {
+        if (fsOverlay) { view.style.minHeight = `${VIEW_MIN}px`; return; }   // fullscreen: shrink, keep the rows on screen
         const inner = root.clientWidth - PAD * 2 - 2;
         if (inner <= 0) return;
         const h = `${viewHeight(inner)}px`;
