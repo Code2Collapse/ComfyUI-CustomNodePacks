@@ -218,7 +218,7 @@ class MaskTrackerMEC:
                     "tooltip": "[stabilize] none = integrity report only; gaussian = smooth across frames; "
                                "raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent "
                                "or not downloadable it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, "
-                               "NO weights, approximate (L7.89)."}),
+                               "NO weights, approximate, CPU (about 2 s per 1080p frame)."}),
                 "stabilize_blend": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "[stabilize] mix factor: 1.0 = pure warped-previous, 0.0 = current only."}),

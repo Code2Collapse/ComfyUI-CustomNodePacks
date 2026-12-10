@@ -105,7 +105,7 @@ The full list, with ranges, is in [NODE_REFERENCE](../NODE_REFERENCE.md#masktrac
 - `stabilize_temporal_mode`: `none` (only the integrity report), `gaussian` (smooth across frames with
   `stabilize_sigma`), `raft_flow` (blend each frame with the flow-warped previous one by `stabilize_blend`) or
   `dis_flow` (the same blend with OpenCV's DIS optical flow: no weights, approximate, unreliable on very fast motion
-  and motion blur).
+  and motion blur; it runs on the CPU and takes about 2 s per 1080p frame).
 - `stabilize_drop_threshold` and `stabilize_jump_threshold` decide which frames are flagged.
 - `raft_flow` needs torchvision's RAFT-small weights (about 4 MB). Tick `allow_download` (in **Model setup**) to let
   the node fetch them. When they are missing or the download fails (offline), `dis_flow` runs instead: `metric`,

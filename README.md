@@ -586,6 +586,15 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **Video Comparer**: the labels on the change report work with OpenCV 5, which draws text on 8-bit images only, and the dark outline lines up with the white text. Output with OpenCV 4 is unchanged.
 - **C2C settings**: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
 
+## Added 2026-12-10: Mask Track and Face Fixer without model weights
+
+- **Mask Track**: `stabilize_temporal_mode` has a new choice, `dis_flow`. It smooths the mask along OpenCV's classical optical flow, so it needs no weights. It is approximate, unreliable on very fast motion and motion blur, and takes about 2 s per 1080p frame on the CPU. `raft_flow` uses it when the RAFT weights are missing or cannot be downloaded, and says so in `warning`, `metric` and `info_json`.
+- **Face Fixer**: new detector choice `classical_haar` (OpenCV Haar cascades, no weights). It is approximate: in local picture tests it missed about one face in ten, mostly sunglasses, closed eyes, hard light and profiles, and it sometimes takes another object for a face.
+- **Load Video (C2C)**: a file whose title or other tags are not UTF-8 now loads instead of failing.
+- **C2C settings**: more nodes now pick up two quick saves of the settings file that carry the same file time.
+
+Defaults and saved workflows are unchanged.
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
