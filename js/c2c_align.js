@@ -453,6 +453,7 @@ function onPointerDown(e) {
         starts: new Map(),
         targets: [],
         vueHeader: isLgNodeHeaderTarget(e.target, e.clientY),
+        vueNode: !!e.target?.closest?.(".lg-node"),
         // Alt+drag is core's duplicate: core drags the CLONE. The node under the pointer is the original and
         // must stay where it is (A9: "alt duplicate getting stuck onto the og node").
         alt: !!e.altKey,
@@ -514,7 +515,18 @@ function dragActive(e) {
         if (Math.hypot(dx, dy) > 3) _drag.moved = true;
         return _drag.moved;
     }
-    return false;
+    if (_drag.vueNode && !_drag.moved) _drag.moved = downNodeMoved();
+    return _drag.moved;
+}
+
+/** Nodes 2.0, pressed on the body: it can be a slider, a text box or a resize corner. Only a node that has really
+ *  moved, at the same size, is being dragged. */
+function downNodeMoved() {
+    const item = _drag.downItem;
+    const was = item && _drag.snapshot.get(unitKey(item));
+    if (!was) return false;
+    const now = rectOf(item);
+    return (now.x !== was.x || now.y !== was.y) && Math.abs(now.w - was.w) < 1 && Math.abs(now.h - was.h) < 1;
 }
 
 function onPointerMove(e) {

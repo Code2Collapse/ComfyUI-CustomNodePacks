@@ -107,4 +107,9 @@ drag that starts with Ctrl does not move nodes in ComfyUI, and one that starts w
 Drag guides use a window-level `pointermove` listener (captured pointer events
 still bubble). Classic drags: `app.canvas.state.draggingItems`. Vue node drags:
 `app.extensionManager.layoutStore.isDraggingVueNodes` (Vue ref; read `.value`),
-with a `.lg-node` header + 3 px movement fallback.
+with a `.lg-node` header + 3 px movement fallback. A press on the node body can also be a slider, a text box or a resize
+corner, so there the guides start only after the node itself has moved at the same size. Dragging by the title or by the
+body then snaps the same way.
+
+**Draw hook.** The lines are drawn from `canvas.onDrawForeground`, which core and the noodle effects use too. Each one
+calls the hook it found. Nobody puts itself back on top while it is still being called, or the hooks below are lost.

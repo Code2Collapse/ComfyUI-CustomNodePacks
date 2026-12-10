@@ -516,7 +516,7 @@ function _installRenderPatch() {
             // the FX itself draws on the FRONT canvas, above the nodes (_installFrontFx); here only
             // the particles of the looks, which belong to the wires
             if (_pool.count()) _pool.draw(ctx, PARTICLE_PALETTE);
-            if (this.onDrawForeground !== _frontHook) _installFrontFx(this);
+            _installFrontFx(this);
         } catch (e) {
             if (!_reported) { _reported = true; __c2cReport("c2c_noodle_styles.fx", e); }
         }
@@ -526,26 +526,34 @@ function _installRenderPatch() {
 // Completion FX run ABOVE the nodes: drawn from the canvas' onDrawForeground (front canvas, graph
 // transform applied, after nodes - frontend draw order verified in the 1.59.6 bundle). The links
 // it follows are recorded by renderLink on the back canvas earlier in the same draw().
-// Any onDrawForeground set by core or another extension is chained, never replaced.
-let _prevFront = null, _inFront = false;
-function _frontHook(ctx, visibleArea) {
-    if (_inFront) return;
+// Any onDrawForeground set by core or another extension is chained, never replaced. When one of them chains on top of
+// us we are still called through it, so we stay where we are: going back on top used to forget the hooks below us and
+// silenced them (L9.509: the align guides and core's selection border were gone after every page load).
+const _fronts = new WeakMap();   // canvas -> { hook, via: outermost hook that reached ours, doubt }
+function _makeFrontHook(cv, st, prev) {
+  return function hook(ctx, visibleArea) {
+    try { prev?.call(this, ctx, visibleArea); } catch (e) { __c2cReport("c2c_noodle_styles.front.prev", e); }
+    if (st.hook !== hook) return;   // an older link of ours: pass-through only
+    st.via = cv.onDrawForeground;
     // the last back-canvas frame was drawn LITE while moving: once the move ends, ask for ONE
     // back redraw so the full look returns (no loop - only on the moving -> still edge)
-    if (_liteWhileMoving && !_canvasMoving(this)) {
+    if (_liteWhileMoving && !_canvasMoving(cv)) {
         _liteWhileMoving = false;
-        try { RT.requestRedraw({ bg: true }); } catch (_) { this.setDirty?.(true, true); }
-    }                 // another extension chained us inside its own hook
-    _inFront = true;
-    try { _prevFront?.call(this, ctx, visibleArea); } catch (e) { __c2cReport("c2c_noodle_styles.front.prev", e); }
-    finally { _inFront = false; }
-    try { if (_capture || (_fx && _sched.fxActive())) _drawFx(ctx, this); }
+        try { RT.requestRedraw({ bg: true }); } catch (_) { cv.setDirty?.(true, true); }
+    }
+    try { if (_capture || (_fx && _sched.fxActive())) _drawFx(ctx, cv); }
     catch (e) { if (!_reported) { _reported = true; __c2cReport("c2c_noodle_styles.fx", e); } }
+  };
 }
 function _installFrontFx(cv) {
-    if (!cv || cv.onDrawForeground === _frontHook) return;
-    _prevFront = typeof cv.onDrawForeground === "function" ? cv.onDrawForeground : null;
-    cv.onDrawForeground = _frontHook;
+    if (!cv) return;
+    const cur = cv.onDrawForeground;
+    let st = _fronts.get(cv);
+    if (!st) _fronts.set(cv, st = { hook: null, via: null, doubt: null });
+    else if (cur === st.hook || cur === st.via) return;
+    else if (cur !== st.doubt) { st.doubt = cur; return; }   // new on top: one frame to see if it calls us
+    st.doubt = null;
+    cv.onDrawForeground = st.hook = _makeFrontHook(cv, st, typeof cur === "function" ? cur : null);
 }
 const _PACK_STYLES = new Set(["nightcall-pack", "crimson-neon", "type-gradient"]);
 

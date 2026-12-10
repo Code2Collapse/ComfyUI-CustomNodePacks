@@ -184,7 +184,9 @@ function render() {
 }
 
 function focusRow(row) {
-    const t = row?.matches?.("button") ? row : row?.querySelector('[role=radio][tabindex="0"], button, select, input');
+    // the chosen radio first: one combined selector returns the first swatch, and arrow keys then started over from it
+    const t = row?.matches?.("button") ? row
+        : row?.querySelector('[role=radio][tabindex="0"]') ?? row?.querySelector("button, select, input");
     t?.focus({ preventScroll: true });
 }
 
