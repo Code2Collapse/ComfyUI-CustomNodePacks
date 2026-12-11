@@ -14,7 +14,8 @@ uniform vec4 Dr[${NP}]; uniform float Op[${NP}]; uniform float Bt;
 const vec3 OR=vec3(1.,.50,.13);
 float gh(vec2 p){float r=length(p);return (.55*fbm(p*.35+3.)+.16*fbm(p*1.7)-.36)*smoothstep(.5,3.5,r)-.02+.03*fbm(p*5.);}
 float rub(vec3 p){vec2 i=floor(p.xz/1.7);float d=1e3;for(int k=ZERO;k<4;k++){vec2 c=i+vec2(k&1,k>>1)-step(fract(p.xz/1.7),vec2(.5));vec2 h=vec2(h2(c),h2(c+17.));vec2 o=(c+.5+.6*(h-.5))*1.7;if(h.x<.42||length(o)<1.5||o.y>1.6)continue;vec3 q=p-vec3(o.x,gh(o)+.02,o.y);float a=h.y*6.3,b=h.x*2.-1.;q.xz=mat2(cos(a),-sin(a),sin(a),cos(a))*q.xz;q.xy=mat2(cos(b),-sin(b),sin(b),cos(b))*q.xy;float s=.10+.35*h.y*h.y;d=min(d,box(q,vec3(s*1.5,s*.45,s*.8),.02));}return d;}
-float map(vec3 p){return min((p.y-gh(p.xz))*.7,p.y<1.1?rub(p)*.8:1e3);}
+float map(vec3 p){if(p.y>1.2)return p.y-1.; // above every stone: no noise needed
+ return min((p.y-gh(p.xz))*.7,p.y<1.1&&p.z>-18.?rub(p)*.8:1e3);}
 vec3 dust(vec3 d){vec2 q=d.xy/max(-d.z,.15);float f=fbm(q*1.6+vec2(T*.00003,0.)),g=fbm(q*4.+f*2.);vec3 c=mix(vec3(.035,.038,.055),vec3(.16,.135,.155),smoothstep(.3,.8,f+.25*g-.25*q.y));c+=vec3(.30,.16,.10)*smoothstep(.55,-.05,abs(q.y-.02))*.5;
  for(int i=ZERO;i<3;i++){float k=float(i);vec2 u=vec2(q.x*(3.+k*1.5)+k*4.1,q.y);float id=floor(u.x),w=fract(u.x);float h=.06+.26*h1(id+k*31.)*step(.35,h1(id+7.*k))+.03*step(.5,n2(vec2(u.x*9.,id)))+.05*(w-.5)*(h1(id+3.)-.5);h*=1.-.22*k;float br=.035*n2(vec2(u.x*16.,id+k*9.))+.03*step(.62,n2(vec2(u.x*7.,id*3.)));h-=br;if(q.y<h){vec3 tc=mix(vec3(.105,.085,.092),vec3(.026,.024,.032),k*.45);vec2 wn=vec2(w*(9.+k*3.),q.y*(58.-k*12.));float win=step(.34,fract(wn.x))*step(.40,fract(wn.y))*step(.35,h2(floor(wn)+id*7.+k));tc*=1.-.42*win*step(w,.94)*step(.06,w);tc+=vec3(.9,.30,.06)*.10*win*step(.965,h2(floor(wn)+id*3.+9.));tc*=.75+.5*w;tc=mix(tc,vec3(.16,.115,.105),.55*smoothstep(.10,-.04,q.y));c=mix(c,tc,.86);}if(k>.5&&abs(u.x-id-.5)<.46&&h1(id+k*5.)>.5){float rb=abs(fract(u.x*11.)-.5);c=mix(c,vec3(.02),step(rb,.035)*step(q.y,h+.035*h1(floor(u.x*11.)))*step(h,q.y)*.8);}}
  return c;}
@@ -26,10 +27,10 @@ vec3 inside(vec2 q,float k,float R0){ // another place behind the door; q in met
  float g=-.55*R0;vec2 u=q/R0;vec3 a,b,m;int w=int(mod(k,4.));if(w==0){a=vec3(1.5,.72,.25);b=vec3(.35,.42,.75);m=vec3(.50,.24,.10);}else if(w==1){a=vec3(1.05,1.02,.9);b=vec3(.16,.42,.85);m=vec3(.15,.30,.24);}else if(w==2){a=vec3(1.7,1.0,.5);b=vec3(.55,.30,.42);m=vec3(.45,.20,.13);}else{a=vec3(.75,1.15,1.2);b=vec3(.10,.22,.5);m=vec3(.12,.22,.30);}
  vec3 c=mix(a,b,smoothstep(-.5,.95,u.y))*1.25;c+=a*1.7*exp(-length(u-vec2(.25,.12))*3.4);c=mix(c,vec3(1.15),.4*smoothstep(.5,.75,fbm(u*vec2(2.,5.)+k*3.)));
  float hl=-.28+.45*fbm(u.xx*1.8+k*5.)-.05*abs(sin(u.x*9.));if(u.y<hl)c=mix(m*1.1,a*.6,smoothstep(hl-.5,hl,u.y)*.6);if(q.y<g)c=m*(.5+.7*fbm(q*3.));
- for(int r=ZERO;r<3;r++){float f=float(r),s=.62+.36*f;vec2 p=(q-vec2(sin(k*5.+f)*.3,g-.16*f-.1))/s;p.x+=f*.37;float id=floor(p.x/.52),hh=h1(id*1.7+f*7.+k*3.);vec2 z=vec2(fract(p.x/.52)*.52-.26+.10*(h1(id+k)-.5),p.y+.05*sin(T*.006+id*2.));z/=.72+.42*hh;float d=man2(z,id+f*13.+k*41.);if(hh<.16)d=1.;c=mix(c,mix(m*.55,vec3(.015,.012,.018),f*.45+.1),smoothstep(.02,-.01,d));}
+ for(int r=ZERO;r<3;r++){float f=float(r),s=.62+.36*f;vec2 p=(q-vec2(sin(k*5.+f)*.3,g-.16*f-.1))/s;p.x+=f*.37;if(p.y>1.32||p.y<-.15)continue;float id=floor(p.x/.52),hh=h1(id*1.7+f*7.+k*3.);vec2 z=vec2(fract(p.x/.52)*.52-.26+.10*(h1(id+k)-.5),p.y+.05*sin(T*.006+id*2.));z/=.72+.42*hh;float d=man2(z,id+f*13.+k*41.);if(hh<.16)d=1.;c=mix(c,mix(m*.55,vec3(.015,.012,.018),f*.45+.1),smoothstep(.02,-.01,d));}
  return c;}
 void main(){
- vec2 uv=uvAt();vec3 ro=Cp,rd=rayAt(uv),c;float t=.3;bool hit=false;for(int i=ZERO;i<84;i++){float d=map(ro+rd*t);if(d<.0012*t){hit=true;break;}t+=d;if(t>60.)break;}if(!hit)t=60.;
+ vec2 uv=uvAt();vec3 ro=Cp,rd=rayAt(uv),c;float t=.3;bool hit=false;for(int i=ZERO;i<84;i++){float d=map(ro+rd*t);if(d<.0012*t){hit=true;break;}t+=d;if(t>60.||(rd.y>=0.&&ro.y+rd.y*t>1.2))break;}if(!hit)t=60.;
  Hit b=trace(ro,rd,t,vec3(0),0.,vec3(0),0.);vec3 p,n;
  if(b.t<t){t=b.t;p=ro+rd*t;n=b.n;vec3 cc=(p-J[13])*B[1],hp=(p-J[15])*B[2],al;float sp=.14,gl=14.,m=b.m;
   if(m<1.5||m>11.5){al=vec3(.0135,.0235,.052);vec3 qq=(p-J[12])*B[0];float fo=n3(p*vec3(13.,25.,13.));n=normalize(n+.30*(vec3(n3(p*vec3(15.,29.,15.)+5.),fo,n3(p*vec3(15.,29.,15.)+21.))-.5));
@@ -60,8 +61,9 @@ void main(){
  }
  int top=${NP - 1};for(int i=ZERO;i<${NP};i++){if(Op[i]<=.001)continue;float tt=(Dr[i].z-ro.z)/rd.z;if(tt>0.&&tt<t&&length((ro+rd*tt).xy-Dr[i].xy)/Dr[i].w<Op[i]-.06){top=i;break;}} // what stands behind an open door needs no work
  for(int i=top;i>=0;i--){vec4 D=Dr[i];if(Op[i]<=.001)continue;float tt=(D.z-ro.z)/rd.z;if(tt<0.||tt>t)continue;vec2 q=(ro+rd*tt).xy-D.xy;float R0=D.w*Op[i],k=float(i),r=length(q),a=atan(q.y,q.x),s=(r-R0)/D.w;if(s>.6)continue;
-  float T1=T*.004;float f=fbm(vec2(a*5.+T1*1.7+k*9.,s*5.-T1*.3))+.5*n2(vec2(a*9.+s*14.-T1*5.+k,s*34.-a*2.));
+  float T1=T*.004;
   if(r<R0)c=mix(c,pow(inside(q,k,D.w),vec3(1.25))*(.40+.12*Op[i]+.16*Bt),smoothstep(.0,-.05,s));
+  if(s<-.16)continue;                                  // the rim is thin: its noise is only needed near it
   float th=n2(vec2(a*7.-s*22.+T1*4.,s*80.+k*3.)),t2=n2(vec2(a*13.-s*40.+T1*7.+9.,s*130.));float rim=exp(-abs(s)*34.)*(1.1+2.0*th)+exp(-abs(s-.035)*26.)*smoothstep(.45,.85,t2)*2.2;float sp=smoothstep(.66,.90,n2(vec2(a*16.-s*46.+T1*8.,s*52.+k*7.)))*exp(-max(s,0.)*7.5)*smoothstep(-.04,.03,s)*2.6;
   c+=(vec3(1.,.46,.10)*(rim+sp)+vec3(1.,.85,.5)*exp(-abs(s)*80.)*2.2)*min(1.,Op[i]*3.)+OR*exp(-max(s,0.)*2.6)*.07*smoothstep(.6,.25,s)*Op[i];}
  float ds=fbm(uv*2.2+vec2(T*.00022,-T*.00008));float da=smoothstep(.5,.85,ds)*smoothstep(.5,-1.,uv.y)*.30;if(b.t<60.)da*=.35;c=mix(c,vec3(.23,.16,.13)*(.7+Op[0]*.5),da);
@@ -88,11 +90,21 @@ export default {
         const P = keys(t, [[0, [0.55, 0.75, 3.1]], [800, [0.35, 0.8, 3.6]], [HIT, [0, 0.8, 4.5], ease.inOut], [4300, [-0.4, 0.80, 5.0], ease.out2]]), A = keys(t, [[0, [0.0, 1.42, 0]], [800, [0, 1.36, 0]], [HIT, [0, 1.12, 0]], [4300, [0, 0.80, 0]]]);
         const cam = camera([P[0] + beat * 0.05 * Math.sin(t * 0.11), P[1] + beat * 0.04 * Math.sin(t * 0.17), P[2]], A, keys(t, [[0, 3.3], [800, 2.7], [HIT, 1.95], [4300, 2.0]]), keys(t, [[0, 0.035], [HIT, -0.01], [4300, 0.01]]));
         const op = DOORS.map((d) => seg(t, d[4], d[4] + 620, (k) => 1 - (1 - k) ** 3 * Math.cos(k * 5))), Dr = DOORS.flatMap((d) => d.slice(0, 4));
-        if (!G.put(S, ctx, "field", { ...cam.vals, ...cast(p), Dr, Op: op, Bt: beat }, { max: 0.56e6 })) plain(S, "#1c1a24", "#5a3a26");
+        if (!G.put(S, ctx, "field", { ...cam.vals, ...cast(p), Dr, Op: op, Bt: beat }, { max: 0.5e6 })) plain(S, "#1c1a24", "#5a3a26");
         const mh = cam.toScreen(p.joint(15)), mf = cam.toScreen(p.joint(8)), me = [(mh[0] + mf[0]) / 2, (mh[1] + mf[1]) / 2, (mf[1] - mh[1]) * 0.42, (mf[1] - mh[1]) * 0.68];
         for (const [i, d] of DOORS.entries()) {               // sparks thrown off the turning rims
             const o = op[i]; if (o <= 0.01) continue; const c = cam.toScreen(d.slice(0, 3)); if (c[2] < 1) continue; const e = cam.toScreen([d[0] + d[3] * o, d[1], d[2]]), R = Math.hypot(e[0] - c[0], e[1] - c[1]), young = 1 - 0.55 * seg(t, d[4], d[4] + 1200);
-            for (const k of [ctx, g]) { k.save(); k.globalCompositeOperation = "lighter"; k.lineCap = "round"; for (let j = 0; j < 44 * S.I; j++) { const h = hash(i * 91 + j), L = 260 + 420 * hash(j + i * 7), q = ((t + h * 900) % L) / L, n = Math.floor((t + h * 900) / L), a = (hash(j * 3.1 + n * 17 + i) * TAU + t * 0.0016), v = R * (0.15 + 0.6 * hash(j + n)) * young, r0 = R + v * q, tw = 1.1 * q, x = c[0] + Math.cos(a + tw) * r0, y = c[1] + Math.sin(a + tw) * r0 + 90 * q * q; k.globalAlpha = (1 - q) * Math.min(1, o * 2) * (i < 3 ? 1 : 0.6); k.strokeStyle = j % 3 ? "#ff9a36" : "#ffe3a0"; k.lineWidth = (k === g ? 3 : 1.7) * (i < 3 ? 1 : 0.6); if (Math.hypot((x - me[0]) / me[2], (y - me[1]) / me[3]) < 1) continue; const l = 10 + 26 * (1 - q); k.beginPath(); k.moveTo(x, y); k.lineTo(x - Math.cos(a + tw + 1.2) * l, y - Math.sin(a + tw + 1.2) * l); k.stroke(); } k.restore(); }
+            for (let b = 0; b < 6; b++) {                      // one path for each colour and strength: far fewer draw calls
+                const path = new Path2D(), lev = b % 3; let any = false;
+                for (let j = 0; j < 44 * S.I; j++) {
+                    if ((j % 3 ? 0 : 1) !== (b > 2 ? 1 : 0)) continue; const h = hash(i * 91 + j), L = 260 + 420 * hash(j + i * 7), q = ((t + h * 900) % L) / L; if (Math.min(2, Math.floor((1 - q) * 3)) !== lev) continue;
+                    const n = Math.floor((t + h * 900) / L), a = hash(j * 3.1 + n * 17 + i) * TAU + t * 0.0016, v = R * (0.15 + 0.6 * hash(j + n)) * young, at = (u) => { const r = R + v * u, w = a + 1.1 * u; return [c[0] + Math.cos(w) * r, c[1] + Math.sin(w) * r + 90 * u * u]; };
+                    const p0 = at(q); if (Math.hypot((p0[0] - me[0]) / me[2], (p0[1] - me[1]) / me[3]) < 1) continue;   // never across the man
+                    path.moveTo(...p0); path.lineTo(...at(Math.max(0, q - 0.09))); any = true;
+                }
+                if (!any) continue;
+                for (const k of [ctx, g]) { k.save(); k.globalCompositeOperation = "lighter"; k.lineCap = "round"; k.globalAlpha = ((lev + 0.7) / 3) * Math.min(1, o * 2) * (i < 3 ? 1 : 0.6); k.strokeStyle = b > 2 ? "#ffe3a0" : "#ff9a36"; k.lineWidth = (k === g ? 3 : 1.7) * (i < 3 ? 1 : 0.7); k.stroke(path); k.restore(); }
+            }
         }
         for (let i = 0; i < 70 * S.I; i++) { const d = 0.4 + hash(i + 2), x = ((hash(i) * 1.2 * S.w + t * 0.09 * d) % (S.w * 1.2)) - S.hw * 1.2, y = 500 - ((t * 0.04 * d + hash(i + 5) * 1000) % 1000); S.puff(ctx, x, y, 1.5 + 4 * hash(i + 8) ** 2 * d, t > 800 && i % 2 ? "#ffa552" : "#a59a96", 0.55); }
         if (beat > 0.02) { const c = cam.toScreen(DOORS[2].slice(0, 3)); S.puff(g, c[0], c[1], 900, "#ff9a40", beat * 0.22); }
