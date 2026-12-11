@@ -22,11 +22,11 @@ STATE (the node's edit_json widget; coordinates are pixels of a w x h frame, res
              "turn":T degrees, "shift":T[[along,across],...per control point]}],
    "flips":[frame,...],
    "cage":{"on":true,"pts":[[u,v],...],"d":T[[du,dv],...]},       0..1 in the body's box
-   "paint":[{"f":frame,"to":last frame,"on":"result|cutout","add":true,"r":px,"pts":[[x,y],...]}]}
+   "paint":[{"f":frame,"to":last frame or -1 = the end,"on":"result|cutout","add":true,"r":px,"pts":[[x,y],...]}]}
   T = a plain value, or keys {"k":[[frame, value, "smooth|linear|hold"], ...]} (the third entry is the way to the
   NEXT key, default smooth). {"probe":1} = only write the window's preview files.
 
-Pure NumPy / OpenCV (scikit-image for the spine), CPU, no weights. Apache-2.0, C2C/MEC.
+Pure NumPy / OpenCV, CPU, no weights. Apache-2.0, C2C/MEC.
 """
 from __future__ import annotations
 
@@ -150,6 +150,49 @@ def _fill_gaps(vals: List[Optional[np.ndarray]]) -> Optional[np.ndarray]:
         (len(vals),) + arr.shape[1:])
 
 
+def bridge(mask: np.ndarray) -> np.ndarray:
+    """One connected body: pieces cut apart by something in front (a hand around a snake) are joined by a straight
+    band at their nearest points. Specks below 3 % of the body are ignored."""
+    b = (mask > 0.5).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    if n <= 2:
+        return mask
+    area = stats[1:, cv2.CC_STAT_AREA]
+    keep = [i + 1 for i in np.argsort(-area) if area[i] >= 0.03 * area.sum()]
+    if len(keep) < 2:
+        return mask
+    dt = cv2.distanceTransform(b, cv2.DIST_L2, 5)
+    out = mask.astype(np.float32).copy()
+
+    def rim(i):
+        c = np.concatenate(cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0])[:, 0]
+        return c[:: max(1, len(c) // 600)].astype(np.float64)
+    have, rest = rim(keep[0]), {i: rim(i) for i in keep[1:]}
+    while rest:
+        best = None
+        for i, c in rest.items():
+            d = ((have[:, None] - c[None]) ** 2).sum(2)
+            a, e = np.unravel_index(int(d.argmin()), d.shape)
+            if best is None or d[a, e] < best[0]:
+                best = (d[a, e], i, have[a], c[e])
+        _, i, p, q = best
+        w = []
+        for e in (p, q):                                # the body's own thickness near each end of the gap
+            x, y, g = int(e[0]), int(e[1]), max(6, int(0.02 * mask.shape[1]))
+            w.append(float(dt[max(0, y - g):y + g + 1, max(0, x - g):x + g + 1].max()))
+        # through the middle of both ends, not along their touching corners
+        mid = []
+        for e, o in ((p, q), (q, p)):
+            x, y, g = int(e[0]), int(e[1]), max(6, int(0.02 * mask.shape[1]))
+            y0, x0 = max(0, y - g), max(0, x - g)
+            win = dt[y0:y + g + 1, x0:x + g + 1]
+            yy, xx = np.unravel_index(int(win.argmax()), win.shape)
+            mid.append((x0 + xx, y0 + yy))
+        cv2.line(out, tuple(int(v) for v in mid[0]), tuple(int(v) for v in mid[1]), 1.0, max(1, int(round(2 * min(w)))))
+        have = np.concatenate([have, rest.pop(i)])
+    return out
+
+
 def spine_raw(masks: np.ndarray, tick: Optional[Callable[[], None]] = None) -> Optional[dict]:
     """The line through a long body on every frame: {'pts':[n,SPINE_N,2], 'r':[n,SPINE_N], 'unsure':[frames]} in mask
     pixels, not smoothed. Frame 0 starts at the upper (or left) end; later frames keep the end nearest to where it
@@ -161,7 +204,7 @@ def spine_raw(masks: np.ndarray, tick: Optional[Callable[[], None]] = None) -> O
         if tick:
             tick()
         try:
-            sp = spine_coords(m)
+            sp = spine_coords(bridge(m))
         except ValueError:
             lines.append(None)
             rad.append(None)
@@ -641,7 +684,8 @@ def paint_layer(state: dict, autos: dict, f: int, which: str, w: int, h: int,
     val = touched = None
     for st in state.get("paint") or []:
         f0 = int(st.get("f", 0))
-        f1 = max(f0, int(st.get("to", f0)))
+        f1 = int(st.get("to", f0))
+        f1 = f if f1 < 0 else max(f0, f1)               # -1 = to the end, also when the clip gets longer
         if st.get("on", "result") != which or not (f0 <= f <= f1) or not st.get("pts"):
             continue
         pts = stroke_points(state, st, f, which, autos["w"], bodies) * (w / autos["w"])

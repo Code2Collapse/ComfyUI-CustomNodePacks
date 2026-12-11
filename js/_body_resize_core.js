@@ -582,7 +582,7 @@ export function measureRadii(line, inside, maxR) {
 export function strokesAt(state, autos, f, which, bodyAt) {
     const k = autos.w / state.w, out = [];
     for (const s of state.paint || []) {
-        const f0 = s.f | 0, f1 = Math.max(f0, (s.to ?? f0) | 0);
+        const f0 = s.f | 0, f1 = s.to < 0 ? Infinity : Math.max(f0, (s.to ?? f0) | 0);
         if ((s.on || "result") !== which || f < f0 || f > f1 || !s.pts?.length) continue;
         let pts = s.pts.map((p) => [p[0] * k, p[1] * k]);
         if (f !== f0) {

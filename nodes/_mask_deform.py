@@ -116,11 +116,42 @@ def _extend_to_boundary(pts: np.ndarray, binm: np.ndarray, back: int = 6) -> np.
     return np.concatenate(out, axis=0)
 
 
+def thin(binm: np.ndarray) -> np.ndarray:
+    """1-pixel skeleton by Zhang-Suen thinning (Comm. ACM 1984), used when scikit-image is not installed."""
+    ys, xs = np.nonzero(binm)
+    if cv2 is None or not len(ys):
+        return np.zeros(binm.shape, bool)
+    y0, x0 = max(0, int(ys.min()) - 1), max(0, int(xs.min()) - 1)
+    im = np.pad(binm[y0:int(ys.max()) + 1, x0:int(xs.max()) + 1].astype(np.uint8), 2)
+    kernel = np.array([[128, 1, 2], [64, 0, 4], [32, 16, 8]], np.float32)       # neighbours P2..P9 = bits 0..7
+    bit = (np.arange(256)[:, None] >> np.arange(8)) & 1
+    count, turns = bit.sum(1), ((bit == 0) & (np.roll(bit, -1, 1) == 1)).sum(1)
+    n, e, so, w = bit[:, 0], bit[:, 2], bit[:, 4], bit[:, 6]
+    base = (count >= 2) & (count <= 6) & (turns == 1)
+    luts = (base & (n * e * so == 0) & (e * so * w == 0), base & (n * e * w == 0) & (n * so * w == 0))
+    changed = True
+    while changed:
+        changed = False
+        for lut in luts:
+            code = cv2.filter2D(im, cv2.CV_32F, kernel, borderType=cv2.BORDER_CONSTANT).astype(np.int32)
+            kill = (im > 0) & lut[code]
+            if kill.any():
+                im[kill] = 0
+                changed = True
+    out = np.zeros(binm.shape, bool)
+    im = im[2:-2, 2:-2]
+    out[y0:y0 + im.shape[0], x0:x0 + im.shape[1]] = im > 0
+    return out
+
+
 def spine_coords(mask: np.ndarray, thresh: float = 0.5) -> Dict[str, np.ndarray]:
     """Spine of a mask: {'spine': (N,2) x,y arc-length-even samples, 'length': float px, 'halfwidth': (N,)}.
 
     Raises ValueError (naming the node and the fix) when the mask has no usable spine."""
-    from skimage.morphology import skeletonize
+    try:
+        from skimage.morphology import skeletonize
+    except ImportError:                                 # L9.513: scikit-image is not in requirements.txt
+        skeletonize = thin
 
     binm = np.asarray(mask) > thresh
     if binm.sum() < 9:
