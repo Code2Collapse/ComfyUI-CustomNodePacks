@@ -718,6 +718,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     let paintRadius = 18;
     let paintScope = readPaintScope(); // "frame" | "forward"
     let drawPts = [];                 // frame px while drawing a new part
+    let redrawPartId = null;          // part id being redrawn (null = new part)
     let hoverCursor = null;           // [cx, cy] CSS px on overlay canvas
     let hoverHit = null;
     let drag = null;
@@ -963,8 +964,17 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     partsListEl.className = "c2c-body-parts";
     const partsActionRow = document.createElement("div");
     partsActionRow.className = "c2c-body-row";
-    const addPartLeftBtn = button("+ Draw part", { onClick: () => setTool(tool === "draw" ? "edit" : "draw") });
+    const addPartLeftBtn = button("+ Draw part", {
+        onClick: () => {
+            if (tool === "draw" && !redrawPartId) setTool("edit");
+            else { redrawPartId = null; setTool("draw"); }
+        },
+    });
     partsActionRow.append(addPartLeftBtn);
+    const partsHintNote = document.createElement("p");
+    partsHintNote.className = "c2c-body-note";
+    partsHintNote.textContent = "Start lines are a mask guess. Select a part and press Redraw line to trace it, or move its dots in Original view.";
+    partsHintNote.hidden = true;
 
     // Cage controls
     const cageControlsWrap = document.createElement("div");
@@ -982,7 +992,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     cageControlsWrap.append(cageToggleBtn, cage3Btn, cage4Btn, cageAddPtBtn);
 
     const subjectSection = section("Subject", kindGrid, kindNote, kindConfirm);
-    const partsSection = section("Parts", partsListEl, partsActionRow);
+    const partsSection = section("Parts", partsListEl, partsActionRow, partsHintNote);
     const cageSection = section("Free Cage", cageControlsWrap);
     leftPane.append(subjectSection, partsSection, cageSection);
 
@@ -1205,6 +1215,16 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
     const partExtrasRow = document.createElement("div");
     partExtrasRow.className = "c2c-body-row";
+    const redrawLineBtn = button("Redraw line", {
+        onClick: () => {
+            const p = activePart();
+            if (!p || p.src?.type === "pose") return;
+            if (tool === "draw" && redrawPartId === p.id) { setTool("edit"); return; }
+            redrawPartId = p.id;
+            setTool("draw");
+        },
+    });
+    redrawLineBtn.title = "Trace a new line for this part (keeps its name, L/R link, sizes and keys)";
     const flipEndsBtn = button("Flip ends", { onClick: () => toggleFlipAtFrame() });
     flipEndsBtn.title = "Swap head and tail orientation from this frame forward";
     const trackBtn = button("Track", { onClick: () => runTrackPart() });
@@ -1212,7 +1232,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     const followBodyBtn = button("Follow body", { onClick: () => toggleDrawnRel() });
     followBodyBtn.title = "Move this drawn line with the body centre automatically";
     const resetPartBtn = button("Reset part", { onClick: () => resetActivePart() });
-    partExtrasRow.append(flipEndsBtn, trackBtn, followBodyBtn, resetPartBtn);
+    partExtrasRow.append(redrawLineBtn, flipEndsBtn, trackBtn, followBodyBtn, resetPartBtn);
 
     const trackNote = document.createElement("p");
     trackNote.className = "c2c-body-note";
@@ -1315,6 +1335,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         <li><strong>Red diamond:</strong> drag along a part to move the anchor pin.</li>
         <li><strong>Paint (B):</strong> paint in Result/Mask to fix the final matte; paint in Original to fix the cutout before resize. Hold Alt to erase.</li>
         <li><strong>+ Draw part:</strong> click points along a wing, neck or coil. Double-click or press Enter to finish (one click = dot).</li>
+        <li><strong>Redraw line:</strong> replaces a wing, neck or spine with a hand-drawn line while keeping its name, L/R link and size keys.</li>
         <li><strong>Navigation:</strong> Hold \\ for Original, Wheel zooms at cursor, Middle-drag or Space+drag pans, F fits, Space plays, K keys, [ / ] jumps keys.</li>
       </ul>
     `;
@@ -1354,14 +1375,21 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     }
 
     function setTool(next) {
-        if (tool === "draw" && next !== "draw") drawPts = [];
+        if (tool === "draw" && next !== "draw") { drawPts = []; redrawPartId = null; }
         tool = next;
         paintBtn.classList.toggle("c2c-body-btn-active", tool === "paint");
         paintBtn.setAttribute("aria-pressed", String(tool === "paint"));
-        addPartLeftBtn.classList.toggle("c2c-body-btn-active", tool === "draw");
-        addPartLeftBtn.setAttribute("aria-pressed", String(tool === "draw"));
+        addPartLeftBtn.classList.toggle("c2c-body-btn-active", tool === "draw" && !redrawPartId);
+        addPartLeftBtn.setAttribute("aria-pressed", String(tool === "draw" && !redrawPartId));
+        redrawLineBtn.classList.toggle("c2c-body-btn-active", tool === "draw" && !!redrawPartId);
+        redrawLineBtn.setAttribute("aria-pressed", String(tool === "draw" && !!redrawPartId));
         cageAddPtBtn.classList.toggle("c2c-body-btn-active", tool === "cage_add");
-        if (tool === "draw") showBanner("Click points to draw a part. Double-click or press Enter to finish.");
+        if (tool === "draw") {
+            const rp = redrawPartId ? state?.parts?.find((x) => x.id === redrawPartId) : null;
+            showBanner(rp
+                ? `${rp.name}: click its root, then along to the tip. Double-click or Enter to finish, Esc to cancel.`
+                : "Click points to draw a part. Double-click or press Enter to finish, Esc to cancel.");
+        }
         else if (tool === "cage_add") showBanner("Click anywhere on the subject to add a cage handle.");
         else if (meta && !meta.has_image) showBanner("Connect image to see the plate", "warn");
         else showBanner("");
@@ -1697,23 +1725,33 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             Number(((pt[0] - o[0]) / k).toFixed(2)),
             Number(((pt[1] - o[1]) / k).toFixed(2)),
         ]);
+        const nextSrc = useRel ? { type: "drawn", rel: true, pts: storedPts } : { type: "drawn", pts: storedPts };
 
+        const target = redrawPartId ? state.parts.find((x) => x.id === redrawPartId) : null;
         recordUndo();
-        const id = nextPartId(state, ptsFrame.length === 1 ? "dot" : "part");
-        const part = {
-            id,
-            name: ptsFrame.length === 1 ? `Dot ${state.parts.length + 1}` : `Part ${state.parts.length + 1}`,
-            on: true,
-            parent,
-            pu,
-            src: useRel ? { type: "drawn", rel: true, pts: storedPts } : { type: "drawn", pts: storedPts },
-            r: radiiState,
-            length: 1,
-            width: 1,
-            turn: 0,
-        };
-        state.parts.push(part);
-        selectedPartId = id;
+        if (target) {
+            target.src = nextSrc;
+            target.r = radiiState;
+            delete target.shift;
+            delete target.widths;
+            selectedPartId = target.id;
+        } else {
+            const id = nextPartId(state, ptsFrame.length === 1 ? "dot" : "part");
+            state.parts.push({
+                id,
+                name: ptsFrame.length === 1 ? `Dot ${state.parts.length + 1}` : `Part ${state.parts.length + 1}`,
+                on: true,
+                parent,
+                pu,
+                src: nextSrc,
+                r: radiiState,
+                length: 1,
+                width: 1,
+                turn: 0,
+            });
+            selectedPartId = id;
+        }
+        redrawPartId = null;
         setTool("edit");
         onStateMutated();
     }
@@ -1730,9 +1768,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             return;
         }
         if (tool === "draw") {
-            legendEl.innerHTML =
-                `<span>Click = add point</span>` +
-                `<span>Double-click or Enter = finish line (1 click = dot)</span>`;
+            const rp = redrawPartId ? state.parts?.find((x) => x.id === redrawPartId) : null;
+            legendEl.innerHTML = rp
+                ? `<span>${rp.name}: click its root, then along to the tip</span><span>Double-click or Enter = finish · Esc = cancel</span>`
+                : `<span>Click = add point</span><span>Double-click or Enter = finish line (1 click = dot) · Esc = cancel</span>`;
             return;
         }
         const items = [
@@ -1876,7 +1915,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 tag.textContent = "missing";
                 row.appendChild(tag);
             }
-            if (p.src?.type === "drawn") {
+            if (p.src?.type === "drawn" || state.kind === "bird") {
                 const del = document.createElement("button");
                 del.type = "button";
                 del.className = "c2c-body-mini-btn";
@@ -1885,7 +1924,18 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 del.addEventListener("click", (e) => {
                     e.stopPropagation();
                     recordUndo();
+                    for (const child of state.parts) {
+                        if (child.parent === p.id) {
+                            child.parent = p.parent ?? null;
+                            if (!child.parent) child.pu = 0;
+                        }
+                    }
                     state.parts = state.parts.filter((x) => x.id !== p.id);
+                    if (state.pin?.type === "part" && state.pin.part === p.id) {
+                        state.pin = state.parts.length
+                            ? { type: "part", part: state.parts[0].id, u: 0.5 }
+                            : { type: "feet" };
+                    }
                     if (selectedPartId === p.id) selectedPartId = state.parts[0]?.id || null;
                     onStateMutated();
                 });
@@ -1893,6 +1943,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             }
             partsListEl.appendChild(row);
         }
+        partsHintNote.hidden = state.kind !== "bird";
 
         // Cage buttons (only show grid presets when Cage is On)
         const cageOn = !!state.cage && state.cage.on !== false;
@@ -1945,6 +1996,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 linkBtn.classList.toggle("c2c-ui-toggle--on", on);
                 linkBtn.setAttribute("aria-checked", String(on));
             }
+
+            const isPose = p.src?.type === "pose";
+            redrawLineBtn.hidden = isPose;
+            redrawLineBtn.classList.toggle("c2c-body-btn-active", tool === "draw" && redrawPartId === p.id);
 
             const isSpine = p.src?.type === "spine";
             const isUnsure = (meta.spine?.unsure || []).includes(currentFrame);
@@ -2351,9 +2406,14 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 g.restore();
             }
             if (hoverCursor) {
-                const msg = drawPts.length === 0 ? "Click to start part"
-                    : drawPts.length === 1 ? "Click next point · Enter = dot"
-                    : "Click to add · Double-click or Enter = finish";
+                const rp = redrawPartId ? state.parts?.find((x) => x.id === redrawPartId) : null;
+                const msg = rp
+                    ? (drawPts.length === 0 ? `${rp.name}: click its root, then along to the tip`
+                        : drawPts.length === 1 ? `${rp.name}: click next point · Enter = dot · Esc = cancel`
+                        : `${rp.name}: click to add · Double-click or Enter = finish · Esc = cancel`)
+                    : (drawPts.length === 0 ? "Click to start part"
+                        : drawPts.length === 1 ? "Click next point · Enter = dot"
+                        : "Click to add · Double-click or Enter = finish");
                 drawHudPill(g, hoverCursor[0] + 14, hoverCursor[1] - 12, msg, C.ok, C);
             }
         }
@@ -2916,6 +2976,15 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         }
     };
 
+    const onWinCaptureKey = (e) => {
+        if (closed || e.key !== "Escape") return;
+        if (tool === "draw" || tool === "cage_add") {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setTool("edit");
+        }
+    };
+
     const onWindowBlur = () => {
         if (peekOriginal) { peekOriginal = false; scheduleRender(false, false); }
         spaceDown = false;
@@ -2951,6 +3020,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             try { ro?.disconnect(); } catch (_) { /* ignore */ }
             ed?.el?.removeEventListener("keydown", onKeyDown);
             ed?.el?.removeEventListener("keyup", onKeyUp);
+            window.removeEventListener("keydown", onWinCaptureKey, true);
             window.removeEventListener("blur", onWindowBlur);
             view?.destroy();
             clip?.destroy();
@@ -2973,6 +3043,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     ed.el.style.outline = "none";
     ed.el.addEventListener("click", () => setTimeout(() => { if (!closed && ed.el.isConnected && (!document.activeElement || document.activeElement === document.body)) ed.el.focus({ preventScroll: true }); }, 0));
     ed.el.addEventListener("keyup", onKeyUp);
+    window.addEventListener("keydown", onWinCaptureKey, true);
     window.addEventListener("blur", onWindowBlur);
 
     if (typeof ResizeObserver !== "undefined") {
