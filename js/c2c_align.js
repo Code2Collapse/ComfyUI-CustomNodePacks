@@ -465,6 +465,7 @@ function itemUnderPointer(e, p) {
 
 function onPointerDown(e) {
     if (e.button !== 0 || !onGraphSurface(e.target)) return;
+    if (linesActive(_cfg)) checkDraw();
     const p = pointerToGraph(e);
     _drag = {
         snapshot: snapshotPositions(),
@@ -740,11 +741,30 @@ function hookDraw() {
     if (_drawHook?.canvas === canvas) { _drawHook.on = true; return; }
     const hook = { canvas, prev: canvas.onDrawForeground, on: true, fn: null };
     hook.fn = function (ctx, visibleArea) {
+        hook.seen = true;
         if (typeof hook.prev === "function") hook.prev.call(this, ctx, visibleArea);
         if (hook.on && _guides.length) { try { drawGuides(ctx, visibleArea); } catch { /* ignore */ } }
     };
     canvas.onDrawForeground = hook.fn;
     _drawHook = hook;
+}
+
+/** No lines were seen once in the classic renderer (L9.509): another script can set onDrawForeground after us
+ *  and did not call ours. So when another function sits on top, draw once and see whether ours still runs; if not, hook
+ *  again. Once per change of that function, at the start of a drag. */
+function checkDraw() {
+    const canvas = app.canvas;
+    const h = _drawHook;
+    if (!canvas || !h) return;
+    if (h.canvas !== canvas) { unhookDraw(); hookDraw(); return; }
+    const top = canvas.onDrawForeground;
+    if (top === h.fn || top === h.checked) return;
+    h.seen = false;
+    try { canvas.draw?.(true, true); } catch { /* ignore */ }
+    if (h.seen) { h.checked = top; return; }
+    h.on = false;
+    _drawHook = null;
+    hookDraw();
 }
 
 function unhookDraw() {
