@@ -1467,6 +1467,8 @@ export function createMaskTab({
             }
             if (res?.masks && typeof res.masks === "object") {
                 masksInfo = res.masks;
+                // frames asked for before the tracker reached them were "missing": ask again
+                for (const [k, v] of maskImgCache) if (v === "missing") maskImgCache.delete(k);
                 recomputeProblems();
                 notifyTimelineSpans();
                 syncTrackSummary();
@@ -2013,20 +2015,45 @@ export function createMaskTab({
         return [clamp01(cw > 0 ? cx / cw : 0), clamp01(ch > 0 ? cy / ch : 0)];
     }
 
-    function getMaskImage(mid, frame) {
+    // The route sends an opaque grey PNG (white = subject). Turn it once into a coloured, see-through layer.
+    function getMaskImage(mid, frame, col) {
         if (!mid || typeof api.maskUrl !== "function") return null;
         const url = api.maskUrl(mid, frame);
         if (!url) return null;
         const key = `${mid}:${frame}`;
         const cached = maskImgCache.get(key);
-        if (cached instanceof HTMLImageElement) return cached;
+        if (cached && typeof cached === "object") {
+            if (!cached.tint.has(col)) {
+                const t = document.createElement("canvas");
+                t.width = cached.alpha.width;
+                t.height = cached.alpha.height;
+                const tg = t.getContext("2d");
+                tg.drawImage(cached.alpha, 0, 0);
+                tg.globalCompositeOperation = "source-in";
+                tg.fillStyle = col;
+                tg.fillRect(0, 0, t.width, t.height);
+                cached.tint.set(col, t);
+            }
+            return cached.tint.get(col);
+        }
         if (cached === "loading" || cached === "missing") return null;
         maskImgCache.set(key, "loading");
         const img = new Image();
         img.crossOrigin = "anonymous";
         img.onload = () => {
             if (destroyed) return;
-            maskImgCache.set(key, img);
+            const a = document.createElement("canvas");
+            a.width = img.naturalWidth;
+            a.height = img.naturalHeight;
+            const ag = a.getContext("2d", { willReadFrequently: true });
+            ag.drawImage(img, 0, 0);
+            const d = ag.getImageData(0, 0, a.width, a.height);
+            for (let i = 0; i < d.data.length; i += 4) {
+                d.data[i + 3] = d.data[i];
+                d.data[i] = d.data[i + 1] = d.data[i + 2] = 255;
+            }
+            ag.putImageData(d, 0, 0);
+            maskImgCache.set(key, { alpha: a, tint: new Map() });
             if (visible) drawOverlay();
         };
         img.onerror = () => {
@@ -2068,7 +2095,7 @@ export function createMaskTab({
 
             // Optional mask preview from maskUrl
             const mid = masksInfo[String(obj.id)]?.id;
-            const maskImg = getMaskImage(mid, f);
+            const maskImg = getMaskImage(mid, f, col);
             if (maskImg && picW > 1 && picH > 1) {
                 g.save();
                 g.globalAlpha = isSel ? 0.34 : 0.18;
