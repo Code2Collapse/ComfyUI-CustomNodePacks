@@ -155,12 +155,15 @@ void main(){
   float A = alphaAt(y), T = texture(pres, y).a, moved = max(smoothstep(${MOVED[0].toFixed(2)}, ${MOVED[1].toFixed(2)}, length(d * size)), T);
   float away = fat(y) * moved, H = away * (1.0 - A) * (1.0 - O), V = A * (1.0 - O);
   if(mode == 1){ o = vec4(mix(vec3(V), hole, H * (1.0 - V)), 1.0); return; }
-  vec3 B = hasClean == 1 ? texture(clean, y).rgb : mix(P, paper, 1.0), F = hasImage == 1 ? texture(plate, clamp(y + d, 0.0, 1.0)).rgb : vec3(0.85);
+  vec3 B = hasClean == 1 ? texture(clean, y).rgb : mix(P, paper, 1.0), F = vec3(0.85);
+  vec2 at = clamp(y + d, 0.0, 1.0); vec3 ms = texture(masks, at).rgb;
+  float cov = smoothstep(0.0, 0.5, min(ms.r, ms.g));        // body hidden by someone in front: "clean" holds stand-in colours there
+  if(hasImage == 1) F = mix(texture(plate, at).rgb, texture(clean, at).rgb, hasClean == 1 ? cov : 0.0);
   vec3 c = hasImage == 1 ? mix(P, B, away) : paper;
   c = mix(c, F, A * step(1e-5, moved + (hasImage == 1 ? 0.0 : 1.0)));
   if(hasImage == 1) c = mix(c, P, O);
   float bad = hasClean == 1 ? mk.b : 1.0;
-  c = mix(c, hole, H * bad * holeTint);
+  c = mix(c, hole, max(H * bad, hasClean == 1 ? cov * V * step(1e-5, moved) : 0.0) * holeTint);
   float l = length(vec2(dFdx(V), dFdy(V)));
   if(outline > 0.0) c = mix(c, edge, outline * line(V, l));
   o = vec4(c, 1.0);

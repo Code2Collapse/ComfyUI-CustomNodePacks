@@ -4,6 +4,8 @@
  *
  * Option keys on an input spec (V1 options dict / V3 extra_dict; core passes them to nodeData.input untouched):
  *   c2c_section          "Tracking"                  the input lives in a collapsible section, closed by default
+ *   c2c_group            "Advanced"                  with c2c_section: the sections sit behind ONE button, "Advanced (n)"
+ *                                                    plus ", k changed" when k of those n values are not the default
  *   c2c_show_if          {"face_finder": ["yunet"]}  shown only while EVERY listed widget matches its condition: a
  *                                                    list (one of), {"not": [...]}, {"gt"|"gte"|"lt"|"lte": n},
  *                                                    {"truthy": true|false} (js/_c2c_layout_rules.js matchValue)
@@ -44,6 +46,10 @@ import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets 
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { parseInputRule, ruleAllows, watchedBy } from "./_c2c_layout_rules.js";
 
+const OWNER = "CNP";
+const OTHER_ENGINE = "MiniMaxH3.NodeLayout";       // the same engine in the other pack
+
+const ENGINE_VERSION = 2;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
@@ -53,7 +59,7 @@ const CHIP_H = 20;                 // line-height 16 + padding 1+1 + border 1+1
 const GAP = 4;
 const PAD_Y = 3, PAD_X = 4;
 
-const RULES = new Map();           // node type -> { rules: Map(name -> rule), watch: Set, status: bool } | null
+const RULES = new Map();           // node type -> { rules: Map(name -> rule), watch: Set, status: bool, group } | null
 const LIVE = new Set();            // managed nodes currently in a graph (event-driven refresh only, never polled)
 const STATUS = new Map();          // node type -> { state: "pending" | "ok" | "failed", data }
 
@@ -65,12 +71,17 @@ function parseRules(nodeData) {
     const input = nodeData?.input || {};
     const rules = new Map();
     let legacy = false;
-    for (const group of ["required", "optional"]) {
-        for (const [name, spec] of Object.entries(input[group] || {})) {
+    let group = null;                                        // one button for all sections of this type, or null
+    for (const part of ["required", "optional"]) {
+        for (const [name, spec] of Object.entries(input[part] || {})) {
             const o = Array.isArray(spec) && spec[1] && typeof spec[1] === "object" ? spec[1] : null;
             const r = parseInputRule(o);
             if (!r) continue;
             if (r.section && o.advanced) legacy = true;
+            if (r.section && o.c2c_group) {
+                group ??= String(o.c2c_group);
+                r.def = o.default ?? (Array.isArray(spec[0]) ? spec[0][0] : undefined);
+            }
             rules.set(name, r);
         }
     }
@@ -81,7 +92,7 @@ function parseRules(nodeData) {
         for (const k of watchedBy(r)) watch.add(k);
         if (r.showIfStatus) status = true;
     }
-    return { rules, watch, status };
+    return { rules, watch, status, group };
 }
 
 export function layoutRules(type) {
@@ -175,7 +186,11 @@ function textWidth(s) {
     } catch (_e) { return s.length * 6; }
 }
 
-const chipText = (c) => `${c.name} ${c.count}${c.paused ? " · Seed (paused)" : ""} ${c.open ? "▾" : "▸"}`;
+const pausedText = (c) => (c.paused ? " · Seed (paused)" : "");
+const chipText = (c) => (c.group
+    ? `${c.name} (${c.count})${c.changed ? `, ${c.changed} changed` : ""}${pausedText(c)} ${c.open ? "▾" : "▸"}`
+    : `${c.name} ${c.count}${pausedText(c)} ${c.open ? "▾" : "▸"}`);
+const grouped = (chips) => chips[0]?.group === true;       // the group button replaces the "More:" label
 
 /** Content height of the bar at a node width: the same flex-wrap the element does, from measured text widths. */
 function barHeight(node, width) {
@@ -183,7 +198,7 @@ function barHeight(node, width) {
     if (!chips.length) return 0;
     const avail = Math.max(40, width - 2 * BAR_MARGIN - 2 * PAD_X);
     let rows = 1;
-    let x = Math.ceil(textWidth("More:")) + LABEL_PAD + GAP;
+    let x = grouped(chips) ? 0 : Math.ceil(textWidth("More:")) + LABEL_PAD + GAP;
     for (const c of chips) {
         const w = Math.ceil(textWidth(chipText(c))) + 18;
         if (x > 0 && x + w > avail) { rows += 1; x = 0; }
@@ -222,7 +237,7 @@ function drawBar(node, bar) {
     const label = document.createElement("span");
     label.textContent = "More:";
     Object.assign(label.style, LABEL_STYLE);
-    root.append(label);
+    if (!grouped(node.__c2cLayoutChips)) root.append(label);
     for (const c of node.__c2cLayoutChips) {
         const chip = document.createElement("button");
         chip.type = "button";
@@ -230,6 +245,7 @@ function drawBar(node, bar) {
         chip.dataset.section = c.name;
         chip.textContent = chipText(c);
         chip.title = c.paused ? "Hidden seeds do not change on Queue. Open this group to let it update."
+            : c.group ? (c.open ? "Hide all of these controls" : "Show the other controls, by topic")
             : c.open ? `Hide the ${c.name} controls` : `Show the ${c.name} controls (${c.count})`;
         chip.setAttribute("aria-expanded", String(c.open));
         Object.assign(chip.style, { font: "inherit", lineHeight: "16px", cursor: "pointer", borderRadius: "10px",
@@ -248,7 +264,9 @@ function drawBar(node, bar) {
 
 export function toggleSection(node, name) {
     const now = openSet(node);
-    if (now.has(name)) now.delete(name); else now.add(name);
+    const group = managed(node)?.group;
+    if (group && name === group && now.size) now.clear();     // closing the group closes its sections
+    else if (now.has(name)) now.delete(name); else now.add(name);
     node.properties = node.properties || {};
     node.properties[PROP] = [...now];
     relayoutNode(node);
@@ -263,6 +281,10 @@ function show(w, want) {
     return true;
 }
 
+function sameValue(a, b) {
+    return typeof b === "number" ? Math.abs(Number(a) - b) < 1e-9 : a === b;
+}
+
 /** Re-evaluate every declared input of `node` and resize it. */
 export function relayoutNode(node) {
     const spec = managed(node);
@@ -272,7 +294,8 @@ export function relayoutNode(node) {
     const open = openSet(node);
     const counts = new Map();
     const paused = new Set();                                // sections that hide a seed set to change (_c2c_hidden_seed.js)
-    let changed = false;
+    const pauses = globalThis.__c2cHiddenSeedExt === true;   // only said while that module runs on this page
+    let changed = false, edited = 0;
     for (const w of node.widgets) {
         const r = spec.rules.get(w.name);
         if (!r) continue;
@@ -280,14 +303,22 @@ export function relayoutNode(node) {
         w.__c2cUnused = !want;                               // read by _c2c_hidden_seed.js
         if (want && r.section && sectionsActive) {
             counts.set(r.section, (counts.get(r.section) || 0) + 1);
+            if (spec.group && r.def !== undefined && !sameValue(w.value, r.def)) edited += 1;
             want = open.has(r.section);
             const ctl = w.linkedWidgets?.find((x) => x.name === "control_after_generate");
-            if (!want && ctl && ctl.value !== "fixed" && !ownSocketLinked(node, w)) paused.add(r.section);
+            if (pauses && !want && ctl && ctl.value !== "fixed" && !ownSocketLinked(node, w)) paused.add(r.section);
         }
         if (ownSocketLinked(node, w)) want = true;
         changed = show(w, want) || changed;
     }
-    const chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name), paused: paused.has(name) }));
+    let chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name), paused: paused.has(name) }));
+    if (spec.group && chips.length) {
+        // An open section keeps the group open, so a graph saved with the older section bar looks as it was left.
+        const all = { name: spec.group, count: chips.reduce((n, c) => n + c.count, 0), changed: edited,
+                      open: open.size > 0, group: true };
+        all.paused = !all.open && paused.size > 0;           // open: the section that hides the seed says it
+        chips = all.open ? [all, ...chips] : [all];
+    }
     const sig = JSON.stringify(chips);
     // L9.456: a node with sectioned inputs always carries the (possibly hidden) bar. It used to exist only once a
     // chip had been shown, so a node saved in a mode with no chips came back WITHOUT it, and _c2c_brand's fit
@@ -336,7 +367,8 @@ function schedule(node) {
 
 function hookWidgets(node, spec) {
     for (const w of node.widgets || []) {
-        if (!spec.watch.has(w.name) || w.__c2cLayoutHooked) continue;
+        const counted = spec.group && spec.rules.get(w.name)?.section;     // "k changed" follows an edit
+        if (!(counted || spec.watch.has(w.name)) || w.__c2cLayoutHooked) continue;
         w.__c2cLayoutHooked = true;
         const cb = w.callback;
         w.callback = function (...a) {
@@ -359,8 +391,28 @@ function attach(node) {
     schedule(node);
 }
 
+/**
+ * CNP and the MiniMax Suite both ship this engine and the first one loaded runs the page. An older copy (no version, or
+ * a lower one) lacks newer features such as the Advanced button, so a newer copy that loads second replaces it: the
+ * browser evaluates every module before ComfyUI calls the first hook, and ComfyUI reads the hooks at call time, so
+ * taking them off the older extension leaves exactly one engine. Not found (ComfyUI holds it back): stand down.
+ */
+function replaceOlderEngine() {
+    if (!globalThis.__c2cNodeLayoutExt || (globalThis.__c2cNodeLayoutVersion || 1) >= ENGINE_VERSION) return;
+    try {
+        const old = app.extensions?.find?.((e) => e?.name === OTHER_ENGINE);
+        if (!old) return;
+        delete old.beforeRegisterNodeDef;
+        delete old.setup;
+        if (!old.beforeRegisterNodeDef) globalThis.__c2cNodeLayoutExt = false;
+    } catch (err) { __c2cReport("_c2c_node_layout", err); }
+}
+
+replaceOlderEngine();
 if (!globalThis.__c2cNodeLayoutExt) {
     globalThis.__c2cNodeLayoutExt = true;
+    globalThis.__c2cNodeLayoutVersion = ENGINE_VERSION;
+    globalThis.__c2cNodeLayoutOwner = OWNER;
     app.registerExtension({
         name: "C2C.NodeLayout",
         beforeRegisterNodeDef(nodeType, nodeData) {

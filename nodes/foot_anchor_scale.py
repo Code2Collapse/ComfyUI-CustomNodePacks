@@ -426,7 +426,8 @@ class FootAnchoredPoseAndMaskScaleMEC:
                        "The plate with the resized body: warped sharply, the hole filled from other frames, anyone in "
                        "front kept in front. One small black frame when image or target_mask is not connected.",
                        "Where the old body was and the new one is not (background that had to be filled).",
-                       "The part of the hole that no frame ever filmed: let H3 or Wan paint this.")
+                       "What no frame ever filmed: background behind the old body, and body that someone in "
+                       "front was hiding (soft stand-in colours). Let H3 or Wan paint this.")
     FUNCTION = "run"
     CATEGORY = "MEC/Pose"
 

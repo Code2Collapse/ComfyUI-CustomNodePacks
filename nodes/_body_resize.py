@@ -193,37 +193,191 @@ def bridge(mask: np.ndarray) -> np.ndarray:
     return out
 
 
+def one_body(mask: np.ndarray) -> np.ndarray:
+    """bridge() for the line finder: exactly one solid piece comes out. Slivers of the body between two fingers are
+    dropped (they, or a band drawn over them, gave the line finder a ring or a loose crumb to start from), and holes
+    that the joining bands closed are filled. Holes of the body itself (a coil) stay open."""
+    b = (mask > 0.5).astype(np.uint8)
+    k3 = np.ones((3, 3), np.uint8)
+    core = cv2.morphologyEx(b, cv2.MORPH_OPEN, k3)
+    if core.sum() < 0.6 * b.sum():                      # a body of 1-2 px: opening would eat it
+        return bridge(mask)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+    if n > 2:
+        area = stats[1:, cv2.CC_STAT_AREA]
+        core = np.isin(lab, [i + 1 for i in range(n - 1) if area[i] >= 0.03 * area.sum()]).astype(np.uint8)
+    out = (bridge(core.astype(np.float32)) > 0.5).astype(np.uint8)
+    band = cv2.dilate(out & (1 - core), k3)
+    if band.any():
+        out |= cv2.dilate(out & (1 - core), k3)         # never thinner than the opening inside spine_coords
+        n, lab, _, _ = cv2.connectedComponentsWithStats(1 - out, connectivity=4)
+        edge = set(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]).tolist())
+        near = set(np.unique(lab[cv2.dilate(band, k3) > 0]).tolist()) - edge - {0}
+        before = cv2.connectedComponentsWithStats(1 - core, connectivity=4)[1]
+        rim = set(np.concatenate([before[0], before[-1], before[:, 0], before[:, -1]]).tolist())
+        for i in near:                                  # was open to the outside before the bands: not a coil's hole
+            if rim & set(np.unique(before[lab == i]).tolist()):
+                out[lab == i] = 1
+    return out.astype(np.float32)
+
+
+def line_past(p: np.ndarray, r: np.ndarray, under: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The body's line with every stretch under the occluder redrawn: a smooth curve and an even width from the last
+    seen place on one side to the first on the other. What was measured through the occluder is not used."""
+    n, (h, w) = len(p), under.shape
+    q = np.round(p).astype(int)
+    hid = under[np.clip(q[:, 1], 0, h - 1), np.clip(q[:, 0], 0, w - 1)].copy()
+    idx = np.flatnonzero(hid)
+    for a, b in zip(idx, idx[1:]):                      # slivers between two fingers are no safe ground
+        if b - a <= max(3, n // 12):
+            hid[a:b] = True
+    p, r = p.copy(), r.copy()
+    edge = np.flatnonzero(np.diff(np.pad(hid.astype(int), 1)))
+    for a, b in zip(edge[::2] - 2, edge[1::2] + 1):     # one point further out: the cut itself bends the ends
+        if a < 2 or b > n - 3:
+            continue                                    # hidden up to its tip: nothing to aim at
+        t = np.linspace(0, 1, b - a + 1)[:, None]
+        span = np.linalg.norm(p[b] - p[a])
+        ta, tb = (_unit((p[j] - p[i])[None])[0] * span for i, j in ((a - 2, a), (b, b + 2)))
+        mid = ((2 * t ** 3 - 3 * t ** 2 + 1) * p[a] + (t ** 3 - 2 * t ** 2 + t) * ta
+               + (3 * t ** 2 - 2 * t ** 3) * p[b] + (t ** 3 - t ** 2) * tb)
+        p[a:b + 1], r[a:b + 1] = mid, r[a] + (r[b] - r[a]) * t[:, 0]
+    return p, r
+
+
+def behind(mask: np.ndarray, occ: Optional[np.ndarray], line: Optional[tuple] = None) -> np.ndarray:
+    """The whole body: the mask plus the part that something in front of it hides. A guess, made only under the
+    occluder (and a thin seam around it): bites and cuts about as wide as the occluder are closed, ends are joined.
+    line = (points, half widths) of the body's automatic line in mask pixels: when that line is the whole body (a
+    snake), the guess keeps to its width."""
+    if occ is None:
+        return mask
+    h, w = mask.shape
+    k = min(1.0, PROXY_W / w)
+    size = (w, h) if k == 1.0 else (PROXY_W, max(2, int(round(h * k))))
+    how = cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR
+    m, o = (a if k == 1.0 else cv2.resize(a.astype(np.float32), size, interpolation=how) for a in (mask, occ))
+    b, ob = (m > 0.5).astype(np.uint8), (o > 0.5).astype(np.uint8)
+    seam = grow_px(size[0])
+    under = dilate(ob, seam) > 0.5
+    if not b.any() or not (under & (b > 0)).any():
+        return mask
+    ys, xs = np.nonzero(b)
+    wide = cv2.distanceTransform(np.pad(ob, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    r = float(wide[ys.min():ys.max() + 1, xs.min():xs.max() + 1].max())
+    r = min(2.5 * r + seam, 0.15 * size[0])
+    p = int(r) + 2                                      # room around the picture, or a body at its edge would shrink
+    near = np.pad(cv2.distanceTransform(1 - np.pad(b, p), cv2.DIST_L2, 5) <= r, 1).astype(np.uint8)
+    closed = cv2.distanceTransform(near, cv2.DIST_L2, 5)[1 + p:-1 - p, 1 + p:-1 - p] > r
+    closed |= one_body(m) > 0.5
+    if line is not None:
+        tube = np.zeros(b.shape, np.uint8)
+        p, hw = line_past(np.asarray(line[0]) * k, np.asarray(line[1]) * k, under)
+        for j in range(len(p) - 1):
+            q = np.round(np.stack([p[j], p[j + 1]]) * 16).astype(int)
+            cv2.line(tube, tuple(q[0].tolist()), tuple(q[1].tolist()), 1, max(1, int(round(hw[j] + hw[j + 1]))), cv2.LINE_8, 4)
+        if (tube & b).sum() > 0.9 * b.sum():
+            closed = tube > 0
+    add = (closed | (b > 0)) & under
+    if not (add & (b == 0)).any():
+        return mask
+    add = cv2.GaussianBlur(add.astype(np.float32), (3, 3), 0)
+    if k != 1.0:
+        add = cv2.resize(add, (w, h), interpolation=cv2.INTER_LINEAR)
+    lim = dilate((occ > 0.5).astype(np.uint8), grow_px(w))
+    return np.maximum(mask, np.clip(add, 0, 1) * lim).astype(np.float32)
+
+
+def covered(mask: np.ndarray, whole: np.ndarray, occ: np.ndarray) -> np.ndarray:
+    """Where the body is drawn but the plate shows the thing in front of it: those colours must not be used."""
+    c = np.maximum(whole - mask, np.minimum(whole, occ))
+    g = 2 * grow_px(mask.shape[1])                      # slivers between two fingers count as covered
+    c = np.pad(c, g)
+    return np.minimum(whole, np.maximum(c, 1 - dilate(1 - dilate(c, g), g))[g:-g, g:-g]).astype(np.float32)
+
+
+def skin_under(img: np.ndarray, mask: np.ndarray, occ: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    """The plate with soft body colours where something in front covers the body (a stand-in, never real detail)."""
+    out = np.array(img[..., :3], np.float32)
+    ys, xs = np.nonzero(cov > 0.004)
+    if not len(ys):
+        return out
+    g = grow_px(img.shape[1])
+    pad = 6 * g + 8
+    box = np.s_[max(0, ys.min() - pad):ys.max() + pad + 1, max(0, xs.min() - pad):xs.max() + pad + 1]
+    m, o, c = mask[box], occ[box], cov[box]
+    known = ((1 - dilate(1 - m, g)) > 0.9) & (dilate(o, g) < 0.05)
+    if not known.any():
+        known = (m > 0.5) & (o < 0.5)
+    if not known.any():
+        return out
+    part = out[box]
+    fill = push_pull(part, known.astype(np.float32))
+    a = np.clip(dilate(c, max(1, g // 2)) * 1.0, 0, 1)[..., None]
+    out[box] = part * (1 - a) + fill * a
+    return out
+
+
+def tip_width(s: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """Half widths along a line whose ends touch the outline, where the measured width runs to zero: inside the round
+    end the width of the place it begins is used, so a tip grows as one piece."""
+    r = r.copy()
+    for d, v in ((s, r), (s[-1] - s[::-1], r[::-1])):   # v is a view: both ends are written into r
+        i = int(np.argmax(d >= v * 1.1))
+        while i + 1 < len(v) // 4 and v[i + 1] > v[i] * 1.15:       # still climbing out of the round end
+            i += 1
+        v[:i] = np.maximum(v[:i], v[i])
+    return r
+
+
+def _reject_short(lines: list, areas: List[float]) -> List[int]:
+    """Frames whose line is much too short for the body (measured against the frames around them). Length per body
+    area is compared, so a body that enters or leaves the picture is fine."""
+    q = np.array([np.nan if p is None else _cum(p)[-1] / max(a, 1.0) for p, a in zip(lines, areas)])
+    bad = []
+    for t in np.flatnonzero(np.isfinite(q)):
+        if q[t] < 0.65 * np.nanmedian(q[max(0, t - 12):t + 13]):
+            bad.append(int(t))
+    return bad
+
+
 def spine_raw(masks: np.ndarray, tick: Optional[Callable[[], None]] = None) -> Optional[dict]:
     """The line through a long body on every frame: {'pts':[n,SPINE_N,2], 'r':[n,SPINE_N], 'unsure':[frames]} in mask
     pixels, not smoothed. Frame 0 starts at the upper (or left) end; later frames keep the end nearest to where it
-    was. unsure = frames where both choices were about equally near. Frames without a body are filled in."""
+    was on the last good frame. unsure = frames where both choices were about equally near, or whose own line was
+    thrown away. Frames without a body or without a believable line are filled in from their neighbours."""
     from ._mask_deform import _arclen, _resample, spine_coords
-    lines, rad, unsure = [], [], []
-    prev = None
-    for t, m in enumerate(masks):
+    lines, rad, areas, unsure = [], [], [], []
+    for m in masks:
         if tick:
             tick()
+        areas.append(float((m > 0.5).sum()))
         try:
-            sp = spine_coords(bridge(m))
+            sp = spine_coords(one_body(m))
         except ValueError:
             lines.append(None)
             rad.append(None)
             continue
         s = _arclen(sp["spine"])
-        p = _resample(sp["spine"], SPINE_N)
-        r = np.interp(np.linspace(0, s[-1], SPINE_N), s, sp["halfwidth"])
+        lines.append(_resample(sp["spine"], SPINE_N))
+        rad.append(np.interp(np.linspace(0, s[-1], SPINE_N), s, tip_width(s, sp["halfwidth"])))
+    for t in _reject_short(lines, areas):
+        lines[t] = rad[t] = None
+        unsure.append(t)
+    prev = None
+    for t, p in enumerate(lines):
+        if p is None:
+            continue
         if prev is not None:
             keep = np.linalg.norm(p - prev, axis=1).mean()
             swap = np.linalg.norm(p[::-1] - prev, axis=1).mean()
             if swap < keep:
-                p, r = p[::-1], r[::-1]
+                p, rad[t] = p[::-1], rad[t][::-1]
             if max(keep, swap) < 1.35 * min(keep, swap):
                 unsure.append(t)
-        prev = p
-        lines.append(p)
-        rad.append(r)
+        prev = lines[t] = p
     pts = _fill_gaps(lines)
-    return None if pts is None else {"pts": pts, "r": np.maximum(_fill_gaps(rad), 1.0), "unsure": unsure}
+    return None if pts is None else {"pts": pts, "r": np.maximum(_fill_gaps(rad), 1.0), "unsure": sorted(unsure)}
 
 
 def spine_finish(raw: Optional[dict], smoothing: int, flips: Sequence[int] = ()) -> Optional[dict]:
