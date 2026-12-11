@@ -84,6 +84,8 @@ def _tracker_class():
         from .sec_engine.sam2.sam2_video_predictor import SAM2VideoPredictor
 
         class SAM2Tracker(SAM2VideoPredictor):
+            device = None                                     # read-only in SAM 2; core's ModelPatcher writes it
+
             def _get_image_feature(self, state, frame_idx, batch_size):
                 shared, key = state["shared_features"], (state["clip"], frame_idx)
                 if key in shared:
@@ -96,6 +98,11 @@ def _tracker_class():
                 while len(shared) > FEATURE_FRAMES:
                     shared.popitem(last=False)
                 state["cached_features"] = {}
+                return out
+
+            def _forward_sam_heads(self, *args, **kwargs):
+                out = super()._forward_sam_heads(*args, **kwargs)
+                self.candidates = (out[0], out[2])           # all masks the decoder offers for a click, their scores
                 return out
         _cls = SAM2Tracker
     return _cls
@@ -128,6 +135,33 @@ def _patcher(model):
     return WholeModelPatcher(model, load_device=mm.get_torch_device(), offload_device=mm.unet_offload_device())
 
 
+#: Free memory (RAM + page file) a tracking step on the CPU must find: it was measured to need 0.8 GB, and other
+#: programs take memory while it runs. See check_memory.
+CPU_STEP_MB = 3000
+
+
+def free_commit_mb() -> Optional[int]:
+    """What Windows will still hand out to programs (RAM + page file). None elsewhere."""
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("total", "free", "total_page", "free_page", "tv", "fv", "fe")]
+    st = Status(size=ctypes.sizeof(Status))
+    return int(st.free_page >> 20) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
+
+
+def check_memory(device) -> None:
+    """Stop with a sentence while there still is memory. When Windows has none left, torch's CPU kernels do not raise
+    an error: they write to address 0 and take ComfyUI down (measured, docs/evidence/L9.519/track)."""
+    free = free_commit_mb() if device.type == "cpu" else None
+    if free is not None and free < CPU_STEP_MB:
+        raise MemoryError(f"Tracking on the CPU needs about {CPU_STEP_MB / 1000:.0f} GB of free memory, {free / 1000:.1f} "
+                          "GB is left. Close other programs, or use the graphics card. The finished frames are kept.")
+
+
 class Engine:
     def __init__(self, path: str):
         self.path = path
@@ -151,7 +185,6 @@ class Engine:
         """The model on its device, for one piece of work. Core may have moved it away since the last one, and our
         own memory guard fires while it is being put back: `busy` tells the guard to leave it alone."""
         import comfy.model_management as mm
-        from .sec_engine.sam2.modeling.sam import transformer
         with self._lock:
             self._busy += 1
             try:
@@ -159,19 +192,15 @@ class Engine:
                     self.patcher = _patcher(load_model(self.path))
                 patcher = self.patcher
                 dev = patcher.load_device
+                check_memory(dev)
                 if any(p.device.type != dev.type for p in patcher.model.parameters()):
                     self._features.clear()
                     # 1 GB: measured peak of a step is below it (docs/evidence/L9.519/track)
                     mm.load_models_gpu([patcher], memory_required=1024 ** 3, force_full_load=True)
-                # The ported attention asks for the plain kernel without a GPU: 4.7 GB for one step instead of 2.
-                old, transformer.ALLOW_ALL_KERNELS = transformer.ALLOW_ALL_KERNELS, True
                 auto = (torch.autocast("cuda", torch.bfloat16) if dev.type == "cuda" and mm.should_use_bf16(dev)
                         else contextlib.nullcontext())
-                try:
-                    with torch.no_grad(), auto:
-                        yield patcher.model
-                finally:
-                    transformer.ALLOW_ALL_KERNELS = old
+                with torch.no_grad(), auto:
+                    yield patcher.model
             finally:
                 self._busy -= 1
 
@@ -373,8 +402,8 @@ class Session:
 
     def _base(self, key: Key, i: Optional[int]) -> Optional[np.ndarray]:
         """The mask a fix corrects: the one its frame had before the fix. None for a first key and after a loss."""
-        if key.mask is not None or not self._steps or i == 0:
-            return None
+        if key.mask is not None or key.box is not None or not self._steps or i == 0:
+            return None                                       # a box says where the whole subject is: start afresh
         m = self._before(i, key.frame)
         return m if m is not None and m.any() else None
 
@@ -453,10 +482,10 @@ class Session:
         if key.mask is None and key.box is None and base is None and not any(v for _x, _y, v in key.points):
             raise ValueError(f"Frame {key.frame} has no mask to cut from. Click the subject with + first.")
         with self.engine.use() as model:
-            state, dev, low = self._state(model), next(model.parameters()).device, model.image_size // 4
-            points = mask_in = prev = None
-            if key.mask is not None:
-                m = np.asarray(key.mask)
+            state, dev = self._state(model), next(model.parameters()).device
+            points = mask_in = None
+            if key.mask is not None or base is not None:
+                m = np.asarray(key.mask) if base is None else self._corrected(model, state, key, self._unpack(base))
                 if m.shape != (self.h, self.w):
                     raise ValueError(f"The painted mask of frame {key.frame} is {m.shape[1]}x{m.shape[0]}, "
                                      f"the clip is {self.w}x{self.h}.")
@@ -464,18 +493,37 @@ class Session:
                 mask_in = (_resize(torch.from_numpy(m)[None, None].float().to(dev), model.image_size) >= 0.5).float()
             else:
                 corners = [] if key.box is None else [(*key.box[:2], 2), (*key.box[2:], 3)]
-                pts = corners + list(key.points)
-                points = {"point_coords": torch.tensor([[p[:2] for p in pts]], dtype=torch.float32, device=dev)
-                          * model.image_size,
-                          "point_labels": torch.tensor([[p[2] for p in pts]], dtype=torch.int32, device=dev)}
-                if base is not None:
-                    prev = torch.from_numpy(self._unpack(base))[None, None].float().to(dev)
-                    prev = _resize(prev, low) * 20.0 - 10.0              # the scale the tracker gives a given mask
+                points = _points(corners + list(key.points), model.image_size, dev)
             out, logits = model._run_single_frame_inference(
                 inference_state=state, output_dict={"cond_frame_outputs": {}, "non_cond_frame_outputs": {}},
                 frame_idx=key.frame, batch_size=1, is_init_cond_frame=True, point_inputs=points, mask_inputs=mask_in,
-                reverse=False, run_mem_encoder=True, prev_sam_mask_logits=prev)
-            return out, np.packbits(m, axis=None) if key.mask is not None else self._pack(logits)
+                reverse=False, run_mem_encoder=True)
+            return out, self._pack(logits) if mask_in is None else np.packbits(m, axis=None)
+
+    def _corrected(self, model, state, key: Key, mask: np.ndarray) -> np.ndarray:
+        """The mask plus the part under each + click, minus the part under each - click.
+
+        Measured on 60 corrections of real stock clips (docs/evidence/L9.519/track): giving the old mask and the click
+        back to SAM made a third of the masks worse; asking SAM for the clicked part alone made none worse."""
+        dev, size = next(model.parameters()).device, int(mask.sum())
+        for x, y, add in key.points:
+            model._run_single_frame_inference(
+                inference_state=state, output_dict={"cond_frame_outputs": {}, "non_cond_frame_outputs": {}},
+                frame_idx=key.frame, batch_size=1, is_init_cond_frame=True,
+                point_inputs=_points([(x, y, 1)], model.image_size, dev), mask_inputs=None, reverse=False,
+                run_mem_encoder=False)
+            logits, score = model.candidates
+            parts = [self._unpack(self._pack(logits[:, j:j + 1])) for j in range(logits.shape[1])]
+            against = [(min(self.h - 1, int(v * self.h)), min(self.w - 1, int(u * self.w)))
+                       for u, v, a in key.points if a != add]
+
+            def fits(p):                                      # no click of the other kind in it, and a cut that would
+                return not any(p[at] for at in against) and (  # take nearly everything is not what was meant
+                    add or int((mask & ~p).sum()) > 0.1 * size)
+            good = [(float(s), j) for j, s in enumerate(score.flatten().tolist()) if fits(parts[j])]
+            part = parts[max(good)[1]] if good else min(parts, key=lambda p: int(p.sum()))
+            mask = (mask | part) if add else (mask & ~part)
+        return mask
 
     def _track_frame(self, f: int, reverse: bool, conds: Dict[int, Any], memory: Dict[int, Any]):
         with self.engine.use() as model:
@@ -496,6 +544,11 @@ class Session:
 
     def _unpack(self, packed: np.ndarray) -> np.ndarray:
         return np.unpackbits(packed, count=self.h * self.w).reshape(self.h, self.w).astype(bool)
+
+
+def _points(pts, side: int, device) -> Dict[str, torch.Tensor]:
+    return {"point_coords": torch.tensor([[p[:2] for p in pts]], dtype=torch.float32, device=device) * side,
+            "point_labels": torch.tensor([[p[2] for p in pts]], dtype=torch.int32, device=device)}
 
 
 def _same(a, b) -> bool:
