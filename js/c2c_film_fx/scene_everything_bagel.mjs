@@ -125,7 +125,7 @@ export default {
     },
     title(S, t, after) {
         const { ctx } = S, T = this.word(S), out = 1 - seg(t, 3680, 3870); if (after < 480) return;
-       
+
         T.L.list.forEach((l, i) => { // each letter comes from its own world
             const k = seg(after, 480 + i * 45, 760 + i * 45, ease.outBack); if (k <= 0) return; const a = (l.x - 8 + T.w / 2) / T.w, b = (l.x + l.w + 8 + T.w / 2) / T.w, y = 262 + (1 - k) * 260 * (i % 2 ? 1 : -1) * 0.6 + 5 * Math.sin(t * 0.004 + i), cx = l.x + l.w / 2, rot = (hash(i + 3) - 0.5) * 0.12 * k + (1 - k) * (i % 2 ? 1 : -1);
             ctx.save(); ctx.globalAlpha = clamp(k * 1.6) * out; ctx.translate(cx, y); ctx.rotate(rot); ctx.scale(clamp(k, 0.01, 2), clamp(k, 0.01, 2)); ctx.translate(-cx, 0); putWord(ctx, T, 0, 0, a, b); if (/[O0DQP]/.test(l.ch)) { const p = loose((after - 620 - i * 45) / 1000, i + 30), o = /[O0Q]/.test(l.ch), r = T.L.size * (o ? 0.30 : l.ch === "P" ? 0.165 : 0.2); googly(S, ctx, cx - (l.ch === "D" ? l.w * 0.03 : 0), T.L.size * (l.ch === "P" ? -0.16 : -0.035), r, p[0], p[1], out); } ctx.restore();

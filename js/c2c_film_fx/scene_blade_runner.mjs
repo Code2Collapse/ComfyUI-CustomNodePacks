@@ -98,16 +98,16 @@ export default {
         const P = keys(t, [[0, [-1.9, 0.75, 4.9]], [1200, [-1.55, 0.62, 4.5]], [3900, [-0.95, 0.55, 4.15], ease.out2]]), A = keys(t, [[0, [-0.8, 2.6, -6]], [900, [0.2, 2.9, -6]], [HIT, [0.95, 3.0, -6]], [3900, [1.05, 2.8, -6]]]);
         const hum = seg(t, 120, 420) * (1 - seg(t, 620, 1000)), cam = camera([P[0] + 0.012 * hum * Math.sin(t * 0.11), P[1] + 0.012 * hum * Math.sin(t * 0.083), P[2]], A, keys(t, [[0, 1.35], [HIT, 1.5], [3900, 1.6]]), 0.012 * Math.sin(t * 0.001));
         const cp = (q) => keys(q, [[0, [-5.5, 5.4, 11]], [520, [-3.6, 4.5, -4.5], (k) => k], [1100, [-7.5, 6.6, -34], (k) => k], [2000, [-26, 13, -90], (k) => k], [3900, [-60, 30, -190], (k) => k]]), c0 = cp(t), c1 = cp(t + 60), z = norm([c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]]), x0 = norm([z[2], 0, -z[0]]), bank = 0.22 + 0.15 * Math.sin(t * 0.003), x = [x0[0] * Math.cos(bank), Math.sin(bank), x0[2] * Math.cos(bank)], y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
-        if (!G.put(S, ctx, "city", { ...cam.vals, Car: c0, Cb: [...x, ...y, ...z], Hg: [0, 0, 0, lit], Hp: HOLO }, { max: 0.6e6 })) plain(S, "#7a2a06", "#e0801e");
+        if (!G.put(S, ctx, "city", { ...cam.vals, Car: c0, Cb: [...x, ...y, ...z], Hg: [0, 0, 0, lit], Hp: HOLO }, { max: 0.5e6 })) plain(S, "#7a2a06", "#e0801e");
         const her = pose(perform(t, SHE), 31, 0, 0.1), b = BIG, v = cam.vals, sc = (q) => [(q[0] - HOLO[0]) / b, (q[1] - HOLO[1]) / b, (q[2] - HOLO[2]) / b], world = (q) => [q[0] * b + HOLO[0], q[1] * b + HOLO[1], q[2] * b + HOLO[2]], face = cam.toScreen(world(her.joint(15)));
         if (on > 0.61) {
             S.puff(ctx, face[0], face[1] + 60, 620, "#ff2a8a", 0.26 * lit, 520);
-            G.put(S, ctx, "fig", { ...v, Cp: sc(v.Cp), ...cast(her), Md: 1, On: on, Gg: gl, Lk: [0, 0, 0] }, { max: 0.62e6, light: 0.20 });
+            G.put(S, ctx, "fig", { ...v, Cp: sc(v.Cp), ...cast(her), Md: 1, On: on, Gg: gl, Lk: [0, 0, 0] }, { max: 0.5e6, light: 0.20 });
         }
         this.lamps(S, t, cam, c0, x, y, z); S.bloom(0.8);
         const tip = world([0, 1, 2].map((i) => her.joint(5)[i] + her.aim[i] * 0.19)), ts = cam.toScreen(tip);
         if (after > -40) { const k = after < 0 ? 0.3 : 0.22 + 0.65 * Math.exp(-after / 200); S.flare(ts[0], ts[1], k * 0.55 * (1 - seg(t, 3300, 3700)), "#ff5fb0", 0.42); }
-        G.put(S, ctx, "fig", { ...v, ...cast(pose(perform(t, K_POSES), 1, 0, 0.16)), Md: 0, On: lit, Gg: 0, Lk: [HOLO[0] - 2.5, 5.5, HOLO[2] + 5] }, { max: 0.75e6 });
+        G.put(S, ctx, "fig", { ...v, ...cast(pose(perform(t, K_POSES), 1, 0, 0.16)), Md: 0, On: lit, Gg: 0, Lk: [HOLO[0] - 2.5, 5.5, HOLO[2] + 5] }, { max: 0.55e6 });
         this.rain(S, t, lit);
         S.bloom(0.6);
         this.title(S, t, after);
