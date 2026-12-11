@@ -317,9 +317,9 @@ class NanoBananaC2C:
                 "temperature": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05, "tooltip": "Randomness of the model. Lower = closer to the prompt and more repeatable, higher = more varied."}),
                 "batch_count": ("INT", {"default": 1, "min": 1, "max": 4, "tooltip":
                                 "Sequential API calls; results are stacked into one batch."}),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 0x7FFFFFFF, "tooltip":
-                         "Gemini has no true seed — this controls ComfyUI caching: "
-                         "same seed reuses the cached result, new seed regenerates."}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0x7FFFFFFF, "control_after_generate": "fixed",
+                         "tooltip": "Gemini has no true seed. Fixed reuses the last result. Set to randomize for a "
+                                    "new paid run each Queue."}),
             },
             "optional": {
                 "api_key": ("STRING", {"default": "", "tooltip":

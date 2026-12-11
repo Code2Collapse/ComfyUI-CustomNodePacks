@@ -2,7 +2,7 @@
 
 One page per deprecated node: what replaces it, how each input and output maps, and the parity test result.
 Every number on these pages comes from `tests/test_l9176_deprecated_parity.py` (run 2026-11-19, CPU, torch from
-`comfy_env`, core 0.39.0 at `D:/PROJECT/_c2c_testbed/ComfyUI-owner` for the core comparisons). The full generated
+`comfy_env`, core 0.39.0 at a local test copy for the core comparisons). The full generated
 replacement table for every merged node is in [../MIGRATION.md](../MIGRATION.md).
 
 How migration works (decision D0.14): a node id that is **really gone** is migrated when a saved workflow loads

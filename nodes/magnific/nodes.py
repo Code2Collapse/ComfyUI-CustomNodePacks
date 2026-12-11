@@ -887,8 +887,9 @@ class MagnificGenerateMusic:
                         "default": 0,
                         "min": 0,
                         "max": 0xFFFFFFFF,
-                        "control_after_generate": True,
-                        "tooltip": "Music generation takes no seed: changing it only forces a new run.",
+                        "control_after_generate": "fixed",
+                        "tooltip": "Music generation takes no seed. Fixed reuses the last result. Set to randomize "
+                                   "for a new paid run each Queue.",
                     },
                 ),
             },

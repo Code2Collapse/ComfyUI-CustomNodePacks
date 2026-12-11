@@ -109,7 +109,7 @@
       "id": 2,
       "type": "ImageMaskEditorC2C",
       "pos": [
-        430,
+        453,
         110
       ],
       "size": [
@@ -2289,7 +2289,7 @@
       "id": 3,
       "type": "MaskPreviewOverlay",
       "pos": [
-        1120,
+        1173,
         110
       ],
       "size": [
@@ -2570,7 +2570,7 @@
       "id": 4,
       "type": "SAMMaskGeneratorMEC",
       "pos": [
-        1120,
+        1173,
         872
       ],
       "size": [
@@ -3152,8 +3152,8 @@
       "id": 5,
       "type": "MaskMath",
       "pos": [
-        430,
-        1160
+        453,
+        1418
       ],
       "size": [
         279.21875,
@@ -3270,7 +3270,7 @@
       "id": 6,
       "type": "SAMModelLoaderMEC",
       "pos": [
-        1120,
+        1173,
         569
       ],
       "size": [
@@ -3495,8 +3495,8 @@
       "bounding": [
         25,
         10,
-        1720,
-        1862
+        1773,
+        1669
       ],
       "color": "#3f789e",
       "flags": {}

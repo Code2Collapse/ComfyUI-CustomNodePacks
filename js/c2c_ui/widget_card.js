@@ -32,6 +32,7 @@ import {
     normaliseRows, rowKind, rowTops, controlWidth, scrubSteps, shortHint, socketMap, stepDecimals, visibleRows, widgetTooltip,
     prettyLabel,
 } from "./widget_card_core.js";
+import { ensureStyles } from "./theme.js";
 import { keepKeyInField, makeScrubInput } from "./scrub_input.js";
 
 export const CARD_WIDGET = "c2c_widget_card";
@@ -111,6 +112,7 @@ const CSS = `
 `;
 
 export function ensureCardStyles() {
+    ensureStyles();                                          // tokens and fonts: a graph can hold a card and no other C2C panel
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
     const el = document.createElement("style");
     el.id = STYLE_ID;

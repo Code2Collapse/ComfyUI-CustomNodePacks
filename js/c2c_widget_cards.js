@@ -11,7 +11,7 @@
  * card never fights c2c_mode_widgets / _c2c_node_layout / mask_visibility over a widget.
  *
  * Help: classic renderer = a "?" in the title bar (click opens the card); both renderers = node context menu
- * "About this node" and the "?" in the card corner. Content: the node's DESCRIPTION + tooltips (buildHelp).
+ * "About this node"; Nodes 2.0 has the "?" in the header of the nodes with a card. Content: the node's DESCRIPTION + tooltips (buildHelp).
  *
  * Setting: C2C › Appearance › Widget cards (c2c.ui.widgetCards, default on). Off = classic widgets back (live on the
  * open graph; any node created later follows the setting). The "?" badge follows c2c.ui.helpBadge.
@@ -102,13 +102,32 @@ function helpButton(node) {
     b.title = "About this node (help)";
     b.setAttribute("aria-label", "About this node");
     Object.assign(b.style, {
+        position: "absolute", right: "38px", top: "50%", transform: "translateY(-50%)",
         width: "18px", height: "18px", borderRadius: "9px", padding: "0", cursor: "pointer",
-        border: "1px solid var(--cw-accent, var(--cu-accent))", background: "var(--cu-ground)",
-        color: "var(--cu-ink)", font: "600 10px/1 var(--cu-font-ui)",
+        border: "1px solid var(--c2c-node-stripe, currentColor)", background: "transparent",
+        color: "inherit", fontSize: "11px", fontWeight: "600", lineHeight: "1",
     });
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
     b.addEventListener("click", (e) => { e.stopPropagation(); helpFor(node); });
     return b;
+}
+
+/** Nodes 2.0: the "?" sits in the node's header, left of the wolf badge, as the classic title bar has it. In the card
+ *  it covered the first row's control. The frontend builds a new header each time it mounts the node (subgraph, undo),
+ *  and the card gets its size again at that moment. */
+function keepHelpInHeader(node, state) {
+    const root = state.element;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const button = helpButton(node);
+    const place = () => {
+        const header = node.__c2cCard === state && badgeOn() ? root.closest(".lg-node")?.querySelector(".lg-node-header") : null;
+        if (!header) { button.remove(); return; }
+        if (button.parentElement === header) return;
+        for (const old of header.querySelectorAll(".c2c-card__help")) old.remove();
+        header.append(button);
+    };
+    state.placeHelp = place;
+    new ResizeObserver(place).observe(root);
 }
 
 function fitNode(node) {
@@ -130,9 +149,8 @@ export function mountCard(node) {
         const state = mountWidgetCard(node, {
             rows: make(d), nodeData: d, accent: stripeFor(c2cFolder(d) || ""), fit: fitNode,
             minWidth: typeOf(node) === "NumberLerpMEC" ? 260 : 300,
-            // classic draws the "?" in the title bar; Nodes 2.0 has no canvas title, so the card carries it
-            corner: vueNodesActive() ? helpButton(node) : null,
         });
+        if (state) keepHelpInHeader(node, state);
         if (state && vueNodesActive()) fitNode(node);
         return state;
     } catch (err) {
@@ -239,7 +257,12 @@ app.registerExtension({
                 + "description and tooltips. The node menu always has 'About this node'.",
             type: "boolean",
             defaultValue: true,
-            onChange: () => { try { app.graph?.setDirtyCanvas?.(true, true); } catch (_e) { /* ignore */ } },
+            onChange: () => {
+                try {
+                    app.graph?.setDirtyCanvas?.(true, true);
+                    for (const n of allNodes()) n.__c2cCard?.placeHelp?.();
+                } catch (_e) { /* ignore */ }
+            },
         },
     ],
     async beforeRegisterNodeDef(nodeType, nodeData) {

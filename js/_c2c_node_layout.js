@@ -175,7 +175,7 @@ function textWidth(s) {
     } catch (_e) { return s.length * 6; }
 }
 
-const chipText = (name, n, open) => `${name} ${n} ${open ? "▾" : "▸"}`;
+const chipText = (c) => `${c.name} ${c.count}${c.paused ? " · Seed (paused)" : ""} ${c.open ? "▾" : "▸"}`;
 
 /** Content height of the bar at a node width: the same flex-wrap the element does, from measured text widths. */
 function barHeight(node, width) {
@@ -185,7 +185,7 @@ function barHeight(node, width) {
     let rows = 1;
     let x = Math.ceil(textWidth("More:")) + LABEL_PAD + GAP;
     for (const c of chips) {
-        const w = Math.ceil(textWidth(chipText(c.name, c.count, c.open))) + 18;
+        const w = Math.ceil(textWidth(chipText(c))) + 18;
         if (x > 0 && x + w > avail) { rows += 1; x = 0; }
         x += w + GAP;
     }
@@ -228,8 +228,9 @@ function drawBar(node, bar) {
         chip.type = "button";
         chip.className = "c2c-section-chip";
         chip.dataset.section = c.name;
-        chip.textContent = chipText(c.name, c.count, c.open);
-        chip.title = c.open ? `Hide the ${c.name} controls` : `Show the ${c.name} controls (${c.count})`;
+        chip.textContent = chipText(c);
+        chip.title = c.paused ? "Hidden seeds do not change on Queue. Open this group to let it update."
+            : c.open ? `Hide the ${c.name} controls` : `Show the ${c.name} controls (${c.count})`;
         chip.setAttribute("aria-expanded", String(c.open));
         Object.assign(chip.style, { font: "inherit", lineHeight: "16px", cursor: "pointer", borderRadius: "10px",
             padding: "1px 8px", margin: "0", whiteSpace: "nowrap", border: "1px solid var(--c2c-surface2, #3b3a68)",
@@ -270,19 +271,23 @@ export function relayoutNode(node) {
     const sectionsActive = sectionsOn();
     const open = openSet(node);
     const counts = new Map();
+    const paused = new Set();                                // sections that hide a seed set to change (_c2c_hidden_seed.js)
     let changed = false;
     for (const w of node.widgets) {
         const r = spec.rules.get(w.name);
         if (!r) continue;
         let want = ruled(node, r);
+        w.__c2cUnused = !want;                               // read by _c2c_hidden_seed.js
         if (want && r.section && sectionsActive) {
             counts.set(r.section, (counts.get(r.section) || 0) + 1);
             want = open.has(r.section);
+            const ctl = w.linkedWidgets?.find((x) => x.name === "control_after_generate");
+            if (!want && ctl && ctl.value !== "fixed" && !ownSocketLinked(node, w)) paused.add(r.section);
         }
         if (ownSocketLinked(node, w)) want = true;
         changed = show(w, want) || changed;
     }
-    const chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name) }));
+    const chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name), paused: paused.has(name) }));
     const sig = JSON.stringify(chips);
     // L9.456: a node with sectioned inputs always carries the (possibly hidden) bar. It used to exist only once a
     // chip had been shown, so a node saved in a mode with no chips came back WITHOUT it, and _c2c_brand's fit
