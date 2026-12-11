@@ -446,7 +446,7 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. |
+| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. **Open editor** resizes a person, snake, bird or anything else part by part (length, width, turn, anchor pin, keyframes, free cage, mask paint) and gives the resized plate with the hole filled from other frames. |
 
 ### 🐺 C2C/🧰 Core/Preview
 

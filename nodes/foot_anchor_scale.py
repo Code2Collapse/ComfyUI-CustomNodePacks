@@ -33,6 +33,9 @@ import cv2
 import numpy as np
 import torch
 
+from . import _body_resize as BR
+from . import _body_resize_run as BRR
+
 # OpenPose COCO-18 body indices
 NECK, R_HIP, L_HIP, R_ANKLE, L_ANKLE = 1, 8, 11, 10, 13
 CONF_MIN = 0.3                # body joints
@@ -365,14 +368,14 @@ def _mask_frames(mask, n: int) -> Optional[np.ndarray]:
 class FootAnchoredPoseAndMaskScaleMEC:
     DESCRIPTION = ("Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet "
                    "stay planted, other people keep their size, the skeleton is re-drawn crisp, and the "
-                   "regeneration mask grows with the body (original + scaled, minus an occluder in front).")
+                   "regeneration mask grows with the body (original + scaled, minus an occluder in front). "
+                   "Open editor: size, height and single parts of a person, snake, bird or anything else, with "
+                   "keyframes and mask paint.")
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "OpenPose JSON frames (COCO-18), e.g. DWPose "
-                                                               "Estimator's POSE_KEYPOINT output."}),
                 "scale": ("FLOAT", {"default": 1.15, "min": 0.5, "max": 2.0, "step": 0.01,
                                     "tooltip": "Size of the chosen person relative to the plate (1.15 = 15% taller)."}),
                 "person": (["largest", "leftmost", "rightmost", "index", "mask"], {"default": "largest",
@@ -393,60 +396,65 @@ class FootAnchoredPoseAndMaskScaleMEC:
                                        "tooltip": "Skeleton stroke in output pixels (not scaled with the body)."}),
             },
             "optional": {
+                # L9.513: was required (first input); optional now, because a snake or a bird has no pose. The input
+                # keeps its name and its place as the first socket, so saved links stay.
+                "pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "OpenPose JSON frames (COCO-18), e.g. DWPose "
+                                                               "Estimator's POSE_KEYPOINT output. Leave it empty for "
+                                                               "an animal or an object and wire target_mask."}),
                 "target_mask": ("MASK", {"tooltip": "The chosen person's mask (e.g. from SeC / SAM). Enables "
                                                     "regen_mask, the mask anchor and person = mask."}),
                 "occluder_mask": ("MASK", {"tooltip": "Anyone in FRONT of the chosen person (e.g. Babu); removed "
                                                       "from regen_mask so nothing bleeds onto them."}),
                 "coord_space": (["auto", "pixel", "normalized"], {"default": "auto",
                                 "tooltip": "Keypoint units. auto detects 0..1 vs pixels from the canvas size."}),
+                "image": ("IMAGE", {"tooltip": "The plate. Shown in the editor window, and needed for guide_image "
+                                               "(the resized body on a background filled from other frames)."}),
+                "edit_json": ("STRING", {"default": "", "multiline": False, "c2c_hidden": True,
+                                         "tooltip": "Written by the editor window (Open editor): parts, sizes, keys "
+                                                    "and paint. While it is filled, its Size replaces scale."}),
             },
         }
 
-    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING")
-    RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report")
+    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING", "IMAGE", "MASK", "MASK")
+    RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report", "guide_image",
+                    "hole_mask", "unfilmed_mask")
     OUTPUT_TOOLTIPS = ("The pose with the chosen person scaled (other people unchanged) - wire to a pose-driven model.",
                        "The scaled pose re-drawn as a crisp OpenPose skeleton (native line width).",
                        "Where the model may regenerate: original + scaled body, grown, minus the occluder.",
                        "The chosen person's mask after the same scale (empty when no target_mask).",
-                       "JSON: frames, how each anchor was found (feet / mask / floor), coordinate space, canvas.")
-    FUNCTION = "execute"
+                       "JSON: frames, how each anchor was found (feet / mask / floor), coordinate space, canvas.",
+                       "The plate with the resized body: warped sharply, the hole filled from other frames, anyone in "
+                       "front kept in front. One small black frame when image or target_mask is not connected.",
+                       "Where the old body was and the new one is not (background that had to be filled).",
+                       "What no frame ever filmed: background behind the old body, and body that someone in "
+                       "front was hiding (soft stand-in colours). Let H3 or Wan paint this.")
+    FUNCTION = "run"
     CATEGORY = "MEC/Pose"
 
-    def execute(self, pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
-                target_mask=None, occluder_mask=None, coord_space="auto"):
-        frames = _frames(pose_keypoint)
-        n = len(frames)
-        if n == 0:
-            raise ValueError("The pose has no frames.")
-        tm = _mask_frames(target_mask, n)
-        om = _mask_frames(occluder_mask, n)
-        if person == "mask" and tm is None:
-            raise ValueError("person = mask needs target_mask wired (the chosen actor's mask).")
-        fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
-        w, h = canvas_of(frames, fallback)
-        norm = is_normalized(frames, (w, h), coord_space)
-        pose_w, pose_h = (1.0, 1.0) if norm else (float(w), float(h))      # pose units per frame width / height
-        to_mask = ((tm.shape[2] / pose_w, tm.shape[1] / pose_h) if tm is not None else (1.0, 1.0))
-        picks = pick_people(frames, person, int(person_index), max(pose_w, pose_h), tm, to_mask)
+    def run(self, **kw):
+        """The graph's entry: execute(), or only the window's preview files when the window asks for them."""
+        if BR.parse_state(kw.get("edit_json") or "") == {"probe": 1}:
+            return self._probe(**kw)
+        return {"ui": {}, "result": self.execute(**kw)}
 
-        raw, how = [], []
-        for t, f in enumerate(frames):
-            people = (f or {}).get("people") or []
-            body = _body(people[picks[t]]) if picks[t] is not None else None
-            mframe = tm[t] if tm is not None else None
-            mscale = (pose_w / tm.shape[2], pose_h / tm.shape[1]) if tm is not None else (1.0, 1.0)
-            a, kind = frame_anchor(body, mframe, anchor, mscale)
-            raw.append(a if picks[t] is not None else None)
-            how.append(kind if picks[t] is not None else "person not found")
-        track = smooth_track(raw, smoothing)
-        if all(a is None for a in track):
-            raise ValueError("No anchor could be found in any frame: the chosen person has no confident ankles, hips "
-                             "or neck, and no usable target_mask was given. Wire target_mask or pick another person.")
+    def execute(self, pose_keypoint=None, scale=1.15, person="largest", person_index=0, anchor="auto", smoothing=5,
+                mask_dilate=8, line_width=4, target_mask=None, occluder_mask=None, coord_space="auto", image=None,
+                edit_json=""):
+        state = BR.parse_state(edit_json)
+        frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
+        fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
+        if tm is None and img is not None:
+            fallback = (img.shape[2], img.shape[1])
+        w, h, norm, pose_w, pose_h, picks, track, how = self._track(
+            frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, pose_keypoint is None)
+        if state is not None:
+            return self._edited(state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how,
+                                int(mask_dilate), int(line_width), int(smoothing))
 
         out_frames, images = [], []
         for t, f in enumerate(frames):
             nf = copy.deepcopy(f) if isinstance(f, dict) else {}
-            if picks[t] is not None:
+            if picks[t] is not None and pose_keypoint is not None:
                 nf["people"][picks[t]] = scale_person(nf["people"][picks[t]], track[t], float(scale))
             out_frames.append(nf)
             images.append(draw_pose(nf, w, h, norm, int(line_width)))
@@ -478,7 +486,163 @@ class FootAnchoredPoseAndMaskScaleMEC:
         report = json.dumps({"frames": n, "scale": float(scale), "person_found": sum(p is not None for p in picks),
                              "anchor_from": counts, "coord_space": "normalized" if norm else "pixel",
                              "canvas": [w, h], "mask": "yes" if tm is not None else "no target_mask: regen_mask is empty"})
-        return (out_frames, pose_image, regen_mask, scaled_mask, report)
+        if tm is None:
+            guide, hole, unfilmed = torch.zeros((1, 64, 64, 3)), torch.zeros_like(regen_mask), torch.zeros_like(regen_mask)
+        elif img is None:
+            guide = torch.zeros((1, 64, 64, 3))
+            hole = torch.from_numpy(np.clip(np.clip(tm, 0, 1) - scaled, 0, 1)).float()
+            unfilmed = hole.clone()
+        else:                                           # no window edit: the plain scale, as a picture
+            H, W = img.shape[1], img.shape[2]
+            feet = np.asarray(track, np.float64) * (W / pose_w, H / pose_h)
+            res = BRR.render({"w": W, "h": H, "size": float(scale)}, {"w": W, "h": H, "feet": feet}, BRR.fit(tm, W, H),
+                             BRR.fit(om, W, H), img, int(mask_dilate), [p is None for p in picks])
+            guide = torch.from_numpy(res["guide"])
+            hole, unfilmed = (torch.from_numpy(BRR.fit(res[k2], tm.shape[2], tm.shape[1])) for k2 in ("hole", "unfilmed"))
+        return (out_frames, pose_image, regen_mask, scaled_mask, report, guide, hole, unfilmed)
+
+    @staticmethod
+    def _inputs(pose_keypoint, target_mask, occluder_mask, image, person):
+        if pose_keypoint is None and target_mask is None:
+            raise ValueError("Connect target_mask (a snake, a bird, any object) or pose_keypoint (a person).")
+        if person == "mask" and target_mask is None:
+            raise ValueError("person = mask needs target_mask wired (the chosen actor's mask).")
+        img = None
+        if image is not None:
+            img = image.detach().float().cpu().numpy()
+            if img.ndim != 4 or img.shape[3] < 3:
+                raise ValueError(f"image must be [frames, height, width, 3]; this one has shape {tuple(image.shape)}.")
+        if pose_keypoint is not None:
+            frames = _frames(pose_keypoint)
+            n = len(frames)
+            if n == 0:
+                raise ValueError("The pose has no frames.")
+        else:
+            n = max(target_mask.shape[0] if target_mask.ndim > 2 else 1, img.shape[0] if img is not None else 1)
+            frames = [{} for _ in range(n)]
+        if img is not None and img.shape[0] != n:
+            if img.shape[0] != 1:
+                raise ValueError(f"The image has {img.shape[0]} frames but the pose or mask has {n}; give them the same "
+                                 "frame count.")
+            img = np.repeat(img, n, 0)
+        return frames, n, _mask_frames(target_mask, n), _mask_frames(occluder_mask, n), img
+
+    @staticmethod
+    def _track(frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, no_pose):
+        """Who and where: the chosen person and the smoothed standing point on every frame (pose units)."""
+        w, h = canvas_of(frames, fallback)
+        norm = is_normalized(frames, (w, h), coord_space)
+        pose_w, pose_h = (1.0, 1.0) if norm else (float(w), float(h))      # pose units per frame width / height
+        to_mask = ((tm.shape[2] / pose_w, tm.shape[1] / pose_h) if tm is not None else (1.0, 1.0))
+        picks = ([0] * n if no_pose else
+                 pick_people(frames, person, int(person_index), max(pose_w, pose_h), tm, to_mask))
+
+        raw, how = [], []
+        for t, f in enumerate(frames):
+            people = (f or {}).get("people") or []
+            body = _body(people[picks[t]]) if picks[t] is not None and not no_pose else None
+            mframe = tm[t] if tm is not None else None
+            mscale = (pose_w / tm.shape[2], pose_h / tm.shape[1]) if tm is not None else (1.0, 1.0)
+            a, kind = frame_anchor(body, mframe, "mask" if no_pose else anchor, mscale)
+            raw.append(a if picks[t] is not None else None)
+            how.append(kind if picks[t] is not None else "person not found")
+        track = smooth_track(raw, smoothing)
+        if no_pose and all(a is None for a in track):
+            raise ValueError("target_mask is empty on every frame, so there is nothing to resize. Check the mask.")
+        if all(a is None for a in track):
+            raise ValueError("No anchor could be found in any frame: the chosen person has no confident ankles, hips "
+                             "or neck, and no usable target_mask was given. Wire target_mask or pick another person.")
+        return w, h, norm, pose_w, pose_h, picks, track, how
+
+    @staticmethod
+    def _autos(frames, n, tm, w, h, norm, pose_w, pose_h, picks, track, smoothing, want_spine, size, tick=None):
+        """Joints, standing point, spine and box in pixels of the working frame (size = (W, H))."""
+        W, H = size
+        k = np.array([W / pose_w, H / pose_h])
+        bodies = []
+        for t, f in enumerate(frames):
+            people = (f or {}).get("people") or []
+            b = _body(people[picks[t]]) if picks[t] is not None and people else None
+            if b is not None:
+                b = np.array([[b[i, 0] * k[0], b[i, 1] * k[1], float(_present(b, i, CONF_MIN))]
+                              for i in range(min(18, len(b)))])
+            bodies.append(b)
+        small = BRR.fit(tm, *BRR.proxy_size(W, H))
+        autos = BRR.auto_lines(W, H, small, BR.joint_track(bodies, smoothing), np.asarray(track, np.float64) * k,
+                               smoothing, want_spine and small is not None, tick)
+        return autos, small
+
+    def _probe(self, pose_keypoint=None, person="largest", person_index=0, anchor="auto", smoothing=5,
+               target_mask=None, occluder_mask=None, coord_space="auto", image=None, **_kw):
+        frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
+        ref = img if img is not None else tm
+        fallback = (ref.shape[2], ref.shape[1]) if ref is not None else (512, 512)
+        w, h, norm, pw, ph, picks, track, how = self._track(frames, n, tm, fallback, person, person_index, anchor,
+                                                            smoothing, coord_space, pose_keypoint is None)
+        size = (ref.shape[2], ref.shape[1]) if ref is not None else (w, h)
+        autos, small = self._autos(frames, n, tm, w, h, norm, pw, ph, picks, track, int(smoothing), True, size,
+                                   BRR.progress(n))
+        notes = []
+        gone = [t for t, p in enumerate(picks) if p is None]
+        if gone:
+            notes.append(f"The person was not found on {len(gone)} of {n} frames (first: {gone[0]}); those frames stay "
+                         "as they are.")
+        if tm is None:
+            notes.append("No target_mask connected: only the pose can be edited.")
+        entry = BRR.write_preview(autos, small, BRR.fit(om, *BRR.proxy_size(*size)), img, n, notes)
+        one = torch.zeros((1, 64, 64))
+        return {"ui": {"body_resize": [entry]},
+                "result": (frames[:1], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
+                           torch.zeros((1, 64, 64, 3)), one, one)}
+
+    def _edited(self, state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how, mask_dilate,
+                line_width, smoothing):
+        ref = img if img is not None else tm
+        W, H = (ref.shape[2], ref.shape[1]) if ref is not None else (w, h)
+        if abs((W / H) / (float(state["w"]) / float(state["h"])) - 1) > 0.02:
+            raise ValueError(f"The saved edit was made on a {state['w']:g} x {state['h']:g} frame, but this one is "
+                             f"{W} x {H} (another shape). Open the editor and make the edit again for this clip.")
+        autos, _small = self._autos(frames, n, tm, w, h, norm, pose_w, pose_h, picks, track, smoothing,
+                                    BRR.needs_spine(state), (W, H))
+        autos = BRR.with_flips(autos, state)
+        bodies = BRR.Bodies(state, autos)
+        k = np.array([W / pose_w, H / pose_h])
+        skip = [p is None for p in picks]
+        out_frames, images = [], []
+        for t, f in enumerate(frames):
+            nf = copy.deepcopy(f) if isinstance(f, dict) else {}
+            people = nf.get("people") or []
+            if not skip[t] and people:
+                person = people[picks[t]]
+                for key in KEYS:
+                    a = _arr(person.get(key))
+                    if a is None:
+                        continue
+                    ok = [i for i in range(len(a)) if _present(a, i, 0.0)]
+                    if ok:
+                        a = a.copy()
+                        a[ok, :2] = BR.forward_points(state, autos, t, a[ok, :2] * k, bodies(t)) / k
+                        person[key] = [float(v) for v in a.reshape(-1)]
+            out_frames.append(nf)
+            images.append(draw_pose(nf, w, h, norm, line_width))
+        pose_image = torch.from_numpy(np.stack(images).astype(np.float32) / 255.0)
+        info = {}
+        if tm is not None:
+            res = BRR.render(state, autos, BRR.fit(tm, W, H), BRR.fit(om, W, H), img, mask_dilate, skip)
+            info = res["info"]
+            regen, scaled, hole, unfilmed = (torch.from_numpy(BRR.fit(res[k2], tm.shape[2], tm.shape[1]))
+                                             for k2 in ("regen", "scaled", "hole", "unfilmed"))
+            guide = torch.from_numpy(res["guide"]) if res["guide"] is not None else torch.zeros((1, 64, 64, 3))
+        else:
+            regen, scaled, hole, unfilmed = (torch.zeros((n, h, w)) for _ in range(4))
+            guide = torch.zeros((1, 64, 64, 3))
+        counts = {k2: how.count(k2) for k2 in ("feet", "feet+mask", "mask", "floor", "none", "person not found")}
+        report = json.dumps({"frames": n, "edit": state.get("kind") or "yes", "scale": "from the editor window",
+                             "parts": [p.get("name") or p["id"] for p in state.get("parts") or [] if p.get("on", True)],
+                             "person_found": sum(not s for s in skip), "anchor_from": counts,
+                             "coord_space": "normalized" if norm else "pixel", "canvas": [w, h],
+                             "mask": "yes" if tm is not None else "no target_mask: the masks are empty", **info})
+        return (out_frames, pose_image, regen, scaled, report, guide, hole, unfilmed)
 
 
 NODE_CLASS_MAPPINGS = {"FootAnchoredPoseAndMaskScaleMEC": FootAnchoredPoseAndMaskScaleMEC}

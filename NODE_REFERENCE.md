@@ -3027,7 +3027,9 @@ Return an AI-processed square-pixel frame to the plate's original pixel dimensio
 
 **Shown in the menu as:** Foot-Anchored Pose & Mask Scale
 
-Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, the skeleton is re-drawn crisp, and the regeneration mask grows with the body (original + scaled, minus an occluder in front).
+Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, the skeleton is re-drawn crisp, and the regeneration mask grows with the body (original + scaled, minus an occluder in front). Open editor: size, height and single parts of a person, snake, bird or anything else, with keyframes and mask paint.
+
+**The editor window:** connect `image` and `target_mask`, press **Open editor**, then **Get frames** (no run needed). Person takes its parts from the pose, Snake finds one line, Bird starts with a guess: select a part and press **Redraw line** to trace it. Drag the dots (shape), the rings (width), the tip ring (turn) and the red pin (what stays in place). While an edit is saved, its Size replaces `scale`; **Remove edit** gives the plain node back.
 
 **Source:** `ComfyUI-CustomNodePacks/nodes/foot_anchor_scale.py`  
 **Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
@@ -3036,7 +3038,6 @@ Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
-| `pose_keypoint` | `POSE_KEYPOINT` |  | OpenPose JSON frames (COCO-18), e.g. DWPose Estimator's POSE_KEYPOINT output. |
 | `scale` | `FLOAT` | default `1.15`, range 0.5…2.0, step 0.01 | Size of the chosen person relative to the plate (1.15 = 15% taller). |
 | `person` | choice: `largest`, `leftmost`, `rightmost`, `index`, `mask` | default `"largest"` | Which person to scale. mask = the one inside target_mask on every frame (safest in a two-shot). The others are picked on the first frame, then followed (never jumping to another actor). |
 | `person_index` | `INT` | default `0`, range 0…32 | Used when person = index (order in the first frame). |
@@ -3049,9 +3050,12 @@ Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
+| `pose_keypoint` | `POSE_KEYPOINT` |  | OpenPose JSON frames (COCO-18), e.g. DWPose Estimator's POSE_KEYPOINT output. Leave it empty for an animal or an object and wire target_mask. |
 | `target_mask` | `MASK` |  | The chosen person's mask (e.g. from SeC / SAM). Enables regen_mask, the mask anchor and person = mask. |
 | `occluder_mask` | `MASK` |  | Anyone in FRONT of the chosen person (e.g. Babu); removed from regen_mask so nothing bleeds onto them. |
 | `coord_space` | choice: `auto`, `pixel`, `normalized` | default `"auto"` | Keypoint units. auto detects 0..1 vs pixels from the canvas size. |
+| `image` | `IMAGE` |  | The plate. Shown in the editor window, and needed for guide_image (the resized body on a background filled from other frames). |
+| `edit_json` | `STRING` | default `""`, hidden | Written by the editor window: parts, sizes, keys and paint. While it is filled, its Size replaces scale. |
 
 **Outputs**
 
@@ -3062,6 +3066,9 @@ Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame
 | 2 | `regen_mask` | `MASK` | Where the model may regenerate: original + scaled body, grown, minus the occluder. |
 | 3 | `scaled_mask` | `MASK` | The chosen person's mask after the same scale (empty when no target_mask). |
 | 4 | `report` | `STRING` | JSON: frames, how each anchor was found (feet / mask / floor), coordinate space, canvas. |
+| 5 | `guide_image` | `IMAGE` | The plate with the resized body: warped sharply, the hole filled from other frames, anyone in front kept in front. One small black frame when image or target_mask is not connected. |
+| 6 | `hole_mask` | `MASK` | Where the old body was and the new one is not (background that had to be filled). |
+| 7 | `unfilmed_mask` | `MASK` | What no frame ever filmed: background behind the old body, and body that someone in front was hiding (soft stand-in colours). Let H3 or Wan paint this. |
 
 
 ---
