@@ -1770,8 +1770,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         if (tool === "draw") {
             const rp = redrawPartId ? state.parts?.find((x) => x.id === redrawPartId) : null;
             legendEl.innerHTML = rp
-                ? `<span>${rp.name}: click its root, then along to the tip</span><span>Double-click or Enter = finish · Esc = cancel</span>`
+                ? `<span></span><span>Double-click or Enter = finish · Esc = cancel</span>`
                 : `<span>Click = add point</span><span>Double-click or Enter = finish line (1 click = dot) · Esc = cancel</span>`;
+            // a part name can come from someone else's workflow file: text only, never HTML
+            if (rp) legendEl.firstChild.textContent = `${rp.name}: click its root, then along to the tip`;
             return;
         }
         const items = [
