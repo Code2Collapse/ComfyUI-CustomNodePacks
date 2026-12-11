@@ -36,8 +36,17 @@ export const TREE = [
     ["c2c.overlays.miniRow", "Quick-action buttons: compact launcher row"],
   ]],
   ["Celebrations", [
+    ["c2c.completion_fx.style", "Finish effect: full screen (film scenes and classics)"],
+    ["c2c.completion_fx.random_set", "Finish effect: see all, preview, random set"],
+    ["c2c.completion_fx.title", "Finish effect: title text"],
+    ["c2c.completion_fx.intensity", "Finish effect: full-screen intensity"],
+    ["c2c.completion_fx.length", "Finish effect: full-screen length"],
+    ["c2c.completion_fx.quality", "Finish effect: full-screen picture size"],
+    ["c2c.completion_fx.confetti", "Finish effect: allow full-screen effects"],
+    ["c2c.completion_fx.min_runtime_ms", "Finish effect + chime: skip runs shorter than (ms)"],
+    ["c2c.completion_fx.queue_end_only", "Finish effect + chime: only when the queue is done"],
     ["c2c.overlays.completionFx", "Finish effect: show"],
-    ["mec.noodle.completion_fx", "Finish effect: on the wires (the one completion effect)"],
+    ["mec.noodle.completion_fx", "Finish effect: on the wires (when no full-screen effect is chosen)"],
     ["mec.noodle.intensity", "Finish effect + wires: intensity"],
     ["mec.noodle.reduced_motion", "Finish effect + wires: motion"],
     ["c2c.completion_fx.chime", "Chime: play"],
@@ -47,10 +56,22 @@ export const TREE = [
     ["c2c.celebrations.sound", "Milestones: sound"],
     ["c2c.celebrations.easterEggs", "Milestones: easter eggs"],
   ]],
+  // L9.509: its own group - as three rows among thirty "Canvas & wires" rows the owner could not find the feature
+  ["Align & guides", [
+    ["c2c.align.enabled", "Align: on"],
+    ["c2c.align.guides", "Smart guide lines while dragging (Alt+Shift+G)"],
+    ["c2c.align.snap", "Snap to the guides"],
+    ["c2c.align.equalSpacing", "Equal-spacing guides"],
+    ["c2c.align.snapPx", "Snap distance (screen px)"],
+    ["c2c.align.gridSnap", "Snap to the canvas grid when no guide is near"],
+    ["c2c.align.bypassKey", "Key that pauses guides during a drag"],
+    ["c2c.align.color", "Guide colour"],
+    ["c2c.align.thickness", "Guide thickness (screen px)"],
+    ["c2c.align.shortcuts", "Align shortcuts (Alt+A, Alt+Shift+arrows ...)"],
+    ["c2c.align.groups", "Include groups"],
+    ["c2c.align.minGap", "Smart align / distribute: minimum gap (graph units)"],
+  ]],
   ["Canvas & wires", [
-    ["c2c.align.guides", "Align: smart guides while dragging"],
-    ["c2c.align.snapPx", "Align: snap distance (screen px)"],
-    ["c2c.align.minGap", "Align: minimum gap (graph units)"],
     ["mec.autolayout.enabled", "Auto-layout: Tidy in the canvas menu"],
     ["mec.autolayout.col_gap", "Auto-layout: horizontal gap (px)"],
     ["mec.autolayout.row_gap", "Auto-layout: vertical gap (px)"],
@@ -233,11 +254,8 @@ export const TREE = [
 ];
 
 /** Hidden bookkeeping settings: never shown, placed so the completeness test can tell them apart. */
-// L9.424 wave 2: the full-screen celebration engine is retired (ONE completion system = mec.noodle.completion_fx);
-// its old ids may still sit in a user's store and are folded in once by c2c_completion_fx.js.
 export const HIDDEN = new Set(["c2c.ai.firstRunCompleted", "c2c.issues.button.state",
-  "c2c.completion_fx.confetti", "c2c.completion_fx.style", "c2c.completion_fx.intensity",
-  "c2c.completion_fx.min_runtime_ms", "c2c.completion_fx.migrated_l9424"]);
+  "c2c.completion_fx.migrated_l9424", "c2c.completion_fx.restored_l9510"]);
 
 /**
  * One feature, two switches for the SAME on-screen button: the feature's own "show button" setting and the generic
