@@ -331,6 +331,7 @@ Deprecated, kept so saved workflows load. No guide: each has a migration page wi
 | [ai-spine](ai-spine.md) | Build a workflow from a plain-English description (Ctrl+Alt+B) and the error-diagnosis card; local or hosted AI backends |
 | [live-preview](live-preview.md) | The **C2C ▸ Sampler latent preview** setting (Auto per model), preview decoder fetch, which video frame is previewed |
 | [align-and-guides](align-and-guides.md) | Smart align (Alt+A), align / distribute shortcuts and drag guides for nodes and groups |
+| [finish-effects](finish-effects.md) | The scene that plays after a run: 34 film scenes, 32 classics, how to choose and preview |
 | [c2c-ui-framework](c2c-ui-framework.md) | The shared front-end kit the node panels are built with (for contributors) |
 | [MIGRATION](MIGRATION.md) | Every merged node id, what replaced it, and how inputs and outputs map (generated) |
 | [migration/](migration/README.md) | One page per deprecated or removed node, with measured parity |

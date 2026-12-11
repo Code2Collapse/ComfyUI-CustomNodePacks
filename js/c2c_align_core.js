@@ -441,12 +441,15 @@ function spacingCandidatesY(moving, band) {
 /**
  * @param {{x:number,y:number,w:number,h:number}} moving
  * @param {object[]} targets
- * @param {{threshold?: number}} opts
+ * @param {{threshold?: number, equalSpacing?: boolean}} opts
+ * @returns {{dx: number, dy: number, guides: object[], hitX: boolean, hitY: boolean}} hitX / hitY: a guide was found on
+ *   that axis (its correction may be 0). Each guide carries `off`, the distance still to go to be exactly on it.
  */
 export function snapMove(moving, targets, opts = {}) {
     const threshold = opts.threshold ?? 8;
-    const rowBand = rowBandTargets(moving, targets);
-    const colBand = columnBandTargets(moving, targets);
+    const spacing = opts.equalSpacing !== false;
+    const rowBand = spacing ? rowBandTargets(moving, targets) : [];
+    const colBand = spacing ? columnBandTargets(moving, targets) : [];
 
     const xCandidates = [
         ...alignCandidatesX(moving, targets),
@@ -460,12 +463,20 @@ export function snapMove(moving, targets, opts = {}) {
     const bestX = pickBest(xCandidates, threshold);
     const bestY = pickBest(yCandidates, threshold);
     const guides = [];
-    if (bestX?.guide) guides.push(bestX.guide);
-    if (bestY?.guide) guides.push(bestY.guide);
+    if (bestX?.guide) guides.push({ ...bestX.guide, off: bestX.correction });
+    if (bestY?.guide) guides.push({ ...bestY.guide, off: bestY.correction });
 
     return {
         dx: bestX?.correction ?? 0,
         dy: bestY?.correction ?? 0,
         guides,
+        hitX: !!bestX,
+        hitY: !!bestY,
     };
+}
+
+/** The move that puts `value` on the nearest grid line. */
+export function gridOffset(value, size) {
+    if (!(size > 0)) return 0;
+    return Math.round(value / size) * size - value;
 }
