@@ -244,6 +244,17 @@ def _settle(part: str, path: str) -> None:
                               "Get frames again.") from None
 
 
+def _drop_pictures(path: str) -> None:
+    """Free the room of a broken clip's pictures (they are being written again). Its masks stay."""
+    with _lock, contextlib.suppress(OSError):
+        if _whole(path):
+            return
+        for f in sorted(os.scandir(path), key=lambda f: f.name != "meta.json"):        # no clip any more, then empty
+            if FILE_RE.match(f.name) and not f.name.startswith("o"):
+                with contextlib.suppress(OSError):
+                    os.remove(f.path)
+
+
 def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> str:
     """Store an IMAGE tensor [n,h,w,3+]. Returns the key; the same pictures are written only once (a
     clip that lost a file is written again). tick() runs after each frame and may raise to cancel (nothing is left
@@ -254,12 +265,16 @@ def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> s
     root = root or clip_root()
     os.makedirs(root, exist_ok=True)
     key = clip_key(images)
-    path = os.path.join(root, key)
-    with _lock:
-        if _whole(path) and touch(key, root):
-            return key
-    n, h, w = (int(v) for v in images.shape[:3])
-    pw, ph = proxy_size(w, h)
+    with using(key, root) as path:                                     # a broken copy holds the user's masks: never tidied
+        with _lock:
+            if _whole(path) and touch(key, root):
+                return key
+        n, h, w = (int(v) for v in images.shape[:3])
+        return _write(images, key, path, root, cap, tick, (n, h, w), proxy_size(w, h))
+
+
+def _write(images, key: str, path: str, root: str, cap: int, tick, shape, small) -> str:
+    (n, h, w), (pw, ph) = shape, small
     part = f"{path}.part-{uuid.uuid4().hex[:8]}"
     os.makedirs(part)
     with _lock:
@@ -275,6 +290,8 @@ def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> s
             if t % 25 == 0:                                            # the first frame tells how big the clip gets
                 estimate = written * n // (t + 1)
                 tidy(root, cap, estimate, None, written)
+                if _free(root) - (estimate - written) < DISK_SPARE:
+                    _drop_pictures(path)                               # of the broken copy; its masks stay
                 if full and (estimate > cap or _free(root) - (estimate - written) < DISK_SPARE):
                     full = False                                       # small pictures only
                     for f in os.scandir(part):
