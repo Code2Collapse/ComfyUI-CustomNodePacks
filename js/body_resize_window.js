@@ -17,6 +17,7 @@ import { timeline } from "./c2c_ui/timeline.js";
 import { button, emptyState, pillBar, section, selectRow, toggleRow } from "./c2c_ui/components.js";
 import { makeScrubInput } from "./c2c_ui/scrub_input.js";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";
+import makeMaskAdapter, { createMaskTab } from "./_body_mask_tab.js";
 
 const STYLE_ID = "c2c-body-resize-styles";
 const PAINT_SCOPE_KEY = "c2c_body_resize_paint_scope";
@@ -588,6 +589,51 @@ const CSS = `
   .c2c-body .c2c-ui-editor__left { width: 168px; }
   .c2c-body .c2c-ui-editor__right { width: 204px; }
 }
+.c2c-body .c2c-body-left[hidden],
+.c2c-body .c2c-body-right[hidden],
+.c2c-body .c2c-body-topbar[hidden],
+.c2c-body .c2c-body-overlay[hidden] {
+  display: none !important;
+}
+.c2c-body .c2c-body-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  margin-left: 10px;
+  border-radius: 6px;
+  background: var(--cu-sunken);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-body .c2c-body-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cu-ink-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.c2c-body .c2c-body-tab:hover {
+  color: var(--cu-ink);
+  background: var(--cu-raised);
+}
+.c2c-body .c2c-body-tab.is-active {
+  background: var(--cu-accent);
+  color: var(--cu-on-accent);
+  font-weight: 600;
+}
+.c2c-body .c2c-body-tab__badge {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
 `;
 
 function ensureBodyStyles() {
@@ -681,7 +727,7 @@ function nextPartId(state, base = "part") {
     return `${base}_${i}`;
 }
 
-export function openBodyResizeWindow(node, { editText = "", scale = 1, save, restored } = {}) {
+export function openBodyResizeWindow(node, { editText = "", scale = 1, save, restored, maskAdapter } = {}) {
     ensureBodyStyles();
 
     // ── runtime state ───────────────────────────────────────────────────────────────────────────────────────
@@ -697,6 +743,11 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     let removeOnSave = false;
     let pendingKind = null;
     let dirty = false;
+    let activeTab = savedRead.state ? "resize" : "mask";
+    let maskState = clone(savedRead.wrap?.find) || { objects: [], model: "auto", finder: "auto", words: "" };
+    let maskEdited = false;
+    let maskSpans = { known: [], empty: [] };
+    let maskTab = null;
 
     const history = new SnapshotHistory(80);
     let currentFrame = 0;
@@ -884,7 +935,25 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         fps: 24,
         onSeek: (f) => goToFrame(f),
         paintExtra: (g, { xOf, ch, colours }) => {
-            if (!state || !meta) return;
+            if (!meta) return;
+            if (activeTab === "mask") {
+                g.fillStyle = palette?.css.ok || colours.ok;
+                for (const sp of maskSpans.known || []) {
+                    if (!Array.isArray(sp) || sp.length < 2) continue;
+                    const x0 = xOf(Math.max(0, sp[0] | 0));
+                    const x1 = xOf(Math.min(meta.n - 1, sp[1] | 0));
+                    g.fillRect(x0 - 1, 1, Math.max(3, x1 - x0 + 2), 4);
+                }
+                g.fillStyle = palette?.css.warn || colours.warn;
+                for (const sp of maskSpans.empty || []) {
+                    if (!Array.isArray(sp) || sp.length < 2) continue;
+                    const x0 = xOf(Math.max(0, sp[0] | 0));
+                    const x1 = xOf(Math.min(meta.n - 1, sp[1] | 0));
+                    g.fillRect(x0 - 1, 5, Math.max(3, x1 - x0 + 2), 4);
+                }
+                return;
+            }
+            if (!state) return;
             // Paint spans & single-frame pips in teal (top strip, well above ruler numbers)
             g.fillStyle = palette?.css.teal || colours.ok;
             for (const s of state.paint || []) {
@@ -1754,7 +1823,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
     // ── Sync UI From State ──────────────────────────────────────────────────────────────────────────────────
     function syncLegend() {
-        if (!meta || !state) { legendEl.hidden = true; return; }
+        if (!meta || !state || activeTab === "mask") { legendEl.hidden = true; return; }
         legendEl.hidden = false;
         if (tool === "paint") {
             legendEl.innerHTML =
@@ -2061,17 +2130,18 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             needPaint = false;
         }
 
-        const activeMode = peekOriginal ? "original" : viewMode;
+        const activeMode = activeTab === "mask" ? "original" : (peekOriginal ? "original" : viewMode);
         view.draw({
             mode: activeMode,
             view: { x: cam.x * dpr, y: cam.y * dpr, scale: cam.scale * dpr },
-            outline: showOutline && !peekOriginal ? 0.9 : 0,
+            outline: activeTab === "resize" && showOutline && !peekOriginal ? 0.9 : 0,
             holeTint: 0.78,
             outlineWidth: 2 * dpr,
             colours: palette.gl,
         });
 
-        drawOverlay(body, cw, ch, dpr);
+        if (activeTab === "mask") maskTab?.refresh();
+        else drawOverlay(body, cw, ch, dpr);
     }
 
     function rotateHandlePos(line) {
@@ -2797,6 +2867,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             framePics = pics;
             view.setFrame(pics);
             syncInspector();
+            if (activeTab === "mask") maskTab?.refresh();
             scheduleRender(true, true);
         } catch (err) {
             if (!closed) showBanner(String(err?.message || err), "danger");
@@ -2869,7 +2940,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         invalidateAutos();
         tl.setFrames(meta.n, meta.fps || 24);
         emptyWrap.hidden = true;
-        legendEl.hidden = false;
+        legendEl.hidden = activeTab === "mask";
         if (!meta.has_image) showBanner("Connect image to see the plate", "warn");
         else showBanner("");
 
@@ -2877,6 +2948,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         syncTimelineMarkers();
         syncInspector();
         await goToFrame(Math.min(currentFrame, meta.n - 1));
+        if (activeTab === "mask") maskTab?.refresh();
     }
 
     async function runGetFrames(isRefresh) {
@@ -2933,6 +3005,13 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
     const onKeyDown = (e) => {
         if (closed || isTyping(e.target)) return;
+        if (activeTab !== "resize") {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.code === "Space" && !e.repeat) { e.preventDefault(); togglePlay(); }
+            else if (e.key === "ArrowLeft" && meta) { e.preventDefault(); goToFrame(currentFrame - (e.shiftKey ? 10 : 1)); }
+            else if (e.key === "ArrowRight" && meta) { e.preventDefault(); goToFrame(currentFrame + (e.shiftKey ? 10 : 1)); }
+            return;
+        }
         if (e.key === "\\" || e.code === "Backslash") {
             e.preventDefault();
             if (!peekOriginal) { peekOriginal = true; scheduleRender(false, false); }
@@ -2958,6 +3037,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     };
 
     const onKeyUp = (e) => {
+        if (activeTab !== "resize") return;
         if (e.key === "\\" || e.code === "Backslash") {
             if (peekOriginal) { peekOriginal = false; scheduleRender(false, false); }
             return;
@@ -2971,7 +3051,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     };
 
     const onWinCaptureKey = (e) => {
-        if (closed || e.key !== "Escape") return;
+        if (closed || activeTab !== "resize" || e.key !== "Escape") return;
         if (tool === "draw" || tool === "cage_add") {
             e.preventDefault();
             e.stopImmediatePropagation();
@@ -3002,6 +3082,23 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 return;
             }
             if (savedRead.error) { ed?.setStatus(savedRead.error, "warn"); return; }    // never overwrite a newer edit
+            if (maskEdited) {
+                const wrap = clone(savedRead.wrap) || {
+                    v: 2,
+                    w: meta?.w || state?.w || 1,
+                    h: meta?.h || state?.h || 1,
+                };
+                wrap.find = clone(maskState);
+                if (state) {
+                    const out = clone(state);
+                    if (meta?.n) out.n = meta.n;
+                    save(live, writeSaved(out, wrap));
+                } else {
+                    if (meta?.n) wrap.n = meta.n;
+                    save(live, writeSaved(null, wrap));
+                }
+                return;
+            }
             if (!state) return;
             const out = clone(state);
             if (meta?.n) out.n = meta.n;
@@ -3013,6 +3110,8 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             stopPlay();
             if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
             try { ro?.disconnect(); } catch (_) { /* ignore */ }
+            maskTab?.destroy();
+            maskTab = null;
             ed?.el?.removeEventListener("keydown", onKeyDown);
             ed?.el?.removeEventListener("keyup", onKeyUp);
             window.removeEventListener("keydown", onWinCaptureKey, true);
@@ -3030,6 +3129,93 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     ed.el.dataset.cuPack = "cnp";
     ed.el.appendChild(helpEl);
     palette = readPalette(ed.el);
+
+    // ── Header Tab Switch (Mask / Resize) ───────────────────────────────────────────────────────────────────
+    const tabBar = document.createElement("div");
+    tabBar.className = "c2c-body-tabs";
+    tabBar.setAttribute("role", "tablist");
+    tabBar.setAttribute("aria-label", "Editor mode");
+
+    const maskTabBtn = document.createElement("button");
+    maskTabBtn.type = "button";
+    maskTabBtn.className = "c2c-body-tab";
+    maskTabBtn.setAttribute("role", "tab");
+    maskTabBtn.textContent = "Mask";
+
+    const resizeTabBtn = document.createElement("button");
+    resizeTabBtn.type = "button";
+    resizeTabBtn.className = "c2c-body-tab";
+    resizeTabBtn.setAttribute("role", "tab");
+    const resizeLbl = document.createElement("span");
+    resizeLbl.textContent = "Resize";
+    const resizeBadge = document.createElement("span");
+    resizeBadge.className = "c2c-body-tab__badge";
+    resizeBadge.textContent = `${Math.round((Number(scale) || 1) * 100)}%`;
+    resizeTabBtn.append(resizeLbl, " ", resizeBadge);
+
+    tabBar.append(maskTabBtn, resizeTabBtn);
+    const headerEl = ed.el.querySelector(".c2c-ui-editor__header");
+    const headerActionsEl = headerEl?.querySelector(".c2c-ui-editor__header-actions");
+    if (headerEl && headerActionsEl) headerEl.insertBefore(tabBar, headerActionsEl);
+
+    maskTab = createMaskTab({
+        host: {
+            left: ed.el.querySelector(".c2c-ui-editor__left"),
+            right: ed.el.querySelector(".c2c-ui-editor__right"),
+            stage: stageEl,
+            toScreen,
+            toFrame,
+            frameSize: () => (meta ? [meta.w, meta.h] : null),
+            onMaskSpans: (sp) => {
+                maskSpans = sp || { known: [], empty: [] };
+                tl.repaint();
+            },
+        },
+        adapter: maskAdapter || makeMaskAdapter(node),
+        getFrame: () => currentFrame,
+        setFrame: (f) => goToFrame(f),
+        frameCount: () => meta?.n || 0,
+        getState: () => maskState,
+        setState: (next) => {
+            maskState = next;
+            maskEdited = true;
+        },
+        onChange: () => markDirty(),
+    });
+
+    function setActiveTab(next) {
+        activeTab = next === "mask" ? "mask" : "resize";
+        const isMask = activeTab === "mask";
+        maskTabBtn.classList.toggle("is-active", isMask);
+        maskTabBtn.setAttribute("aria-selected", String(isMask));
+        resizeTabBtn.classList.toggle("is-active", !isMask);
+        resizeTabBtn.setAttribute("aria-selected", String(!isMask));
+
+        leftPane.hidden = isMask;
+        rightPane.hidden = isMask;
+        topbar.hidden = isMask;
+        ovCanvas.hidden = isMask;
+        legendEl.hidden = isMask || !meta || !state;
+
+        if (isMask) {
+            maskTab.show();
+        } else {
+            maskTab.hide();
+            syncInspector();
+        }
+        tl.repaint();
+        scheduleRender(false, false);
+    }
+
+    maskTabBtn.addEventListener("click", () => setActiveTab("mask"));
+    resizeTabBtn.addEventListener("click", () => setActiveTab("resize"));
+    stageEl.addEventListener("wheel", (e) => {
+        if (activeTab !== "mask" || !meta) return;
+        e.preventDefault();
+        const r = stageEl.getBoundingClientRect();
+        zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    setActiveTab(activeTab);
 
     ed.el.addEventListener("keydown", onKeyDown);
     // a rebuilt row or a button that hides itself drops the keyboard focus on the page; give it back to the window, else
