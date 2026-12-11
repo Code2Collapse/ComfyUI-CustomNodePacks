@@ -18,7 +18,7 @@
  * Nothing here is saved: the card widget is serialize=false, open "More" folds live in node.properties.c2c_card_open.
  */
 import { app } from "../../scripts/app.js";
-import { mountWidgetCard, autoRows, openHelpCard, closeHelpCard, drawHelpBadge, hitsBadge, keepShownHeight, showBadge } from "./c2c_ui/index.js";
+import { mountWidgetCard, autoRows, openHelpCard, closeHelpCard, drawHelpBadge, hitsBadge, showBadge } from "./c2c_ui/index.js";
 import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { stripeFor } from "./_c2c_brand.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
@@ -265,9 +265,6 @@ app.registerExtension({
             },
         },
     ],
-    nodeCreated(node) {
-        if (c2cFolder(node?.constructor?.nodeData)) keepShownHeight(node);
-    },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!c2cFolder(nodeData)) return;
         try { installHelpBadge(nodeType); } catch (err) { __c2cReport("c2c_widget_cards", err); }
