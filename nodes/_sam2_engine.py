@@ -388,11 +388,24 @@ class Session:
                 "fixes": [(s.keys[0], s.lo, s.hi, sorted(s.keep)) for s in self._steps[1:]]}
 
     # work
-    def preview(self, key: Key) -> np.ndarray:
-        """The mask this key gives on its own frame; exactly what track() / fix() will use there."""
+    def preview(self, key: Key, on: Optional[np.ndarray] = None) -> np.ndarray:
+        """The mask this key gives on its own frame; exactly what track() / fix() will use there. ``on``: the [H, W]
+        mask of that frame that its clicks correct, for a session that has not tracked the clip itself."""
         self._check(key)
-        i = self._step_of(key.frame)
-        return self._unpack(self._key_out(key, self._base(key, i))[1])
+        base = self._base(key, self._step_of(key.frame)) if on is None else np.packbits(on, axis=None)
+        return self._unpack(self._key_out(key, base)[1])
+
+    def resume(self, keys: Iterable[Key], mask_of: Callable[[int], np.ndarray]) -> None:
+        """Take over a finished clip that another session tracked, so that fix() can go on from it. mask_of(frame) is its
+        [H, W] bool mask; keys are the ones it came from, with a frame that a fix made as Key(frame, mask=its mask)."""
+        if self._steps:
+            raise ValueError("This session already has a track.")
+        keys = sorted(keys, key=lambda k: k.frame)
+        for k in keys:
+            self._check(k)
+        masks = [np.packbits(mask_of(f), axis=None) for f in range(self.n)]
+        outs = {k.frame: self._key_out(k, None)[0] for k in keys}
+        self._steps, self._masks = [_Step(keys, 0, self.n - 1, first=True, undo={}, outs=outs)], masks
 
     def track(self, keys: Iterable[Key], cancel: Callable[[], bool] = _never, span=None) -> Iterator[Tuple[int, np.ndarray]]:
         """Start over: forward from the first key to the end, then backward to frame 0."""

@@ -41,7 +41,14 @@ that are already there, the window gives the new ones free numbers: "id" must di
 
 OBJ has the form of the saved edit's find.objects (design section 7): {"id": 1, "label": "Bird", "is": "bird",
 "keys": {"40": {"boxes": [{"box": [x0,y0,x1,y1], "label": 1}], "points": [{"x","y","label": 1|0}]}}}, all 0..1. Other
-fields are ignored. find() adds "chip": {"score", "word", "sure", "frame", "box", "cut_off"}; leave "chip" out of the
+fields are ignored. A frame with a box or a + marks the subject on its own; a - beside them keeps a part out. A frame
+with only - points CUTS FROM THE TRACKED MASK: it takes the part under each - out of the mask that frame has from the
+other marks, and the track carries that to both sides up to the next marked frame. "click" shows it at once; when those other
+marks are not tracked yet, it tracks them first. Several such frames are cut one after the other, by their "turn"
+("keys": {"70": {"points": [...], "turn": 2}}, a whole number, without it 0), then by frame number: give each new cut a
+higher turn than the last, and it works on the picture the user saw. Each cut is one more pass over the clip; passes
+already in the store are not done again. A + added to such a frame makes it a frame that marks the subject on its own.
+A subject with no box and no + anywhere, or a cut on a frame where it has no mask, is bad_request. find() adds "chip": {"score", "word", "sure", "frame", "box", "cut_off"}; leave "chip" out of the
 saved edit.
   label  Person / Bird / Snake / Creature, or the typed word; look-alikes get a letter: Bird A, Bird B
   is     person | bird | snake | four | any     (front and ignore are the user's choice)
@@ -618,11 +625,36 @@ def _number(obj) -> int:
     return n
 
 
+def _chain(obj: dict, n: int = 0) -> Tuple[list, list]:
+    """(keys that mark the subject, keys that only cut from its tracked mask, in their order). With n, the number of
+    frames, the marks must also be complete enough to work with."""
+    keys = keys_of(obj)
+    cuts = [k for k in keys if k.box is None and not any(v for _x, _y, v in k.points)]
+    turn = {int(f): k.get("turn", 0) for f, k in obj["keys"].items()}
+    for k in cuts:
+        if type(turn[k.frame]) is not int or turn[k.frame] < 0:
+            raise AutoError("bad_request", f"The turn of the cut on frame {k.frame} must be a whole number from 0.")
+    starts = [k for k in keys if k not in cuts]
+    if n and not starts:
+        raise AutoError("bad_request", f"{obj.get('label') or 'This subject'} has only - clicks. Click it with + or draw "
+                                       "a box around it on one frame first, then cut.")
+    if n and len({k.frame for k in keys}) != len(keys):
+        raise AutoError("bad_request", "Two sets of marks have the same frame number. Put them together.")
+    far = next((k.frame for k in keys if n and not 0 <= k.frame < n), None)
+    if far is not None:
+        raise AutoError("bad_request", f"Frame {far} is outside the clip ({n} frames).")
+    return starts, sorted(cuts, key=lambda k: (turn[k.frame], k.frame))
+
+
 def recipe_name(key: str, path: str, obj: dict) -> str:
     """MID: the name of the object's masks, in the clip store and as the folder of a finished track. Only what changes
     the pixels counts: not the number, label, grow or feather. The edit's find.masks can stay empty, because this name
     follows from the recipe."""
-    marks = [[k.frame, [list(p) for p in k.points], list(k.box or ())] for k in keys_of(obj)]
+    return _name(key, path, *_chain(obj))
+
+
+def _name(key: str, path: str, starts: Sequence, cuts: Sequence) -> str:
+    marks = [[k.frame, [list(p) for p in k.points], list(k.box or ())] for k in (*starts, *cuts)]
     return clips.recipe_hash(key, f"{os.path.basename(path)}:{os.path.getsize(path)}", {"track": 1, "keys": marks})
 
 
@@ -672,16 +704,100 @@ def _say(work):
         raise AutoError("bad_request", str(exc)) from exc
 
 
+def _kept(clip, name: str):
+    """A finished track of these marks from an earlier Run, or None."""
+    m = (clips.load_masks(name) or {}).get(1)
+    return m if m is not None and (m.n, m.h, m.w) == (clip.n, clip.ph, clip.pw) and m.known().all() else None
+
+
+def _tracked(clip, name: str):
+    """The same, or a finished track in the clip store."""
+    m = _stored(clip, name)
+    return m if m is not None and m.known().all() else _kept(clip, name)
+
+
+def _passes(clip, path: str, obj: dict) -> int:
+    """How many walks over the clip track(obj) still needs."""
+    starts, cuts = _chain(obj, clip.n)
+    names = [_name(clip.key, path, starts, cuts[:i]) for i in range(len(cuts) + 1)]
+    if _kept(clip, names[-1]):
+        return 0
+    return next((i for i, name in enumerate(reversed(names[:-1]), 1) if _tracked(clip, name)), len(names))
+
+
+def _walk(clip, path: str, starts: list, cuts: list, tick, cancel) -> bool:
+    """Track these marks into the clip store, reusing every finished pass before them. True = cancelled."""
+    name, before = _name(clip.key, path, starts, cuts), None
+    if cuts:
+        ready = _tracked(clip, _name(clip.key, path, starts, cuts[:-1]))
+        if ready is None:
+            if _walk(clip, path, starts, cuts[:-1], tick, cancel):
+                return True
+            ready = _tracked(clip, _name(clip.key, path, starts, cuts[:-1]))
+        before = [np.packbits(ready.read(t)) for t in range(clip.n)]   # in RAM: the store may drop an old pass
+    out = clip.masks(name, create=True)
+
+    def old(t):
+        return np.unpackbits(before[t], count=clip.ph * clip.pw).reshape(clip.ph, clip.pw).astype(bool)
+
+    def run():
+        from ._sam2_engine import Key
+        s = _session(clip, path)
+        if not cuts:
+            frames = s.track(starts, cancel)
+        else:
+            _something(cuts[-1], old(cuts[-1].frame))
+            marks = starts + [Key(k.frame, mask=old(k.frame)) for k in cuts[:-1]]
+            s.resume(marks, old)
+            for k in marks:                                            # marked frames keep their own mask
+                out.write(k.frame, old(k.frame))
+            frames = s.fix(cuts[-1], cancel=cancel)
+        for f, mask in frames:
+            out.write(f, mask)
+            tick()
+        return s.cancelled
+
+    if _say(run):
+        return True
+    try:
+        clips.save_masks(name, {1: out})
+    except OSError as exc:                                             # costs time on the next Run, not the result
+        log.warning("[C2C] The track could not be kept for the next Run: %s", exc)
+    return False
+
+
+def _something(key, mask: np.ndarray) -> None:
+    if not mask.any():
+        raise AutoError("bad_request", f"The subject has no mask on frame {key.frame}, so there is nothing to cut. Use - on "
+                                       "a frame where it has one, or click the subject with +.")
+
+
 def cut(key: str, obj: dict, frame: int, model: str = "auto") -> dict:
-    """The mask the object's marks give on one frame, without tracking; track() gives the same one there.
+    """The mask the object's marks give on one frame; track() gives the same one there. Nothing is tracked, except for a
+    cut (only - points) whose other marks are not tracked yet.
     {"id", "masks": MID, "frame", "area": share of the picture, "model", "title"}"""
     clip, num = clips.Clip(key), _number(obj)
     k = next((k for k in keys_of(obj) if k.frame == int(frame)), None)
     if k is None:
         raise AutoError("bad_request", f"There is no mark of this subject on frame {frame}.")
+    starts, cuts = _chain(obj, clip.n)
     title, path = _tracker_file(model)
     with clips.using(key):
-        mask = _say(lambda: _session(clip, path).preview(k))
+        i = next((i for i, c in enumerate(cuts) if c.frame == k.frame), None)
+        under = None
+        if i is not None:                                              # the mask this cut is made on
+            base = _name(key, path, starts, cuts[:i])
+            ready = _stored(clip, base)
+            if ready is None or not ready.known()[k.frame]:
+                ready = _tracked(clip, base)
+            if ready is None:
+                _walk(clip, path, starts, cuts[:i], _ticker(clip.n * _passes(clip, path, {
+                    **obj, "keys": {f: v for f, v in obj["keys"].items() if int(f) not in {c.frame for c in cuts[i:]}}})),
+                    lambda: False)
+                ready = _tracked(clip, base)
+            under = ready.read(k.frame)
+            _something(k, under)
+        mask = _say(lambda: _session(clip, path).preview(k, under))
         name = recipe_name(key, path, obj)
         clip.masks(name, create=True).write(k.frame, mask)
     return {"id": num, "masks": name, "frame": k.frame, "area": round(float(mask.mean()), 5), "model": os.path.basename(path),
@@ -695,34 +811,20 @@ def track(key: str, obj: dict, model: str = "auto", tick: Optional[Callable[[], 
 
     {"id", "masks": MID, "n", "done": frames in the store, "cancelled", "cached": no model was needed, "empty": [[a, b], ...],
      "model": file name, "title"}. tick() runs after each frame and may raise (ComfyUI's Cancel): finished frames stay."""
-    clip, num, keys = clips.Clip(key), _number(obj), keys_of(obj)
+    clip, num = clips.Clip(key), _number(obj)
+    starts, cuts = _chain(obj, clip.n)
     title, path = _tracker_file(model)
     name = recipe_name(key, path, obj)
-    tick = tick or _ticker(clip.n)
-
-    def walk():
-        s = _session(clip, path)
-        for f, mask in s.track(keys, cancel):
-            out.write(f, mask)
-            tick()
-        return s.cancelled
-
     with clips.using(key):
-        out = clip.masks(name, create=True)
-        ready = (clips.load_masks(name) or {}).get(1)
-        cached = ready is not None and (ready.n, ready.h, ready.w) == (clip.n, clip.ph, clip.pw) and bool(ready.known().all())
-        stopped = False
+        ready, stopped = _kept(clip, name), False
+        cached = ready is not None
         if cached:
+            out = clip.masks(name, create=True)
             for t in range(clip.n):
                 out.write(t, ready.read(t))
         else:
-            stopped = _say(walk)
-            if not stopped:
-                try:
-                    clips.save_masks(name, {1: out})
-                except OSError as exc:                                 # costs time on the next Run, not the result
-                    log.warning("[C2C] The track could not be kept for the next Run: %s", exc)
-        known, empty = out.state()
+            stopped = _walk(clip, path, starts, cuts, tick or _ticker(clip.n * _passes(clip, path, obj)), cancel)
+        known, empty = clip.masks(name, create=True).state()
     return {"id": num, "masks": name, "n": clip.n, "done": int(known.sum()), "cancelled": stopped, "cached": cached,
             "empty": ranges(empty), "model": os.path.basename(path), "title": title}
 
@@ -770,9 +872,11 @@ def full_masks(key: str, name: str, images=None, size: Optional[Tuple[int, int]]
     if masks is None:
         raise AutoError("bad_request", "This subject is not tracked yet.")
     out = np.zeros((clip.n, H, W), np.float32) if out is None else out
+    tick = tick or _ticker(clip.n)
     for t in range(clip.n):
         rgb = images[t, ..., :3].detach().float().cpu().numpy() if edge and images is not None else None
         out[t] = full_size(masks.read(t), rgb, (W, H))
+        tick()
     return out
 
 
@@ -873,16 +977,15 @@ def _job(body: dict) -> dict:
             raise AutoError("bad_request", "The click has no frame number.")
         return cut(key, body.get("object"), body["frame"], model)
     if do == "track":
-    tick = tick or _ticker(clip.n)
         objs = body.get("objects")
         if not isinstance(objs, list) or not objs:
             raise AutoError("bad_request", "Mark a subject first, then track.")
-        tick()
         if len({_number(o) for o in objs}) != len(objs):
             raise AutoError("bad_request", "Two subjects have the same number.")
         for o in objs:                                                 # a bad mark on the last one stops before the first
             keys_of(o)
-        tick = _ticker(len(objs) * clips.Clip(key).n)
+        clip, path = clips.Clip(key), _tracker_file(model)[1]
+        tick = _ticker(clip.n * sum(_passes(clip, path, o) for o in objs))
         return {"tracks": [track(key, o, model, tick) for o in objs]}
     raise AutoError("bad_request", f"The body node has no job {do!r}. Reload the page: it may be older than the pack.")
 
