@@ -4,6 +4,12 @@ All notable changes to ComfyUI-CustomNodePacks are documented here.
 
 ## Unreleased
 
+- **Face Landmarks: a card that explains itself** (L9.506). After a run the node shows the face with its lines, in how
+  many frames it was found, the quality in words, the mouth opening per frame, and where each output goes (for MiniMax
+  H3: `pose_keypoint` into H3 Swap Control). No face, missing model files and no input each have their own message and
+  one-click fixes. `finder_confidence` moved into the Confidence section. New last input `strength_pose_confidence_mode`
+  (`detector style`: good faces score about 0.8 instead of 0.2, so H3 Swap Control draws them; one click on the card); the default and all outputs are unchanged. Docs say
+  plainly what H3 can and cannot take from landmarks (shape yes, skin folds and texture no).
 - **Lock parameter values** (C2C Vault V6, no new node). Right-click a node, a selection or a group ›
   **🔒 Lock parameter values…**: the values of its widgets are encrypted in the workflow with a password that never
   leaves the browser (PBKDF2-SHA256 600 000 + AES-256-GCM, node type and value names bound to the ciphertext). The

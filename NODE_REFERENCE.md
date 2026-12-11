@@ -600,7 +600,7 @@ Limits: speed-up on real multi-GPU hardware is not measured yet; ControlNet and 
 
 **Shown in the menu as:** Face Landmarks (Facepoints, 620 + 68/98)
 
-Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. Outputs OpenPose POSE_KEYPOINT (face = 68 + 2 pupils, pixels), a white-dot control image, an overlay, a face mask and JSON with every set. Video: the box follows the face's own points frame to frame. Weights are CC BY-NC 4.0 (non-commercial use only) and are downloaded only with allow_download, into models/facepoints.
+Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. Outputs OpenPose POSE_KEYPOINT (face = 68 + 2 pupils, pixels), a dot picture for viewing, an overlay, a face mask and JSON with every set. Video: the box follows the face's own points frame to frame. Weights are CC BY-NC 4.0 (non-commercial use only) and are downloaded only with allow_download, into models/facepoints. For MiniMax H3: connect pose_keypoint to H3 Swap Control, which draws the face lines. H3 cannot read points itself, and lines carry shape only: skin folds and texture must come from the filmed picture.
 
 Advanced controls (the node's collapsible sections):appearance_ (colours), strength_ (opacity, intensity, pose confidence), resolution_ (processing and output size; everything stays aligned), screening_ (face / point confidence, how unsure points are drawn, rejected faces in JSON), mask_ (grow, shrink, feather, softness, threshold, hull smoothing, preview), temporal_ (landmark smoothing, scene cuts, stable face order). The defaults give the original output.
 
@@ -626,7 +626,7 @@ Advanced controls (the node's collapsible sections):appearance_ (colours), stren
 |---|---|---|---|
 | `face_mask` | `MASK` |  | A mask over the face (per frame, or one for all): its box is used instead of the face finder. One face. |
 | `finder_confidence` | `FLOAT` | default `0.6`, range 0.05…0.99, step 0.01 | Minimum score for yunet / yolo faces. |
-| `confident_pct` | `FLOAT` | default `2.5`, range 0.1…10.0, step 0.1 | A point counts as sure when its calibrated error estimate is below this % of the face size (2.5 = a little above a typical good point); its confidence c is 0.5 exactly there. Unsure points are drawn faint in overlay. |
+| `confident_pct` | `FLOAT` | default `2.5`, range 0.1…10.0, step 0.1 | A point counts as sure when its calibrated error estimate is below this % of the face size; its confidence c is 0.5 exactly there. 2.5 is strict: good faces measure about 5, so c is about 0.2 for them. Unsure points are drawn faint in overlay. |
 | `appearance_scheme` | choice: `model card (default)`, `custom` | default `"model card (default)"` | Appearance. model card: the original colours (white dots on black; 620 points coloured by kind). custom: the colours below. Colours change the images only, never the POSE_KEYPOINT numbers. |
 | `appearance_landmark_colour` | `STRING` | default `"#FFFFFF"` | Appearance (custom): dot colour in landmark_image, #RRGGBB. |
 | `appearance_background_colour` | `STRING` | default `"#000000"` | Appearance (custom): landmark_image background, #RRGGBB. |
@@ -684,14 +684,15 @@ Advanced controls (the node's collapsible sections):appearance_ (colours), stren
 | `mask_extend_follow_tilt` | `BOOLEAN` | default `True` | Face mask: extend along the head's own axes (a tilted head is extended along its tilt); off = the picture's axes. |
 | `mask_extend_falloff` | `FLOAT` | default `0.0`, range 0.0…300.0, step 1.0 | Face mask: soft fall-off of the extended band, % of the face height (0 = hard). |
 | `screening_robust_detection` | choice: `auto (when a frame finds no face)`, `off`, `always` | default `"auto (when a frame finds no face)"` | Screening: low light, colour casts and motion blur. auto: a frame where no face is found is analysed and retried on enhanced copies (light, colour, deblur, a 1.5x look) and then with a nearby frame's face box; always: every frame is detected on the enhanced copy; off: as before. The copies are only shown to the detector - every output keeps the original footage. |
+| `strength_pose_confidence_mode` | choice: `model error (as before)`, `detector style` | default `"model error (as before)"` | Strength: the scale of the confidence values in pose_keypoint. model error: as before, a good face is about 0.2. detector style: a good face is about 0.8 and a doubtful one stays low, like DWPose or SDPose - choose it when a node you connect draws nothing (H3 Swap Control skips points under its 0.3 gate). Coordinates are unchanged. |
 
 **Outputs**
 
 | # | Name | Type | What it is |
 |---|---|---|---|
-| 0 | `pose_keypoint` | `POSE_KEYPOINT` | OpenPose JSON per frame; face_keypoints_2d = 68 iBUG points + 2 pupils (70 x [x, y, c], pixels of the output size). strength_pose_confidence_scale / screening_point_confidence_min change c only. |
-| 1 | `landmark_image` | `IMAGE` | The chosen landmark set as dots (white on black by default) - a control image. |
-| 2 | `overlay` | `IMAGE` | The input with the points drawn (620: coloured by kind, unsure points dim / faded / hidden). |
+| 0 | `pose_keypoint` | `POSE_KEYPOINT` | For H3: connect to H3 Swap Control. OpenPose JSON per frame; face_keypoints_2d = 68 iBUG points + 2 pupils (70 x [x, y, c], pixels of the output size). strength_pose_confidence_scale / screening_point_confidence_min change c only. |
+| 1 | `landmark_image` | `IMAGE` | The chosen landmark set as dots (white on black by default), for viewing. H3 has no control type made of dots: for H3 connect pose_keypoint to H3 Swap Control. |
+| 2 | `overlay` | `IMAGE` | The input with the points drawn, to check them by eye (620: coloured by kind, unsure points dim / faded / hidden). |
 | 3 | `face_mask` | `MASK` | Filled hull of the face points, 0..1 (grow / shrink / feather / softness / threshold when set). |
 | 4 | `landmarks_json` | `STRING` | Every set per frame and face: 620 points with std, 68, 98, iris, box, confidence; raw points when smoothed; screened points and rejected faces when asked. |
 

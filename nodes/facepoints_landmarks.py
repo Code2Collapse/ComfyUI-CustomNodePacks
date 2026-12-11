@@ -44,7 +44,11 @@ YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detectio
 FOLDER = "facepoints"
 STD_CALIBRATION = 1.34          # model card: "multiply std by 1.34 to calibrate on average"
 LOST_FACTOR = 4.0               # a face whose median std passes 4 x the threshold: no face in the box
-CONFIDENT_PCT = 2.5             # model card NME ~3.3 % of eye distance ~ 1.3 % of face size: a typical good point
+CONFIDENT_PCT = 2.5             # strict: good faces measure about 5 % (L9.506), so their confidence c is about 0.2
+# L9.506, the calibrated median error as % of the face size, measured on two clips and on degraded copies of them:
+# clean 3.9-5.8, blurred or dark 6.0-8.0; past 10 (LOST_FACTOR x CONFIDENT_PCT) the face is rejected.
+QUALITY_STEPS = ((6.0, "good"), (8.0, "usable"))
+POSE_CONF_MODES = ("model error (as before)", "detector style")
 
 FINDER_YUNET = "yunet (finds faces)"
 FINDER_WHOLE = "whole image (already a face crop)"
@@ -243,6 +247,13 @@ def confidence(std_px: np.ndarray, side: float, confident_pct: float) -> np.ndar
     thr = max(1e-6, float(confident_pct) / 100.0 * float(side))
     s = np.asarray(std_px, np.float64) * STD_CALIBRATION
     return 1.0 / (1.0 + (s / thr) ** 2)
+
+
+def detector_confidence(std_px: np.ndarray, side: float) -> np.ndarray:
+    """0..1 on the scale pose detectors use, for nodes that skip points under about 0.3 (L9.506). From the same error
+    estimate: 0.95 at 3.7 % of the face size, 0.8 at 5 %, 0.5 at 6.6 %, 0.1 at 10 % (where a face is rejected)."""
+    pct = np.asarray(std_px, np.float64) * STD_CALIBRATION / max(1e-6, float(side)) * 100.0
+    return 1.0 / (1.0 + (pct / 6.6) ** 5)
 
 
 def openpose_face70(face: dict, classes: np.ndarray, conf_face: float, conf_iris: np.ndarray) -> List[float]:
@@ -491,6 +502,13 @@ def _controls_spec() -> dict:
                                        "1.5x look) and then with a nearby frame's face box; always: every frame is "
                                        "detected on the enhanced copy; off: as before. The copies are only shown to "
                                        "the detector - every output keeps the original footage."}))
+    # L9.506: nodes that draw or read the pose skip points under about 0.3; the model's own scale puts good faces at 0.2
+    c["strength_pose_confidence_mode"] = (list(POSE_CONF_MODES), ({"default": POSE_CONF_MODES[0], "tooltip":
+                                          "Strength: the scale of the confidence values in pose_keypoint. model error: "
+                                          "as before, a good face is about 0.2. detector style: a good face is about "
+                                          "0.8 and a doubtful one stays low, like DWPose or SDPose - choose it when a "
+                                          "node you connect draws nothing (H3 Swap Control skips points under its 0.3 "
+                                          "gate). Coordinates are unchanged."}))
     for name, spec in c.items():
         spec[1]["c2c_section"] = CONTROL_SECTIONS[name.split("_")[0]]
     return c
@@ -514,9 +532,11 @@ class FacepointsLandmarksC2C:
     DESCRIPTION = (
         "Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, "
         "plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. "
-        "Outputs OpenPose POSE_KEYPOINT (face = 68 + 2 pupils, pixels), a white-dot control image, an overlay, a face "
+        "Outputs OpenPose POSE_KEYPOINT (face = 68 + 2 pupils, pixels), a dot picture for viewing, an overlay, a face "
         "mask and JSON with every set. Video: the box follows the face's own points frame to frame. Weights are "
         "CC BY-NC 4.0 (non-commercial use only) and are downloaded only with allow_download, into models/facepoints."
+        "\n\nFor MiniMax H3: connect pose_keypoint to H3 Swap Control, which draws the face lines. H3 cannot read points "
+        "itself, and lines carry shape only: skin folds and texture must come from the filmed picture."
         "\n\nAdvanced controls (the node's collapsible sections):appearance_ (colours), strength_ (opacity, intensity, pose "
         "confidence), resolution_ (processing and output size; everything stays aligned), screening_ (face / point "
         "confidence, how unsure points are drawn, rejected faces in JSON), mask_ (grow, shrink, feather, softness, "
@@ -533,8 +553,8 @@ class FacepointsLandmarksC2C:
                                             "tooltip": "Minimum score for yunet / yolo faces."}),
             "confident_pct": ("FLOAT", {"default": CONFIDENT_PCT, "min": 0.1, "max": 10.0, "step": 0.1,
                                         "tooltip": "A point counts as sure when its calibrated error estimate is "
-                                                   "below this % of the face size (2.5 = a little above a typical good point); its confidence c is 0.5 "
-                                                   "exactly there. Unsure points are drawn faint in overlay."}),
+                                                   "below this % of the face size; its confidence c is 0.5 exactly there. 2.5 is "
+                                                   "strict: good faces measure about 5, so c is about 0.2 for them. Unsure points are drawn faint in overlay."}),
         }
         optional.update(_controls_spec())                 # A27 FACE-001, appended after the original inputs
         return _with_layout({
@@ -570,15 +590,17 @@ class FacepointsLandmarksC2C:
     RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("pose_keypoint", "landmark_image", "overlay", "face_mask", "landmarks_json")
     OUTPUT_TOOLTIPS = (
-        "OpenPose JSON per frame; face_keypoints_2d = 68 iBUG points + 2 pupils (70 x [x, y, c], pixels of the "
+        "For H3: connect to H3 Swap Control. OpenPose JSON per frame; face_keypoints_2d = 68 iBUG points + 2 pupils (70 x [x, y, c], pixels of the "
         "output size). strength_pose_confidence_scale / screening_point_confidence_min change c only.",
-        "The chosen landmark set as dots (white on black by default) - a control image.",
-        "The input with the points drawn (620: coloured by kind, unsure points dim / faded / hidden).",
+        "The chosen landmark set as dots (white on black by default), for viewing. H3 has no control type made of dots: "
+        "for H3 connect pose_keypoint to H3 Swap Control.",
+        "The input with the points drawn, to check them by eye (620: coloured by kind, unsure points dim / faded / "
+        "hidden).",
         "Filled hull of the face points, 0..1 (grow / shrink / feather / softness / threshold when set).",
         "Every set per frame and face: 620 points with std, 68, 98, iris, box, confidence; raw points when "
         "smoothed; screened points and rejected faces when asked.",
     )
-    FUNCTION = "run"
+    FUNCTION = "run_with_card"
     CATEGORY = "C2C/Face"
 
     # ---- controls ----------------------------------------------------------------------------------------------
@@ -596,6 +618,7 @@ class FacepointsLandmarksC2C:
         from .facepoints_controls import MASK_PARTS, HEAD_REFINE
         from .facepoints_controls import ROBUST_MODES
         for k, allowed in (("mask_part", MASK_PARTS), ("mask_head_refine", HEAD_REFINE),
+                           ("strength_pose_confidence_mode", POSE_CONF_MODES),
                            ("screening_robust_detection", ROBUST_MODES)):
             if d[k] not in allowed:
                 raise ValueError(f"{k}: unknown value {d[k]!r} (one of {', '.join(allowed)})")
@@ -617,6 +640,17 @@ class FacepointsLandmarksC2C:
                 "kinds": {k: col(f"appearance_colour_{k}") for k in CLASS_BGR},
                 "set68": col("appearance_colour_68"), "set98": col("appearance_colour_98"),
                 "kinds_on_lm": bool(c["appearance_kinds_on_landmark_image"])}
+
+    def run_with_card(self, image, **kw):
+        """run() plus the small result card the node shows (js/face_landmarks_card.js)."""
+        result = self.run(image, **kw)
+        info, self._info = getattr(self, "_info", None), None
+        try:
+            card = result_card(info, image)
+        except Exception as exc:  # noqa: BLE001 - the card is display only, the outputs are complete
+            LOG.warning("Face Landmarks: the result card could not be made (%s)", exc)
+            card = None
+        return {"ui": {"c2c_face_card": [card]} if card else {}, "result": result}
 
     def run(self, image, face_finder=FINDER_YUNET, max_faces=1, passes=3, track_video=True,
             landmark_set=SETS[0], point_size=3, allow_download=False, face_mask=None, finder_confidence=0.6,
@@ -817,7 +851,12 @@ class FacepointsLandmarksC2C:
                                                   "box": O.box(f["box"]), "std": O.length(f["std"]),
                                                   "face_size_px": float(O.length(f["face_size_px"]))}
                         outs.append(g)
-                        face70 = openpose_face70(g, classes, f["conf_face"], f["conf620"][classes == "iris"])
+                        c_face, c_iris = f["conf_face"], f["conf620"][classes == "iris"]
+                        if c["strength_pose_confidence_mode"] == POSE_CONF_MODES[1]:
+                            c_iris = detector_confidence(f["std"], f["face_size_px"])[classes == "iris"]
+                            c_face = float(detector_confidence(f["median_std_px"] / STD_CALIBRATION,
+                                                               f["face_size_px"]))
+                        face70 = openpose_face70(g, classes, c_face, c_iris)
                         f["screened_pose"] = _screen_pose(face70, float(c["strength_pose_confidence_scale"]),
                                                           float(c["screening_point_confidence_min"]))
                         people.append({"pose_keypoints_2d": [], "face_keypoints_2d": face70,
@@ -1001,7 +1040,87 @@ class FacepointsLandmarksC2C:
             info["processing_size"] = [int(P.width), int(P.height)]
             info["output_scale"] = [O.sx, O.sy]
             info["coordinates"] = "output pixels (image_size); source pixels = output / output_scale"
+        self._info = info
         return (pose, lm_t, ov_t, mk_t, json.dumps(info))
+
+
+def quality_word(error_pct: float) -> str:
+    return next((word for limit, word in QUALITY_STEPS if error_pct <= limit), "weak")
+
+
+# Same groups and colours as H3 Swap Control draws, so the picture on the card shows what H3 will be given.
+_CARD_RUNS = (((0, 16, False), (255, 191, 140)), ((17, 21, False), (255, 115, 179)), ((22, 26, False), (255, 115, 179)),
+              ((27, 30, False), (115, 230, 77)), ((31, 35, False), (115, 230, 77)), ((36, 41, True), (89, 242, 255)),
+              ((42, 47, True), (89, 242, 255)), ((48, 59, True), (115, 77, 255)), ((60, 67, True), (115, 77, 255)))
+_CARD_PX = 288
+_CARD_SAMPLES = 240
+
+
+def result_card(info: dict, image: torch.Tensor) -> dict:
+    """What the node found, in a few numbers for the panel on the node. Face = the first face of each frame, the one
+    H3 Swap Control uses by default."""
+    img = image if image.ndim == 4 else image[None]
+    frames = info["frames"]
+    err, gap, width, size = [], [], [], []
+    for fr in frames:
+        if not fr["faces"]:
+            err.append(None)
+            gap.append(None)
+            continue
+        f = fr["faces"][0]
+        p = np.asarray(f["set_68"], np.float64)
+        side = max(1e-6, f["face_size_px"])
+        err.append(round(100.0 * f["median_std_px"] / side, 2))
+        gap.append(round(100.0 * float(np.linalg.norm(p[62] - p[66])) / side, 2))
+        width.append(float(np.linalg.norm(p[48] - p[54])))
+        size.append(side)
+    found = [i for i, e in enumerate(err) if e is not None]
+    card = {"frames": len(frames), "found": len(found), "faces": max((len(f["faces"]) for f in frames), default=0)}
+    if not found:
+        d = frames[0]["diagnostics"] if frames else {}
+        card["reason"] = "rejected" if d.get("faces_rejected") else "not_found"
+        return card
+    card["error_pct"] = round(float(np.median([err[i] for i in found])), 1)
+    card["quality"] = quality_word(card["error_pct"])
+    card["face_px"], card["mouth_px"] = round(float(np.median(size))), round(float(np.median(width)))
+    step = max(1, -(-len(frames) // _CARD_SAMPLES))
+    card["step"], card["mouth"] = step, gap[::step]
+    card["mouth_min"], card["mouth_max"] = (round(v([gap[i] for i in found]), 1) for v in (min, max))
+    best = max(found, key=lambda i: gap[i])
+    card["shown_frame"] = best
+    card["picture"] = _card_picture(img[best], np.asarray(frames[best]["faces"][0]["set_68"], np.float64),
+                                    info["image_size"])
+    return card
+
+
+def _card_picture(frame: torch.Tensor, pts: np.ndarray, size) -> Optional[str]:
+    """The face of one frame with its contour lines, as a small JPEG in ComfyUI's temp folder. Returns the file name."""
+    if folder_paths is None:
+        return None
+    import uuid
+
+    import cv2
+    H, W = frame.shape[:2]
+    pts = pts * [W / float(size[0]), H / float(size[1])]
+    lo, hi = pts.min(0), pts.max(0)
+    side = max(16.0, float((hi - lo).max()) * 1.35)
+    cx, cy = (lo + hi) / 2.0
+    k = _CARD_PX / side
+    m = np.float32([[k, 0, _CARD_PX / 2 - cx * k], [0, k, _CARD_PX / 2 - cy * k]])
+    bgr = (frame[:, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()[:, :, ::-1]
+    bgr = np.ascontiguousarray(bgr)
+    if k < 0.7:
+        bgr = cv2.GaussianBlur(bgr, (0, 0), 0.45 / k)        # warpAffine has no area filter: keep a 4K face clean
+    out = cv2.warpAffine(bgr, m, (_CARD_PX, _CARD_PX), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=(32, 11, 10))
+    p = pts * k + m[:, 2]
+    for (a, b, closed), colour in _CARD_RUNS:
+        cv2.polylines(out, [np.round(p[a:b + 1] * 16).astype(np.int32)], closed, colour, 2, cv2.LINE_AA, 4)
+    folder = folder_paths.get_temp_directory()
+    os.makedirs(folder, exist_ok=True)
+    name = f"c2c_face_{uuid.uuid4().hex[:12]}.jpg"
+    cv2.imwrite(os.path.join(folder, name), out, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return name
 
 
 def _with_layout(spec: dict) -> dict:
@@ -1011,7 +1130,7 @@ def _with_layout(spec: dict) -> dict:
     layout = {
         "face_finder": {"c2c_hide_if_linked": ["face_mask"]},
         "max_faces": {"c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
-        "finder_confidence": {"c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
+        "finder_confidence": {"c2c_section": "Confidence", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
         "passes": {"c2c_section": "Tracking"},
         "track_video": {"c2c_section": "Tracking", "c2c_hide_if_linked": ["face_mask"]},
         "confident_pct": {"c2c_section": "Confidence"},

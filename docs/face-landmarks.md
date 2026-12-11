@@ -22,6 +22,36 @@ standard formats: an OpenPose `POSE_KEYPOINT`, a dot control image, an overlay, 
 set. It does not change the picture. The engine is a port of myned-ai/facepoints (code Apache-2.0); on a real face
 its points differ from upstream's by at most 0.0002 px (677af0d).
 
+## Using it with MiniMax H3
+
+Connect `pose_keypoint` to **H3 Swap Control** (ComfyUI-MiniMaxSuite), and its `control_video` and `region_mask` to
+**H3 Mask-Aware ControlNet**.
+
+| | Can H3 take it from landmarks? |
+|---|---|
+| Head turn, chin height, mouth opening, eye direction | Yes, as drawn lines, through the H3 Fun ControlNet. How strongly H3 follows them is **not tested yet** |
+| Jaw drop | Only if the mask lets the chin move: set `swap_scope` = `lower_face` (with `lips` the chin is locked) |
+| Skin folds, cheeks, pores, the small textures that move in speech | **No.** Lines hold no texture. Use the filmed picture: a source latent with partial denoise, or H3 Detail Reinject (same actor) |
+| The points or the 620 mesh directly | **No.** H3 has no such input; it would need training |
+
+- `landmark_image` is dots for viewing. H3 has no control type made of dots.
+- H3 works in blocks of 32 x 32 px. The card warns when the mouth is under 4 blocks wide: crop the face closer.
+- Good faces score about 0.2 in `pose_keypoint`, and H3 Swap Control skips points under 0.3, so with both nodes at their
+  defaults it draws nothing. The card says so and offers **Use detector style** (good faces then score about 0.8; run
+  again). The same helps any other node that draws nothing. The default stays as it was, so saved workflows do not change.
+
+## The card on the node
+
+- **Before a run** it says what is missing: the model files (with **Allow the download**), a connected picture, or a run.
+- **After a run**: the face with its lines (for a video, the frame with the widest mouth), frames found, quality, face
+  and mouth size, and the mouth opening per frame. Red bars are frames without a face.
+- **Quality** is the model's own error estimate as a share of the face size: Good up to 6 %, Usable up to 8 %, Weak
+  above. Set from two clips: clean footage measured 3.9-5.8 %, blurred or dark copies 6-8 %. It is an estimate, not a
+  measured error.
+- **No face**: **It is already a face crop** sets `face_finder` to the whole image; **Search harder** sets
+  `finder_confidence` to 0.30.
+- The last lines say where each output goes; a filled dot means connected.
+
 ## When to pick it
 
 - **Face Landmarks**: you need face points or a face-shaped mask for another node, on a still or a clip.
@@ -35,7 +65,7 @@ its points differ from upstream's by at most 0.0002 px (677af0d).
 ```
 Load Image / a video loader ─ image ─► Face Landmarks ─ pose_keypoint ──► Mask Placement (landmarks) or any
                                                       │                    OpenPose face consumer
-                                                      ├ landmark_image ─► ControlNet / Preview Image
+                                                      ├ landmark_image ─► Preview Image (dots for viewing)
                                                       ├ overlay ────────► Preview Image
                                                       ├ face_mask ──────► mask / inpaint nodes
                                                       └ landmarks_json ─► a text viewer
@@ -49,21 +79,24 @@ once, untick it.
 - `face_finder`: `yunet (finds faces)` (default), `whole image (already a face crop)`, or `yolo: <file>` for each
   YOLO face model in `models/ultralytics/bbox/`. A wired `face_mask` replaces the finder: its box is used, one face.
   While `face_mask` is wired, `face_finder`, `max_faces`, `finder_confidence` and `track_video` are hidden.
-- `max_faces` (1 by default): faces per frame, left to right. `finder_confidence` (0.6): the finder's minimum score.
+- `max_faces` (1 by default): faces per frame, left to right. `finder_confidence` (0.6, **Confidence** section): the
+  finder's minimum score.
 - `passes` (3, the released default) and `track_video` (on: each frame's box starts from the face's points in the
   previous frame) sit in the **Tracking** section.
 - `landmark_set` (**Output** section): which points are drawn into `landmark_image` - `68 + iris (OpenPose face)`,
   `98 (WFLW)` or `620 dense (GNM Head)`. `pose_keypoint` is always the 68 points + 2 pupils.
 - `confident_pct` (**Confidence** section, 2.5): a point counts as sure when its calibrated error estimate is below
-  this % of the face size; its confidence `c` is exactly 0.5 there.
+  this % of the face size; its confidence `c` is exactly 0.5 there. 2.5 is strict: good faces measure about 5 %, so
+  their `c` is about 0.2.
 
-47 more controls sit in collapsible sections, one per name prefix. With every one at its default, the points, the
+58 more controls sit in collapsible sections, one per name prefix. With every one at its default, the points, the
 pose and the mask are what the node gave before these controls existed (bit-identical tests reported in 90b1484,
 59d91e6 and 5935c7f); the default `screening_robust_detection` = auto only acts on frames where no face was found:
 - **Appearance** (`appearance_`): colours as `#RRGGBB`. They apply only with `appearance_scheme` = `custom` and never
   change the pose numbers. `appearance_line_width` sets the contour line width.
 - **Strength** (`strength_`): overlay opacity, dot intensity, how strongly unsure points are drawn, the confidence
-  below which a point counts as unsure, a multiplier for the `c` values in `pose_keypoint`, and
+  below which a point counts as unsure, a multiplier for the `c` values in `pose_keypoint`,
+  `strength_pose_confidence_mode` (`model error (as before)` or `detector style`: a good face about 0.8), and
   `strength_connection_lines` (0 = off: contour lines for the 68 and 98 sets).
 - **Resolution** (`resolution_`): `resolution_processing` finds and crops faces on a smaller frame (points still come
   back in source pixels); `resolution_output` sets the size of the images, the mask and the coordinates, so

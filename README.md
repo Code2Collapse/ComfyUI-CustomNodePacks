@@ -2141,15 +2141,28 @@ Install SeC: `cd ComfyUI/custom_nodes && git clone https://github.com/9nate-drak
 
 ## Face Landmarks: look, strength, size, screening, mask and smoothing
 
-**Face Landmarks (Facepoints, 620 + 68/98)** has 57 optional controls in six groups, in collapsible sections on the node (open a
+**Face Landmarks (Facepoints, 620 + 68/98)** has 58 optional controls in six groups, in collapsible sections on the node (open a
 section with its chip; both renderers). With every control at its default, the images are exactly what they were
-before (tested bit for bit). The name prefix gives the group:
+before (tested bit for bit).
+
+**The card on the node** answers three questions after a run: was the face found (and in how many frames), how good are
+the points (Good / Usable / Weak), and how does the mouth move. It shows the face with the lines another node would
+draw, and one line per output saying where it goes. With no face it offers one-click fixes.
+
+**For MiniMax H3:** connect `pose_keypoint` to **H3 Swap Control** (MiniMax H3 Suite). H3 cannot read landmarks itself;
+that node draws them as lines for the H3 ControlNet. Press **Use detector style** on the card, or it skips every point. Lines carry **shape only** (head turn, chin, mouth opening). They do
+**not** carry skin folds or the small textures that move when a person talks: those must come from the filmed picture.
+`landmark_image` is dots for viewing, not an H3 control picture. Details: [docs/face-landmarks.md](docs/face-landmarks.md).
+
+The name prefix gives the group:
 
 - **appearance_**: landmark-image dot and background colours; overlay colours per 620-point kind (`lmk`, `skin`, `lid`,
   `teeth_u`, `teeth_l`, `iris`) and for the 68 and 98 sets; one colour for the whole overlay. Colours are `#RRGGBB`
   and take effect with `appearance_scheme = custom`. They never change the pose numbers.
 - **strength_**: overlay opacity (real alpha), landmark-image dot intensity, how strongly unsure points are drawn,
   the confidence below which a point counts as unsure, and a multiplier for the confidence values in pose_keypoint.
+  `strength_pose_confidence_mode` = `detector style` gives good faces about 0.8 instead of about 0.2, for nodes that
+  skip points under 0.3 (default: as before).
   The coordinates are never touched. `strength_connection_lines` (0 = off) draws the face contours (jaw, brows,
   nose, eyes, lips) as lines between the points, on the landmark image and the overlay; `appearance_line_width`
   sets their width. Lines follow the published 68 and 98 point orders; the 620 dense points have none, so no lines
