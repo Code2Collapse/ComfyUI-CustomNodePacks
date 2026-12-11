@@ -141,11 +141,15 @@ def wont_fit(n: int, ram_per_frame: int, disk_per_frame: int = 0) -> str:
     """"" when n frames fit, else plain words with the number of frames that do. ram_per_frame = what must be in RAM
     at once (beyond what is already loaded), disk_per_frame = what Outputs can put on disk."""
     _total, available = _ram()
-    limits = []
+    limits, free = [], 0
+    if disk_per_frame > 0:
+        try:
+            free = shutil.disk_usage(folder()).free
+        except OSError:                                                # no folder: Outputs then uses RAM
+            ram_per_frame, disk_per_frame = ram_per_frame + disk_per_frame, 0
     if ram_per_frame > 0 and available:
         limits.append((max(0, available - RAM_SPARE) // ram_per_frame, "RAM", n * ram_per_frame, available))
     if disk_per_frame > 0:
-        free = shutil.disk_usage(folder()).free
         limits.append((max(0, free - DISK_SPARE) // disk_per_frame, "disk space", n * disk_per_frame, free))
     short = [x for x in limits if x[0] < n]
     if not short:
