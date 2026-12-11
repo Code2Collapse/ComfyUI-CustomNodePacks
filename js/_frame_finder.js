@@ -5,11 +5,15 @@
  *   1. Direct loader on the `image` input → POST /c2c/frames/plan (exact batch).
  *   2. Walk UPSTREAM: multi-frame imgs[] preview batch.
  *   3. Sibling preview scan (VHS_LoadVideo → [PreviewImage, VME]).
- *   4. Video element uniform sampling (capped by c2c.vme.sampledFrames).
- *   5. Single-frame fallback (imgs[0] or widget value).
+ *   4. The loader further up the picture chain → the same exact plan, with a note on what sits in between.
+ *   5. Video element uniform sampling (capped by c2c.vme.sampledFrames).
+ *   6. Single-frame fallback (imgs[0] or an image file widget).
+ *
+ * Every step follows links across subgraph borders, both ways (originOf).
  */
 
 import { app } from "../../scripts/app.js";
+import { linkOf } from "./_subgraph_walk.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 export const PLAN_LOADER_TYPES = new Set([
@@ -21,9 +25,25 @@ export const PLAN_LOADER_TYPES = new Set([
     "VHS_LoadImagesPath",
 ]);
 
-const SAMPLE_NOTE =
-    "Showing N evenly spaced frames from the video preview — the batch this node receives may differ. " +
-    "Connect a C2C or VHS loader directly, or queue once, for exact frames.";
+// wording: UX decision 2026-12-11
+const sampleNote = (n) =>
+    `Showing ${n} preview frame${n === 1 ? "" : "s"} — frame count or order may differ from what this node receives.`;
+const LOADER_NOTE = "Showing the original video frames (same count and order). Your mask will scale to match the " +
+    "resized input when you run.";
+
+// Nodes that give one picture out per picture in, in the same order and with the same framing (only size or colour
+// changes). Anything else between the loader and the editor gets the "may differ" note.
+const SAME_FRAMES_TYPES = new Set([
+    "Reroute", "GetVideoComponents", "ImageScaleBy", "ImageScaleToTotalPixels", "ImageScaleToMaxDimension",
+    "ImageUpscaleWithModel", "ImageInvert", "ImageBlur", "ImageSharpen", "ImageQuantize", "FilmGrainMEC",
+]);
+
+function _keepsFrames(node) {
+    const type = _nodeType(node);
+    // core Upscale Image: its "center" crop cuts the picture when the shape changes
+    if (type === "ImageScale") return _widgetValue(node, "crop") === "disabled";
+    return SAME_FRAMES_TYPES.has(type);
+}
 
 function _settingInt(id, fallback, min, max) {
     try {
@@ -82,12 +102,91 @@ function _collectLoaderWidgets(node, nodeType) {
     return widgets;
 }
 
+const SUBGRAPH_IN = -10;                                     // LiteGraph: links from a subgraph's input panel (a string in fe 1.61)
+
+const _isRoot = (graph) => !graph || graph === (app.rootGraph ?? app.graph) || graph.isRootGraph === true;
+
+/** The last run's output of a node. The frontend keys a node inside a subgraph "<subgraph id>:<node id>"; its bare id
+ *  may belong to another node of the main graph. */
+export function executedOutput(node) {
+    if (node?.id == null) return undefined;
+    const key = _isRoot(node.graph) ? String(node.id) : `${node.graph.id}:${node.id}`;
+    return app.nodeOutputs?.[key];
+}
+
+function _wrapperOf(graph, at = app.rootGraph ?? app.graph, depth = 0) {
+    if (!at || depth > 32) return null;
+    for (const n of at._nodes || at.nodes || []) {
+        if (!n?.subgraph) continue;
+        if (n.subgraph === graph) return n;
+        const deeper = _wrapperOf(graph, n.subgraph, depth + 1);
+        if (deeper) return deeper;
+    }
+    return null;
+}
+
+/** {node, slot} of the real node that feeds `input` of `node`: out of a subgraph through its input panel, and into a
+ *  subgraph node to the inner node behind its output. Null when nothing is connected. */
+export function originLink(node, input) {
+    let graph = node?.graph || app.graph;
+    let link = linkOf(graph, input?.link);
+    for (let hop = 0; link && hop < 64; hop++) {
+        if (Number(link.origin_id) === SUBGRAPH_IN) {
+            const wrapper = _wrapperOf(graph);
+            const name = graph.inputs?.[link.origin_slot]?.name;
+            const outer = wrapper?.inputs?.find((i) => i.name === name) ?? wrapper?.inputs?.[link.origin_slot];
+            graph = wrapper?.graph;
+            link = linkOf(graph, outer?.link);
+            continue;
+        }
+        const origin = graph.getNodeById?.(link.origin_id) ?? null;
+        if (!origin?.subgraph) return origin && { node: origin, slot: link.origin_slot };
+        graph = origin.subgraph;
+        link = linkOf(graph, graph.outputs?.[link.origin_slot]?.linkIds?.[0]);
+    }
+    return null;
+}
+
+export const originOf = (node, input) => originLink(node, input)?.node ?? null;
+
+const _upstream = (n) => (n?.inputs || []).filter((i) => i.link != null).map((i) => originOf(n, i)).filter(Boolean);
+
+/** Breadth-first walk from `start` towards the sources; `visit` returns a result to stop. */
+async function _walkUp(start, maxDepth, visit) {
+    const seen = new Set();
+    const queue = [[start, 0]];
+    while (queue.length) {
+        const [n, depth] = queue.shift();
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        const hit = await visit(n);
+        if (hit) return hit;
+        if (depth < maxDepth) for (const up of _upstream(n)) queue.push([up, depth + 1]);
+    }
+    return null;
+}
+
+/** The loader at the top of the picture chain, and whether every node in between keeps frames and framing. */
+function _loaderAbove(start) {
+    const seen = new Set();
+    let n = start, exact = true;
+    while (n && !seen.has(n)) {
+        seen.add(n);
+        if (PLAN_LOADER_TYPES.has(_nodeType(n)) || _nodeType(n) === "LoadVideo") return { loader: n, exact };
+        if (n.mode !== 4) exact = exact && _keepsFrames(n);  // 4 = bypassed: the picture passes through
+        const pictures = (n.inputs || []).filter((i) => i.link != null && /^(IMAGE|VIDEO|\*)$/.test(String(i.type)));
+        if (pictures.length > 1) exact = false;              // two picture inputs: which one gives the frames?
+        n = pictures.length ? originOf(n, pictures[0]) : null;
+    }
+    return null;
+}
+
 // Executed preview images of a node. Frontend 1.52.7 keeps them in app.nodeOutputs[id].images and
 // fills node.imgs only when the node is DRAWN, so a preview node that is off screen (or not yet
 // painted) has no imgs while its images exist (measured 2026-10-05: 32 in nodeOutputs, imgs null).
 function _executedUrls(n) {
     if (n?.imgs?.length) return n.imgs.map((im) => im.src);
-    const out = app.nodeOutputs?.[String(n?.id)] ?? app.nodeOutputs?.[n?.id];
+    const out = executedOutput(n);
     const list = Array.isArray(out?.images) ? out.images : [];
     return list.filter((im) => im && im.filename).map((im) =>
         `/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || "")}` +
@@ -103,22 +202,14 @@ function _withDims(src, n) {
     return src;
 }
 
-function _ancestorsOf(graph, startId, maxDepth = 32) {
+function _ancestorsOf(start, maxDepth = 32) {
     const out = new Set();
-    if (startId == null || !graph) return out;
-    const queue = [{ id: startId, depth: 0 }];
+    const queue = [[start, 0]];
     while (queue.length) {
-        const { id, depth } = queue.shift();
-        if (id == null || out.has(id)) continue;
-        out.add(id);
-        if (depth >= maxDepth) continue;
-        const n = graph.getNodeById?.(id);
-        if (!n?.inputs) continue;
-        for (const inp of n.inputs) {
-            if (inp.link == null) continue;
-            const li = graph.links?.[inp.link];
-            if (li) queue.push({ id: li.origin_id, depth: depth + 1 });
-        }
+        const [n, depth] = queue.shift();
+        if (!n || out.has(n)) continue;
+        out.add(n);
+        if (depth < maxDepth) for (const up of _upstream(n)) queue.push([up, depth + 1]);
     }
     return out;
 }
@@ -160,7 +251,11 @@ function _sourceFromUrls(urls, kind, sampled, note) {
 }
 
 async function _planFromDirectLoader(node, nodeType, maxPx = 384, fmt = "jpeg") {
-    const widgets = _collectLoaderWidgets(node, nodeType);
+    let widgets;
+    if (nodeType === "LoadVideo") {                          // core's loader: every frame of a file in input/
+        widgets = { video: _widgetValue(node, "file") };
+        nodeType = "LoadVideoC2C";
+    } else widgets = _collectLoaderWidgets(node, nodeType);
     const resp = await fetch("/c2c/frames/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -205,67 +300,27 @@ export async function findUpstreamFrameSource(node, opts = {}) {
     if (!inp) {
         return { kind: "none", count: 0, width: 0, height: 0, url: () => "", sampled: false, note: "" };
     }
-    const graph = node.graph || app.graph;
-    const directLink = graph.links?.[inp.link];
-    const sourceId = directLink?.origin_id;
-    if (sourceId == null) {
+    const source = originOf(node, inp);
+    if (!source) {
         return { kind: "none", count: 0, width: 0, height: 0, url: () => "", sampled: false, note: "" };
     }
-
-    const directNode = graph.getNodeById?.(sourceId);
-    const directType = _nodeType(directNode);
-    if (directNode && PLAN_LOADER_TYPES.has(directType)) {
+    // opts.planMaxPx: long side of the frames the caller draws (0 = the clip's own size). The video mask
+    // editor asks for full size; 384 px stretched over a 4K frame was its blurry plate (L9.36).
+    const plan = (n) => _planFromDirectLoader(n, _nodeType(n), opts.planMaxPx ?? 384, opts.planFmt ?? "jpeg");
+    if (PLAN_LOADER_TYPES.has(_nodeType(source))) {
         try {
-            // opts.planMaxPx: long side of the frames the caller draws (0 = the clip's own size). The video mask
-            // editor asks for full size; 384 px stretched over a 4K frame was its blurry plate (L9.36).
-            return await _planFromDirectLoader(directNode, directType, opts.planMaxPx ?? 384, opts.planFmt ?? "jpeg");
+            return await plan(source);
         } catch (e) {
             __c2cReport("_frame_finder.plan", e);
         }
     }
 
-    const maxVideoFrames = opts.maxVideoFrames ??
-        _settingInt("c2c.vme.sampledFrames", 32, 2, 2000);
-
     // Pass 1: walk UPSTREAM directly.
-    {
-        const visited = new Set();
-        const queue = [{ id: sourceId, depth: 0 }];
-        while (queue.length) {
-            const { id, depth } = queue.shift();
-            if (id == null || visited.has(id)) continue;
-            visited.add(id);
-            const n = graph.getNodeById?.(id);
-            if (!n) continue;
-
-            const executed = _executedUrls(n);
-            if (executed.length > 1) {
-                return _withDims(_sourceFromUrls(executed, "previews", false, ""), n);
-            }
-
-            const vid = n.videoEl || n.videoContainer?.querySelector?.("video") || null;
-            if (vid && vid.readyState >= 2) {
-                try {
-                    const frames = await _sampleVideoFrames(vid, maxVideoFrames);
-                    if (frames.length) {
-                        const note = SAMPLE_NOTE.replace("N", String(frames.length));
-                        const src = _sourceFromUrls(frames, "sampled", true, note);
-                        src.width = vid.videoWidth || 0;
-                        src.height = vid.videoHeight || 0;
-                        return src;
-                    }
-                } catch (e) { __c2cReport("_frame_finder", e); }
-            }
-
-            if (depth < 6 && n.inputs) {
-                for (const i2 of n.inputs) {
-                    if (i2.link == null) continue;
-                    const li = graph.links?.[i2.link];
-                    if (li) queue.push({ id: li.origin_id, depth: depth + 1 });
-                }
-            }
-        }
-    }
+    const up = await _walkUp(source, 6, (n) => {
+        const executed = _executedUrls(n);
+        return executed.length > 1 ? _withDims(_sourceFromUrls(executed, "previews", false, ""), n) : null;
+    });
+    if (up) return up;
 
     // Pass 2: sibling-preview scan (VHS_LoadVideo -> [PreviewImage, VME]). A preview qualifies only
     // when it shows an image this node's input derives from: one of its inputs comes STRAIGHT from the
@@ -273,64 +328,75 @@ export async function findUpstreamFrameSource(node, opts = {}) {
     // enough - a preview DOWNSTREAM of this node shows its output (the mask), and an editor that took
     // it as the plate drew on its own last result (measured 2026-10-05, L7.38: the second session of
     // LoadImage -> ImageMaskEditor -> MaskToImage -> PreviewImage edited the white-on-black mask).
-    const myAncestors = _ancestorsOf(graph, sourceId);
-    myAncestors.add(sourceId);
+    // The graphs that hold the source and this node are both searched (they differ across a subgraph border).
+    const myAncestors = _ancestorsOf(source);
     let best = null;
     let bestUrls = [];
-    const allNodes = graph._nodes || graph.nodes || [];
-    for (const n of allNodes) {
-        if (n.id === node.id) continue;
-        const urls = _executedUrls(n);
-        if (!urls.length) continue;
-        let fedFromMyChain = false;
-        let downstreamOfMe = false;
-        for (const i2 of n.inputs || []) {
-            if (i2.link == null) continue;
-            const li = graph.links?.[i2.link];
-            if (!li) continue;
-            if (myAncestors.has(li.origin_id)) fedFromMyChain = true;
-            if (li.origin_id === node.id || _ancestorsOf(graph, li.origin_id).has(node.id)) downstreamOfMe = true;
+    for (const graph of new Set([node.graph || app.graph, source.graph])) {
+        for (const n of graph?._nodes || graph?.nodes || []) {
+            if (n === node) continue;
+            const urls = _executedUrls(n);
+            if (!urls.length) continue;
+            const feeds = _upstream(n);
+            if (!feeds.some((f) => myAncestors.has(f)) || feeds.some((f) => _ancestorsOf(f).has(node))) continue;
+            if (!best || urls.length > bestUrls.length) { best = n; bestUrls = urls; }
         }
-        if (!fedFromMyChain || downstreamOfMe) continue;
-        if (!best || urls.length > bestUrls.length) { best = n; bestUrls = urls; }
     }
     if (bestUrls.length) {
         return _withDims(_sourceFromUrls(bestUrls, "previews", false, ""), best);
     }
 
-    // Pass 3: single-frame fallback.
-    {
-        const visited = new Set();
-        const queue = [{ id: sourceId, depth: 0 }];
-        while (queue.length) {
-            const { id, depth } = queue.shift();
-            if (id == null || visited.has(id)) continue;
-            visited.add(id);
-            const n = graph.getNodeById?.(id);
-            if (!n) continue;
-            const executed = _executedUrls(n);
-            if (executed.length === 1) {
-                return _withDims(_sourceFromUrls(executed, "single", false, ""), n);
+    // Pass 3: the loader behind a resize / colour node: its own frame plan, and what that means for the mask.
+    const above = _loaderAbove(source);
+    if (above) {
+        try {
+            const src = await plan(above.loader);
+            if (src.count) {
+                src.sampled = !above.exact;
+                // core Load Video -> Get Video Components hands the frames on untouched: nothing to note
+                const untouched = above.exact && _nodeType(source) === "GetVideoComponents";
+                src.note = untouched ? "" : above.exact ? LOADER_NOTE : sampleNote(src.count);
+                return src;
             }
-            const w = n.widgets?.find((w) => w.name === "image" || w.name === "video");
-            if (w?.value && typeof w.value === "string") {
-                const parts = w.value.split("/");
-                const sub = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
-                const fn = parts[parts.length - 1];
-                const url = `/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=input`;
-                return _sourceFromUrls([url], "single", false, "");
-            }
-            if (depth < 6 && n.inputs) {
-                for (const i2 of n.inputs) {
-                    if (i2.link == null) continue;
-                    const li = graph.links?.[i2.link];
-                    if (li) queue.push({ id: li.origin_id, depth: depth + 1 });
-                }
-            }
+        } catch (e) {
+            __c2cReport("_frame_finder.plan", e);
         }
     }
 
-    return { kind: "none", count: 0, width: 0, height: 0, url: () => "", sampled: false, note: "" };
+    // Pass 4: sample a video element upstream.
+    const maxVideoFrames = opts.maxVideoFrames ??
+        _settingInt("c2c.vme.sampledFrames", 32, 2, 2000);
+    const sampled = await _walkUp(source, 6, async (n) => {
+        const vid = n.videoEl || n.videoContainer?.querySelector?.("video") || null;
+        if (!vid || vid.readyState < 2) return null;
+        try {
+            const frames = await _sampleVideoFrames(vid, maxVideoFrames);
+            if (!frames.length) return null;
+            const src = _sourceFromUrls(frames, "sampled", true, sampleNote(frames.length));
+            src.width = vid.videoWidth || 0;
+            src.height = vid.videoHeight || 0;
+            return src;
+        } catch (e) { __c2cReport("_frame_finder", e); return null; }
+    });
+    if (sampled) return sampled;
+
+    // Pass 5: single-frame fallback.
+    const single = await _walkUp(source, 6, (n) => {
+        const executed = _executedUrls(n);
+        if (executed.length === 1) {
+            return _withDims(_sourceFromUrls(executed, "single", false, ""), n);
+        }
+        // a picture file only: a .mp4 opened as an image was "could not load its frames: [object Event]"
+        const w = n.widgets?.find((w) => (w.name === "image" || w.name === "video")
+            && typeof w.value === "string" && /\.(png|jpe?g|webp|gif|bmp|avif)( \[\w+\])?$/i.test(w.value));
+        if (!w) return null;
+        const parts = w.value.split("/");
+        const sub = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+        const fn = parts[parts.length - 1];
+        const url = `/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=input`;
+        return _sourceFromUrls([url], "single", false, "");
+    });
+    return single || { kind: "none", count: 0, width: 0, height: 0, url: () => "", sampled: false, note: "" };
 }
 
 /**
@@ -341,96 +407,4 @@ export async function findUpstreamFramesAsync(node, opts = {}) {
     const src = await findUpstreamFrameSource(node, opts);
     if (!src.count) return [];
     return Array.from({ length: src.count }, (_, i) => src.url(i));
-}
-
-/** Synchronous wrapper that returns [] until the async resolution completes.
- *  Prefer findUpstreamFramesAsync in new code. */
-export function findUpstreamFrames(node) {
-    if (!node.inputs) return [];
-    const inp = node.inputs.find(i => i.name === "image" && i.link != null);
-    if (!inp) return [];
-    const graph = node.graph || app.graph;
-    const directLink = graph.links?.[inp.link];
-    const sourceId = directLink?.origin_id;
-    if (sourceId == null) return [];
-
-    // Pass 1: upstream multi-frame
-    {
-        const visited = new Set();
-        const queue = [{ id: sourceId, depth: 0 }];
-        while (queue.length) {
-            const { id, depth } = queue.shift();
-            if (id == null || visited.has(id)) continue;
-            visited.add(id);
-            const n = graph.getNodeById?.(id);
-            if (!n) continue;
-            const executed = _executedUrls(n);
-            if (executed.length > 1) return executed;
-            if (depth < 6 && n.inputs) {
-                for (const i2 of n.inputs) {
-                    if (i2.link == null) continue;
-                    const li = graph.links?.[i2.link];
-                    if (li) queue.push({ id: li.origin_id, depth: depth + 1 });
-                }
-            }
-        }
-    }
-
-    // Pass 2: sibling preview scan
-    const myAncestors = _ancestorsOf(graph, sourceId);
-    myAncestors.add(sourceId);
-    let bestUrls = [];
-    const allNodes = graph._nodes || graph.nodes || [];
-    for (const n of allNodes) {
-        const urls = _executedUrls(n);
-        if (!urls.length) continue;
-        if (n.id === node.id) continue;
-        let nAnc = null;
-        for (const i2 of n.inputs || []) {
-            if (i2.link == null) continue;
-            const li = graph.links?.[i2.link];
-            if (li) {
-                nAnc = nAnc || new Set();
-                for (const a of _ancestorsOf(graph, li.origin_id)) nAnc.add(a);
-            }
-        }
-        if (!nAnc) continue;
-        let shares = false;
-        for (const a of myAncestors) {
-            if (nAnc.has(a)) { shares = true; break; }
-        }
-        if (!shares) continue;
-        if (urls.length > bestUrls.length) bestUrls = urls;
-    }
-    if (bestUrls.length) return bestUrls;
-
-    // Pass 3: single-frame fallback
-    {
-        const visited = new Set();
-        const queue = [{ id: sourceId, depth: 0 }];
-        while (queue.length) {
-            const { id, depth } = queue.shift();
-            if (id == null || visited.has(id)) continue;
-            visited.add(id);
-            const n = graph.getNodeById?.(id);
-            if (!n) continue;
-            const executed = _executedUrls(n);
-            if (executed.length === 1) return executed;
-            const w = n.widgets?.find(w => w.name === "image" || w.name === "video");
-            if (w?.value && typeof w.value === "string") {
-                const parts = w.value.split("/");
-                const sub = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
-                const fn = parts[parts.length - 1];
-                return [`/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=input`];
-            }
-            if (depth < 6 && n.inputs) {
-                for (const i2 of n.inputs) {
-                    if (i2.link == null) continue;
-                    const li = graph.links?.[i2.link];
-                    if (li) queue.push({ id: li.origin_id, depth: depth + 1 });
-                }
-            }
-        }
-    }
-    return [];
 }

@@ -1,6 +1,6 @@
 # The Matte viewer on Mask + Matting (L7.114 slice A, owner A14)
 
-Approved design: `D:/PROJECT/Custom_Nodes/docs/evidence/A14/design_matte_segment_viewer.md` with the owner's answers
+Approved design: `<workspace>/docs/evidence/A14/design_matte_segment_viewer.md` with the owner's answers
 (`owner_answers_2026-10-15.md`, round 5): hidden helper nodes through ComfyUI's own queue; execution inside the node
 with a stage cache; SAM checkpoints from `models/sam3.1/` and `models/sam3/`, strongest first. The reference (Comfy
 Pro Alpha Generator) is PolyForm Noncommercial: only its behaviour notes were used, none of its code, strings or

@@ -1,6 +1,5 @@
 /** Resolve frame source for ImageMaskEditorC2C (loaders, last run, upstream). */
-import { app } from "../../../scripts/app.js";
-import { PLAN_LOADER_TYPES, findUpstreamFrameSource } from "../_frame_finder.js";
+import { PLAN_LOADER_TYPES, executedOutput, findUpstreamFrameSource, originOf } from "../_frame_finder.js";
 import { apiUrl } from "./api.js";
 
 const RUN_NOTE = "Frames from the last run - queue again after changing the input.";
@@ -8,12 +7,7 @@ const UPSTREAM_NOTE =
     "Showing the nearest upstream preview - run once so the editor shows exactly what this node receives.";
 
 function _directUpstream(node) {
-    const inp = node.inputs?.find((i) => i.name === "image" && i.link != null);
-    if (!inp) return null;
-    const graph = node.graph || app.graph;
-    const link = graph.links?.[inp.link];
-    if (!link) return null;
-    return graph.getNodeById?.(link.origin_id) ?? null;
+    return originOf(node, node.inputs?.find((i) => i.name === "image" && i.link != null));
 }
 
 function _nodeType(node) {
@@ -22,8 +16,7 @@ function _nodeType(node) {
 
 function _runPayload(node) {
     if (node?._imeRun?.count > 0) return node._imeRun;
-    const out = app.nodeOutputs?.[String(node.id)] ?? app.nodeOutputs?.[node.id];
-    const p = out?.c2c_ime_frames?.[0];
+    const p = executedOutput(node)?.c2c_ime_frames?.[0];
     return p?.count > 0 ? p : null;
 }
 

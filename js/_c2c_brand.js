@@ -518,6 +518,7 @@ ${N} .lg-node-header {
   padding-right: 36px !important;
   border-bottom: 1px solid ${mix(55)};
 }
+${N} .lg-node-header:has(> .c2c-card__help) { padding-right: 62px !important; }
 ${N} [data-testid="decrement"], ${N} [data-testid="increment"] {
   color: ${BRAND.widgetText2};
 }

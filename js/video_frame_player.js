@@ -1102,6 +1102,8 @@ app.registerExtension({
             const px = (cw - pw) / 2;
             const py = statusBarH + 6;
             S.preview = { x: px, y: py, w: pw, h: ph };
+            // nothing loaded: only the empty state, without a "0:00 / -1:59" line, an empty picture box and a dead timeline
+            if (this._emptyEl && !(S.frameCount > 0)) return;
 
             // Preview frame (rounded inset backdrop)
             const roundRect = (x, y, w, h, r) => {

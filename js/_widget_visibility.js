@@ -148,13 +148,16 @@ export function vueFitNodeHeight(node) {
         if (--settle > 0) { requestAnimationFrame(step); return; }
         if (!el || !node.graph) { done(); return; }
         const width = node.size[0];
+        const before = node.size[1];
         try { node.setSize([width, 1]); } catch (_) { done(); return; }
         requestAnimationFrame(() => requestAnimationFrame(() => {
             done();
             const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
-            const h = (el.isConnected ? el.offsetHeight : 0) - title;
+            // the frontend may have mounted the node again since: measure the element that is there now
+            const now = el.isConnected ? el : document.querySelector(`[data-node-id="${node.id}"]`);
+            const h = (now?.offsetHeight || 0) - title;
             try {
-                if (h > 0 && node.graph) node.setSize([width, h]);
+                if (node.graph) node.setSize([width, h > 0 ? h : before]);
                 node.setDirtyCanvas?.(true, true);
             } catch (_) { /* node may be mid-removal */ }
         }));

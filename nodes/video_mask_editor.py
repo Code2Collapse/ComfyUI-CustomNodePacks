@@ -450,6 +450,27 @@ def register_routes(server) -> None:
             return web.Response(status=404)
         return web.Response(body=_mask_to_png(arr), content_type="image/png")
 
+    @routes.post("/mec/video_mask_editor/copy")
+    async def copy_session(request):
+        """A pasted node's own keyframes: everything painted in `from` is copied to the new session `to`."""
+        src = request.rel_url.query.get("from", "").strip()
+        dst = request.rel_url.query.get("to", "").strip()
+        if not _SESSION_RE.match(src) or not _SESSION_RE.match(dst) or src == dst:
+            return web.json_response({"error": "two different sessions required"}, status=400)
+        s = _get_session(src)
+        if s is None:
+            return web.json_response({"ok": True, "n_keyframes": 0})
+        with s["lock"]:
+            kfs, shape = dict(s["keyframes"]), s["shape"]
+        d = _get_session(dst, create=True)
+        with d["lock"]:
+            if d["keyframes"]:
+                return web.json_response({"error": "the target session already has keyframes"}, status=409)
+            d["keyframes"], d["shape"] = kfs, shape          # arrays are replaced, never edited in place
+        for frame, arr in kfs.items():
+            _disk_put(dst, frame, arr)
+        return web.json_response({"ok": True, "n_keyframes": len(kfs)})
+
     @routes.post("/mec/video_mask_editor/clear")
     async def clear_session(request):
         sid = request.rel_url.query.get("session", "").strip()

@@ -30,6 +30,7 @@ export {
     measureRootContent,
     canvasBackingScale,
     installZoomRepaint,
+    keepShownHeight,
 } from "./nodes2.js";
 export { lineChart, niceTicks, nearestIndex, seriesToCSV } from "./chart.js";
 export { mountPanel } from "./node_panel.js";
