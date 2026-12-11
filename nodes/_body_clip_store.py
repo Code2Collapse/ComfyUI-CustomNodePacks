@@ -8,7 +8,8 @@ decoded again and no second copy of it sits in RAM. put() reads every byte of th
   meta.json     {v, key, n, w, h, pw, ph, full}        written last; a clip without it, or with a
                                         picture missing, is written again by the next put()
   p00000.jpg    960 px wide picture (same size and quality as the window's plate pictures)
-  f00000.jpg    full size, only when the plate is larger than that and the disk has room ("full": true)
+  f00000.jpg    full size, only when the plate is larger than that and the disk has room ("full": true);
+                                        a later put() adds them when there is room again
   o1.bits       masks of object 1, see Masks
 The browser reads the pictures through core /view (type=temp, subfolder=c2c_body_clip/<key>).
 
@@ -230,7 +231,8 @@ def _same(a: str, b: str) -> bool:
 def _settle(part: str, path: str) -> None:
     """The finished folder ``part`` becomes ``path``. When a broken copy is there, its pictures are replaced one by one
     (meta.json last), so the masks in it are kept and a file somebody has open does not stop the repair."""
-    if _whole(path):
+    full = _meta(part)["full"]
+    if _whole(path) and (_meta(path)["full"] or not full):
         return                                                         # another job stored the same clip first
     if not os.path.isdir(path):
         return _move(part, path)
@@ -242,6 +244,11 @@ def _settle(part: str, path: str) -> None:
             if not _same(a, b):
                 raise OSError(f"{name} of this clip is in use by another program. Close that program and press "
                               "Get frames again.") from None
+    if not full:                                                       # left over from the copy that broke
+        for f in list(os.scandir(path)):
+            if FILE_RE.match(f.name) and f.name[0] == "f":
+                with contextlib.suppress(OSError):
+                    os.remove(f.path)
 
 
 def _drop_pictures(path: str) -> None:
@@ -266,14 +273,17 @@ def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> s
     os.makedirs(root, exist_ok=True)
     key = clip_key(images)
     with using(key, root) as path:                                     # a broken copy holds the user's masks: never tidied
-        with _lock:
-            if _whole(path) and touch(key, root):
-                return key
         n, h, w = (int(v) for v in images.shape[:3])
-        return _write(images, key, path, root, cap, tick, (n, h, w), proxy_size(w, h))
+        small = proxy_size(w, h)
+        with _lock:
+            whole = _whole(path) and touch(key, root)
+            if whole and (small == (w, h) or _meta(path)["full"]):
+                return key
+        return _write(images, key, path, root, cap, tick, (n, h, w), small, whole)
 
 
-def _write(images, key: str, path: str, root: str, cap: int, tick, shape, small) -> str:
+def _write(images, key: str, path: str, root: str, cap: int, tick, shape, small, whole: bool) -> str:
+    """whole: the clip is there with its small pictures only. It gets the full-size ones, or stays as it is."""
     (n, h, w), (pw, ph) = shape, small
     part = f"{path}.part-{uuid.uuid4().hex[:8]}"
     os.makedirs(part)
@@ -289,10 +299,14 @@ def _write(images, key: str, path: str, root: str, cap: int, tick, shape, small)
                 written += _jpg(os.path.join(part, f"f{t:05d}.jpg"), rgb, FULL_Q)
             if t % 25 == 0:                                            # the first frame tells how big the clip gets
                 estimate = written * n // (t + 1)
+                if whole and not _room(root, cap, path, part, estimate, written):
+                    return key                                         # still no room: no other clip is removed for it
                 tidy(root, cap, estimate, None, written)
                 if _free(root) - (estimate - written) < DISK_SPARE:
                     _drop_pictures(path)                               # of the broken copy; its masks stay
                 if full and (estimate > cap or _free(root) - (estimate - written) < DISK_SPARE):
+                    if whole:
+                        return key
                     full = False                                       # small pictures only
                     for f in os.scandir(part):
                         if f.name[0] == "f":
@@ -316,6 +330,19 @@ def _write(images, key: str, path: str, root: str, cap: int, tick, shape, small)
             _used.pop(part, None)
             if os.path.isdir(part):
                 _remove(part)
+
+
+def _room(root: str, cap: int, path: str, part: str, estimate: int, written: int) -> bool:
+    """Would ``estimate`` bytes fit once every clip that is not in use is removed?"""
+    if estimate > cap:
+        return False
+    others = 0
+    with _lock:
+        for e in os.scandir(root):
+            if KEY_RE.match(e.name) and e.path not in (path, part) and e.path not in _used and e.is_dir(follow_symlinks=False):
+                with contextlib.suppress(OSError):
+                    others += _size(e.path)
+    return _free(root) + others - (estimate - written) >= DISK_SPARE
 
 
 def _free(root: str) -> int:
