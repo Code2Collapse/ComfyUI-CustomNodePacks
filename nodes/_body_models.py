@@ -11,7 +11,7 @@ ROUTES
   GET  /c2c/body_resize/models            {"models": listing(), "never_download": bool}
   POST /c2c/body_resize/models/get {id}   {"ok": true, "status", "job"} | {"ok": false, "code", "error"}
        The browser sends an id of CATALOG and nothing else counts: no address, folder or hash comes from it. Refused for
-       another machine, for an unknown id, and while "Never download models" is on.
+       another machine (code local_only), for an unknown id, and while "Never download models" is on.
   Progress, pause, resume and cancel are the Model Browser's: /c2c/models/downloads and /{job}/{pause|resume|cancel}.
 
 The download itself (folder check, .part file, SHA-256, retry) is model_browser_routes + model_download_manager.
@@ -19,6 +19,7 @@ Nothing here loads a model. Sizes, hashes and licences read on Hugging Face, 202
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -93,7 +94,6 @@ class Refused(ValueError):
 # ── what is on this PC ────────────────────────────────────────────────────────────────────────────────────────
 def _complete(path: str) -> bool:
     """A safetensors file that is as long as its own header says (a copy or download that stopped is shorter)."""
-    import json
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
@@ -223,8 +223,8 @@ def register_routes(server) -> None:
     @server.routes.post("/c2c/body_resize/models/get")
     async def _get(request):
         deny = refuse_remote(request, "Getting a model")
-        if deny is not None:
-            return deny
+        if deny is not None:                                           # in the form of this route's other refusals
+            return web.json_response({"ok": False, "code": "local_only", "error": json.loads(deny.text)["message"]}, status=403)
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
