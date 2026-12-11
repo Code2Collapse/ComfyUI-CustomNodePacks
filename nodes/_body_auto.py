@@ -1051,7 +1051,10 @@ def mask_png(key: str, name: str, frame: int) -> Optional[bytes]:
     try:
         if masks is None or not masks.known()[frame]:
             return None
-        return cv2.imencode(".png", masks.read(frame).astype(np.uint8) * 255)[1].tobytes()
+        # the same edge as Run gives (full_size with the plate), so the window shows what the node outputs
+        rgb = clip.frame(frame, full=True).astype(np.float32) / 255.0
+        m = full_size(masks.read(frame), rgb, (rgb.shape[1], rgb.shape[0]))
+        return cv2.imencode(".png", ((m > 0.5) * 255).astype(np.uint8))[1].tobytes()
     except ValueError:                                                 # removed in between
         return None
 
