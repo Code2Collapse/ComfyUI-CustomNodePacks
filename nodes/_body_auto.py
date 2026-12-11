@@ -19,14 +19,25 @@ opening the window, or through a route.
      job({"do": "track", "key": K, "objects": [OBJ, ...], "model": M})       -> {"tracks": [track(), ...]}
      They need no image, so the prompt can leave the links out. Every answer is {"ok": true, ...} or
      {"ok": false, "code", "error", "fix": [{"id", "label", "size_mb"}]}; a fix id goes to POST
-     /c2c/body_resize/models/get. Codes: no_finder, words, no_tracker, nothing_found, clip_gone, bad_request.
-     ComfyUI's own Cancel goes through as its exception; the frames finished until then stay in the store.
+     /c2c/body_resize/models/get. Codes: no_finder, finder_failed, words, no_tracker, nothing_found, clip_gone,
+     bad_request, low_memory, failed. ComfyUI's own Cancel goes through as its exception; the frames finished until then
+     stay in the store.
 3. The browser
-     GET /c2c/body_resize/clip?key=K                 {"ok", "key", "n", "w", "h", "pw", "ph", "full",
-                                                      "objects": {"1": {"known": [[0,57]], "empty": [[50,53]]}}}
-                                                     also during a track: the timeline bar can grow while it runs
-     GET /c2c/body_resize/mask?key=K&obj=1&frame=40  the mask as a grey PNG, pw x ph; 404 while it is not known
+     GET  /c2c/body_resize/clip?key=K                {"ok", "key", "n", "w", "h", "pw", "ph", "full"}
+     POST /c2c/body_resize/masks {"key", "objects": [OBJ, ...], "model": M}
+                                                     {"ok", "masks": {"1": {"id": MID, "known": [[0,57]], "empty":
+                                                      [[50,53]]}}}: MID of each subject, also before its first track, and
+                                                     the frames stored under it. Ask again during a track: the timeline
+                                                     bar can grow while it runs. Loads no model
+     GET  /c2c/body_resize/mask?key=K&masks=MID&frame=40     the mask as a grey PNG, pw x ph; 404 while it is not known
+     All errors: {"ok": false, "code", "error"}.
      Pictures of the clip: core /view (see _body_clip_store). Models: see _body_models.
+
+MID, 32 hex digits, names the masks by what made them: clip + model file + marks ("keys"). cut() and track() return it as
+"masks". The subject's number is not part of it, so masks never change under a window: another window, a new search (find()
+always counts from 1) or an Auto Run with other marks writes under another MID. Changed marks or another model = another MID,
+which has no masks until it is clicked or tracked; the old marks still have theirs. When a new search goes beside subjects
+that are already there, the window gives the new ones free numbers: "id" must differ only inside one track job.
 
 OBJ has the form of the saved edit's find.objects (design section 7): {"id": 1, "label": "Bird", "is": "bird",
 "keys": {"40": {"boxes": [{"box": [x0,y0,x1,y1], "label": 1}], "points": [{"x","y","label": 1|0}]}}}, all 0..1. Other
@@ -608,8 +619,9 @@ def _number(obj) -> int:
 
 
 def recipe_name(key: str, path: str, obj: dict) -> str:
-    """Folder of a finished track. Only what changes the pixels counts: not the label, grow or feather. The edit's
-    find.masks can stay empty, because this name follows from the recipe."""
+    """MID: the name of the object's masks, in the clip store and as the folder of a finished track. Only what changes
+    the pixels counts: not the number, label, grow or feather. The edit's find.masks can stay empty, because this name
+    follows from the recipe."""
     marks = [[k.frame, [list(p) for p in k.points], list(k.box or ())] for k in keys_of(obj)]
     return clips.recipe_hash(key, f"{os.path.basename(path)}:{os.path.getsize(path)}", {"track": 1, "keys": marks})
 
@@ -661,8 +673,8 @@ def _say(work):
 
 
 def cut(key: str, obj: dict, frame: int, model: str = "auto") -> dict:
-    """The mask the object's marks give on one frame, without tracking. It replaces the object's stored masks: after a
-    changed mark they are out of date. {"id", "frame", "area": share of the picture, "model", "title"}"""
+    """The mask the object's marks give on one frame, without tracking; track() gives the same one there.
+    {"id", "masks": MID, "frame", "area": share of the picture, "model", "title"}"""
     clip, num = clips.Clip(key), _number(obj)
     k = next((k for k in keys_of(obj) if k.frame == int(frame)), None)
     if k is None:
@@ -670,18 +682,18 @@ def cut(key: str, obj: dict, frame: int, model: str = "auto") -> dict:
     title, path = _tracker_file(model)
     with clips.using(key):
         mask = _say(lambda: _session(clip, path).preview(k))
-        out = clip.masks(num, create=True)
-        out.forget()
-        out.write(k.frame, mask)
-    return {"id": num, "frame": k.frame, "area": round(float(mask.mean()), 5), "model": os.path.basename(path),
+        name = recipe_name(key, path, obj)
+        clip.masks(name, create=True).write(k.frame, mask)
+    return {"id": num, "masks": name, "frame": k.frame, "area": round(float(mask.mean()), 5), "model": os.path.basename(path),
             "title": title}
 
 
 def track(key: str, obj: dict, model: str = "auto", tick: Optional[Callable[[], None]] = None,
           cancel: Callable[[], bool] = lambda: False) -> dict:
-    """Track one object through the clip into the clip store (Clip(key).masks(id)), frame after frame.
+    """Track one object through the clip into the clip store (Clip(key).masks(MID)), frame after frame. Nothing is
+    removed first: frames that are there already came from the same marks, so a track that fails or is cancelled loses none.
 
-    {"id", "n", "done": frames in the store, "cancelled", "cached": no model was needed, "empty": [[a, b], ...],
+    {"id", "masks": MID, "n", "done": frames in the store, "cancelled", "cached": no model was needed, "empty": [[a, b], ...],
      "model": file name, "title"}. tick() runs after each frame and may raise (ComfyUI's Cancel): finished frames stay."""
     clip, num, keys = clips.Clip(key), _number(obj), keys_of(obj)
     title, path = _tracker_file(model)
@@ -690,15 +702,13 @@ def track(key: str, obj: dict, model: str = "auto", tick: Optional[Callable[[], 
 
     def walk():
         s = _session(clip, path)
-        steps = s.track(keys, cancel)                                  # checks the marks before the old masks go
-        out.forget()
-        for f, mask in steps:
+        for f, mask in s.track(keys, cancel):
             out.write(f, mask)
             tick()
         return s.cancelled
 
     with clips.using(key):
-        out = clip.masks(num, create=True)
+        out = clip.masks(name, create=True)
         ready = (clips.load_masks(name) or {}).get(1)
         cached = ready is not None and (ready.n, ready.h, ready.w) == (clip.n, clip.ph, clip.pw) and bool(ready.known().all())
         stopped = False
@@ -713,7 +723,7 @@ def track(key: str, obj: dict, model: str = "auto", tick: Optional[Callable[[], 
                 except OSError as exc:                                 # costs time on the next Run, not the result
                     log.warning("[C2C] The track could not be kept for the next Run: %s", exc)
         known, empty = out.state()
-    return {"id": num, "n": clip.n, "done": int(known.sum()), "cancelled": stopped, "cached": cached,
+    return {"id": num, "masks": name, "n": clip.n, "done": int(known.sum()), "cancelled": stopped, "cached": cached,
             "empty": ranges(empty), "model": os.path.basename(path), "title": title}
 
 
@@ -746,15 +756,15 @@ def full_size(mask: np.ndarray, rgb: Optional[np.ndarray], size: Tuple[int, int]
     return m
 
 
-def full_masks(key: str, num: int, images=None, size: Optional[Tuple[int, int]] = None, edge: bool = True,
+def full_masks(key: str, name: str, images=None, size: Optional[Tuple[int, int]] = None, edge: bool = True,
                out: Optional[np.ndarray] = None) -> np.ndarray:
-    """All stored masks of an object as [n,H,W] float32 at the size of ``images`` (the IMAGE tensor), ``size`` (W, H)
+    """All masks stored under ``name`` (the MID of a track() answer) as [n,H,W] float32 at the size of ``images`` (the IMAGE tensor), ``size`` (W, H)
     or the clip. ``out``: an array to fill, for example from _big_output."""
     clip = clips.Clip(key)
     if images is not None:
         size = (int(images.shape[2]), int(images.shape[1]))
     W, H = size or (clip.w, clip.h)
-    masks = clip.masks(num)
+    masks = _stored(clip, name)
     if masks is None:
         raise AutoError("bad_request", "This subject is not tracked yet.")
     out = np.zeros((clip.n, H, W), np.float32) if out is None else out
@@ -799,7 +809,7 @@ def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto
         if run["empty"] == [[0, run["n"] - 1]]:
             raise AutoError("nothing_found", f"{run['title']} could not cut {best['label']} out. Open the editor and "
                                              "click it.")
-        masks = full_masks(key, best["id"], image, edge=edge, out=out)
+        masks = full_masks(key, run["masks"], image, edge=edge, out=out)
     others, pin = [o["label"] for o in got["objects"][1:]], PIN[best["is"]]
     status = " ".join(filter(None, (
         f"Used: {best['label']}.", f"Also seen: {', '.join(others)}." if others else "",
@@ -819,6 +829,19 @@ def store(image) -> dict:
 
 def job(body: dict) -> dict:
     """One job of the open window inside the node's prompt. See the top of this file."""
+    return _answer(lambda: _job(body if isinstance(body, dict) else {}))
+
+
+def _no_memory(exc: BaseException) -> bool:
+    import comfy.model_management as mm
+    return isinstance(exc, (MemoryError, mm.OOM_EXCEPTION)) or (
+        isinstance(exc, RuntimeError) and re.search(r"not enough memory|out of memory", str(exc), re.I) is not None)
+
+
+def _answer(work: Callable[[], dict]) -> dict:
+    """The answer of a job. Every error becomes one, so the window has one way to show it; only Cancel goes through."""
+    def no(code, text, fix=()):
+        return {"ok": False, "code": code, "error": text, "fix": list(fix)}
     try:
         return {"ok": True, **work()}
     except AutoError as exc:
@@ -841,19 +864,6 @@ def job(body: dict) -> dict:
 
 def _job(body: dict) -> dict:
     do, key, model = body.get("do"), body.get("key"), body.get("model") or "auto"
-    return _answer(lambda: _job(body if isinstance(body, dict) else {}))
-
-
-def _no_memory(exc: BaseException) -> bool:
-    import comfy.model_management as mm
-    return isinstance(exc, (MemoryError, mm.OOM_EXCEPTION)) or (
-        isinstance(exc, RuntimeError) and re.search(r"not enough memory|out of memory", str(exc), re.I) is not None)
-
-
-def _answer(work: Callable[[], dict]) -> dict:
-    """The answer of a job. Every error becomes one, so the window has one way to show it; only Cancel goes through."""
-    def no(code, text, fix=()):
-        return {"ok": False, "code": code, "error": text, "fix": list(fix)}
     if do == "find":
         return find(key, body.get("words") or "", body.get("finder") or "auto")
     if do == "click":
@@ -876,26 +886,45 @@ def _answer(work: Callable[[], dict]) -> dict:
 # ── routes: read the clip store, never a model ────────────────────────────────────────────────────────────────
 def clip_info(key: str) -> dict:
     clip = clips.Clip(key)
-    objects = {}
-    for name in sorted(os.listdir(clip.path)):
-        m = re.fullmatch(r"o(\d{1,4})\.bits", name)
-        if not m:
-            continue
-        try:
-            known, empty = clip.masks(int(m[1])).state()
-        except (AttributeError, ValueError):                           # removed in between, or damaged
-            continue
-        objects[str(int(m[1]))] = {"known": ranges(known), "empty": ranges(empty)}
-    return {"key": key, "n": clip.n, "w": clip.w, "h": clip.h, "pw": clip.pw, "ph": clip.ph, "full": clip.full,
-            "objects": objects}
+    return {"key": key, "n": clip.n, "w": clip.w, "h": clip.h, "pw": clip.pw, "ph": clip.ph, "full": clip.full}
 
 
-def mask_png(key: str, obj: int, frame: int) -> Optional[bytes]:
-    clip = clips.Clip(key)
-    masks = clip.masks(obj) if 0 <= frame < clip.n and 0 <= obj <= 9999 else None
-    if masks is None or not masks.known()[frame]:
+def _stored(clip, name: str):
+    """The masks under a MID, or None when there are none (a damaged file is none: the next track replaces it)."""
+    try:
+        return clip.masks(name)
+    except ValueError:
         return None
-    return cv2.imencode(".png", masks.read(frame).astype(np.uint8) * 255)[1].tobytes()
+
+
+def masks_info(body: dict) -> dict:
+    """{"masks": {"1": {"id": MID, "known", "empty"}}} for the objects and model of a POST body."""
+    body = body if isinstance(body, dict) else {}
+    clip, objs = clips.Clip(body.get("key")), body.get("objects")
+    if not isinstance(objs, list) or not 1 <= len(objs) <= 64 or len({_number(o) for o in objs}) != len(objs):
+        raise AutoError("bad_request", "Send 1 to 64 subjects, each with its own number.")
+    path, out = _tracker_file(body.get("model") or "auto")[1], {}
+    for o in objs:
+        name, known, empty = recipe_name(clip.key, path, o), (), ()
+        masks = _stored(clip, name)
+        if masks is not None:
+            try:
+                known, empty = masks.state()
+            except ValueError:                                         # removed in between
+                pass
+        out[str(o["id"])] = {"id": name, "known": ranges(known), "empty": ranges(empty)}
+    return {"masks": out}
+
+
+def mask_png(key: str, name: str, frame: int) -> Optional[bytes]:
+    clip = clips.Clip(key)
+    masks = _stored(clip, name) if 0 <= frame < clip.n else None
+    try:
+        if masks is None or not masks.known()[frame]:
+            return None
+        return cv2.imencode(".png", masks.read(frame).astype(np.uint8) * 255)[1].tobytes()
+    except ValueError:                                                 # removed in between
+        return None
 
 
 def register_routes(server) -> None:
@@ -917,14 +946,23 @@ def register_routes(server) -> None:
         except (ValueError, OSError) as exc:
             return gone(exc)
 
+    @server.routes.post("/c2c/body_resize/masks")
+    async def _masks(request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = None
+        got = await off_loop(_answer, lambda: masks_info(body))
+        return web.json_response(got, status=200 if got["ok"] else 404 if got["code"] == "clip_gone" else 400)
+
     @server.routes.get("/c2c/body_resize/mask")
     async def _mask(request):
-        obj, frame = request.query.get("obj", ""), request.query.get("frame", "")
-        if not re.fullmatch(r"[0-9]{1,6}", obj) or not re.fullmatch(r"[0-9]{1,6}", frame):
-            return web.json_response({"ok": False, "code": "bad_request", "error": "obj and frame must be numbers."},
-                                     status=400)
+        name, frame = request.query.get("masks", ""), request.query.get("frame", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", name) or not re.fullmatch(r"[0-9]{1,6}", frame):
+            return web.json_response({"ok": False, "code": "bad_request", "error": "masks must be the name of a track, "
+                                      "frame a number."}, status=400)
         try:
-            png = await off_loop(mask_png, request.query.get("key"), int(obj), int(frame))
+            png = await off_loop(mask_png, request.query.get("key"), name, int(frame))
         except (ValueError, OSError) as exc:
             return gone(exc)
         if png is None:

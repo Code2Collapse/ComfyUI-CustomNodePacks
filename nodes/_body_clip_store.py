@@ -10,7 +10,8 @@ decoded again and no second copy of it sits in RAM. put() reads every byte of th
   p00000.jpg    960 px wide picture (same size and quality as the window's plate pictures)
   f00000.jpg    full size, only when the plate is larger than that and the disk has room ("full": true);
                                         a later put() adds them when there is room again
-  o1.bits       masks of object 1, see Masks
+  o<32 hex>.bits                        masks of one subject, see Masks. The name is the recipe (clip + model + marks),
+                                        never the subject's number: two windows, or a new search, count from 1 again
 The browser reads the pictures through core /view (type=temp, subfolder=c2c_body_clip/<key>).
 
 <user>/default/c2c_body_masks/<hash>/o1.bits           masks of a saved edit; hash = recipe_hash(clip, model, find)
@@ -41,10 +42,11 @@ FOLDER = "c2c_body_clip"
 MASK_FOLDER = "c2c_body_masks"
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 PART_RE = re.compile(r"^[0-9a-f]{32}\.(part|gone)-[0-9a-f]{8}$")     # being written | being deleted
-FILE_RE = re.compile(r"^(meta\.json|[pf]\d{5}\.jpg|o\d{1,4}\.bits(\.[0-9a-f]{8})?)$")
+FILE_RE = re.compile(r"^(meta\.json|[pf]\d{5}\.jpg|o(\d{1,4}|[0-9a-f]{32})\.bits(\.[0-9a-f]{8})?)$")
 GB = 1024 ** 3
 CLIP_CAP = 4 * GB
 MASK_CAP = 2 * GB
+TRACK_CAP, TRACK_KEEP = GB // 2, 16   # masks of one clip: the newest 16 stay, older ones while they fit
 DISK_SPARE = 2 * GB                     # leave this much of the disk free
 HOLD_S = 2 * 3600                       # a clip the window used this recently is removed last
 PART_OLD_S = 3600                       # an unfinished folder this old was left by a crash
@@ -57,6 +59,10 @@ _used: dict = {}                        # folder -> how many `using` blocks
 
 class ClipGone(ValueError):
     """The stored clip was tidied away or never written."""
+
+
+class Damaged(ValueError):
+    """A mask file that cannot be used."""
 
 
 # ── folders ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -393,9 +399,27 @@ class Clip:
                 self._seen.popitem(last=False)
         return im
 
-    def masks(self, obj: int, create: bool = False) -> Optional["Masks"]:
-        """The small-size masks of one object of the window; None when there are none yet."""
-        return _masks(self.path, obj, (self.n, self.ph, self.pw), create)
+    def masks(self, name, create: bool = False) -> Optional["Masks"]:
+        """The small-size masks of one recipe (32 hex digits); None when there are none yet. create=True also replaces
+        a damaged file, and removes the oldest masks of this clip when there are too many."""
+        got = _masks(self.path, name, (self.n, self.ph, self.pw), create)
+        if got is not None:
+            with contextlib.suppress(OSError):
+                os.utime(got.path)                                     # in use: removed last
+        if create:
+            self._prune(got.path)
+        return got
+
+    def _prune(self, keep: str) -> None:
+        with _lock:
+            rows = sorted(((f.stat().st_mtime, f.stat().st_size, f.path) for f in os.scandir(self.path)
+                           if re.fullmatch(r"o[0-9a-f]{32}\.bits", f.name) and f.path != keep), reverse=True)
+            total = os.path.getsize(keep)
+            for i, (_at, size, path) in enumerate(rows, 2):
+                total += size
+                if i > TRACK_KEEP and total > TRACK_CAP:
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
 
 
 # ── masks, one bit per pixel ──────────────────────────────────────────────────────────────────────────────────
@@ -405,10 +429,10 @@ class Masks:
     created under the module's lock: threads never create one twice, and save_masks never meets an open file."""
     HEAD = 32
 
-    def __init__(self, path: str, shape=None):
+    def __init__(self, path: str, shape=None, fresh: bool = False):
         self.path = path
         with _lock:
-            if shape is not None and not os.path.isfile(path):
+            if shape is not None and (fresh or not os.path.isfile(path)):
                 n, h, w = (int(v) for v in shape)
                 tmp = f"{path}.{uuid.uuid4().hex[:8]}"
                 with self._open("wb", tmp) as fh:
@@ -423,9 +447,9 @@ class Masks:
         self.row = (self.w + 7) // 8
         self.step = self.h * self.row
         if head[:4] != b"C2CB" or v[0] != 1 or size != self.HEAD + self.n + self.n * self.step:
-            raise ValueError("This mask file is damaged.")
+            raise Damaged("This mask file is damaged.")
         if shape is not None and tuple(int(x) for x in shape) != (self.n, self.h, self.w):
-            raise ValueError(f"The stored masks are {self.n} x {self.w} x {self.h}, not this clip's size.")
+            raise Damaged(f"The stored masks are {self.n} x {self.w} x {self.h}, not this clip's size.")
 
     @contextlib.contextmanager
     def _open(self, mode: str, path: Optional[str] = None):
@@ -451,26 +475,6 @@ class Masks:
             some = np.array([bool(k) and any(fh.read(self.step)) if k else bool(fh.seek(self.step, 1)) and False
                              for k in known], bool)
         return known, known & ~some
-
-    def forget(self) -> None:
-        """No frame is known any more (a new track starts; old frames must not mix with new ones)."""
-        with self._open("r+b") as fh:
-            fh.seek(self.HEAD)
-            fh.write(bytes(self.n + self.n * self.step))
-
-    def state(self):
-        """(known, empty), each [n] bool. empty = tracked, but the object is not on that frame."""
-        with self._open("rb") as fh:
-            fh.seek(self.HEAD)
-            known = np.frombuffer(fh.read(self.n), np.uint8) == 1
-            some = [np.frombuffer(fh.read(self.step), np.uint8).any() for _ in range(self.n)]
-        return known, known & ~np.array(some, bool)
-
-    def forget(self) -> None:
-        """No frame is known any more: a new track starts, and old frames must not mix with new ones."""
-        with self._open("r+b") as fh:
-            fh.seek(self.HEAD)
-            fh.write(bytes(self.n + self.n * self.step))
 
     def _at(self, t: int) -> int:
         t = int(t)
@@ -508,13 +512,20 @@ class Masks:
         return out
 
 
-def _masks(folder: str, obj: int, shape, create: bool) -> Optional[Masks]:
-    path = os.path.join(folder, f"o{int(obj)}.bits")
-    if int(obj) < 0 or int(obj) > 9999:
-        raise ValueError("Object numbers go from 0 to 9999.")
+def _masks(folder: str, name, shape, create: bool) -> Optional[Masks]:
+    """name: a recipe (32 hex digits) or an object's number 0..9999."""
+    if not (KEY_RE.fullmatch(name) if isinstance(name, str) else 0 <= int(name) <= 9999):
+        raise ValueError("Masks are named by 32 hex digits or a number from 0 to 9999.")
+    path = os.path.join(folder, f"o{name if isinstance(name, str) else int(name)}.bits")
     if not create and not os.path.isfile(path):
         return None
-    return Masks(path, shape)
+    try:
+        return Masks(path, shape)
+    except Damaged:
+        if not create:
+            raise
+        log.warning("[C2C] A damaged mask file was replaced by an empty one.")
+        return Masks(path, shape, fresh=True)
 
 
 def recipe_hash(clip_key: str, model: str, find: dict) -> str:
