@@ -88,7 +88,7 @@ Regenerate them after changing any node's inputs, outputs or source header:
   - [C2C GPU Inventory](#c2cgpuinventory)
   - [C2C Multi-GPU Split](#c2csequenceparallel)
 - **🐺 C2C/🧰 Core/Face** (1)
-  - [Face Landmarks (Facepoints, 620 + 68/98)](#facepointslandmarksc2c)
+  - [Face Landmarks](#facepointslandmarksc2c)
 - **🐺 C2C/🧰 Core/Frequency** (3)
   - [Film Grain (MEC)](#filmgrainmec)
   - [Frequency Combine (MEC)](#frequencycombinemec)
@@ -598,7 +598,7 @@ Limits: speed-up on real multi-GPU hardware is not measured yet; ControlNet and 
 
 ### FacepointsLandmarksC2C
 
-**Shown in the menu as:** Face Landmarks (Facepoints, 620 + 68/98)
+**Shown in the menu as:** Face Landmarks
 
 Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. Outputs OpenPose POSE_KEYPOINT (face = 68 + 2 pupils, pixels), a dot picture for viewing, an overlay, a face mask and JSON with every set. Video: the box follows the face's own points frame to frame. Weights are CC BY-NC 4.0 (non-commercial use only) and are downloaded only with allow_download, into models/facepoints. For MiniMax H3: connect pose_keypoint to H3 Swap Control, which draws the face lines. H3 cannot read points itself, and lines carry shape only: skin folds and texture must come from the filmed picture.
 

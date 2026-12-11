@@ -1,4 +1,4 @@
-# Face Landmarks (Facepoints, 620 + 68/98) (`FacepointsLandmarksC2C`)
+# Face Landmarks (`FacepointsLandmarksC2C`)
 
 **Menu:** 🐺 C2C/🧰 Core/Face · **Parameters:** [NODE_REFERENCE](../NODE_REFERENCE.md#facepointslandmarksc2c)
 
@@ -29,28 +29,45 @@ Connect `pose_keypoint` to **H3 Swap Control** (ComfyUI-MiniMaxSuite), and its `
 
 | | Can H3 take it from landmarks? |
 |---|---|
-| Head turn, chin height, mouth opening, eye direction | Yes, as drawn lines, through the H3 Fun ControlNet. How strongly H3 follows them is **not tested yet** |
+| Head turn, chin height, mouth opening, eye direction | Yes, as drawn lines, through the H3 Fun ControlNet. On one talking clip the face points of the render were 6 px off the filmed ones with the lines, and 40-46 px without (768 px picture) |
 | Jaw drop | Only if the mask lets the chin move: set `swap_scope` = `lower_face` (with `lips` the chin is locked) |
 | Skin folds, cheeks, pores, the small textures that move in speech | **No.** Lines hold no texture. Use the filmed picture: a source latent with partial denoise, or H3 Detail Reinject (same actor) |
 | The points or the 620 mesh directly | **No.** H3 has no such input; it would need training |
 
 - `landmark_image` is dots for viewing. H3 has no control type made of dots.
-- H3 works in blocks of 32 x 32 px. The card warns when the mouth is under 4 blocks wide: crop the face closer.
+- H3 works in blocks of 32 x 32 px. The card says "Crop closer" when the mouth is under 160 px (5 blocks) wide.
 - Good faces score about 0.2 in `pose_keypoint`, and H3 Swap Control skips points under 0.3, so with both nodes at their
   defaults it draws nothing. The card says so and offers **Use detector style** (good faces then score about 0.8; run
   again). The same helps any other node that draws nothing. The default stays as it was, so saved workflows do not change.
 
+## The first screen
+
+Three controls, the card, and one button:
+
+| On the node | Input | What it does |
+|---|---|---|
+| **Mask padding** | `mask_grow` (0) | Grows the `face_mask` output by this many pixels. The pose and the H3 lines do not change |
+| **Stabilise** | `temporal_smoothing` (off) | Smooths small jitter of the points. Keep it off for fast talking |
+| **Mask region** | `mask_part` (whole face) | Which part of the head `face_mask` covers. H3 Swap Control has its own scope |
+| **Advanced (n), k changed** | all the others | Opens the groups. `k changed` counts values that are not the default, so a saved graph never hides a setting silently |
+
+Input names, order and defaults are the old ones; only what is in view changed. A graph saved with a group open still
+opens with it. For another face finder or more than one face: **Advanced**, then **Face finder**.
+
 ## The card on the node
 
 - **Before a run** it says what is missing: the model files (with **Allow the download**), a connected picture, or a run.
+- **During a run** it counts the frames.
 - **After a run**: the face with its lines (for a video, the frame with the widest mouth), frames found, quality, face
-  and mouth size, and the mouth opening per frame. Red bars are frames without a face.
+  and mouth size, and the mouth opening per frame. Red bars are frames without a face: their points, lines and mask are
+  empty. **Search harder** is offered there too.
 - **Quality** is the model's own error estimate as a share of the face size: Good up to 6 %, Usable up to 8 %, Weak
   above. Set from two clips: clean footage measured 3.9-5.8 %, blurred or dark copies 6-8 %. It is an estimate, not a
   measured error.
 - **No face**: **It is already a face crop** sets `face_finder` to the whole image; **Search harder** sets
   `finder_confidence` to 0.30.
-- The last lines say where each output goes; a filled dot means connected.
+- A red line appears only when H3 Swap Control is connected and would skip every point, with **Use detector style**.
+- Hover an output for where it goes.
 
 ## When to pick it
 
@@ -71,7 +88,7 @@ Load Image / a video loader ─ image ─► Face Landmarks ─ pose_keypoint �
                                                       └ landmarks_json ─► a text viewer
 ```
 
-First run: tick `allow_download` (shown in the **Model setup** section only while a model file is missing), run
+First run: tick `allow_download` (**Advanced**, **Model setup**; shown only while a model file is missing), run
 once, untick it.
 
 ## Key controls
@@ -79,7 +96,7 @@ once, untick it.
 - `face_finder`: `yunet (finds faces)` (default), `whole image (already a face crop)`, or `yolo: <file>` for each
   YOLO face model in `models/ultralytics/bbox/`. A wired `face_mask` replaces the finder: its box is used, one face.
   While `face_mask` is wired, `face_finder`, `max_faces`, `finder_confidence` and `track_video` are hidden.
-- `max_faces` (1 by default): faces per frame, left to right. `finder_confidence` (0.6, **Confidence** section): the
+- `max_faces` (1 by default, **Face finder** section, as is `face_finder`): faces per frame, left to right. `finder_confidence` (0.6, **Confidence** section): the
   finder's minimum score.
 - `passes` (3, the released default) and `track_video` (on: each frame's box starts from the face's points in the
   previous frame) sit in the **Tracking** section.
@@ -89,7 +106,7 @@ once, untick it.
   this % of the face size; its confidence `c` is exactly 0.5 there. 2.5 is strict: good faces measure about 5 %, so
   their `c` is about 0.2.
 
-58 more controls sit in collapsible sections, one per name prefix. With every one at its default, the points, the
+58 more controls follow. Three are on the first screen (`mask_grow`, `temporal_smoothing`, `mask_part`); the rest sit in groups under **Advanced**, one per name prefix. With every one at its default, the points, the
 pose and the mask are what the node gave before these controls existed (bit-identical tests reported in 90b1484,
 59d91e6 and 5935c7f); the default `screening_robust_detection` = auto only acts on frames where no face was found:
 - **Appearance** (`appearance_`): colours as `#RRGGBB`. They apply only with `appearance_scheme` = `custom` and never

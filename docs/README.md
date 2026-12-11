@@ -97,7 +97,7 @@ All nodes sit under **🐺 C2C/🧰 Core/** in the node menu. The categories bel
 
 | Node | id | Guide | Parameters |
 |---|---|---|---|
-| Face Landmarks (Facepoints, 620 + 68/98) | `FacepointsLandmarksC2C` | [face-landmarks](./face-landmarks.md#face-landmarks-facepoints-620--6898-facepointslandmarksc2c) | [ref](../NODE_REFERENCE.md#facepointslandmarksc2c) |
+| Face Landmarks | `FacepointsLandmarksC2C` | [face-landmarks](./face-landmarks.md#face-landmarks-facepointslandmarksc2c) | [ref](../NODE_REFERENCE.md#facepointslandmarksc2c) |
 
 ### Frequency
 

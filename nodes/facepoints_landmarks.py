@@ -603,6 +603,7 @@ class FacepointsLandmarksC2C:
     FUNCTION = "run_with_card"
     HAS_INTERMEDIATE_OUTPUT = True                        # core resends the card when the node is served from its cache
     CATEGORY = "C2C/Face"
+    SEARCH_ALIASES = ["Facepoints", "620 + 68/98", "face points", "mouth tracking", "iBUG 68", "WFLW 98"]
 
     # ---- controls ----------------------------------------------------------------------------------------------
     @staticmethod
@@ -1124,13 +1125,18 @@ def _card_picture(frame: torch.Tensor, pts: np.ndarray, size) -> Optional[str]:
     return name
 
 
+#: L9.506 first screen (owner 2026-12-11: region, stabilise, padding). The card names them Mask region, Stabilise and
+#: Mask padding; ids, order and defaults are untouched, so saved graphs keep their values.
+FIRST_SCREEN = ("mask_grow", "temporal_smoothing", "mask_part")
+
+
 def _with_layout(spec: dict) -> dict:
     """A28 (ORDERS 29, docs/audit/A28/README.md section 5): which controls show when, read by js/_c2c_node_layout.js.
     Display only - every input keeps its name, order, type and default, is saved and reaches run() as before."""
     finders = [FINDER_YUNET] + [n for n in spec["required"]["face_finder"][0] if n.startswith(FINDER_YOLO)]
     layout = {
-        "face_finder": {"c2c_hide_if_linked": ["face_mask"]},
-        "max_faces": {"c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
+        "face_finder": {"c2c_section": "Face finder", "c2c_hide_if_linked": ["face_mask"]},
+        "max_faces": {"c2c_section": "Face finder", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
         "finder_confidence": {"c2c_section": "Confidence", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
         "passes": {"c2c_section": "Tracking"},
         "track_video": {"c2c_section": "Tracking", "c2c_hide_if_linked": ["face_mask"]},
@@ -1145,6 +1151,10 @@ def _with_layout(spec: dict) -> dict:
         for name, s in spec[group].items():
             if name in layout:
                 s[1].update(layout[name])
+            if name in FIRST_SCREEN:                           # L9.506: the three controls in view ...
+                s[1].pop("c2c_section", None)
+            elif "c2c_section" in s[1]:                        # ... every other one under one "Advanced (n)" button
+                s[1]["c2c_group"] = "Advanced"
     return spec
 
 
@@ -1243,4 +1253,4 @@ def _face_json(f: dict, g: dict, O) -> dict:
 
 
 NODE_CLASS_MAPPINGS = {"FacepointsLandmarksC2C": FacepointsLandmarksC2C}
-NODE_DISPLAY_NAME_MAPPINGS = {"FacepointsLandmarksC2C": "Face Landmarks (Facepoints, 620 + 68/98)"}
+NODE_DISPLAY_NAME_MAPPINGS = {"FacepointsLandmarksC2C": "Face Landmarks"}

@@ -332,7 +332,7 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Face Landmarks (Facepoints, 620 + 68/98) | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
+| Face Landmarks | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
 
 ### 🐺 C2C/🧰 Core/Frequency
 
@@ -2147,13 +2147,15 @@ Install SeC: `cd ComfyUI/custom_nodes && git clone https://github.com/9nate-drak
 
 ## Face Landmarks: look, strength, size, screening, mask and smoothing
 
-**Face Landmarks (Facepoints, 620 + 68/98)** has 58 optional controls in six groups, in collapsible sections on the node (open a
-section with its chip; both renderers). With every control at its default, the images are exactly what they were
-before (tested bit for bit).
+**Face Landmarks** shows three controls: **Mask padding** (`mask_grow`), **Stabilise** (`temporal_smoothing`) and **Mask
+region** (`mask_part`). Everything else is behind one button, **Advanced (n)**, which also says how many values you
+changed. Inputs, order and defaults are the old ones, so saved graphs keep their values; at the defaults the images are
+exactly what they were before (tested bit for bit).
 
 **The card on the node** answers three questions after a run: was the face found (and in how many frames), how good are
 the points (Good / Usable / Weak), and how does the mouth move. It shows the face with the lines another node would
-draw, and one line per output saying where it goes. With no face it offers one-click fixes.
+draw. While it runs it counts the frames. With no face, or a face missing in some frames, it offers one-click fixes.
+Hover an output to read where it goes.
 
 **For MiniMax H3:** connect `pose_keypoint` to **H3 Swap Control** (MiniMax H3 Suite). H3 cannot read landmarks itself;
 that node draws them as lines for the H3 ControlNet. Press **Use detector style** on the card, or it skips every point. Lines carry **shape only** (head turn, chin, mouth opening). They do
