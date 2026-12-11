@@ -58,10 +58,10 @@ vec2 headOf(vec3 p,float kind){
  d=smin(d,ell(a-vec3(.077,.0,-.008),vec3(.009,.031,.019)),.008);
  put(r,d,2.);
  {vec3 e=a-vec3(.0305,.011,.0725);float l=length(e);put(r,l-.0142,10.);put(r,max(l-.0162,.0052-abs(e.y+.0012-.1*e.x)),2.);}
- if(kind<2.5)put(r,smin(d+.004,cap(a,vec3(.013,.033,.093),vec3(.047,.037,.074),.0052,.003)+.0008*sin(p.x*700.),.004),5.2);
+ if(kind<2.5)put(r,smin(d+.004,cap(a,vec3(.013,.033,.093),vec3(.047,.039,.074),.0040,.0022),.004),5.2);
  float an=atan(p.x,p.z+.02),h;
  if(kind<.5){ // long dark hair, parted, tucked back; beard
-  float st=.0013*sin(an*46.+p.y*22.+3.*sin(p.y*19.))+.0012*sin(an*103.-p.y*27.+2.*sin(p.y*40.));
+  float st=.0020*sin(an*23.+p.y*16.+2.*sin(p.y*15.))+.0007*sin(an*61.-p.y*20.);
   h=ell(p-vec3(0,.045,-.024),vec3(.088,.095,.104));
   h=smax(h,-ell(p-vec3(0,-.02,.105),vec3(.062,.104,.075)),.02);
   h=smin(h,ell(p-vec3(0,-.055,-.052),vec3(.089,.135,.062)),.04);
@@ -69,12 +69,12 @@ vec2 headOf(vec3 p,float kind){
   h=smin(h,cap(a,vec3(.071,.07,.052),vec3(.087,-.04,.03),.017,.016),.016);
   h=smin(h,cap(a,vec3(.087,-.04,.03),vec3(.078,-.135,.02),.016,.007),.014);
   put(r,h+st,5.);
-  float be=d-.0062+.0011*sin(an*88.+9.*sin(p.y*60.))*sin(p.y*160.+5.*sin(an*9.));
+  float be=d-.0045+.0008*sin(an*50.+6.*sin(p.y*50.));
   be=max(be,max(p.y+.033+.55*max(0.,.05-a.x)-.02*smoothstep(.045,.07,a.x),-p.z+.012));
   be=smax(be,-ell(p-vec3(0,-.0625,.095),vec3(.021,.0085,.03)),.004);
   put(r,be,5.5);
  }else if(kind>2.9){}else if(kind<1.5){
-  h=ell(p-vec3(0,.041,-.019),vec3(.082,.094,.101))+.001*sin(an*70.)*sin(p.y*200.);
+  h=ell(p-vec3(0,.041,-.019),vec3(.082,.094,.101))+.0008*sin(an*36.+p.y*20.);
   h=smax(h,-ell(p-vec3(0,-.03,.095),vec3(.07,.108,.072)),.012);h=smax(h,-(p.y+.035),.02);put(r,h,5.);
  }else{ // swept back, wet waves
   float st=.0034*sin(p.x*150.+6.*sin(p.z*22.))+.0018*sin(p.x*310.+p.z*40.);
@@ -94,14 +94,14 @@ vec2 heroHead(vec3 p,float kind){
  return r;}
 vec2 man(vec3 p,int k){
  int j=k*16,b=k*7;vec4 kd=K[k];vec2 r=vec2(1e3,1.);vec3 c=(p-J[j+13])*B[b+1],q=(p-J[j+12])*B[b];
- vec3 hp=(p-J[j+15])*B[b+2];float hb=length(hp-vec3(0,-.01,0))-.205;if(hb>.12)put(r,hb,1.);else r=heroHead(hp,kd.x);
+ vec3 hp=(p-J[j+15])*B[b+2];float hb=length(hp-vec3(0,-.01,0))-.205;if(hb>.12)put(r,hb,1.);else{r=heroHead(hp*1.09,kd.x);r.x/=1.09;}
  float lg=1e3;
- for(int s=ZERO;s<2;s++){int i=j+6+s*3;vec3 h=J[i],n=J[i+1],a=J[i+2];float d=smin(cap(p,h,n,.098,.064),cap(p,n,mix(n,a,.35),.062,.060),.04);d=smin(d,cap(p,mix(n,a,.25),a,.058,.043),.05);lg=s==0?d:smin(lg,d,.03);
+ for(int s=ZERO;s<2;s++){int i=j+6+s*3;vec3 h=J[i],n=J[i+1],a=J[i+2];vec3 fw=B[b][2],m1=mix(h,n,.45)+fw*.020,m2=mix(n,a,.30)-fw*.018;float d=smin(cap(p,h,m1,.098,.086),cap(p,m1,n,.086,.053),.05);d=smin(d,ell((p-n-fw*.014)*B[b+5+s],vec3(.047,.058,.047)),.025);d=smin(d,cap(p,n,m2,.050,.060),.03);d=smin(d,cap(p,m2,a,.060,.040),.04);lg=s==0?d:smin(lg,d,.03);
   vec3 f=(p-a)*B[b+5+s];float sh=smin(ell(f-vec3(0,-.045,.08),vec3(.044,.036,.1)),ell(f-vec3(0,-.03,-.004),vec3(.043,.054,.058)),.04);sh=max(sh,-f.y-.076);sh=smin(sh,cap(p,mix(n,a,.42),a,.066,.052),.03);sh=min(sh,box(f-vec3(0,-.077,.058),vec3(.042,.011,.125),.008));
   float cf=length(p-mix(n,a,.40));sh=min(sh,max(abs(dot(p-mix(n,a,.40),normalize(n-a)))-.016,cf-.074));put(r,sh,6.);}
  float ch=ell(c-vec3(0,.02,-.006),vec3(.19,.235,.122));ch=smin(ch,ell(vec3(abs(c.x)-.083,c.y-.06,c.z-.058),vec3(.092,.074,.056)),.045);
  ch=smin(ch,min(cap(p,J[j],J[j+14]-vec3(0,.02,0),.074,.06),cap(p,J[j+3],J[j+14]-vec3(0,.02,0),.074,.06)),.07);
- ch=smin(ch,ell(p-mix(J[j+12],J[j+13],.42),vec3(.142,.21,.104)),.10);ch+=.004*smoothstep(.0,-.1,c.y)*smoothstep(.02,.07,c.z)*(abs(sin(c.y*34.))-.4)*smoothstep(.1,.04,abs(c.x));
+ ch=smin(ch,ell(p-mix(J[j+12],J[j+13],.42),vec3(.152,.21,.110)),.10);ch+=.004*smoothstep(.0,-.1,c.y)*smoothstep(.02,.07,c.z)*(abs(sin(c.y*34.))-.4)*smoothstep(.1,.04,abs(c.x));
  float pv=ell(q-vec3(0,-.02,-.006),vec3(.166,.15,.130));lg=smin(lg,pv,.06);
  float tr=smin(ch,lg,.05);
  float nk=cap(p,J[j+14]-vec3(0,.03,0),J[j+15]+B[b+2]*vec3(0,-.055,-.018),.066,.056);
@@ -128,8 +128,8 @@ vec2 man(vec3 p,int k){
  // legs: pressed trousers, one fold over the shoe
  float lg=1e3;
  for(int s=ZERO;s<2;s++){int i=j+6+s*3;vec3 h=J[i],n=J[i+1],a=J[i+2];
-  float d=smin(cap(p,h,n,.098,.071),cap(p,n,a,.07,.058),.05);
-  d+=.0026*sin(dot(p-n,normalize(h-a))*62.+5.*sin(dot(p,vec3(17.,9.,23.))))*smoothstep(.22,.0,length(p-n));
+  float d=smin(cap(p,h,n,.083,.060),cap(p,n,a,.060,.054),.04);
+  d+=.0060*sin(dot(p-n,normalize(h-a))*24.+3.*sin(dot(p,vec3(15.,0.,19.))))*smoothstep(.13,.0,length(p-n))+.0035*sin(dot(p-a,normalize(h-a))*38.+2.*sin(dot(p,vec3(23.,0.,17.))))*smoothstep(.15,.02,length(p-a));
   lg=s==0?d:smin(lg,d,.03);
   vec3 f=(p-a)*B[b+5+s];
   float sh=smin(ell(f-vec3(0,-.045,.085),vec3(.042,.034,.1)),ell(f-vec3(0,-.03,-.004),vec3(.039,.052,.056)),.04);
@@ -138,32 +138,33 @@ vec2 man(vec3 p,int k){
   sh=min(sh,box(f-vec3(0,-.083,-.02),vec3(.036,.014,.034),.005));
   put(r,sh,6.);}
  // trunk
- float wst=ell(p-mix(J[j+12],J[j+13],.45),vec3(.15,.21,.108));
- float ch=ell(c-vec3(0,.015,-.004),vec3(.186,.235,.118));
- ch=smin(ch,ell(vec3(abs(c.x)-.085,c.y-.055,c.z-.055),vec3(.09,.08,.06)),.07);
- ch=smin(ch,min(cap(p,J[j],J[j+14]-vec3(0,.02,0),.071,.06),cap(p,J[j+3],J[j+14]-vec3(0,.02,0),.071,.06)),.075);
- ch=smin(ch,wst,.12);
- float pv=ell(q-vec3(0,-.02,-.006),vec3(.172,.15,.136));
+ float wst=ell(p-mix(J[j+12],J[j+13],.45),vec3(.132,.21,.100));
+ float ch=ell(c-vec3(0,.015,-.004),vec3(.170,.235,.112));
+ ch=smin(ch,ell(vec3(abs(c.x)-.085,c.y-.055,c.z-.055),vec3(.085,.08,.056)),.07);
+ ch=smin(ch,min(cap(p,J[j],J[j+14]-vec3(0,.035,0),.060,.056),cap(p,J[j+3],J[j+14]-vec3(0,.035,0),.060,.056)),.05);
+ ch=smin(ch,wst,.10);
+ float pv=ell(q-vec3(0,-.02,-.006),vec3(.146,.15,.118));
  lg=smin(lg,pv,.06);put(r,lg,9.);
  // jacket: follows the trunk, flares over the hips, cut away in front below the button
  vec3 w=q-vec3(0,-.07,0);float ky=clamp((.16-w.y)/.34,0.,1.),fl=clamp(dot(normalize(J[j+7]-J[j+6]),-B[b][1]),0.,1.);
- float sk=(length(vec2(w.x,w.z*1.32))-mix(.146,.205,ky)-.006*sin(atan(w.x,w.z)*7.+1.)*ky)*.82;sk=smax(sk,max(w.y-.2,-w.y-mix(.02,.165,fl*fl)),.02);
- float jk=smin(ch-.012,sk,.14);
+ float sk=(length(vec2(w.x,w.z*1.32))-mix(.134,.203,ky)-.006*sin(atan(w.x,w.z)*7.+1.)*ky)*.82;sk=smax(sk,max(w.y-.2,-w.y-mix(.02,.165,fl*fl)),.02);
+ float jk=smin(ch-.010,sk,.09);
  float open=.012+max(0.,-.02-q.y+.04)*.42;if(q.z>0.)jk=smax(jk,-(max(max(abs(q.x+.008)-open,q.y-.05),-q.z+.03)),.012);
- float v=(c.y+.135)*(kd.x>1.5?.42:.3),ax=abs(c.x);                                   // the V of the jacket front
+ float v=(c.y+.135)*(kd.x>1.5?.42:.25),ax=abs(c.x);                                   // the V of the jacket front
  float neckY=c.y-.2;
  if(c.z>.0&&c.y>-.16){jk+=.014*smoothstep(.006,-.006,ax-v);jk-=.007*smoothstep(.006,-.004,abs(ax-v-.027)-.026*smoothstep(-.14,.08,c.y));}
  put(r,jk,1.);
  float in1=ch+.0005;put(r,max(in1,-c.z),c.y<.03&&kd.x>1.5?8.:3.);
- float tie=max(abs(c.x)-mix(.013,.03,clamp((.17-c.y)/.3,0.,1.)),abs(c.y-.0)-.17);tie=max(tie,-c.z+.02);tie=smax(tie,ch-.011,.008);
- tie=min(tie,ell(c-vec3(0,.168,.092),vec3(.02,.02,.016)));if(kd.x!=1.)put(r,tie,4.);
+ float tie=max(abs(c.x)-mix(.011,.027,clamp((.17-c.y)/.3,0.,1.)),abs(c.y-.0)-.17);tie=max(tie,-c.z+.02);tie=smax(tie,ch-.011,.008);
+ tie=min(tie,ell(c-vec3(0,.168,.092),vec3(.0155,.018,.014)));if(kd.x!=1.)put(r,tie,4.);
  vec3 nk=(p-J[j+14])*B[b+1];float cr=length(vec2(nk.x,nk.z*1.04-.004));float col=max(abs(cr-.068-.1*max(0.,-nk.y))-.0045,abs(nk.y-.008-.012*sign(-nk.z))-.027);
  put(r,max(col,.018-abs(nk.x)-.3*(nk.y+.0)-(nk.z<0.?1.:0.)),3.);
  // arms
  for(int s=ZERO;s<2;s++){int i=j+s*3;vec3 a=J[i],e=J[i+1],h=J[i+2];
-  float d=smin(cap(p,a,e,.073,.056),cap(p,e,h,.056,.043),.035);
-  float x=dot(p-e,normalize(h-a));d+=.0024*sin(x*80.+3.*sin(x*21.)+4.*sin(dot(p,vec3(13.,7.,19.))))*smoothstep(.17,.0,length(p-e));
-  jk=smin(jk,d,.045);put(r,jk,1.);
+  float d=smin(cap(p,a,e,.060,.047),cap(p,e,h,.047,.038),.025);
+  d=min(d,ell((p-a)*B[b+1]-vec3(0,.010,0),vec3(.062,.050,.062)));
+  float x=dot(p-e,normalize(h-a));d+=.0050*sin(x*34.+3.*sin(dot(p,vec3(13.,0.,19.))))*smoothstep(.11,.0,length(p-e));
+  jk=smin(jk,d,.022);put(r,jk,1.);
   vec3 o=(p-h)*B[b+3+s];
   if(length(o)<.34){
    put(r,max(length(o.xz)-.0365,abs(o.y+.0)-.018),3.);
@@ -341,14 +342,14 @@ const reach = (a, b, l1, l2, pole) => {
     const x = (l1 * l1 - l2 * l2 + n * n) / (2 * n), h = Math.sqrt(Math.max(0, l1 * l1 - x * x)), s = norm(add(pole, u, -dot(pole, u)));
     return [add(add(a, u, x), s, h), add(a, u, n)];
 };
-/** Joints and directions of one body for the shader. kind, gun: see BODY. */
+/** Joints and directions of one body for the shader. kind, gun: see BODY. ps.sw = half the width of the shoulders. */
 export function pose(ps, kind = 0, gun = 0, wide = 0) {
     const p = { ...STAND, ...ps }, Y = turn(p.yaw), W = (v) => add(p.at, mul(Y, v)), D = (v) => mul(Y, v);
     const Bp = turn(p.yaw + p.hipT[0], p.hipT[1], p.hipT[2]), Bc = turn(p.yaw + p.chest[0], p.chest[1], p.chest[2]), Bh = turn(p.yaw + p.head[0], p.head[1], p.head[2]);
     const hip = W(p.hip), sp = add(hip, mul(Bp, [0, 0.14, 0])), ch = add(sp, mul(Bc, [0, 0.17, 0])), nk = add(ch, mul(Bc, [0, 0.225, -0.012])), hd = add(add(nk, mul(Bc, [0, 0.05, 0.004])), mul(Bh, [0, 0.105, 0.014]));
     const J = new Float32Array(48), B = new Float32Array(63), put = (i, v) => J.set(v, i * 3), bas = (i, m) => B.set(m, i * 9);
     const arm = (i, x, h, e, n, d, b) => { const a = add(ch, mul(Bc, [x, 0.148, -0.01])), [m, w] = reach(a, W(h), 0.285, 0.262, D(e)); put(i, a); put(i + 1, m); put(i + 2, w); bas(b, basis(add(norm(sub(w, m)), D(d)), D(n))); return w; };
-    arm(0, 0.178, p.hL, p.eL, p.nL, p.dL, 3); arm(3, -0.178, p.hR, p.eR, p.nR, p.dR, 4);
+    const sw = p.sw || 0.178; arm(0, sw, p.hL, p.eL, p.nL, p.dL, 3); arm(3, -sw, p.hR, p.eR, p.nR, p.dR, 4);
     const leg = (i, x, f, k, t, b) => { const a = add(hip, mul(Bp, [x, -0.05, 0])), [m, w] = reach(a, W(f), 0.44, 0.43, D(k)); put(i, a); put(i + 1, m); put(i + 2, w); bas(b, turn(p.yaw + t[0], t[1])); };
     leg(6, 0.092, p.fL, p.kL, p.tL, 5); leg(9, -0.092, p.fR, p.kR, p.tR, 6);
     put(12, hip); put(13, ch); put(14, nk); put(15, hd); bas(0, Bp); bas(1, Bc); bas(2, Bh);

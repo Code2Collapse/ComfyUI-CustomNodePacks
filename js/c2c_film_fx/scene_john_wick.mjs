@@ -13,19 +13,19 @@ vec3 tube(float i){float h=h1(i);return h<.5?CY:h<.86?MA:AM;}
 vec3 bodyCol(vec3 p,vec3 rd,Hit H){
  vec3 n=H.n;float m=H.m;int k=H.k;vec3 q=(p-J[k*16+13])*B[k*7+1],hp=(p-J[k*16+15])*B[k*7+2];
  vec3 al=vec3(.018,.019,.024);float sp=.16,gl=18.;bool w=k==0;
- if(m<1.5){al=w?vec3(.012,.0125,.016):vec3(.05,.052,.062);float tw=sin(p.y*900.+q.x*600.);al*=1.+.12*tw;n=normalize(n+.05*(vec3(n3(p*70.),n3(p*70.+9.),n3(p*70.+21.))-.5));sp=.22;}
- else if(m<2.5){al=vec3(.50,.30,.215);float r=n3(p*95.);al*=.86+.22*r;al=mix(al,vec3(.36,.15,.12),smoothstep(.02,.0,length((hp-vec3(0,-.061,.094))*vec3(.8,1.6,1.)))*.6);al*=1.-.4*smoothstep(.03,.0,length((vec3(abs(hp.x),hp.yz)-vec3(.032,.012,.08))*vec3(1.,1.4,1.)));
+ if(m<1.5){al=w?vec3(.012,.0125,.016):vec3(.05,.052,.062);float tw=sin(p.y*900.+q.x*600.);al*=1.+.12*tw;float fo=n3(p*vec3(11.,23.,11.)+3.);n=normalize(n+.62*(vec3(n3(p*vec3(13.,27.,13.)),fo,n3(p*vec3(13.,27.,13.)+21.))-.5)+.05*(vec3(n3(p*70.),n3(p*70.+9.),n3(p*70.+21.))-.5));al*=.75+.5*fo;sp=.12;gl=10.;}
+ else if(m<2.5){al=vec3(.50,.30,.215);float r=n3(p*95.);al*=.86+.22*r;al=mix(al,vec3(.36,.15,.12),smoothstep(.02,.0,length((hp-vec3(0,-.061,.094))*vec3(.8,1.6,1.)))*.6);al=mix(al,al*vec3(.42,.36,.34),.8*smoothstep(-.026,-.050,hp.y+.25*abs(hp.x)-.35*max(0.,.04-abs(hp.x))*step(hp.y,-.05)*0.)*smoothstep(.40,.60,n3(hp*vec3(230.,150.,230.)))*(w?1.:.45)*step(length(hp),.2));al*=1.-.4*smoothstep(.03,.0,length((vec3(abs(hp.x),hp.yz)-vec3(.032,.012,.08))*vec3(1.,1.4,1.)));
   if(w){al=mix(al,vec3(.24,.02,.015),.8*smoothstep(.5,.62,n3(hp*vec3(60.,24.,60.)+4.))*smoothstep(.01,.04,hp.x)*smoothstep(.06,-.02,hp.y));}sp=.3;gl=26.;}
  else if(m<3.5){al=w?vec3(.62,.62,.66):vec3(.06,.06,.075);}
  else if(m<4.5){al=vec3(.014,.013,.016);sp=.4;gl=34.;}
- else if(m<5.9){al=w?vec3(.028,.019,.015):vec3(.03,.026,.024);sp=.35;gl=30.;}
+ else if(m<5.9){float s1=n3(vec3(hp.x*210.,hp.y*9.,hp.z*210.));al=(w?vec3(.026,.018,.014):vec3(.03,.026,.024))*(.45+1.1*s1);n=normalize(n+.45*vec3(s1-.5,0.,s1-.5));sp=.28;gl=14.;}
  else if(m<6.5){al=vec3(.008);sp=1.;gl=70.;}
  else if(m<7.5){al=vec3(.02,.021,.024);sp=1.4;gl=60.;}
  else if(m<9.5)al=w?vec3(.011,.0115,.015):vec3(.035,.036,.045);
- else{vec3 e=hp-vec3(sign(hp.x)*.0305,.011,.0725);float r=length(e.xy);al=mix(vec3(.5,.48,.46),vec3(.06,.03,.02),smoothstep(.0072,.006,r));al*=smoothstep(.0145,.010,abs(e.y)*1.5);sp=1.6;gl=110.;}
+ else{vec3 e=hp-vec3(sign(hp.x)*.0305,.011,.0725);float r=length(e.xy);al=mix(vec3(.24,.23,.22),vec3(.03,.015,.01),smoothstep(.0072,.006,r));al*=smoothstep(.0145,.010,abs(e.y)*1.5);sp=1.6;gl=110.;}
  float a=H.a;vec3 c=vec3(0);
  vec3 L[4];L[0]=normalize(vec3(-.9,.28,.42));L[1]=normalize(vec3(.95,.2,.12));L[2]=normalize(vec3(.1,.95,.45));L[3]=normalize(vec3(.1,.4,-1.));
- vec3 I[4];I[0]=CY*2.4+.18;I[1]=MA*3.1+.1;I[2]=vec3(.74,.8,1.)*1.15;I[3]=vec3(.5,.75,1.)*2.2;
+ vec3 I[4];I[0]=CY*1.75+.12;I[1]=MA*3.0+.1;I[2]=vec3(.74,.8,1.)*1.15;I[3]=vec3(.5,.75,1.)*2.2;if(m>1.5&&m<2.5){I[0]*=.72;I[2]=vec3(1.,.86,.74);}
  float fr=pow(1.-max(dot(n,-rd),0.),4.);
  for(int i=ZERO;i<4;i++){float d=max((dot(n,L[i])+.12)/1.12,0.);vec3 h=normalize(L[i]-rd);c+=I[i]*(al*d+sp*pow(max(dot(n,h),0.),gl)*.5*max(dot(n,L[i])+.1,0.)+fr*.12*max(dot(n,L[i])+.3,0.));}
  vec3 l=Mz.xyz-p;float d2=dot(l,l);c+=vec3(1.,.72,.36)*Mz.w*(al*max(dot(n,normalize(l))*.8+.2,0.)+.02)*.9/(.06+d2);
