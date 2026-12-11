@@ -392,6 +392,7 @@ class Session:
         for k in keys:
             self._check(k)
         lo, hi = span or (0, self.n - 1)
+        self._check_range(keys[0].frame, lo, hi)              # later keys may lie outside: a cancelled track has that
         return self._start(lambda: (0, _Step(keys, lo, hi, first=True), [], cancel, None))
 
     def fix(self, key: Key, lo: int = 0, hi: Optional[int] = None, stop: Optional[Callable[[int, Any, Any], bool]] = None,
