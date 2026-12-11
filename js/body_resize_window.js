@@ -752,6 +752,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     let maskEdited = false;
     let maskSpans = { known: [], empty: [] };
     let maskTab = null;
+    let resizeBadge = null;
 
     const history = new SnapshotHistory(80);
     let currentFrame = 0;
@@ -1891,6 +1892,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
     function syncInspector() {
         const hasClip = !!meta && !!state;
+        if (resizeBadge) {
+            const liveScale = state ? Number(ev(state.size, currentFrame, 1)) : (Number(scale) || 1);
+            resizeBadge.textContent = `${Math.round((Number.isFinite(liveScale) ? liveScale : 1) * 100)}%`;
+        }
         refreshBtn.disabled = !node;
         playBtn.disabled = !hasClip || meta.n < 2;
         autoKeyBtn.disabled = !hasClip;
@@ -3160,7 +3165,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     resizeTabBtn.setAttribute("role", "tab");
     const resizeLbl = document.createElement("span");
     resizeLbl.textContent = "Resize";
-    const resizeBadge = document.createElement("span");
+    resizeBadge = document.createElement("span");
     resizeBadge.className = "c2c-body-tab__badge";
     resizeBadge.textContent = `${Math.round((Number(scale) || 1) * 100)}%`;
     resizeTabBtn.append(resizeLbl, " ", resizeBadge);

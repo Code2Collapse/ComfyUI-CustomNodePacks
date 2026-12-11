@@ -1063,7 +1063,7 @@ export function createMaskTab({
     const trackBtn = button("Track", { primary: true, onClick: () => runTrack() });
     const cancelTrackBtn = button("Cancel", { danger: true, onClick: () => runCancelTrack() });
     cancelTrackBtn.hidden = true;
-    trackBtnRow.append(trackBtn, cancelTrackBtn);
+    trackBtnRow.append(trackBtn);
 
     const trackProgWrap = document.createElement("div");
     trackProgWrap.className = "c2c-mask-progress";
@@ -1076,8 +1076,7 @@ export function createMaskTab({
     const trackProgRow = document.createElement("div");
     trackProgRow.className = "c2c-mask-progress__row";
     const trackProgText = document.createElement("span");
-    const trackProgPct = document.createElement("span");
-    trackProgRow.append(trackProgText, trackProgPct);
+    trackProgRow.append(trackProgText, cancelTrackBtn);
     trackProgWrap.append(trackProgTrack, trackProgRow);
 
     const trackSummaryEl = document.createElement("p");
@@ -1451,7 +1450,7 @@ export function createMaskTab({
             chips = Array.isArray(res?.objects) ? res.objects : [];
             findNote = words ? String(res?.note || "") : "";
             findFix = words && Array.isArray(res?.fix) ? res.fix : [];
-            findWordsSummary = words ? formatWordCounts(res?.words) : "";
+            findWordsSummary = words ? formatWordCounts(chips) : "";
 
             // Put only the top match into OBJECTS (other results stay as chips); seek to its frame and select it
             if (chips.length) {
@@ -1488,15 +1487,15 @@ export function createMaskTab({
         }
     }
 
-    function formatWordCounts(words) {
-        if (!words) return "";
-        if (Array.isArray(words)) {
-            return words.map((w) => `${w.word}: ${w.found ?? 0}`).join(" · ");
-        }
-        if (typeof words === "object") {
-            return Object.entries(words).map(([k, v]) => `${k}: ${v}`).join(" · ");
-        }
-        return "";
+    function formatWordCounts(chipsList) {
+        const n = Array.isArray(chipsList) ? chipsList.length : 0;
+        if (!n) return "";
+        if (n === 1) return "1 found";
+        const kinds = new Set(chipsList.map((c) => c?.is).filter(Boolean));
+        const plural = kinds.size === 1
+            ? ({ person: "people", bird: "birds", snake: "snakes" }[[...kinds][0]] || "")
+            : "";
+        return `${n}${plural ? ` ${plural}` : ""} found \u2014 click one to pick`;
     }
 
     async function runClick(obj, frame) {
@@ -1571,6 +1570,7 @@ export function createMaskTab({
         trackBtn.disabled = true;
         cancelTrackBtn.hidden = false;
         trackProgWrap.hidden = false;
+        trackSummaryEl.hidden = true;
         updateTrackProgress(0, trackTotal);
         showBanner("");
 
@@ -1607,6 +1607,8 @@ export function createMaskTab({
             if (trackPollTimer) { clearInterval(trackPollTimer); trackPollTimer = 0; }
             trackBtn.disabled = false;
             cancelTrackBtn.hidden = true;
+            trackProgWrap.hidden = true;
+            trackSummaryEl.hidden = false;
             if (!destroyed) {
                 await pollMasks();
                 syncTrackSummary();
@@ -1629,11 +1631,15 @@ export function createMaskTab({
     function updateTrackProgress(done, total) {
         const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
         trackProgFill.style.width = `${pct}%`;
-        trackProgText.textContent = tracking ? `Tracking ${done} / ${total}` : `Done ${done} / ${total}`;
-        trackProgPct.textContent = `${pct}%`;
+        trackProgText.textContent = `Tracking ${done} of ${total} (${pct}%)`;
     }
 
     function syncTrackSummary() {
+        if (tracking) {
+            trackSummaryEl.hidden = true;
+            return;
+        }
+        trackSummaryEl.hidden = false;
         const sel = selectedObj();
         const info = sel ? masksInfo[String(sel.id)] : null;
         const n = totalFrames();
@@ -1645,7 +1651,10 @@ export function createMaskTab({
         }
         const knownCount = expandSpans(info.known, n).length;
         const emptyCount = expandSpans(info.empty, n).length;
-        trackSummaryEl.textContent = `${knownCount} of ${n} frames tracked` + (emptyCount ? ` · ${emptyCount} problem` : "");
+        const base = knownCount >= n
+            ? `Tracked all ${n} frames`
+            : `Tracked ${knownCount} of ${n} frames`;
+        trackSummaryEl.textContent = base + (emptyCount ? ` \u00B7 ${emptyCount} problem` : "");
     }
 
     // ── Problems Navigation ─────────────────────────────────────────────────────────────────────────────────
@@ -1900,7 +1909,8 @@ export function createMaskTab({
         const cuts = modelsList.filter((m) => m.job === "cut");
         const activeCut = (tabState.model && tabState.model !== "auto" && cuts.find((m) => m.id === tabState.model))
             || cuts.find((m) => m.installed);
-        const activeFinder = finders.find((m) => m.installed);
+        const activeFinder = (tabState.finder && tabState.finder !== "auto" && finders.find((m) => m.id === tabState.finder && m.installed))
+            || finders.find((m) => m.installed);
         const parts = [];
         if (activeCut) parts.push(activeCut.title || activeCut.id);
         if (activeFinder) parts.push(activeFinder.title || activeFinder.id);
@@ -1917,20 +1927,25 @@ export function createMaskTab({
 
         for (const m of modelsList) {
             const isCut = m.job === "cut";
-            const isSelected = isCut && m.installed && tabState.model === m.id;
+            const isFind = m.job === "find";
+            const isSelectable = (isCut || isFind) && m.installed;
+            const isSelected = m.installed && ((isCut && tabState.model === m.id) || (isFind && tabState.finder === m.id));
             const dl = activeDownloads.get(m.id);
 
             const row = document.createElement("div");
             row.className = "c2c-mask-model"
                 + (isSelected ? " is-selected" : "")
-                + (isCut && m.installed ? " is-selectable" : "");
+                + (isSelectable ? " is-selectable" : "");
             row.dataset.modelId = m.id;
-            if (isCut && m.installed) {
+            if (isSelectable) {
                 row.addEventListener("click", () => {
-                    tabState.model = m.id;
+                    if (isCut) tabState.model = m.id;
+                    else tabState.finder = m.id;
+                    modelsExpanded = false;
+                    confirmModelId = null;
                     commitState(true);
                     renderModels();
-                    pollMasks();
+                    if (isCut) pollMasks();
                 });
             }
 
@@ -2079,11 +2094,12 @@ export function createMaskTab({
         const entry = obj.keys?.[String(f)];
         if (!entry) {
             const frames = objectMarkFrames(obj);
-            const boxFrame = frames.find((kf) => (obj.keys?.[String(kf)]?.boxes || []).length > 0);
-            if (boxFrame !== undefined) {
-                frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f} (box on frame ${boxFrame})`;
-            } else if (frames.length) {
-                frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f} (marks on frame ${frames[0]})`;
+            if (frames.length > 3) {
+                frameMarksNote.textContent = `${obj.label} \u00B7 Marks on ${frames.length} frames`;
+            } else if (frames.length > 1) {
+                frameMarksNote.textContent = `${obj.label} \u00B7 Marks on frames ${frames.join(", ")}`;
+            } else if (frames.length === 1) {
+                frameMarksNote.textContent = `${obj.label} \u00B7 Marks on frame ${frames[0]}`;
             } else {
                 frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f}`;
             }
@@ -2092,12 +2108,12 @@ export function createMaskTab({
         const plus = (entry.points || []).filter((p) => p.label !== 0).length;
         const minus = (entry.points || []).filter((p) => p.label === 0).length;
         const boxes = (entry.boxes || []).length;
-        if (boxes > 0 && plus === 0 && minus === 0) {
-            frameMarksNote.textContent = `${obj.label} \u00B7 Box on frame ${f} \u00B7 press Track`;
-            return;
-        }
-        const cutTag = isCutOnlyEntry(entry) ? ` · cut turn ${entry.turn || 1}` : "";
-        frameMarksNote.textContent = `${obj.label} · Frame ${f}: ${boxes} box, ${plus} +, ${minus} \u2212${cutTag}`;
+        const parts = [];
+        if (boxes > 0) parts.push(`${boxes} ${boxes === 1 ? "box" : "boxes"}`);
+        if (plus > 0) parts.push(`${plus} +`);
+        if (minus > 0) parts.push(`${minus} -`);
+        const cutTag = isCutOnlyEntry(entry) ? ` \u00B7 cut turn ${entry.turn || 1}` : "";
+        frameMarksNote.textContent = `${obj.label} \u00B7 Frame ${f}: ${parts.join(", ")}${cutTag}`;
     }
 
     function syncUI() {
@@ -2128,7 +2144,7 @@ export function createMaskTab({
         return [clamp01(cw > 0 ? cx / cw : 0), clamp01(ch > 0 ? cy / ch : 0)];
     }
 
-    // The route sends an opaque grey PNG (white = subject). Turn it once into a coloured, see-through layer.
+    // The route sends an opaque grey PNG (white = subject). Turn it once into a coloured tint + contour edge.
     function getMaskImage(mid, frame, col) {
         if (!mid || typeof api.maskUrl !== "function") return null;
         const url = api.maskUrl(mid, frame);
@@ -2147,7 +2163,24 @@ export function createMaskTab({
                 tg.fillRect(0, 0, t.width, t.height);
                 cached.tint.set(col, t);
             }
-            return cached.tint.get(col);
+            if (!cached.edge.has(col)) {
+                const e = document.createElement("canvas");
+                e.width = cached.alpha.width;
+                e.height = cached.alpha.height;
+                const eg = e.getContext("2d");
+                const d = Math.max(1.5, Math.min(3, Math.max(e.width, e.height) / 500));
+                const diag = d * 0.707;
+                for (const [dx, dy] of [[d, 0], [-d, 0], [0, d], [0, -d], [diag, diag], [-diag, diag], [diag, -diag], [-diag, -diag]]) {
+                    eg.drawImage(cached.alpha, dx, dy);
+                }
+                eg.globalCompositeOperation = "destination-out";
+                eg.drawImage(cached.alpha, 0, 0);
+                eg.globalCompositeOperation = "source-in";
+                eg.fillStyle = col;
+                eg.fillRect(0, 0, e.width, e.height);
+                cached.edge.set(col, e);
+            }
+            return { tint: cached.tint.get(col), edge: cached.edge.get(col) };
         }
         if (cached === "loading" || cached === "missing") return null;
         maskImgCache.set(key, "loading");
@@ -2166,7 +2199,7 @@ export function createMaskTab({
                 d.data[i] = d.data[i + 1] = d.data[i + 2] = 255;
             }
             ag.putImageData(d, 0, 0);
-            maskImgCache.set(key, { alpha: a, tint: new Map() });
+            maskImgCache.set(key, { alpha: a, tint: new Map(), edge: new Map() });
             if (visible) drawOverlay();
         };
         img.onerror = () => {
@@ -2211,8 +2244,10 @@ export function createMaskTab({
             const maskImg = getMaskImage(mid, f, col);
             if (maskImg && picW > 1 && picH > 1) {
                 g.save();
-                g.globalAlpha = isSel ? 0.34 : 0.18;
-                g.drawImage(maskImg, p0[0], p0[1], picW, picH);
+                g.globalAlpha = isSel ? 0.30 : 0.16;
+                g.drawImage(maskImg.tint, p0[0], p0[1], picW, picH);
+                g.globalAlpha = isSel ? 0.95 : 0.55;
+                g.drawImage(maskImg.edge, p0[0], p0[1], picW, picH);
                 g.restore();
             }
 
