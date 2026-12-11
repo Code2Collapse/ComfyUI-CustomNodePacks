@@ -489,7 +489,16 @@ def find(key: str, words: str = "", finder: str = "auto", tick: Optional[Callabl
     terms = [_light_word(w) for w in asked] if light else asked
     release()                                                          # the tracker, if a click loaded it
     with clips.using(key):
-        eye = _open(which, path)
+        try:
+            eye = _open(which, path)
+        except Exception as exc:
+            if _no_memory(exc):
+                raise
+            log.exception("[C2C] The finder could not be loaded")
+            other = "sam3.1" if light else "rtdetr"
+            raise AutoError("finder_failed", f"{os.path.basename(path)} could not be loaded; the reason is in ComfyUI's log. "
+                            "Delete the file and get it again, take the other finder, or click the subject in the editor.",
+                            [] if models.path_of(other) else [other]) from exc
         try:
             at, title = look_frames(clip.n, eye.samples), eye.title
             tick = tick or _ticker(len(at) * (1 if light else len(terms or AUTO_WORDS)))
@@ -582,7 +591,7 @@ def keys_of(obj: dict) -> list:
             pts = tuple((float(p["x"]), float(p["y"]), int(p.get("label", 1))) for p in k.get("points") or [])
             if boxes or pts:
                 out.append(Key(f, points=pts, box=tuple(boxes[0]["box"]) if boxes else None))
-    except (KeyError, TypeError, AttributeError) as exc:
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
         raise AutoError("bad_request", f"The marks of this subject cannot be read ({type(exc).__name__}: {exc}).") from None
     except ValueError as exc:
         raise AutoError("bad_request", str(exc)) from None
@@ -805,21 +814,46 @@ def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto
 # ── jobs of the window ────────────────────────────────────────────────────────────────────────────────────────
 def store(image) -> dict:
     """do = "plate": write the clip store (once per clip) and describe it."""
-    return {"ok": True, **clip_info(clips.put(image, _ticker(int(image.shape[0]))))}
+    return _answer(lambda: clip_info(clips.put(image, _ticker(int(image.shape[0])))))
 
 
 def job(body: dict) -> dict:
     """One job of the open window inside the node's prompt. See the top of this file."""
     try:
-        return {"ok": True, **_job(body if isinstance(body, dict) else {})}
+        return {"ok": True, **work()}
     except AutoError as exc:
-        return {"ok": False, "code": exc.code, "error": str(exc), "fix": exc.fix}
+        return no(exc.code, str(exc), exc.fix)
     except clips.ClipGone as exc:
-        return {"ok": False, "code": "clip_gone", "error": str(exc), "fix": []}
+        return no("clip_gone", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        import comfy.model_management as mm
+        if isinstance(exc, mm.InterruptProcessingException):           # an Exception in older ComfyUI versions
+            raise
+        if _no_memory(exc):
+            log.warning("[C2C] Out of memory: %s", exc)
+            return no("low_memory", str(exc) if type(exc) is MemoryError and str(exc) else
+                      "There is not enough memory for this step. Close other programs, or choose a smaller model. "
+                      "The finished frames are kept.")
+        log.exception("[C2C] The job of the body window failed")
+        text = (getattr(exc, "strerror", None) or str(exc) or type(exc).__name__).splitlines()[0][:300]
+        return no("failed", f"This step failed: {text} The whole error is in ComfyUI's log.")
 
 
 def _job(body: dict) -> dict:
     do, key, model = body.get("do"), body.get("key"), body.get("model") or "auto"
+    return _answer(lambda: _job(body if isinstance(body, dict) else {}))
+
+
+def _no_memory(exc: BaseException) -> bool:
+    import comfy.model_management as mm
+    return isinstance(exc, (MemoryError, mm.OOM_EXCEPTION)) or (
+        isinstance(exc, RuntimeError) and re.search(r"not enough memory|out of memory", str(exc), re.I) is not None)
+
+
+def _answer(work: Callable[[], dict]) -> dict:
+    """The answer of a job. Every error becomes one, so the window has one way to show it; only Cancel goes through."""
+    def no(code, text, fix=()):
+        return {"ok": False, "code": code, "error": text, "fix": list(fix)}
     if do == "find":
         return find(key, body.get("words") or "", body.get("finder") or "auto")
     if do == "click":
