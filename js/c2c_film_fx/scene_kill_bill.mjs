@@ -2,29 +2,32 @@
 import { HEAD, LIGHT, add, camera, cast, film3d, mul, norm, perform, sub, turn } from "./body3d.mjs";
 import { TAU, clamp, ease, hash, keys, lerp, rgba, seg } from "./lib.mjs";
 import { plain, putWord, wordPic } from "./named_kit.mjs";
-import { SWORD, armed, figure, nobody } from "./wild_kit.mjs";
+import { LADY, SWORD, armed, figure, nobody } from "./wild_kit.mjs";
 
 const HIT = 1700, CUT = -0.36;                                // CUT: the angle of the cut on the picture
 const SRC = `${HEAD}
 #define BODIES 4
-${figure(`${SWORD}
+${figure(`${SWORD}${LADY}
 vec2 headFor(vec3 p,float kind){
- vec2 r=headOf(p,kind<29.5?1.:3.);if(kind<29.5)return r;vec3 a=vec3(abs(p.x),p.yz);
- put(r,smin(r.x+.004,cap(a,vec3(.013,.034,.091),vec3(.046,.040,.073),.0036,.002),.004),5.2);
- float an=atan(p.x,p.z+.02),st=.0011*sin(an*38.+p.y*14.+3.*sin(p.y*9.))+.0005*sin(an*117.-p.y*21.);float sw=.02*sin(p.y*16.+T*.006);
- float h=ell(p-vec3(0,.047,-.022),vec3(.089,.094,.104));h=smax(h,-ell(p-vec3(0,-.022,.107),vec3(.062,.110,.078)),.018);
- h=smin(h,ell(p-vec3(sw*.5,-.085,-.055),vec3(.088,.165,.052)),.05);h=smin(h,cap(p,vec3(sw,-.08,-.09),vec3(sw*3.,-.17-.03*sin(T*.004),-.20),.045,.012),.06);h=smin(h,cap(a,vec3(.010,.134,.035),vec3(.074,.06,.056),.013,.017),.022);
- h=smin(h,cap(a,vec3(.074,.06,.056),vec3(.083,-.06,.034),.017,.015),.018);h=smin(h,cap(a,vec3(.083,-.06,.034),vec3(.078,-.205,.028),.015,.005),.014);
+ if(kind<29.5)return headOf(p,1.);vec2 r=lady(p,0.);vec3 a=vec3(abs(p.x),p.yz);
+ float an=atan(p.x,p.z+.02),sw=.010*sin(p.y*16.+T*.006),st=.0010*sin(p.x*260.+9.*sin(p.y*14.))*smoothstep(.12,-.02,p.y); // straight fair hair: a middle parting and two smooth sheets
+ float h=ell(p-vec3(0,.046,-.022),vec3(.083,.092,.102));h=smax(h,-ell(p-vec3(0,-.020,.108),vec3(.060,.112,.072)),.010);
+ h=smin(h,ell(p-vec3(sw*.5,-.085,-.050),vec3(.084,.170,.050)),.05);
+ h=smin(h,ell(a-vec3(.045,.083,.044),vec3(.036,.034,.036)),.020);
+ vec3 q=a-vec3(.074+.10*max(0.,.02-p.y)*max(0.,.02-p.y)+sw*.6,-.070,.014);h=smin(h,ell(q,vec3(.0165,.150,.040)),.030);
+ h+=.006*smoothstep(.006,.0,abs(p.x-.004))*smoothstep(.06,.12,p.y);
+ h=min(h,cap(p,vec3(.052,.06,.066),vec3(.066+sw,-.060,.074),.0026,.0016));h=min(h,cap(p,vec3(-.050,.07,.064),vec3(-.074+sw,-.035,.066),.0026,.0012));
  put(r,h+st,5.);return r;}
 void wear(vec3 p,int k,vec3 c,vec3 q,vec3 hp,float tr,inout vec2 r){sword(p,k,r);
  if(K[k].x<29.5){float ky=clamp((.06-q.y)/.26,0.,1.);float sk=(length(vec2(q.x,q.z*1.25))-mix(.150,.205,ky))*.8;sk=smax(sk,max(q.y-.08,-q.y-.17),.02);put(r,smin(tr,sk,.08),1.);}}
-`)}${LIGHT}
+`)}${LIGHT.replace("++c>25", "++c>48").replace("i<120", "i<150")}
 uniform float Md;uniform vec3 Lp;
 float seg2(vec3 p,vec3 a,vec3 b,out vec3 w){vec3 q=p-a,d=b-a;float h=clamp(dot(q,d)/dot(d,d),0.,1.);w=q-d*h;return length(w);}
 /* the black band of the track suit: outside of the arms, legs and sides */
 float band(vec3 p,vec3 n){vec3 w;float s=0.;vec3 bx=B[0][0],cx=B[1][0];
  vec3 c=(p-J[13])*B[1];
  float best=1e3;int id=0;for(int i=ZERO;i<4;i++){int a=i<2?i*3:6+(i-2)*3;float d=min(seg2(p,J[a],J[a+1],w)-.01,seg2(p,J[a+1],J[a+2],w))-(i<2?.045:.07);if(d<best){best=d;id=i;}}
+ float sh=smoothstep(.017,.012,abs(c.z+.006))*step(.135,c.y)*step(.045,abs(c.x));if(sh>0.&&abs(c.x)<.2)return sh; // over the shoulder
  if(best>.02)id=4;
  if(id==4){s=smoothstep(.028,.020,abs(c.z-.004))*step(.06,abs(c.x));}
  else if(id<2){int a=id*3;vec3 d=normalize(J[a+2]-J[a]),o=normalize(J[a+1]-mix(J[a],J[a+2],.5)+cx*(id==0?.05:-.05));vec3 t=normalize(cross(d,o));vec3 v=p-J[a+1];s=smoothstep(.021,.015,abs(dot(v,t)))*step(0.,dot(n,o));}
@@ -45,21 +48,27 @@ void main(){
    c+=th*mix(fg,fl?bg:bg,m);if(m<.5||!fl)break;vec2 wv=vec2(n2(p.xz*vec2(7.,14.)),n2(p.xz*vec2(7.,14.)+31.))-.5;vec3 n=normalize(vec3(wv.x*.03,1.,wv.y*.03));th*=.28+.72*pow(1.+rd.y,4.);ro=p+n*.002;rd=reflect(rd,n);}
   c+=vec3(.01,.06,.22)*.22*smoothstep(1.,-.6,uv.y);
  }else{ // the yellow field
-  float ty=rd.y<0.?-ro.y/rd.y:1e4;vec3 L=normalize(vec3(-.62,.72,.55)),gp=ro+rd*min(ty,60.);float gs=ty<30.?1.:0.;Hit H=trace(ro,rd,min(ty,40.),L,7.,gp,gs);
-  vec3 ye=vec3(1.,.47,.004);vec2 s=uv;float bar=smoothstep(.006,-.006,abs(s.x+.98)-.15)+smoothstep(.006,-.006,abs(s.x+.74)-.028);
-  c=ye*(1.12-.16*length(uv*vec2(.6,.9)))*(.97+.06*n2(uv*vec2(220.,200.)));c=mix(c,vec3(.006),clamp(bar,0.,1.));
-  if(ty<30.){float f=smoothstep(14.,3.,ty);c=mix(c,c*vec3(.50,.36,.2)*.0+c*mix(.30,1.,H.s),f);}
+  float ty=rd.y<0.?-ro.y/rd.y:1e4,tw=(-1.7-ro.z)/rd.z,tp=min(ty,tw);bool fl=ty<tw;vec3 L=normalize(vec3(-.74,.26,.86)),gp=ro+rd*tp;Hit H=trace(ro,rd,tp,L,fl?14.:34.,gp,1.);
+  vec3 ye=vec3(1.,.50,.004);float gr=n2(gp.xy*vec2(70.,60.)+gp.zz*50.);c=ye*(.93+.07*gr);
+  if(!fl){float bar=smoothstep(.006,-.006,abs(gp.x+.25)-.80)+smoothstep(.006,-.006,abs(gp.x-.76)-.055);c*=1.02-.07*length((gp.xy-vec2(0,1.1))*vec2(.6,1.));c=mix(c,vec3(.0045,.0042,.004)*(.8+.5*gr),clamp(bar,0.,1.));c*=1.-.45*exp(-gp.y*16.);}
+  else{c*=.96*smoothstep(-2.6,-.2,gp.z)*.22+.76;float fs=0.;for(int a=ZERO;a<2;a++){vec3 q=gp-J[8+a*3]-B[5+a][2]*.05;q.y=0.;fs=max(fs,exp(-dot(q,q)*70.));}c*=1.-.72*fs;}
+  c*=mix(.34,1.,H.t<40.?1.:H.s);
   if(H.t<40.){vec3 p=ro+rd*H.t,n=H.n,v=-rd;float m=H.m;vec3 hp=(p-J[15])*B[2];vec3 al=ye;float sp=.25,gl=26.;
-   if(m<1.5){float st=band(p,n);vec3 c1=(p-J[13])*B[1];al=mix(vec3(1.,.44,.004),vec3(.006),st);float zip=step(abs(c1.x),.0028)*step(0.,c1.z);al=mix(al,vec3(.03),zip);al*=.94+.1*n3(p*60.);sp=.45;gl=18.;n=normalize(n+.10*(vec3(n3(p*22.),n3(p*22.+9.),n3(p*22.+21.))-.5));}
-   else if(m<2.5){al=vec3(.62,.38,.27);al=mix(al,vec3(.52,.10,.09),.75*smoothstep(.013,.005,length((hp-vec3(0,-.061,.088))*vec3(.45,1.2,.2))));al=mix(al,vec3(.12,.07,.05),.75*smoothstep(.011,.004,abs(length((vec2(abs(hp.x),hp.y)-vec2(.0305,.011))*vec2(.72,1.25))-.0135))*step(.02,hp.z));sp=.25;}
-   else if(m<4.5){al=vec3(.015);sp=.2;}
-   else if(m<5.9){al=m>5.1?vec3(.30,.19,.07):vec3(.60,.33,.075)*(.6+.55*n3(hp*vec3(150.,7.,150.)));sp=.6;gl=20.;}
-   else if(m<6.5){al=mix(vec3(1.,.62,.02),vec3(.01),step(.5,fract(dot(p,vec3(9.,0,9.)))));al=ye*.9;}
+   if(m<1.5){float st=band(p,n);vec3 c1=(p-J[13])*B[1];al=mix(vec3(1.,.50,.006),vec3(.004),st);float zip=step(abs(c1.x),.0026)*step(0.,c1.z);al=mix(al,vec3(.02),zip);al=mix(al,vec3(.006),smoothstep(.004,.002,abs((p-J[12]).y-.06)-.0)*step(abs(c1.x),.15)*0.);
+    float fo=n3(p*vec3(9.,21.,9.)+3.);n=normalize(n+.34*(vec3(n3(p*vec3(11.,26.,11.)),fo,n3(p*vec3(11.,26.,11.)+21.))-.5)+.05*(vec3(n3(p*60.),n3(p*60.+9.),n3(p*60.+21.))-.5));al*=.80+.34*fo;sp=.10;gl=12.;}
+   else if(m<2.5){al=ladyPaint(hp,vec3(.62,.39,.285),vec3(.20,.12,.05),vec3(.46,.11,.10),.55);sp=.22;gl=24.;
+    if(hp.z>.02&&length(hp)<.16){vec2 b=hp.xy-vec2(-.046,-.030);float bl=min(length(b)-.0046,length(b-vec2(.008,.011))-.0024);bl=min(bl,length(b-vec2(-.004,-.013))-.0019);bl=min(bl,length(hp.xy-vec2(.022,.062))-.0028);bl=min(bl,length((hp.xy-vec2(.028,.052))*vec2(1.6,.5))-.0026);al=mix(al,vec3(.20,.004,.004),smoothstep(.0012,-.0004,bl));}}
+   else if(m<4.5){al=vec3(.012)+.05*step(.5,fract((p.x+p.y)*38.))*step(.5,fract((p.x-p.y)*38.));sp=.2;}
+   else if(m<5.9){float s1=n3(vec3(hp.x*260.,hp.y*5.,hp.z*260.)),s2=n3(vec3(hp.x*90.,hp.y*3.,hp.z*90.));al=vec3(.62,.37,.115)*(.30+.75*s1+.45*s2);al*=1.-.7*smoothstep(.0035,.001,abs(hp.x))*step(.09,hp.y);sp=.45;gl=16.;n=normalize(n+.30*vec3(s1-.5,0.,s1-.5));}
+   else if(m<6.5){vec3 f0=(p-J[8])*B[5],f1=(p-J[11])*B[6];vec3 f=length(f0)<length(f1)?f0:f1;float k=step(.5,fract(f.z*11.+f.y*6.))*step(f.z,.12)*step(-.062,f.y);al=f.y<-.066?vec3(.5):mix(ye*.95,vec3(.005),k);sp=.3;}
    else if(m<7.5){al=vec3(.25);sp=0.;}
-   else if(m<9.){al=vec3(.1,.08,.05);sp=1.;}
-   else{vec3 e=hp-vec3(sign(hp.x)*.0305,.011,.0725);float r=length(e.xy);al=mix(vec3(.75,.74,.72),vec3(.05,.16,.22),smoothstep(.0074,.006,r));al=mix(al,vec3(.005),smoothstep(.0036,.0028,r));sp=1.4;gl=110.;}
-   c=lit(al,sp,gl,n,v,L,vec3(2.7,2.6,2.4))*H.s+lit(al,sp*.6,gl,n,v,normalize(vec3(.9,.3,.35)),vec3(.55,.42,.16))+al*(vec3(.42,.34,.16)*(.65+.35*n.y)*H.a)+ye*.8*pow(1.-max(dot(n,v),0.),4.)*H.a;
-   if(m>6.5&&m<7.5){vec3 rf=reflect(rd,n);float k=.5+.5*sin(rf.y*7.+rf.x*5.+1.);c=mix(vec3(.10,.10,.11),vec3(2.6,2.6,2.5),k*k*k)+ye*.15;}
+   else if(m<9.){al=vec3(.10,.075,.04);sp=1.;}
+   else{al=eyePaint(hp,vec3(.10,.26,.36),0.);sp=1.;gl=110.;}
+   float e=1.-max(dot(n,v),0.);vec3 Lr=normalize(vec3(.95,.35,-.35));
+   c=lit(al,sp,gl,n,v,L,vec3(1.75,1.68,1.55))*(.12+.88*H.s)+lit(al,sp*.6,gl,n,v,normalize(vec3(.9,.1,.5)),vec3(.30,.22,.10))+al*(vec3(.30,.25,.15)*(.6+.4*n.y)*H.a)+mix(al,vec3(.7),.35)*vec3(1.,.86,.5)*.9*pow(e,3.)*max(dot(n,Lr)+.25,0.)*H.a;c*=mix(.55,1.,H.a);
+   if(m>6.5&&m<7.5){vec3 g=(p-J[5])*B[4]-vec3(0,.062,.030);vec2 D=normalize(vec2(-1.,.25));float u=dot(g.xy,D),w=dot(g.xy,vec2(-D.y,D.x))+.055*u*u;vec3 rf=reflect(rd,n);
+    float k=.5+.5*sin(rf.y*5.+rf.x*4.+u*3.+T*.0016),ha=smoothstep(.0012,-.0012,abs(w)-.0135+.0075+.0016*sin(u*70.)+.0012*sin(u*163.));float gl2=exp(-pow((u-.1-mod(T*.00095,1.5))*13.,2.));
+    c=mix(vec3(.60,.63,.68),vec3(.16,.18,.22),ha)*(.55+1.1*k*k)+vec3(1.6)*gl2;}
   }
  }
  O=vec4(film(c*1.05),1.);}`;
@@ -93,15 +102,13 @@ const F3 = [
     [HIT, { at: [1.25, 0, -0.6], yaw: -1.3, hip: [0, 1.04, 0], chest: [0.1, -0.12, 0], ...up, fL: [0.12, 0.42, 0.5], fR: [-0.12, 0.3, -0.5], tL: [0, -0.3], tR: [0, 0.9] }],
 ];
 const STANCE = [
-    [0, { at: [0.1, 0, 0], yaw: 0.5, hip: [0, 0.86, 0], hipT: [0.1, 0.08, 0], chest: [-0.15, 0.1, 0], head: [-0.38, 0.1, 0.02], hR: [-0.27, 1.19, 0.24], eR: [-1, -0.15, -0.3], eL: [0.7, -1, 0.3], fL: [0.24, 0.09, 0.4], fR: [-0.26, 0.09, -0.34], tL: [0.15, 0], tR: [-0.9, 0] }],
-    [1700, { at: [0.1, 0, 0], yaw: 0.46, hip: [0, 0.84, 0], hipT: [0.1, 0.08, 0], chest: [-0.2, 0.12, 0], head: [-0.36, 0.13, 0.03], hR: [-0.3, 1.24, 0.22], eR: [-1, -0.1, -0.3], eL: [0.7, -1, 0.3], fL: [0.24, 0.09, 0.4], fR: [-0.26, 0.09, -0.34], tL: [0.15, 0], tR: [-0.9, 0] }],
+    [0, { at: [0.02, 0, 0], yaw: 0.34, hip: [0, 0.90, 0], hipT: [0, 0.05, 0], chest: [-0.02, 0.06, 0], head: [-0.32, 0.12, 0.05], hR: [-0.17, 1.20, 0.30], eR: [-0.5, -1, 0.05], eL: [0.6, -1, 0], fL: [0.17, 0.09, 0.30], fR: [-0.21, 0.09, -0.26], tL: [0.10, 0], tR: [-0.75, 0] }],
+    [2100, { at: [0.02, 0, 0], yaw: 0.31, hip: [0, 0.885, 0], hipT: [0, 0.05, 0], chest: [-0.04, 0.08, 0], head: [-0.30, 0.15, 0.04], hR: [-0.18, 1.22, 0.29], eR: [-0.5, -1, 0.05], eL: [0.6, -1, 0], fL: [0.17, 0.09, 0.30], fR: [-0.21, 0.09, -0.26], tL: [0.10, 0], tR: [-0.75, 0] }],
 ];
 
 export default {
     id: "film-kill-bill", dur: 3700, hit: HIT, hold: 90, prepare: () => G.prepare(),
-    word: (S) => wordPic(S, "bill", { font: "900 $px 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', Impact, Arial, sans-serif", size: 230, sx: 0.84, gap: 3, max: 0.82, face: [[0, "#17110a"], [1, "#050403"]], edge: [[0, "#17110a"], [1, "#050403"]], edgeW: 3.5, wear: 0 }),
-    /** The same letters in yellow, for the part that crosses the black bar. */
-    word2: (S) => wordPic(S, "bill2", { font: "900 $px 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', Impact, Arial, sans-serif", size: 230, sx: 0.84, gap: 3, max: 0.82, face: [[0, "#ffcb05"], [1, "#f2b600"]], edge: [[0, "#ffcb05"], [1, "#f2b600"]], edgeW: 3.5 }),
+    word: (S) => wordPic(S, "bill", { font: "900 $px 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', Impact, Arial, sans-serif", size: 150, sx: 0.92, gap: 5, max: 0.84, face: [[0, "#17110a"], [1, "#050403"]], edge: [[0, "#17110a"], [1, "#050403"]], edgeW: 3.5, wear: 0 }),
     blue(S, t, c) {
         const X = keys(t, [[0, 0.5], [520, 0.35], [1000, -0.3], [1400, 0.02], [HIT, 0.05]]), Z = keys(t, [[0, 4.6], [900, 4.9], [1400, 4.3], [HIT, 3.7, ease.in2]]);
         const jolt = [520, 1000].reduce((m, s) => m + (t >= s ? Math.exp(-(t - s) / 80) : 0), 0);
@@ -110,15 +117,16 @@ export default {
         this._cam = cam; return G.put(S, c, "fight", { ...cam.vals, ...cast(...list), Md: 0, Lp: [X * 0.6, 0, 0] });
     },
     draw(S, t) {
-        if (this._k !== S.text + S.W) { this._k = S.text + S.W; this.word(S); this.word2(S); }
+        if (this._k !== S.text + S.W) { this._k = S.text + S.W; this.word(S); }
         const { ctx } = S, hw = S.hw, after = t - HIT;
         if (after < 0) {
             if (!this.blue(S, t, ctx)) plain(S, "#0a3fd0", "#020a2c");
             trail(S, t, this._cam);
             S.bloom(0.5);
         } else {
-            const T = after, y = perform(T, STANCE), cam = camera([lerp(0.8, 0.45, ease.out2(clamp(T / 1800))), lerp(0.75, 1.0, ease.out2(clamp(T / 1800))), lerp(3.0, 3.6, ease.out2(clamp(T / 1800)))], [-0.02, 1.06, 0], 2.9, lerp(-0.07, -0.03, ease.out2(clamp(T / 900))));
-            const far = nobody(), v = { ...cam.vals, ...cast(armed(y, 30, R(-0.5, 0.85, 0.1)), far, far, far), Md: 1, Lp: [0, 0, 0] };
+            const T = after, y = perform(T, STANCE), k = keys(T, [[0, 0], [560, 0.05], [1020, 1, ease.inOut], [2100, 1.05, ease.out2]]), mix = (a, b) => a.map((v, i) => lerp(v, b[i], k));
+            const cam = camera(mix([0.30, 1.42, 2.1], [0.02, 0.62, 4.3]), mix([-0.06, 1.46, 0], [0.04, 0.60, 0]), lerp(3.3, 2.42, k), lerp(-0.05, 0, k));
+            const far = nobody(), v = { ...cam.vals, ...cast(armed(y, 30, R(-1, 0.55, 0.05)), far, far, far), Md: 1, Lp: [0, 0, 0] };
             if (!G.put(S, ctx, "fight", v)) plain(S, "#ffc400", "#f0a800");
             snow(S, t);
             this.title(S, t, after);
@@ -140,20 +148,20 @@ export default {
         S.flash(after >= 0 ? 0.22 * Math.exp(-after / 50) : 0, "#e8f4ff"); S.bars = 0.42 * seg(t, 0, 260, ease.out3); S.grainA = 0.045;
     },
     title(S, t, after) {
-        const { ctx } = S, k = seg(after, 620, 760, ease.out4), out = 1 - seg(t, 3470, 3680); if (k <= 0) return;
-        const T = this.word(S), cut = seg(after, 980, 1080, ease.out3), Y = 268, z = lerp(1.5, 1, k), sl = -0.085;
+        const { ctx } = S, k = seg(after, 960, 1090, ease.out4), out = 1 - seg(t, 3470, 3680); if (k <= 0) return;
+        const T = this.word(S), cut = seg(after, 1260, 1360, ease.out3), Y = 258, z = lerp(1.5, 1, k), sl = -0.085;
         ctx.save(); ctx.globalAlpha = k * out; ctx.translate(0, Y); ctx.scale(z, z);
-        for (const s of [-1, 1]) { ctx.save(); ctx.rotate(sl); ctx.beginPath(); ctx.rect(-hwOf(S), s < 0 ? -400 : 0, 2 * hwOf(S), 400); ctx.clip(); ctx.rotate(-sl); ctx.translate(s * cut * 13, s * cut * 2.5); putWord(ctx, T); ctx.save(); ctx.setTransform(S.k, 0, 0, S.k, S.W / 2, S.H / 2); ctx.beginPath(); for (const [x, w] of [[-490, 75], [-370, 14]]) ctx.rect(x - w, -500, w * 2, 1000); ctx.restore(); ctx.clip(); putWord(ctx, this.word2(S)); ctx.restore(); }
-        const f = 1 - seg(after, 1060, 1260); if (cut > 0 && f > 0) { ctx.rotate(sl); ctx.fillStyle = rgba("#ffffff", f); const L = T.w * 0.55; ctx.beginPath(); ctx.moveTo(-L, 0); ctx.lineTo(lerp(-L, L, cut), -5 * f); ctx.lineTo(lerp(-L, L, cut), 5 * f); ctx.fill(); }
+        for (const s of [-1, 1]) { ctx.save(); ctx.rotate(sl); ctx.beginPath(); ctx.rect(-hwOf(S), s < 0 ? -400 : 0, 2 * hwOf(S), 400); ctx.clip(); ctx.rotate(-sl); ctx.translate(s * cut * 9, s * cut * 2); putWord(ctx, T); ctx.restore(); }
+        const f = 1 - seg(after, 1340, 1540); if (cut > 0 && f > 0) { ctx.rotate(sl); ctx.fillStyle = rgba("#ffffff", f); const L = T.w * 0.55; ctx.beginPath(); ctx.moveTo(-L, 0); ctx.lineTo(lerp(-L, L, cut), -5 * f); ctx.lineTo(lerp(-L, L, cut), 5 * f); ctx.fill(); }
         ctx.restore();
     },
 };
 const hwOf = (S) => S.hw * 1.2;
 /** The path of the blade: a bright ribbon through where its tip has just been. */
 function trail(S, t, cam) {
-    const P = []; for (let i = 0; i <= 12; i++) { const q = t - i * 10, a = armed(perform(q, BRIDE), 30, keys(q, BLADE)), y = norm(sub(a.joint(5), a.joint(4))), D = norm(add(norm(mul(turn(perform(q, BRIDE).yaw), keys(q, BLADE))), y, 0.25)), h = add(a.joint(5), y, 0.06); P.push([cam.toScreen(add(h, D, 0.82)), cam.toScreen(add(h, D, 0.5))]); }
+    const P = []; for (let i = 0; i <= 30; i++) { const q = t - i * 4, a = armed(perform(q, BRIDE), 30, keys(q, BLADE)), y = norm(sub(a.joint(5), a.joint(4))), D = norm(add(norm(mul(turn(perform(q, BRIDE).yaw), keys(q, BLADE))), y, 0.25)), h = add(a.joint(5), y, 0.06); P.push([cam.toScreen(add(h, D, 0.82)), cam.toScreen(add(h, D, 0.5))]); }
     const far = P.slice(1).reduce((m, p, i) => m + Math.hypot(p[0][0] - P[i][0][0], p[0][1] - P[i][0][1]), 0), f = clamp((far - 60) / 260); if (f <= 0) return;
-    for (const c of [S.ctx, S.g]) { c.save(); c.globalCompositeOperation = "lighter"; for (let i = 0; i < 12; i++) { const [a, b] = P[i], [d, e] = P[i + 1], k = (1 - i / 12) ** 1.6 * f; c.fillStyle = rgba(i < 2 ? "#eaf7ff" : "#58b4ff", 0.3 * k); c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(d[0], d[1]); c.lineTo(e[0], e[1]); c.lineTo(b[0], b[1]); c.fill(); c.strokeStyle = rgba("#ffffff", 0.9 * k); c.lineWidth = 3.2 * k + 0.4; c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(d[0], d[1]); c.stroke(); } c.restore(); }
+    for (const c of [S.ctx, S.g]) { c.save(); c.globalCompositeOperation = "lighter"; for (let i = 0; i < 30; i++) { const [a, b] = P[i], [d, e] = P[i + 1], k = (1 - i / 30) ** 1.6 * f; c.fillStyle = rgba(i < 5 ? "#eaf7ff" : "#58b4ff", 0.16 * k); c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(d[0], d[1]); c.lineTo(e[0], e[1]); c.lineTo(b[0], b[1]); c.fill(); c.strokeStyle = rgba("#ffffff", 0.9 * k); c.lineWidth = 3.2 * k + 0.4; c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(d[0], d[1]); c.stroke(); } c.restore(); }
 }
 function snow(S, t) {
     const c = S.ctx; c.fillStyle = "#ffffff";
