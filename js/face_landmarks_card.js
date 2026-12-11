@@ -67,6 +67,7 @@ const CSS = `
 .c2c-face__old :is(.c2c-face__pic,.c2c-face__sub,.c2c-face__cap,.c2c-face__curve){opacity:.5}
 .c2c-face__did{color:var(--cu-ok)}
 .c2c-face__gate{display:flex;align-items:center;gap:8px;color:var(--cu-danger)}
+.c2c-face__gate--some{color:var(--cu-warn)}
 .c2c-face__gate>div{flex:1}.c2c-face__gate>button{flex:0 0 auto}
 `;
 
@@ -314,20 +315,108 @@ function topPart(node, st) {
         + (modelMissing === true ? " The model downloads first (416 MB)." : ""));
 }
 
-/** H3 Swap Control skips points under its gate (0.3), and the default scale puts good faces at 0.2: it draws nothing. */
-function gatePart(node) {
-    if ((node[ST].card && !node[ST].card.found) || widget(node, MODE)?.value !== MODE_OLD) return null;
+// Frame scores of good faces measured on two clips with the default settings (0.155 to 0.29, L9.506).
+const TYPICAL = [0.155, 0.29];
+const SCORE_WIDGETS = [MODE, "strength_pose_confidence_scale", "screening_point_confidence_min", "confident_pct"];
+
+const sameSetting = (a, b) => (typeof b === "number" ? Math.abs(Number(a) - b) < 1e-6 : a === b);
+
+/** The scores of the last run, or null when a setting that changes them was edited since (or there was no run). */
+function realScores(node) {
+    const card = node[ST].card;
+    if (!card?.scores || !card.scores_for) return null;
+    const same = SCORE_WIDGETS.every((k) => linkedInput(node, k) || sameSetting(widget(node, k)?.value, card.scores_for[k]));
+    const found = same ? card.scores.filter((v) => v > 0) : [];
+    return found.length ? found : null;
+}
+
+/** [low, high] score to expect before a run, or null when it cannot be said (a linked setting, detector style). */
+function expectedScores(node) {
+    if (widget(node, MODE)?.value !== MODE_OLD || SCORE_WIDGETS.some((k) => linkedInput(node, k))) return null;
+    const num = (k, d) => { const v = Number(widget(node, k)?.value); return Number.isFinite(v) ? v : d; };
+    const scale = num("strength_pose_confidence_scale", 1), min = num("screening_point_confidence_min", 0);
+    const pct = (num("confident_pct", 2.5) / 2.5) ** 2;       // c = 1 / (1 + (error / pct)^2), as in the node
+    return TYPICAL.map((c) => {
+        const at = (c * pct) / (1 - c + c * pct);
+        return at < min ? 0 : Math.min(1, at * scale);
+    });
+}
+
+/** The gate of a connected H3 Swap Control, or null. A linked gate is not known here: its own card reports it. */
+function swapGate(node) {
     let to = [];
     try { to = node.getOutputNodes?.(0) || []; } catch (_e) { /* not resolvable: say nothing */ }
-    const hit = to.find((n) => n?.type === "MiniMaxH3_SwapControl" && Number(widget(n, "confidence_gate")?.value) >= 0.1);
-    if (!hit) return null;
-    const gate = Number(widget(hit, "confidence_gate").value).toFixed(2);
-    const box = el("div", "c2c-face__gate");
-    const use = button("Use detector style", { primary: true, onClick: () => fix(node, MODE, "detector style",
-        "Detector style is on. Press Run.") });
-    use.title = `Sets ${MODE} to detector style. Then run again.`;
-    box.append(el("div", "", `H3 Swap Control will draw nothing. Good faces score about 0.20 here, below its ${gate} gate.`), use);
+    const hit = to.find((n) => n?.type === "MiniMaxH3_SwapControl" && !linkedInput(n, "confidence_gate"));
+    const w = hit && widget(hit, "confidence_gate");
+    if (!w) return null;
+    followEdit(w);
+    const gate = Number(w.value);
+    return Number.isFinite(gate) ? gate : null;
+}
+
+/** A later edit of this widget updates the cards that speak about it. */
+function followEdit(w) {
+    if (!w || w._c2cFaceCardHook) return;
+    w._c2cFaceCardHook = true;
+    const orig = w.callback;
+    w.callback = function (...a) {
+        const r = orig?.apply(this, a);
+        queueMicrotask(() => { for (const n of LIVE) renderGate(n); });
+        return r;
+    };
+}
+
+/** H3 Swap Control skips frames whose points score under its gate. Says so from the run's scores, else an estimate. */
+function gatePart(node) {
+    if (node[ST].card && !node[ST].card.found) return null;
+    const gate = swapGate(node);
+    if (gate == null) return null;
+    const g = gate.toFixed(2);
+    const detector = widget(node, MODE)?.value !== MODE_OLD;
+    const real = realScores(node);
+    let none, text;
+    if (real) {
+        const n = real.filter((v) => v < gate).length;
+        if (!n) return null;
+        none = n === real.length;
+        const best = Math.max(...real).toFixed(2);
+        if (none) {
+            text = detector ? `Best frame scored ${best}, below its ${g} gate. Lower its gate.`
+                : `The best frame scored ${best}, below its ${g} gate.`;
+            text = `H3 Swap Control will draw nothing. ${text}`;
+        } else {
+            text = `H3 Swap Control will skip ${n} of ${real.length} frames`
+                + (detector ? ` (below its ${g} gate). Lower its gate.` : `. They scored below its ${g} gate.`);
+        }
+    } else {
+        const range = expectedScores(node);
+        if (!range || gate <= range[0]) return null;
+        none = gate > range[1];
+        const about = ((range[0] + range[1]) / 2).toFixed(2);
+        text = none ? `H3 Swap Control will draw nothing. Good faces score about ${about} here, below its ${g} gate.`
+            : `H3 Swap Control may skip frames. Good faces score about ${about} here, close to its ${g} gate.`;
+    }
+    const box = el("div", `c2c-face__gate${none ? "" : " c2c-face__gate--some"}`);
+    box.append(el("div", "", text));
+    if (!detector) {
+        const use = button("Use detector style", { primary: true, onClick: () => fix(node, MODE, "detector style",
+            "Detector style is on. Press Run.") });
+        use.title = `Sets ${MODE} to detector style. Then run again.`;
+        box.append(use);
+    }
     return box;
+}
+
+/** Only the gate line: a slider drag does not rebuild the picture and the curve. */
+function renderGate(node) {
+    const st = node[ST];
+    if (!st) return;
+    try {
+        st.root.querySelector(":scope > .c2c-face__gate")?.remove();
+        const gate = gatePart(node);
+        if (gate) st.root.append(gate);
+        fit(node);
+    } catch (err) { reportFailure("face_landmarks_card", err); }
 }
 
 function render(node) {
@@ -370,6 +459,33 @@ function stopRunning() {
     }
 }
 
+/**
+ * A run whose later nodes were all cached never names this node: not in `executing`, not in `execution_cached`. So after
+ * a success, a card that is still empty asks the history whether the run needed this node; then its result was reused.
+ */
+async function markReused(promptId, tries = 4) {
+    const open = () => [...LIVE].filter((n) => n[ST] && !n[ST].card && !n[ST].reused && linkedInput(n, "image"));
+    if (!promptId || !open().length) return;
+    const job = (await (await api.fetchApi(`/history/${encodeURIComponent(promptId)}`)).json())?.[promptId];
+    if (!job) {                                               // the server writes the history just after the event
+        if (tries > 1) setTimeout(() => markReused(promptId, tries - 1).catch(() => {}), 400);
+        return;
+    }
+    const graph = job.prompt?.[2] || {}, todo = [...(job.prompt?.[4] || [])], needed = new Set();
+    while (todo.length) {
+        const id = String(todo.pop());
+        if (needed.has(id) || !graph[id]) continue;
+        needed.add(id);
+        for (const v of Object.values(graph[id].inputs || {})) if (Array.isArray(v) && v.length === 2) todo.push(v[0]);
+    }
+    const ids = new Set([...needed].filter((id) => graph[id].class_type === NODE).map(tailId));
+    for (const n of open()) {
+        if (!ids.has(String(n.id)) || n[ST].running) continue;
+        n[ST].reused = true;
+        render(n);
+    }
+}
+
 function build(node) {
     if (node[ST]) return;
     ensureCss();
@@ -389,6 +505,7 @@ function build(node) {
     w.options.getMinHeight = () => st.need + 2 * MARGIN;
     w.onPanelResize = () => { redraw(st); fit(node); };
     if (node.size[0] < MIN_W) node.size[0] = MIN_W;
+    for (const k of SCORE_WIDGETS) followEdit(widget(node, k));
     LIVE.add(node);
     const removed = node.onRemoved;
     node.onRemoved = function (...a) {
@@ -479,6 +596,9 @@ app.registerExtension({
         for (const ev of ["execution_error", "execution_interrupted", "execution_success"]) {
             api.addEventListener(ev, stopRunning);
         }
+        api.addEventListener("execution_success", (e) => {
+            markReused(e?.detail?.prompt_id).catch(() => { /* no history: the card keeps its text */ });
+        });
         api.addEventListener("execution_cached", (e) => {
             const ids = new Set((e?.detail?.nodes || []).map((id) => tailId(id)));
             for (const n of LIVE) {

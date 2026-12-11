@@ -649,6 +649,7 @@ class FacepointsLandmarksC2C:
         info, self._info = getattr(self, "_info", None), None
         try:
             card = result_card(info, image)
+            card.update(card_scores(result[0], kw))
         except Exception as exc:  # noqa: BLE001 - the card is display only, the outputs are complete
             LOG.warning("Face Landmarks: the result card could not be made (%s)", exc)
             card = None
@@ -1093,6 +1094,23 @@ def result_card(info: dict, image: torch.Tensor) -> dict:
     card["picture"] = _card_picture(img[best], np.asarray(frames[best]["faces"][0]["set_68"], np.float64),
                                     info["image_size"])
     return card
+
+
+# What sets the score of a face line point. The card compares them with the widgets, so it knows when its scores are old.
+_SCORE_KEYS = ("strength_pose_confidence_mode", "strength_pose_confidence_scale", "screening_point_confidence_min",
+               "confident_pct")
+
+
+def card_scores(pose: list, kw: dict) -> dict:
+    """The score of the face lines per frame as pose_keypoint carries it (first face; 0 = no face), which H3 Swap Control
+    compares with its confidence_gate, and the settings they were made with."""
+    scores = []
+    for fr in pose:
+        people = fr.get("people") or []
+        flat = people[0]["face_keypoints_2d"] if people else []
+        scores.append(round(float(max(flat[2:204:3], default=0.0)), 4))
+    known = {**control_defaults(), "confident_pct": CONFIDENT_PCT, **kw}
+    return {"scores": scores, "scores_for": {k: known[k] for k in _SCORE_KEYS}}
 
 
 def _card_picture(frame: torch.Tensor, pts: np.ndarray, size) -> Optional[str]:

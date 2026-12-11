@@ -46,6 +46,10 @@ import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets 
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { parseInputRule, ruleAllows, watchedBy } from "./_c2c_layout_rules.js";
 
+const OWNER = "CNP";
+const OTHER_ENGINE = "MiniMaxH3.NodeLayout";       // the same engine in the other pack
+
+const ENGINE_VERSION = 2;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
@@ -378,8 +382,28 @@ function attach(node) {
     schedule(node);
 }
 
+/**
+ * CNP and the MiniMax Suite both ship this engine and the first one loaded runs the page. An older copy (no version, or
+ * a lower one) lacks newer features such as the Advanced button, so a newer copy that loads second replaces it: the
+ * browser evaluates every module before ComfyUI calls the first hook, and ComfyUI reads the hooks at call time, so
+ * taking them off the older extension leaves exactly one engine. Not found (ComfyUI holds it back): stand down.
+ */
+function replaceOlderEngine() {
+    if (!globalThis.__c2cNodeLayoutExt || (globalThis.__c2cNodeLayoutVersion || 1) >= ENGINE_VERSION) return;
+    try {
+        const old = app.extensions?.find?.((e) => e?.name === OTHER_ENGINE);
+        if (!old) return;
+        delete old.beforeRegisterNodeDef;
+        delete old.setup;
+        if (!old.beforeRegisterNodeDef) globalThis.__c2cNodeLayoutExt = false;
+    } catch (err) { __c2cReport("_c2c_node_layout", err); }
+}
+
+replaceOlderEngine();
 if (!globalThis.__c2cNodeLayoutExt) {
     globalThis.__c2cNodeLayoutExt = true;
+    globalThis.__c2cNodeLayoutVersion = ENGINE_VERSION;
+    globalThis.__c2cNodeLayoutOwner = OWNER;
     app.registerExtension({
         name: "C2C.NodeLayout",
         beforeRegisterNodeDef(nodeType, nodeData) {
