@@ -594,7 +594,8 @@ const CSS = `
 .c2c-body .c2c-body-left[hidden],
 .c2c-body .c2c-body-right[hidden],
 .c2c-body .c2c-body-topbar[hidden],
-.c2c-body .c2c-body-overlay[hidden] {
+.c2c-body .c2c-body-overlay[hidden],
+.c2c-body .c2c-body-timeline-wrap [hidden] {
   display: none !important;
 }
 .c2c-body .c2c-body-tabs {
@@ -3013,6 +3014,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         if (activeTab !== "resize") {
             if (e.ctrlKey || e.metaKey || e.altKey) return;
             if (e.code === "Space" && !e.repeat) { e.preventDefault(); togglePlay(); }
+            else if ((e.key === "f" || e.key === "F") && meta) { e.preventDefault(); fitCamera(); scheduleRender(false, false); }
             else if (e.key === "ArrowLeft" && meta) { e.preventDefault(); goToFrame(currentFrame - (e.shiftKey ? 10 : 1)); }
             else if (e.key === "ArrowRight" && meta) { e.preventDefault(); goToFrame(currentFrame + (e.shiftKey ? 10 : 1)); }
             return;
@@ -3070,6 +3072,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         pannedWithSpace = false;
     };
 
+    const RESIZE_HINTS = ["Cyan dots: shape", "Tip ring: turn", "Amber: width", "Diamond: anchor", "Hold \\: original", "B: paint", "F: fit", "Space: play", "K: key", "Esc: close"];
+    const RESIZE_HINT_TEXT = RESIZE_HINTS.join("  \u00B7  ");
+    const MASK_HINT_TEXT = "Click: + add \u00B7 Right-click: - cut \u00B7 R: box \u00B7 Del: remove mark \u00B7 F: fit \u00B7 Space: play \u00B7 Esc: close";
+
     // ── Open Shared Editor Shell ────────────────────────────────────────────────────────────────────────────
     ed = openEditor({
         node,
@@ -3080,7 +3086,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         onUndo: doUndo,
         onRedo: doRedo,
         help: () => { helpEl.hidden = !helpEl.hidden; },
-        hints: ["Cyan dots: shape", "Tip ring: turn", "Amber: width", "Diamond: anchor", "Hold \\: original", "B: paint", "F: fit", "Space: play", "K: key", "Esc: close"],
+        hints: RESIZE_HINTS,
         onSave: (live) => {
             if (removeOnSave) {
                 save(live, "");
@@ -3206,7 +3212,9 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         rightPane.hidden = isMask;
         topbar.hidden = isMask;
         ovCanvas.hidden = isMask;
+        autoKeyBtn.hidden = isMask;
         legendEl.hidden = isMask || !meta || !state;
+        ed?.setStatus(isMask ? MASK_HINT_TEXT : RESIZE_HINT_TEXT);
 
         if (isMask) {
             maskTab.show();

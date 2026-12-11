@@ -436,6 +436,21 @@ const CSS = `
 .c2c-mask-model__link:hover {
   text-decoration: underline;
 }
+.c2c-mask-model-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.c2c-mask-model-summary__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--cu-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .c2c-mask-confirm {
   display: flex;
   flex-direction: column;
@@ -749,6 +764,7 @@ export function createMaskTab({
     let modelsList = [];
     let neverDownload = false;
     let modelsLoaded = false;
+    let modelsExpanded = false;
     let finderDismissed = false;
     let confirmModelId = null; // which model row currently shows inline size+licence confirm
     const activeDownloads = new Map(); // modelId -> { job, pct, text, timer }
@@ -963,6 +979,10 @@ export function createMaskTab({
     wordsInput.addEventListener("input", () => {
         tabState.words = wordsInput.value;
         commitState(true);
+        const hasWords = wordsInput.value.trim().length > 0;
+        findWordsEl.hidden = !findWordsSummary || !hasWords;
+        findNoteEl.hidden = !findNote || !hasWords;
+        findFixRow.hidden = findFixRow.childElementCount === 0 || !hasWords;
     });
     wordsInput.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -1012,12 +1032,30 @@ export function createMaskTab({
     const toolsSection = section("Mark Tools", toolRow, toolHint, frameMarksNote);
 
     // ── Right Pane: MODEL PICKER ────────────────────────────────────────────────────────────────────────────
+    const modelSummaryRow = document.createElement("div");
+    modelSummaryRow.className = "c2c-mask-model-summary";
+    const modelSummaryText = document.createElement("span");
+    modelSummaryText.className = "c2c-mask-model-summary__text";
+    modelSummaryText.textContent = "Auto";
+    const modelToggleBtn = document.createElement("button");
+    modelToggleBtn.type = "button";
+    modelToggleBtn.className = "c2c-mask-mini-btn";
+    modelToggleBtn.textContent = "Change";
+    modelToggleBtn.setAttribute("aria-expanded", "false");
+    modelToggleBtn.addEventListener("click", () => {
+        modelsExpanded = !modelsExpanded;
+        if (!modelsExpanded) confirmModelId = null;
+        renderModels();
+    });
+    modelSummaryRow.append(modelSummaryText, modelToggleBtn);
+
     const modelsListEl = document.createElement("div");
     modelsListEl.className = "c2c-mask-list";
+    modelsListEl.hidden = true;
     const modelsStatusEl = document.createElement("p");
     modelsStatusEl.className = "c2c-mask-note";
     modelsStatusEl.hidden = true;
-    const modelsSection = section("Model", modelsListEl, modelsStatusEl);
+    const modelsSection = section("Model", modelSummaryRow, modelsListEl, modelsStatusEl);
 
     // ── Right Pane: TRACK ───────────────────────────────────────────────────────────────────────────────────
     const trackBtnRow = document.createElement("div");
@@ -1092,31 +1130,46 @@ export function createMaskTab({
         drawOverlay();
     }
 
-    function addOrSelectChip(chipObj) {
-        // Check if an object with matching label, frame, and box is already present
-        const cFrame = chipObj.chip?.frame;
-        const cBox = chipObj.chip?.box;
-        const existing = tabState.objects.find((o) => {
-            if (o.label !== chipObj.label || cFrame == null) return false;
-            const k = o.keys?.[String(cFrame)];
-            if (!k?.boxes?.length) return false;
-            if (!Array.isArray(cBox) || cBox.length !== 4) return true;
-            return k.boxes.some((b) => Array.isArray(b.box) && b.box.every((v, i) => Math.abs(v - cBox[i]) < 1e-3));
-        });
-        if (existing) {
-            selectedObjId = existing.id;
-            if (cFrame != null && typeof setFrame === "function") setFrame(cFrame);
-            syncUI();
-            drawOverlay();
-            return;
+    function objectMarkFrames(obj) {
+        const out = [];
+        for (const [k, entry] of Object.entries(obj?.keys || {})) {
+            if (!entry) continue;
+            const hasBoxes = Array.isArray(entry.boxes) && entry.boxes.length > 0;
+            const hasPoints = Array.isArray(entry.points) && entry.points.length > 0;
+            if (!hasBoxes && !hasPoints) continue;
+            const n = Number(k);
+            if (Number.isFinite(n)) out.push(n);
         }
+        out.sort((a, b) => a - b);
+        return out;
+    }
+
+    function chipFrameOf(chipObj) {
+        if (chipObj?.chip?.frame != null && Number.isFinite(Number(chipObj.chip.frame))) {
+            return Number(chipObj.chip.frame) | 0;
+        }
+        const frames = objectMarkFrames(chipObj);
+        return frames.length ? frames[0] : null;
+    }
+
+    function addOrSelectChip(chipObj, addNew = false) {
         const clean = sanitizeObjForSave(chipObj);
-        clean.id = nextFreeId(tabState.objects);
-        tabState.objects.push(clean);
-        selectedObjId = clean.id;
+        const cFrame = chipFrameOf(chipObj);
+        const sel = selectedObj();
+        if (!addNew && sel) {
+            sel.label = clean.label;
+            sel.is = clean.is;
+            sel.keys = clean.keys;
+            selectedObjId = sel.id;
+            delete masksInfo[String(sel.id)];
+        } else {
+            clean.id = nextFreeId(tabState.objects);
+            tabState.objects.push(clean);
+            selectedObjId = clean.id;
+        }
         selectedMark = null;
         commitState(true);
-        if (cFrame != null && typeof setFrame === "function") setFrame(cFrame);
+        if (cFrame !== null && typeof setFrame === "function") setFrame(cFrame);
         syncUI();
         drawOverlay();
         pollMasks();
@@ -1308,7 +1361,7 @@ export function createMaskTab({
                 return;
             }
             if (res?.job) {
-                const dl = { job: res.job, pct: 0, text: "Starting download...", timer: 0 };
+                const dl = { job: res.job, pct: 0, text: "Starting download\u2026", timer: 0 };
                 activeDownloads.set(modelId, dl);
                 renderModels();
                 pollDownload(modelId, dl);
@@ -1328,12 +1381,22 @@ export function createMaskTab({
                 const p = await api.downloadProgress(dl.job);
                 if (destroyed || activeDownloads.get(modelId) !== dl) return;
                 const status = String(p?.status || "").toLowerCase();
+                const done = Number(p?.done) || 0;
+                const total = Number(p?.total) || 0;
                 if (Number.isFinite(Number(p?.progress))) {
                     dl.pct = Math.min(100, Math.max(0, Number(p.progress) <= 1 ? Number(p.progress) * 100 : Number(p.progress)));
-                } else if (Number.isFinite(Number(p?.done)) && Number(p?.total) > 0) {
-                    dl.pct = Math.min(100, Math.max(0, (Number(p.done) / Number(p.total)) * 100));
+                } else if (done > 0 && total > 0) {
+                    dl.pct = Math.min(100, Math.max(0, (done / total) * 100));
                 }
-                dl.text = p?.text || p?.message || (status ? `${status}...` : `Downloading ${Math.round(dl.pct)}%`);
+                if (total > 0) {
+                    const doneMb = Math.round(done / (1024 * 1024));
+                    const totalMb = Math.round(total / (1024 * 1024));
+                    dl.text = `Downloading\u2026 ${Math.round(dl.pct)}% (${doneMb} / ${totalMb} MB)`;
+                } else if (done > 0) {
+                    dl.text = `Downloading\u2026 ${Math.round(done / (1024 * 1024))} MB`;
+                } else {
+                    dl.text = "Starting download\u2026";
+                }
                 renderModels();
                 if (status === "done" || status === "completed" || status === "installed" || dl.pct >= 100) {
                     activeDownloads.delete(modelId);
@@ -1378,27 +1441,42 @@ export function createMaskTab({
         findBtn.disabled = true;
         showBanner("");
         try {
-            const res = await api.find({ words: wordsInput.value.trim(), finder: tabState.finder || "auto" });
+            const words = wordsInput.value.trim();
+            const res = await api.find({ words, finder: tabState.finder || "auto" });
             if (destroyed) return;
             if (res && res.ok === false) {
                 handleAdapterError(res);
                 return;
             }
             chips = Array.isArray(res?.objects) ? res.objects : [];
-            findNote = String(res?.note || "");
-            findFix = Array.isArray(res?.fix) ? res.fix : [];
-            findWordsSummary = formatWordCounts(res?.words);
+            findNote = words ? String(res?.note || "") : "";
+            findFix = words && Array.isArray(res?.fix) ? res.fix : [];
+            findWordsSummary = words ? formatWordCounts(res?.words) : "";
 
-            // Add found objects into OBJECTS with free IDs if objects list is currently empty
-            if (chips.length && tabState.objects.length === 0) {
-                for (const c of chips) {
-                    const clean = sanitizeObjForSave(c);
-                    clean.id = nextFreeId(tabState.objects);
-                    tabState.objects.push(clean);
+            // Put only the top match into OBJECTS (other results stay as chips); seek to its frame and select it
+            if (chips.length) {
+                const topClean = sanitizeObjForSave(chips[0]);
+                const topFrame = chipFrameOf(chips[0]);
+                if (tabState.objects.length === 0) {
+                    topClean.id = nextFreeId(tabState.objects);
+                    tabState.objects.push(topClean);
+                    selectedObjId = topClean.id;
+                    selectedMark = null;
+                    commitState(true);
+                    pollMasks();
+                } else {
+                    const sel = selectedObj();
+                    if (sel && Object.keys(sel.keys || {}).length === 0) {
+                        sel.label = topClean.label;
+                        sel.is = topClean.is;
+                        sel.keys = topClean.keys;
+                        selectedObjId = sel.id;
+                        selectedMark = null;
+                        commitState(true);
+                        pollMasks();
+                    }
                 }
-                selectedObjId = tabState.objects[0]?.id ?? null;
-                commitState(true);
-                pollMasks();
+                if (topFrame !== null && typeof setFrame === "function") setFrame(topFrame);
             }
             syncUI();
             drawOverlay();
@@ -1763,7 +1841,8 @@ export function createMaskTab({
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "c2c-mask-chip";
-            btn.addEventListener("click", () => addOrSelectChip(c));
+            btn.title = "Click to replace selected subject · Shift+click to add as new subject";
+            btn.addEventListener("click", (e) => addOrSelectChip(c, e.shiftKey));
 
             const lbl = document.createElement("span");
             lbl.textContent = String(c.label || "Subject");
@@ -1791,11 +1870,12 @@ export function createMaskTab({
             chipsWrap.appendChild(btn);
         }
 
+        const hasWords = wordsInput.value.trim().length > 0;
         findWordsEl.textContent = findWordsSummary;
-        findWordsEl.hidden = !findWordsSummary;
+        findWordsEl.hidden = !findWordsSummary || !hasWords;
 
         findNoteEl.textContent = findNote;
-        findNoteEl.hidden = !findNote;
+        findNoteEl.hidden = !findNote || !hasWords;
 
         while (findFixRow.firstChild) findFixRow.removeChild(findFixRow.firstChild);
         for (const f of findFix) {
@@ -1807,10 +1887,31 @@ export function createMaskTab({
             b.addEventListener("click", () => openModelConfirm(f.id));
             findFixRow.appendChild(b);
         }
-        findFixRow.hidden = findFixRow.childElementCount === 0;
+        findFixRow.hidden = findFixRow.childElementCount === 0 || !hasWords;
     }
 
     function renderModels() {
+        const finders = modelsList.filter((m) => m.job === "find");
+        const noFinder = modelsLoaded && finders.length > 0 && !finders.some((m) => m.installed);
+        const downloading = activeDownloads.size > 0;
+        const forceExpand = downloading || noFinder;
+        const expanded = modelsExpanded || forceExpand || confirmModelId !== null;
+
+        const cuts = modelsList.filter((m) => m.job === "cut");
+        const activeCut = (tabState.model && tabState.model !== "auto" && cuts.find((m) => m.id === tabState.model))
+            || cuts.find((m) => m.installed);
+        const activeFinder = finders.find((m) => m.installed);
+        const parts = [];
+        if (activeCut) parts.push(activeCut.title || activeCut.id);
+        if (activeFinder) parts.push(activeFinder.title || activeFinder.id);
+        modelSummaryText.textContent = parts.length
+            ? parts.join(" \u00B7 ")
+            : (modelsLoaded ? (noFinder ? "No finder installed" : "Auto") : "Auto");
+        modelToggleBtn.textContent = expanded ? "Done" : "Change";
+        modelToggleBtn.setAttribute("aria-expanded", String(expanded));
+        modelToggleBtn.hidden = forceExpand;
+        modelsListEl.hidden = !expanded;
+
         while (modelsListEl.firstChild) modelsListEl.removeChild(modelsListEl.firstChild);
         if (!modelsList.length) return;
 
@@ -1977,12 +2078,24 @@ export function createMaskTab({
         }
         const entry = obj.keys?.[String(f)];
         if (!entry) {
-            frameMarksNote.textContent = `${obj.label} · Frame ${f}: no marks`;
+            const frames = objectMarkFrames(obj);
+            const boxFrame = frames.find((kf) => (obj.keys?.[String(kf)]?.boxes || []).length > 0);
+            if (boxFrame !== undefined) {
+                frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f} (box on frame ${boxFrame})`;
+            } else if (frames.length) {
+                frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f} (marks on frame ${frames[0]})`;
+            } else {
+                frameMarksNote.textContent = `${obj.label} \u00B7 No marks on frame ${f}`;
+            }
             return;
         }
         const plus = (entry.points || []).filter((p) => p.label !== 0).length;
         const minus = (entry.points || []).filter((p) => p.label === 0).length;
         const boxes = (entry.boxes || []).length;
+        if (boxes > 0 && plus === 0 && minus === 0) {
+            frameMarksNote.textContent = `${obj.label} \u00B7 Box on frame ${f} \u00B7 press Track`;
+            return;
+        }
         const cutTag = isCutOnlyEntry(entry) ? ` · cut turn ${entry.turn || 1}` : "";
         frameMarksNote.textContent = `${obj.label} · Frame ${f}: ${boxes} box, ${plus} +, ${minus} \u2212${cutTag}`;
     }
