@@ -14,6 +14,7 @@ replay of the same steps (`recipe()` / `replay()`) run the same computation.
     for f, mask in s.fix(Key(40, points=[(0.6, 0.5, 0)]), lo=36, hi=57): ...     # nothing outside 36-57 changes
 
 All coordinates are 0..1. `cancel` is a callable; when it returns True the walk ends and the finished frames stay.
+A session has one walk at a time: a newer track / fix / remove closes an unfinished one first, as a cancel would.
 """
 from __future__ import annotations
 
@@ -294,6 +295,36 @@ def _never() -> bool:
     return False
 
 
+class _Walk:
+    """The frames of one track / fix / remove. A newer one on the same session ends it: going on would write over the
+    newer masks, and ending without a word would look finished."""
+
+    def __init__(self, body):
+        self._body, self._lock, self._ended = body, threading.Lock(), False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        with self._lock:
+            if self._ended:
+                raise RuntimeError("A newer correction or track of this subject ended this one.")
+            return next(self._body)
+
+    def close(self) -> None:
+        self._body.close()
+
+    def give_way(self) -> None:
+        if not self._lock.acquire(blocking=False):            # inside a frame, here or in another thread
+            raise RuntimeError("This subject is still being tracked. Cancel that first, then correct it.")
+        try:
+            if self._body.gi_frame is not None:               # else it is complete
+                self._ended = True
+                self._body.close()
+        finally:
+            self._lock.release()
+
+
 class Session:
     """One subject in one clip."""
 
@@ -304,6 +335,8 @@ class Session:
         self.h, self.w = (int(v) for v in frames[0].shape[:2])
         self._masks: List[Optional[np.ndarray]] = [None] * self.n          # 1 bit per pixel
         self._steps: List[_Step] = []
+        self._walk: Callable[[], Optional[_Walk]] = lambda: None           # weak: a dropped walk ends by itself
+        self._walk_lock = threading.RLock()
         # sessions on the same frames object share its picture features (id() alone could be a new clip's)
         self._clip = next((s._clip for s in engine._sessions if s.frames is frames), None) or object()
         engine._sessions.add(self)
@@ -349,7 +382,7 @@ class Session:
         for k in keys:
             self._check(k)
         lo, hi = span or (0, self.n - 1)
-        return self._edit(0, _Step(keys, lo, hi, first=True), [], cancel, None)
+        return self._start(lambda: (0, _Step(keys, lo, hi, first=True), [], cancel, None))
 
     def fix(self, key: Key, lo: int = 0, hi: Optional[int] = None, stop: Optional[Callable[[int, Any, Any], bool]] = None,
             keep: Iterable[int] = (), cancel: Callable[[], bool] = _never) -> Iterator[Tuple[int, np.ndarray]]:
@@ -357,32 +390,35 @@ class Session:
         never changed. stop(frame, old mask, new mask) -> True ends that direction at that frame, which keeps its old
         mask. A key on a frame that already has one replaces it, and the steps after it are played again."""
         self._check(key)
-        if not self._steps:
-            raise ValueError("Track the clip first, then correct it.")
         hi = self.n - 1 if hi is None else hi
-        if not 0 <= lo <= key.frame <= hi < self.n:
-            raise ValueError(f"Frame {key.frame} must lie inside the range {lo}-{hi} of a clip of {self.n} frames.")
-        i = self._step_of(key.frame)
-        if i == 0:                                            # one of the first keys: the whole track depends on it
-            s0 = self._steps[0]
-            new = _Step([key if k.frame == key.frame else k for k in s0.keys], 0, self.n - 1, first=True)
-            stop = None
-        else:
-            new = _Step([key], lo, hi, frozenset(int(f) for f in keep))
-        at = len(self._steps) if i is None else i
-        return self._edit(at, new, self._steps[at + 1:], cancel, stop)
+        self._check_range(key.frame, lo, hi)
+        keep = frozenset(int(f) for f in keep)
+
+        def plan():
+            if not self._steps:
+                raise ValueError("Track the clip first, then correct it.")
+            i = self._step_of(key.frame)
+            at = len(self._steps) if i is None else i
+            if i == 0:                                        # one of the first keys: the whole track depends on it
+                new = _Step([key if k.frame == key.frame else k for k in self._steps[0].keys], 0, self.n - 1, first=True)
+            else:
+                new = _Step([key], lo, hi, keep)
+            return at, new, self._steps[at + 1:], cancel, None if i == 0 else stop
+        return self._start(plan)
 
     def remove(self, frame: int, cancel: Callable[[], bool] = _never) -> Iterator[Tuple[int, np.ndarray]]:
         """Take a key away: the clip becomes what it would be if that key had never been set."""
-        i = self._step_of(frame)
-        if i is None:
-            raise ValueError(f"There is no key on frame {frame}.")
-        if i > 0:
-            return self._edit(i, None, self._steps[i + 1:], cancel, None)
-        left = [k for k in self._steps[0].keys if k.frame != frame]
-        if not left:
-            raise ValueError("This is the key the track starts from. Set another start key first.")
-        return self._edit(0, _Step(left, 0, self.n - 1, first=True), self._steps[1:], cancel, None)
+        def plan():
+            i = self._step_of(frame)
+            if i is None:
+                raise ValueError(f"There is no key on frame {frame}.")
+            if i > 0:
+                return i, None, self._steps[i + 1:], cancel, None
+            left = [k for k in self._steps[0].keys if k.frame != frame]
+            if not left:
+                raise ValueError("This is the key the track starts from. Set another start key first.")
+            return 0, _Step(left, 0, self.n - 1, first=True), self._steps[1:], cancel, None
+        return self._start(plan)
 
     def replay(self, recipe: Dict[str, Any], cancel: Callable[[], bool] = _never) -> Iterator[Tuple[int, np.ndarray]]:
         """The same clip from a saved recipe."""
@@ -393,9 +429,23 @@ class Session:
             yield from self.fix(key, lo, hi, keep=keep, cancel=cancel)
 
     # ── steps ──
+    def _start(self, plan: Callable[[], tuple]) -> _Walk:
+        """One walk at a time. The plan is made after the older walk is closed: closing changes the steps."""
+        with self._walk_lock:
+            old = self._walk()
+            if old is not None:
+                old.give_way()
+            walk = _Walk(self._edit(*plan()))
+            self._walk = weakref.ref(walk)
+            return walk
+
     def _check(self, key: Key):
         if not 0 <= key.frame < self.n:
             raise ValueError(f"Frame {key.frame} is outside the clip ({self.n} frames).")
+
+    def _check_range(self, frame: int, lo: int, hi: int):
+        if not 0 <= lo <= frame <= hi < self.n:
+            raise ValueError(f"Frame {frame} must lie inside the range {lo}-{hi} of a clip of {self.n} frames.")
 
     def _step_of(self, frame: int) -> Optional[int]:
         return next((i for i, s in enumerate(self._steps) if any(k.frame == frame for k in s.keys)), None)
