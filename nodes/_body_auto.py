@@ -146,7 +146,7 @@ def _iou(a, b) -> float:
 
 def _sides(b) -> int:
     """How many picture edges the box touches."""
-    return sum((b[0] < 0.01, b[1] < 0.01, b[2] > 0.99, b[3] > 0.99))
+    return sum((b[0] < 0.015, b[1] < 0.015, b[2] > 0.985, b[3] > 0.985))
 
 
 class LightFinder:
@@ -306,6 +306,11 @@ class Subject:
     kind: str = "any"
     sure: bool = True
 
+    @property
+    def cut_off(self) -> bool:
+        """Two or more picture edges go through it on most looked-at frames."""
+        return bool(np.median([_sides(x.box) for x in self.at.values()]) >= 2)
+
     def votes(self) -> Dict[str, float]:
         out: Dict[str, float] = {}
         for s in self.at.values():
@@ -381,7 +386,7 @@ def rank(subs: List[Subject], looked: int) -> None:
         s.rank = sum(x.together * math.sqrt(_area(x.box))
                      * (1 - 0.5 * math.hypot((x.box[0] + x.box[2]) / 2 - 0.5, (x.box[1] + x.box[3]) / 2 - 0.5))
                      for x in s.at.values()) / max(1, looked)
-        if s.kind == "person" and np.median([_sides(x.box) for x in s.at.values()]) >= 2:
+        if s.kind == "person" and s.cut_off:
             s.rank *= 0.3
     subs.sort(key=lambda s: -s.rank)
 
@@ -442,8 +447,8 @@ def subjects(frames: Dict[int, List[Seen]], words: Sequence[str] = (), light: bo
             points = [{"x": round(x, 5), "y": round(y, 5), "label": 1}]
         out.append({"id": i + 1, "label": names[i] + (f" {chr(65 + same.index(i))}" if len(same) > 1 else ""), "is": s.kind,
                     "keys": {str(f): {"boxes": [{"box": box, "label": 1}], "points": points}},
-                    "chip": {"score": round(max(v.score for v in s.at.values()), 3), "word": s.word, "sure": s.sure,
-                             "frame": f, "box": box, "cut_off": _sides(seen.box) >= 2}})
+                    "chip": {"score": round(max(v.score for v in s.at.values()), 3), "word": s.word if s.sure else "", "sure": s.sure,
+                             "frame": f, "box": box, "cut_off": s.cut_off}})
     return out, more
 
 
