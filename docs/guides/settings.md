@@ -21,6 +21,7 @@ Batching: `c2c.autobatch.mode` (Off / Internal / Universal) is the panel switch.
 
 - [Appearance](#appearance)
 - [Celebrations](#celebrations)
+- [Align & guides](#align--guides)
 - [Canvas & wires](#canvas--wires)
 - [Editing & shortcuts](#editing--shortcuts)
 - [Workflows & files](#workflows--files)
@@ -198,25 +199,81 @@ Batching: `c2c.autobatch.mode` (Off / Internal / Universal) is the panel switch.
 - What it does: (No tooltip in source; registered as "C2C › Celebrations › Easter eggs".)
 - When to change: Leave on; turn it off when you do not use this feature or want less on screen.
 
+## Align & guides
+
+### `c2c.align.enabled` - Align: on
+
+- Default: `true` · Type: boolean · Source: `js/c2c_align.js:815`
+- What it does: The whole feature: guide lines, snapping, align shortcuts and menu entries.
+- When to change: Turn it off if you never use it; off leaves no drag listeners and no canvas drawing.
+
+### `c2c.align.guides` - Smart guide lines while dragging (Alt+Shift+G)
+
+- Default: `false` · Type: boolean · Source: `js/c2c_align.js:817`
+- What it does: Shows a line when the dragged node or group lines up with another one.
+- When to change: Turn it on to line nodes up while you drag.
+
+### `c2c.align.snap` - Snap to the guides
+
+- Default: `guides` · Type: combo · Source: `js/c2c_align.js:819`
+- What it does: `guides` snaps while the lines are shown, `always` also with the lines off, `never` only shows the lines.
+- When to change: Choose `never` if nodes must stay exactly where you drop them.
+
+### `c2c.align.equalSpacing` - Equal-spacing guides
+
+- Default: `true` · Type: boolean · Source: `js/c2c_align.js:821`
+- What it does: Also shows and snaps to equal gaps between neighbours.
+- When to change: Turn it off if you only want edges and centres.
+
+### `c2c.align.snapPx` - Snap distance (screen px)
+
+- Default: `8` · Type: number · Source: `js/c2c_align.js:823`
+- What it does: How close an edge or centre must be before a line shows and the node snaps.
+- When to change: Raise it for a stronger pull, lower it for a lighter one.
+
+### `c2c.align.gridSnap` - Snap to the canvas grid when no guide is near
+
+- Default: `false` · Type: boolean · Source: `js/c2c_align.js:825`
+- What it does: Uses ComfyUI's own grid size. Needs snapping on; a guide wins over the grid.
+- When to change: Turn it on if you keep nodes on the grid.
+
+### `c2c.align.bypassKey` - Key that pauses guides during a drag
+
+- Default: `shift` · Type: combo · Source: `js/c2c_align.js:827`
+- What it does: `shift`, `ctrl` (Shift or Ctrl) or `alt` (Shift or Alt). Press Ctrl or Alt after the drag has started.
+- When to change: Change it if you want to pause without ComfyUI's Shift grid snap.
+
+### `c2c.align.color` - Guide colour
+
+- Default: `mauve` · Type: combo · Source: `js/c2c_align.js:830`
+- What it does: A colour of the C2C theme; it follows the theme.
+- When to change: Change it if the lines are hard to see on your canvas.
+
+### `c2c.align.thickness` - Guide thickness (screen px)
+
+- Default: `1.5` · Type: number · Source: `js/c2c_align.js:831`
+- What it does: Line width of the guides.
+- When to change: Raise it on a high-resolution screen.
+
+### `c2c.align.shortcuts` - Align shortcuts (Alt+A, Alt+Shift+arrows ...)
+
+- Default: `true` · Type: boolean · Source: `js/c2c_align.js:832`
+- What it does: The align keys. Off: the menu and the command palette still work.
+- When to change: Turn it off if the keys get in your way.
+
+### `c2c.align.groups` - Include groups
+
+- Default: `true` · Type: boolean · Source: `js/c2c_align.js:834`
+- What it does: Groups can be lined up and are snap targets. Off: a drag that carries a group is left alone.
+- When to change: Turn it off to align nodes only.
+
+### `c2c.align.minGap` - Smart align / distribute: minimum gap (graph units)
+
+- Default: `30` · Type: number · Source: `js/c2c_align.js:836`
+- What it does: Smallest space that Smart align and Distribute leave between nodes.
+- When to change: Raise it for more space between nodes.
+
 ## Canvas & wires
-
-### `c2c.align.guides` - Align: smart guides while dragging
-
-- Default: `false` · Type: boolean · Source: `js/c2c_align.js:638`
-- What it does: (No tooltip in source; registered as "C2C › Align › Smart guides while dragging".)
-- When to change: Off by default; turn it on when you want this behaviour.
-
-### `c2c.align.snapPx` - Align: snap distance (screen px)
-
-- Default: `8` · Type: number · Source: `js/c2c_align.js:645`
-- What it does: (No tooltip in source; registered as "C2C › Align › Snap distance (screen px)".)
-- When to change: Keep the default unless it does not suit your machine or graph; the description names the trade-off.
-
-### `c2c.align.minGap` - Align: minimum gap (graph units)
-
-- Default: `30` · Type: number · Source: `js/c2c_align.js:652`
-- What it does: (No tooltip in source; registered as "C2C › Align › Minimum gap (graph units)".)
-- When to change: Keep the default unless it does not suit your machine or graph; the description names the trade-off.
 
 ### `mec.autolayout.enabled` - Auto-layout: Tidy in the canvas menu
 

@@ -1,5 +1,10 @@
 /**
  * c2c_align.js — C2C Align: smart align commands, distribute, equal size, drag guides.
+ *
+ * On/off and options (L9.509): one master switch (c2c.align.enabled) plus separate switches for the guide lines, the
+ * snapping and the shortcuts. The pointer listeners and the canvas draw hook exist only while lines or snapping are
+ * on; everything else runs on a click or a key. Options live in Settings > C2C > Align & guides and in the options
+ * card (OmniPill > Align, or right-click the canvas > C2C Align > Options).
  */
 import { app } from "../../scripts/app.js";
 import {
@@ -13,12 +18,16 @@ import {
     nodePosFromRect,
     groupRect,
     nodeTitleHeight,
+    gridOffset,
 } from "./c2c_align_core.js";
-
-const GUIDE_COLOR = "#b494ff";
-const SETTING_GUIDES = "c2c.align.guides";
-const SETTING_SNAP_PX = "c2c.align.snapPx";
-const SETTING_MIN_GAP = "c2c.align.minGap";
+import {
+    OPTIONS, SNAP_MODES, BYPASS_KEYS, GUIDE_COLORS, RANGES, defaults, clean,
+    snapActive, linesActive, dragActive as dragWorkActive, bypassHeld, stateText,
+} from "./c2c_align_config.js";
+import { openAlignCard, refreshAlignCard } from "./c2c_align_card.js";
+import { C2COmniBar } from "./c2c_omnibar.js";
+import { C } from "./_c2c_theme.js";
+import { toast } from "./c2c_ui/kit.js";
 
 const CMD = {
     SMART: "C2C.Align.Smart",
@@ -33,28 +42,52 @@ const CMD = {
     EQ_W: "C2C.Align.EqualWidth",
     EQ_H: "C2C.Align.EqualHeight",
     TOGGLE_GUIDES: "C2C.Align.ToggleGuides",
+    TOGGLE_SNAP: "C2C.Align.ToggleSnap",
+    TOGGLE_ALL: "C2C.Align.ToggleFeature",
+    OPTIONS: "C2C.Align.Options",
 };
+
+/** Live copy of the settings. Filled in setup() and by each setting's onChange (the frontend calls onChange before it
+ *  stores the value, so the new value is taken from the argument, never read back). */
+const _cfg = defaults();
+let _ready = false;
 
 function setting(id, fallback) {
     try { return app.ui?.settings?.getSettingValue?.(id, fallback); }
     catch { return fallback; }
 }
 
-function guidesEnabled() {
-    // Off unless the user switches it on: snapping while dragging moved nodes the owner did not ask to move
-    // (A9, 2026-10-08). Alt+Shift+G or the C2C > Canvas > Align setting turns it on.
-    return setting(SETTING_GUIDES, false) === true;
+async function saveOption(key, value) {
+    const id = OPTIONS[key][0];
+    try {
+        const st = app.extensionManager?.setting;
+        if (st?.set) await st.set(id, value);
+        else app.ui?.settings?.setSettingValue?.(id, value);
+    } catch (err) { console.warn("[C2C Align] could not save", id, err); }
 }
 
-function snapPx() {
-    const v = +setting(SETTING_SNAP_PX, 8);
-    return Number.isFinite(v) && v > 0 ? v : 8;
+function optionChanged(key, value) {
+    _cfg[key] = clean(key, value);
+    if (_ready) applyConfig();
 }
 
-function minGap() {
-    const v = +setting(SETTING_MIN_GAP, 30);
-    return Number.isFinite(v) && v >= 0 ? v : 30;
+/** Attach or detach the drag work to match the options, then refresh the pill and an open card. */
+function applyConfig() {
+    const want = dragWorkActive(_cfg);
+    if (want !== _listening) {
+        const set = want ? "addEventListener" : "removeEventListener";
+        window[set]("pointerdown", onPointerDown, { capture: true, passive: true });
+        window[set]("pointermove", onPointerMove, { passive: true });
+        window[set]("pointerup", onPointerUp, { passive: true });
+        window[set]("pointercancel", onPointerUp, { passive: true });
+        _listening = want;
+        if (!want) abandonDrag();
+    }
+    if (want) hookDraw(); else unhookDraw();
+    syncPill();
+    refreshAlignCard();
 }
+let _listening = false;
 
 function lgOpts() {
     const LG = window.LiteGraph ?? {};
@@ -92,11 +125,12 @@ function groupContainsNode(group, node) {
     return kids.includes?.(node) ?? kids.some?.((c) => c === node);
 }
 
-function collectUnits() {
+/** @param {boolean} withGroups false: a selected group is not a unit (its selected nodes still are) */
+function collectUnits(withGroups = _cfg.groups) {
     const canvas = app.canvas;
     if (!canvas?.selectedItems?.size) return [];
 
-    const selected = Array.from(canvas.selectedItems);
+    const selected = Array.from(canvas.selectedItems).filter((i) => withGroups || !isGroup(i));
     const selectedGroups = selected.filter(isGroup);
     const units = [];
 
@@ -202,9 +236,9 @@ function runAlign(mode) {
     if (units.length < 2) return;
     const rects = unitsToRects(units);
     let result;
-    if (mode === "smart") result = smartAlign(rects, { minGap: minGap() });
-    else if (mode === "distH") result = distribute(rects, "x", { minGap: minGap() });
-    else if (mode === "distV") result = distribute(rects, "y", { minGap: minGap() });
+    if (mode === "smart") result = smartAlign(rects, { minGap: _cfg.minGap });
+    else if (mode === "distH") result = distribute(rects, "x", { minGap: _cfg.minGap });
+    else if (mode === "distV") result = distribute(rects, "y", { minGap: _cfg.minGap });
     else result = alignUnits(rects, mode);
     withUndo(() => applyMoves(units, result.moves));
 }
@@ -216,13 +250,40 @@ function runEqual(dim) {
     withUndo(() => applyEqualSizes(units, sizes));
 }
 
+/** Toggles say what is on now: the key used to change a setting with nothing on screen to show for it. */
+async function toggleOption(key, value) {
+    await saveOption(key, value);
+    toast("C2C Align", stateText(_cfg).text, "info", 2500);
+}
+
 function toggleGuides() {
-    const cur = guidesEnabled();
-    try {
-        app.extensionManager?.setting?.set?.(SETTING_GUIDES, !cur);
-    } catch {
-        try { app.ui?.settings?.setSettingValue?.(SETTING_GUIDES, !cur); } catch { /* ignore */ }
-    }
+    return toggleOption("guides", !_cfg.guides);
+}
+
+function toggleSnap() {
+    return toggleOption("snap", snapActive(_cfg) ? "never" : _cfg.guides ? "guides" : "always");
+}
+
+function toggleFeature() {
+    return toggleOption("enabled", !_cfg.enabled);
+}
+
+/** The frontend runs a keybinding's command inside the key event. Enter is the command palette's "run" key. */
+function fromShortcut() {
+    const e = window.event;
+    return e?.type === "keydown" && e.key !== "Enter";
+}
+
+/** Every align command goes through here: off = it does nothing; shortcuts off = only its key does nothing. */
+function gated(fn) {
+    return () => {
+        const key = fromShortcut();
+        if (!_cfg.enabled) {
+            if (!key) toast("C2C Align is off", "Turn it on in the C2C menu (top bar) > Align, or in Settings > C2C.", "info", 4000);
+            return undefined;
+        }
+        return key && !_cfg.shortcuts ? undefined : fn();
+    };
 }
 
 function vueDraggingFlag() {
@@ -303,7 +364,7 @@ function collectTargetRects(movingUnits) {
         if (!item) return;
         const key = unitKey(item);
         if (excluded.has(key)) return;
-        if (!isNode(item) && !isGroup(item)) return;
+        if (!isNode(item) && !(isGroup(item) && _cfg.groups)) return;
         const r = rectOf(item);
         const rect = { id: key, x: r.x, y: r.y, w: r.w, h: r.h };
         if (vis && !rectsOverlap(rect, vis)) return;
@@ -323,13 +384,6 @@ function isLgNodeHeaderTarget(target, clientY) {
     return (clientY - rect.top) <= titleH + 2;
 }
 
-function guidesBypassed(e) {
-    // Shift = core snap-to-grid while dragging, so guides step aside. (Not
-    // Ctrl: a Ctrl-drag does not move nodes in ComfyUI at all.) Otherwise
-    // guides are switched with the setting / C2C.Align.ToggleGuides.
-    return e.shiftKey || !guidesEnabled();
-}
-
 /** @type {null | { pointerId: number, ox: number, oy: number, units: object[] | null, starts: Map<string,{x:number,y:number,w:number,h:number}>, targets: object[], vueHeader: boolean, moved: boolean, beforeChangeDone: boolean }} */
 let _drag = null;
 /** @type {object[]} */
@@ -340,6 +394,12 @@ function clearDrag() {
     _drag = null;
     _guides = [];
     try { app.canvas?.setDirty?.(true, true); } catch { /* ignore */ }
+}
+
+/** The feature was switched off in the middle of a drag: close the undo step and forget the drag. */
+function abandonDrag() {
+    if (_drag?.beforeChangeDone) { try { app.graph?.afterChange?.(); } catch { /* ignore */ } }
+    if (_drag || _guides.length) clearDrag();
 }
 
 function setUnitAbsolute(u, x, y) {
@@ -393,6 +453,7 @@ function onPointerDown(e) {
         starts: new Map(),
         targets: [],
         vueHeader: isLgNodeHeaderTarget(e.target, e.clientY),
+        vueNode: !!e.target?.closest?.(".lg-node"),
         // Alt+drag is core's duplicate: core drags the CLONE. The node under the pointer is the original and
         // must stay where it is (A9: "alt duplicate getting stuck onto the og node").
         alt: !!e.altKey,
@@ -402,10 +463,10 @@ function onPointerDown(e) {
 }
 
 function ensureDragStarted(totalDx, totalDy) {
-    if (!_drag || _drag.starts.size) return;
+    if (!_drag || _drag.starts.size || _drag.units) return;
 
     if (!_drag.units) {
-        let units = collectUnits();
+        let units = collectUnits(true);
         // Dragging an unselected node moves that node alone.
         const down = _drag.alt ? null : _drag.downItem;
         if (down && (isNode(down) || isGroup(down)) && !down.pinned
@@ -414,6 +475,9 @@ function ensureDragStarted(totalDx, totalDy) {
             const r = rectOf(down);
             units = [{ id: unitKey(down), x: r.x, y: r.y, w: r.w, h: r.h, ref: down }];
         }
+        // "Include groups" off: a drag that carries a group is left alone. Correcting only its nodes would shift them
+        // inside the group.
+        if (!_cfg.groups && units.some((u) => isGroup(u.ref))) units = [];
         _drag.units = units;
         if (!_drag.units.length) return;
     }
@@ -434,7 +498,7 @@ function ensureDragStarted(totalDx, totalDy) {
             : { x: r.x - totalDx, y: r.y - totalDy, w: r.w, h: r.h });
     }
     _drag.targets = collectTargetRects(_drag.units);
-    if (!_drag.beforeChangeDone) {
+    if (!_drag.beforeChangeDone && snapActive(_cfg)) {
         _drag.beforeChangeDone = true;
         try { app.graph?.beforeChange?.(); } catch { /* ignore */ }
     }
@@ -451,13 +515,25 @@ function dragActive(e) {
         if (Math.hypot(dx, dy) > 3) _drag.moved = true;
         return _drag.moved;
     }
-    return false;
+    if (_drag.vueNode && !_drag.moved) _drag.moved = downNodeMoved();
+    return _drag.moved;
+}
+
+/** Nodes 2.0, pressed on the body: it can be a slider, a text box or a resize corner. Only a node that has really
+ *  moved, at the same size, is being dragged. */
+function downNodeMoved() {
+    const item = _drag.downItem;
+    const was = item && _drag.snapshot.get(unitKey(item));
+    if (!was) return false;
+    const now = rectOf(item);
+    return (now.x !== was.x || now.y !== was.y) && Math.abs(now.w - was.w) < 1 && Math.abs(now.h - was.h) < 1;
 }
 
 function onPointerMove(e) {
     if (!_drag || e.pointerId !== _drag.pointerId) return;
 
-    if (guidesBypassed(e)) {
+    if (bypassHeld(_cfg, e)) {
+        releaseSnap(e);
         if (_guides.length) {
             _guides = [];
             try { app.canvas?.setDirty?.(true, true); } catch { /* ignore */ }
@@ -482,9 +558,23 @@ function onPointerMove(e) {
         return { id: u.id, x: s.x + totalDx, y: s.y + totalDy, w: s.w, h: s.h };
     });
     const rawUnion = unionRect(startRects);
-    const threshold = snapPx() / ds.scale;
-    const { dx, dy, guides } = snapMove(rawUnion, _drag.targets, { threshold });
-    _guides = guides;
+    const threshold = _cfg.snapPx / ds.scale;
+    const hit = snapMove(rawUnion, _drag.targets, { threshold, equalSpacing: _cfg.equalSpacing });
+    _guides = linesActive(_cfg) ? hit.guides : [];
+    if (!snapActive(_cfg)) {
+        try { canvas.setDirty?.(true, true); } catch { /* ignore */ }
+        return;
+    }
+    let { dx, dy } = hit;
+    const cell = _cfg.gridSnap ? gridSize() : 0;
+    if (cell) {
+        // the node under the pointer lands on the grid; the rest of the selection keeps its place beside it
+        const lead = _drag.units.find((u) => u.ref === _drag.downItem) ?? _drag.units[0];
+        const s = _drag.starts.get(lead.id);
+        const titleH = isGroup(lead.ref) ? 0 : nodeTitleHeight(lead.ref, lgOpts());
+        if (!hit.hitX) dx = gridOffset(s.x + totalDx, cell);
+        if (!hit.hitY) dy = gridOffset(s.y + titleH + totalDy, cell);
+    }
 
     const targetsNow = _drag.units.map((u) => {
         const s = _drag.starts.get(u.id);
@@ -493,6 +583,27 @@ function onPointerMove(e) {
     _drag.last = targetsNow;
     applyDragPositions(targetsNow);
     try { canvas.setDirty?.(true, true); } catch { /* ignore */ }
+}
+
+/** ComfyUI's own grid size (Settings > Snap to grid size). */
+function gridSize() {
+    const v = +setting("Comfy.SnapToGrid.GridSize", window.LiteGraph?.CANVAS_GRID_SIZE ?? 10);
+    return Number.isFinite(v) && v > 0 ? v : 10;
+}
+
+/** The pause key went down during a snapped drag: put the items back under the pointer once. LiteGraph adds each
+ *  pointer step to the current position, so without this the last snap offset stayed for the rest of the drag.
+ *  (Nodes 2.0 writes its own absolute position on the next move.) */
+function releaseSnap(e) {
+    if (!_drag?.last) return;
+    _drag.last = null;
+    if (_writeRaf) { cancelAnimationFrame(_writeRaf); _writeRaf = 0; _pendingWrite = null; }
+    if (window.LiteGraph?.vueNodesMode) return;
+    const p = pointerToGraph(e);
+    for (const u of _drag.units ?? []) {
+        const s = _drag.starts.get(u.id);
+        if (s) setUnitAbsolute(u, s.x + p.x - _drag.ox, s.y + p.y - _drag.oy);
+    }
 }
 
 /** Classic canvas: write now - LiteGraph moved the items synchronously in its
@@ -522,7 +633,7 @@ function onPointerUp(e) {
     if (!_drag || e.pointerId !== _drag.pointerId) return;
     const last = _drag.last;
     const vue = !!window.LiteGraph?.vueNodesMode;
-    if (vue && last && !guidesBypassed(e)) {
+    if (vue && last && !bypassHeld(_cfg, e)) {
         // Vue commits its own (unsnapped) final position on release; put the
         // snapped one back after it, then close the undo step.
         const began = _drag.beforeChangeDone;
@@ -545,13 +656,17 @@ function drawGuides(ctx, _visibleArea) {
     if (!_guides.length) return;
     const scale = app.canvas?.ds?.scale ?? 1;
     ctx.save();
-    ctx.strokeStyle = GUIDE_COLOR;
-    ctx.fillStyle = GUIDE_COLOR;
-    ctx.lineWidth = 1.5 / scale;   // 1 px vanished on the dark canvas
+    const color = C[_cfg.color] || C.mauve || "#b494ff";
+    const snapping = snapActive(_cfg);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = _cfg.thickness / scale;   // default 1.5: 1 px vanished on the dark canvas
     const fontSize = 11 / scale;
     const tick = 4 / scale;
 
     for (const g of _guides) {
+        // lines only: faint while the node is near the line, full once it is on it
+        ctx.globalAlpha = snapping || Math.abs(g.off ?? 0) * scale < 0.5 ? 1 : 0.55;
         if (g.kind === "align") {
             ctx.beginPath();
             if (g.axis === "x") {
@@ -591,15 +706,29 @@ function drawGuides(ctx, _visibleArea) {
     ctx.restore();
 }
 
-function chainDrawForeground() {
+/** Our link in the canvas's onDrawForeground chain. `on` = false makes it a plain pass-through. */
+let _drawHook = null;
+
+function hookDraw() {
     const canvas = app.canvas;
-    if (!canvas || canvas._c2cAlignDrawPatched) return;
-    const prev = canvas.onDrawForeground;
-    canvas.onDrawForeground = function (ctx, visibleArea) {
-        if (typeof prev === "function") prev.call(this, ctx, visibleArea);
-        try { drawGuides(ctx, visibleArea); } catch { /* ignore */ }
+    if (!canvas) return;
+    if (_drawHook?.canvas === canvas) { _drawHook.on = true; return; }
+    const hook = { canvas, prev: canvas.onDrawForeground, on: true, fn: null };
+    hook.fn = function (ctx, visibleArea) {
+        if (typeof hook.prev === "function") hook.prev.call(this, ctx, visibleArea);
+        if (hook.on && _guides.length) { try { drawGuides(ctx, visibleArea); } catch { /* ignore */ } }
     };
-    canvas._c2cAlignDrawPatched = true;
+    canvas.onDrawForeground = hook.fn;
+    _drawHook = hook;
+}
+
+function unhookDraw() {
+    if (!_drawHook) return;
+    _drawHook.on = false;
+    if (_drawHook.canvas.onDrawForeground === _drawHook.fn) {   // nobody chained on top of us: leave no trace
+        _drawHook.canvas.onDrawForeground = _drawHook.prev;
+        _drawHook = null;
+    }
 }
 
 function menuEntries() {
@@ -619,56 +748,122 @@ function menuEntries() {
         { content: "Equal width", callback: () => runEqual("width") },
         { content: "Equal height", callback: () => runEqual("height") },
         null,
-        { content: "Toggle smart guides", callback: () => toggleGuides() },
+        ...switchEntries(),
     ];
 }
 
-function alignSubmenu() {
-    if (collectUnits().length < 2) return [];
+function switchEntries() {
+    return [
+        { content: _cfg.guides ? "Guide lines: turn off" : "Guide lines: turn on", callback: () => toggleGuides() },
+        { content: snapActive(_cfg) ? "Snapping: turn off" : "Snapping: turn on", callback: () => toggleSnap() },
+        { content: "Turn C2C Align off", callback: () => toggleFeature() },
+        { content: "Options...", callback: () => showCard() },
+    ];
+}
+
+/** @param {boolean} always the canvas menu keeps one line, so the switch is reachable with nothing selected */
+function alignSubmenu(always = false) {
+    if (!_cfg.enabled) {
+        return always ? [{ content: "C2C Align (off)", submenu: { options: [
+            { content: "Turn C2C Align on", callback: () => toggleFeature() },
+            { content: "Options...", callback: () => showCard() },
+        ] } }] : [];
+    }
+    const n = collectUnits().length;
+    if (n < 2) return always ? [{ content: "C2C Align", submenu: { options: switchEntries() } }] : [];
     return [{
         content: "C2C Align",
         submenu: { options: menuEntries() },
     }];
 }
 
+// ── options card + OmniPill ────────────────────────────────────────────────
+
+function showCard(anchor = null) {
+    openAlignCard({ cfg: _cfg, save: saveOption, anchor: anchor ?? C2COmniBar.getPill?.()?.getBoundingClientRect?.() ?? null });
+}
+
+/** The "Align" pill in the C2C drop-down of the top bar: what is on at a glance, a click opens the options. */
+let _pill = null;
+
+function mountPill() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "c2c-omnibar-slot-pill";
+    const dot = document.createElement("span");
+    dot.style.cssText = "width:7px;height:7px;border-radius:50%;box-sizing:border-box;flex-shrink:0;";
+    const label = document.createElement("span");
+    btn.append(dot, label);
+    btn.addEventListener("click", () => {
+        const at = C2COmniBar.getPill?.()?.getBoundingClientRect?.() ?? null;
+        C2COmniBar.closePanel();
+        showCard(at);
+    });
+    _pill = { btn, dot, label };
+    C2COmniBar.register({ section: "tools", id: "c2c-align", order: 25, element: btn });
+}
+
+function syncPill() {
+    if (!_pill) return;
+    const { word, text } = stateText(_cfg);
+    const busy = dragWorkActive(_cfg);
+    _pill.label.textContent = `Align: ${word}`;
+    _pill.dot.style.background = busy ? "var(--c2c-mauve)" : _cfg.enabled ? "var(--c2c-dim)" : "transparent";
+    _pill.dot.style.border = _cfg.enabled ? "0" : "1px solid var(--c2c-dim)";
+    _pill.btn.title = `${text} Click for the options.`;
+    _pill.btn.setAttribute("aria-label", `C2C Align. ${text} Open the options.`);
+}
+
+/** One declarative Settings row. The frontend passes the new value to onChange. */
+function row(key, name, type, tooltip, extra = {}) {
+    const [id, defaultValue] = OPTIONS[key];
+    return { id, name: `C2C › Align › ${name}`, type, defaultValue, tooltip, category: ["c2c", "Canvas", "Align"],
+        onChange: (v) => optionChanged(key, v), ...extra };
+}
+
 app.registerExtension({
     name: "C2C.Align",
     settings: [
-        {
-            id: SETTING_GUIDES,
-            name: "C2C › Align › Smart guides while dragging",
-            type: "boolean",
-            defaultValue: false,
-            category: ["c2c", "Canvas", "Align"],
-        },
-        {
-            id: SETTING_SNAP_PX,
-            name: "C2C › Align › Snap distance (screen px)",
-            type: "number",
-            defaultValue: 8,
-            category: ["c2c", "Canvas", "Align"],
-        },
-        {
-            id: SETTING_MIN_GAP,
-            name: "C2C › Align › Minimum gap (graph units)",
-            type: "number",
-            defaultValue: 30,
-            category: ["c2c", "Canvas", "Align"],
-        },
+        row("enabled", "On", "boolean",
+            "The whole feature: guide lines, snapping, align shortcuts and menu entries. Off leaves no drag listeners and no canvas drawing behind."),
+        row("guides", "Smart guides while dragging", "boolean",
+            "Show a line when the dragged node or group lines up with another one. Key: Alt+Shift+G."),
+        row("snap", "Snapping", "combo",
+            "Pull the dragged node onto the line. 'Never' keeps the lines as a visual help only.", { options: SNAP_MODES }),
+        row("equalSpacing", "Equal-spacing guides", "boolean",
+            "Also show and snap to equal gaps between neighbours."),
+        row("snapPx", "Snap distance (screen px)", "number",
+            "How close an edge or centre must be before a line shows and the node snaps.", { attrs: RANGES.snapPx }),
+        row("gridSnap", "Snap to the canvas grid when no guide is near", "boolean",
+            "Needs snapping on. Uses ComfyUI's own grid size setting."),
+        row("bypassKey", "Key that pauses guides during a drag", "combo",
+            "Shift always pauses them, because ComfyUI uses Shift for its own grid snap. Press Ctrl or Alt after the drag has started.",
+            { options: BYPASS_KEYS }),
+        row("color", "Guide colour", "combo", "Colours come from the C2C theme.", { options: GUIDE_COLORS }),
+        row("thickness", "Guide thickness (screen px)", "number", "Line width of the guides.", { attrs: RANGES.thickness }),
+        row("shortcuts", "Keyboard shortcuts", "boolean",
+            "Alt+A, Alt+Shift+arrows and the other align keys. Off: the menu and the command palette still work."),
+        row("groups", "Include groups", "boolean",
+            "Off: groups are not lined up, are not snap targets, and a drag that carries a group is left alone."),
+        row("minGap", "Minimum gap (graph units)", "number",
+            "Smallest space that Smart align and Distribute leave between nodes.", { attrs: RANGES.minGap }),
     ],
     commands: [
-        { id: CMD.SMART, label: "C2C: Smart align", function: () => runAlign("smart") },
-        { id: CMD.LEFT, label: "C2C: Align left", function: () => runAlign("left") },
-        { id: CMD.RIGHT, label: "C2C: Align right", function: () => runAlign("right") },
-        { id: CMD.TOP, label: "C2C: Align top", function: () => runAlign("top") },
-        { id: CMD.BOTTOM, label: "C2C: Align bottom", function: () => runAlign("bottom") },
-        { id: CMD.CENTER_X, label: "C2C: Centre on vertical line", function: () => runAlign("centerX") },
-        { id: CMD.CENTER_Y, label: "C2C: Centre on horizontal line", function: () => runAlign("centerY") },
-        { id: CMD.DIST_H, label: "C2C: Distribute horizontally", function: () => runAlign("distH") },
-        { id: CMD.DIST_V, label: "C2C: Distribute vertically", function: () => runAlign("distV") },
-        { id: CMD.EQ_W, label: "C2C: Equal width", function: () => runEqual("width") },
-        { id: CMD.EQ_H, label: "C2C: Equal height", function: () => runEqual("height") },
-        { id: CMD.TOGGLE_GUIDES, label: "C2C: Toggle smart guides", function: () => toggleGuides() },
+        { id: CMD.SMART, label: "C2C: Smart align", function: gated(() => runAlign("smart")) },
+        { id: CMD.LEFT, label: "C2C: Align left", function: gated(() => runAlign("left")) },
+        { id: CMD.RIGHT, label: "C2C: Align right", function: gated(() => runAlign("right")) },
+        { id: CMD.TOP, label: "C2C: Align top", function: gated(() => runAlign("top")) },
+        { id: CMD.BOTTOM, label: "C2C: Align bottom", function: gated(() => runAlign("bottom")) },
+        { id: CMD.CENTER_X, label: "C2C: Centre on vertical line", function: gated(() => runAlign("centerX")) },
+        { id: CMD.CENTER_Y, label: "C2C: Centre on horizontal line", function: gated(() => runAlign("centerY")) },
+        { id: CMD.DIST_H, label: "C2C: Distribute horizontally", function: gated(() => runAlign("distH")) },
+        { id: CMD.DIST_V, label: "C2C: Distribute vertically", function: gated(() => runAlign("distV")) },
+        { id: CMD.EQ_W, label: "C2C: Equal width", function: gated(() => runEqual("width")) },
+        { id: CMD.EQ_H, label: "C2C: Equal height", function: gated(() => runEqual("height")) },
+        { id: CMD.TOGGLE_GUIDES, label: "C2C: Toggle smart guides", function: gated(() => toggleGuides()) },
+        { id: CMD.TOGGLE_SNAP, label: "C2C: Toggle align snapping", function: gated(() => toggleSnap()) },
+        { id: CMD.TOGGLE_ALL, label: "C2C: Align on / off", function: () => toggleFeature() },
+        { id: CMD.OPTIONS, label: "C2C: Align options", function: () => showCard() },
     ],
     keybindings: [
         { combo: { key: "a", alt: true }, commandId: CMD.SMART },
@@ -683,20 +878,19 @@ app.registerExtension({
         { combo: { key: "g", alt: true, shift: true }, commandId: CMD.TOGGLE_GUIDES },
     ],
     getCanvasMenuItems() {
-        return alignSubmenu();
+        return alignSubmenu(true);
     },
     getNodeMenuItems(_node) {
         return alignSubmenu();
     },
     getSelectionToolboxCommands() {
-        if (collectUnits().length < 2) return [];
+        if (!_cfg.enabled || collectUnits().length < 2) return [];
         return [CMD.SMART, CMD.DIST_H, CMD.DIST_V];
     },
     async setup() {
-        chainDrawForeground();
-        window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
-        window.addEventListener("pointermove", onPointerMove, { passive: true });
-        window.addEventListener("pointerup", onPointerUp, { passive: true });
-        window.addEventListener("pointercancel", onPointerUp, { passive: true });
+        for (const [key, [id, d]] of Object.entries(OPTIONS)) _cfg[key] = clean(key, setting(id, d));
+        _ready = true;
+        mountPill();
+        applyConfig();
     },
 });

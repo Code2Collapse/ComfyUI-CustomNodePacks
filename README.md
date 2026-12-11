@@ -2664,3 +2664,11 @@ shown. Saved workflows are unchanged.
   groups at the same time, each group splitting its own call. With one prompt (turbo / CFG 1), an odd GPU count or
   ControlNet, it falls back to the old path. Results match a single GPU (checked on CPU). The speed-up has not been
   measured on real GPUs yet.
+
+## Node alignment: on/off switch and options (2026-12-10)
+
+C2C Align has one on/off switch, plus separate switches for the guide lines, the snapping and the shortcuts. You can also
+set the snap distance, equal-spacing guides, grid snapping, a key that pauses the guides, groups, and the colour and
+thickness of the lines. Open it from the C2C button in the top bar > Align, right-click the canvas > C2C Align, or go to
+Settings > C2C > Align & guides. Guide lines are still off until you turn them on (Alt+Shift+G). With lines and snapping
+off, the feature does no work while you drag. Saved settings keep working. Details: [docs/align-and-guides.md](docs/align-and-guides.md).
