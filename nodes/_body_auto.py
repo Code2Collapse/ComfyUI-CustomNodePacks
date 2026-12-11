@@ -757,9 +757,10 @@ def full_size(mask: np.ndarray, rgb: Optional[np.ndarray], size: Tuple[int, int]
 
 
 def full_masks(key: str, name: str, images=None, size: Optional[Tuple[int, int]] = None, edge: bool = True,
-               out: Optional[np.ndarray] = None) -> np.ndarray:
+               out: Optional[np.ndarray] = None, tick: Optional[Callable[[], None]] = None) -> np.ndarray:
     """All masks stored under ``name`` (the MID of a track() answer) as [n,H,W] float32 at the size of ``images`` (the IMAGE tensor), ``size`` (W, H)
-    or the clip. ``out``: an array to fill, for example from _big_output."""
+    or the clip. ``out``: an array to fill, for example from _big_output. tick() runs after each frame and may raise
+    (ComfyUI's Cancel)."""
     clip = clips.Clip(key)
     if images is not None:
         size = (int(images.shape[2]), int(images.shape[1]))
@@ -796,7 +797,7 @@ def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto
         raise AutoError("bad_request", "Find is set to Words, but no word is typed. Type one, for example: snake.")
     _finder_file(finder, asked)                                        # say what is missing before any work
     _tracker_file(model)
-    key = clips.put(image)
+    key = clips.put(image, _ticker(2 * int(image.shape[0])))
     with clips.using(key):
         try:
             got = find(key, ",".join(asked), finder)
@@ -824,7 +825,7 @@ def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto
 # ── jobs of the window ────────────────────────────────────────────────────────────────────────────────────────
 def store(image) -> dict:
     """do = "plate": write the clip store (once per clip) and describe it."""
-    return _answer(lambda: clip_info(clips.put(image, _ticker(int(image.shape[0])))))
+    return _answer(lambda: clip_info(clips.put(image, _ticker(2 * int(image.shape[0])))))
 
 
 def job(body: dict) -> dict:
@@ -871,9 +872,11 @@ def _job(body: dict) -> dict:
             raise AutoError("bad_request", "The click has no frame number.")
         return cut(key, body.get("object"), body["frame"], model)
     if do == "track":
+    tick = tick or _ticker(clip.n)
         objs = body.get("objects")
         if not isinstance(objs, list) or not objs:
             raise AutoError("bad_request", "Mark a subject first, then track.")
+        tick()
         if len({_number(o) for o in objs}) != len(objs):
             raise AutoError("bad_request", "Two subjects have the same number.")
         for o in objs:                                                 # a bad mark on the last one stops before the first

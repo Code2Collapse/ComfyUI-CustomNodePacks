@@ -194,12 +194,14 @@ def _jpg(path: str, rgb: np.ndarray, quality: int) -> int:
     return len(data)
 
 
-def clip_key(images) -> str:
+def clip_key(images, tick=None) -> str:
     """Every byte counts (a sampled hash could miss a small paint-out). One frame at a time, so a batch that is not
     contiguous is never copied whole; importing mask_matting._stage_cache.fingerprint would load every matting engine."""
     h = hashlib.blake2b(f"{tuple(images.shape[:3])}|{images.dtype}|".encode(), digest_size=16)
     for im in images:
         h.update(memoryview(im[..., :3].detach().float().cpu().contiguous().numpy()).cast("B"))
+        if tick is not None:
+            tick()
     return h.hexdigest()
 
 
@@ -270,14 +272,14 @@ def _drop_pictures(path: str) -> None:
 
 def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> str:
     """Store an IMAGE tensor [n,h,w,3+]. Returns the key; the same pictures are written only once (a
-    clip that lost a file is written again). tick() runs after each frame and may raise to cancel (nothing is left
-    behind)."""
+    clip that lost a file is written again). tick() may raise to cancel (nothing is left behind). It runs up to 2 n
+    times: after each frame that is read to name the clip, and after each frame that is written."""
     from ._body_resize_run import proxy_size
     if getattr(images, "ndim", 0) != 4 or images.shape[-1] < 3 or not images.shape[0]:
         raise ValueError(f"image must be [frames, height, width, 3]; this one has shape {tuple(images.shape)}.")
     root = root or clip_root()
     os.makedirs(root, exist_ok=True)
-    key = clip_key(images)
+    key = clip_key(images, tick)
     with using(key, root) as path:                                     # a broken copy holds the user's masks: never tidied
         n, h, w = (int(v) for v in images.shape[:3])
         small = proxy_size(w, h)
