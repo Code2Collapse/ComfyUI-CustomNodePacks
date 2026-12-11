@@ -218,9 +218,14 @@ def replica(vae, device):
     key = str(torch.device(device))
     if key not in cache:
         import comfy.model_patcher
+        try:
+            from ..nodes._vae_copy import copy_vae_module
+        except ImportError:  # imported as a top-level package (tests)
+            from nodes._vae_copy import copy_vae_module
         rep = copy.copy(vae)
         rep.__dict__.pop("_c2c_replicas", None)
-        rep.first_stage_model = copy.deepcopy(vae.first_stage_model)
+        # never a plain deepcopy: it would copy core's memory handles and free them twice (process abort)
+        rep.first_stage_model = copy_vae_module(vae.first_stage_model).to(vae.patcher.offload_device)
         rep.device = torch.device(device)
         rep.patcher = comfy.model_patcher.ModelPatcher(rep.first_stage_model, load_device=rep.device,
                                                         offload_device=vae.patcher.offload_device)
