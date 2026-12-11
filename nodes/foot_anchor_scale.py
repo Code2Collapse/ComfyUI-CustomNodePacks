@@ -470,7 +470,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
             body = json.loads(kw["edit_json"])
             if body.get("do"):
                 return self._job(body, kw.get("image"))
-            return self._probe(**kw)
+            return self._probe(**kw, _probe_body=body)
         ui = {}
         out = self.execute(**kw, _ui=ui)
         return {"ui": ui, "result": out}
@@ -650,7 +650,25 @@ class FootAnchoredPoseAndMaskScaleMEC:
         return autos, small
 
     def _probe(self, pose_keypoint=None, person="largest", person_index=0, anchor="auto", smoothing=5,
-               target_mask=None, occluder_mask=None, coord_space="auto", image=None, **_kw):
+               target_mask=None, occluder_mask=None, coord_space="auto", image=None, _probe_body=None, **_kw):
+        subject = (_probe_body or {}).get("subject")
+        used = None
+        if isinstance(subject, dict) and image is not None and target_mask is None and pose_keypoint is None:
+            # L9.519: the subject found in the Mask tab stands in for a wired target_mask (its track is in the store
+            # when the tab tracked it, so no model loads then)
+            found = BA().auto_run(image, "Auto", "", model=str((_probe_body or {}).get("model") or "auto"), obj=subject)
+            target_mask, used = torch.from_numpy(found.masks), found.subject.get("label") or "the subject"
+        elif (_probe_body or {}).get("plate_only") and image is not None and target_mask is None and pose_keypoint is None:
+            # L9.519: video only and no subject yet: the Mask tab still needs the picture to click on. Plate only, no
+            # mask, no model, nothing to resize yet.
+            img = image.detach().cpu().numpy() if hasattr(image, "detach") else np.asarray(image)
+            n, H, W = int(img.shape[0]), int(img.shape[1]), int(img.shape[2])
+            entry = BRR.write_preview({"w": W, "h": H, "smoothing": int(smoothing)}, None, None, img, n,
+                                      ["No subject yet: find or click it in the Mask tab, then press Refresh frames."])
+            one = torch.zeros((1, 64, 64))
+            return {"ui": {"body_resize": [entry]},
+                    "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
+                               torch.zeros((1, 64, 64, 3)), one, one)}
         frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
         ref = img if img is not None else tm
         fallback = (ref.shape[2], ref.shape[1]) if ref is not None else (512, 512)
@@ -664,7 +682,9 @@ class FootAnchoredPoseAndMaskScaleMEC:
         if gone:
             notes.append(f"The person was not found on {len(gone)} of {n} frames (first: {gone[0]}); those frames stay "
                          "as they are.")
-        if tm is None:
+        if used:
+            notes.append(f"Resizing {used}, the subject of the Mask tab.")
+        elif tm is None:
             notes.append("No target_mask connected: only the pose can be edited.")
         entry = BRR.write_preview(autos, small, BRR.fit(om, *BRR.proxy_size(*size)), img, n, notes)
         one = torch.zeros((1, 64, 64))

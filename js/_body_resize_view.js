@@ -78,9 +78,11 @@ export async function getFrames(node, { onProgress, timeoutMs = 3_600_000, subje
     if (!id) throw new Error("This node is bypassed or muted, so it cannot run. Switch it on (Ctrl+B) and try again.");
     const inputs = output[id].inputs;
     const own = !!subject && Array.isArray(inputs.image);      // L9.519: the subject of the Mask tab stands in for target_mask
-    if (!own && !Array.isArray(inputs.target_mask) && !Array.isArray(inputs.pose_keypoint)) throw new Error("Connect target_mask (or pose_keypoint for a person) first, or find the subject in the Mask tab.");
+    // video only and no subject yet: the plate alone, so the Mask tab has a picture to click on (L9.519)
+    const plateOnly = !own && Array.isArray(inputs.image) && !Array.isArray(inputs.target_mask) && !Array.isArray(inputs.pose_keypoint);
+    if (!own && !plateOnly && !Array.isArray(inputs.target_mask) && !Array.isArray(inputs.pose_keypoint)) throw new Error("Connect target_mask (or pose_keypoint for a person) first, or find the subject in the Mask tab.");
     const prompt = JSON.parse(JSON.stringify(output));
-    prompt[id].inputs.edit_json = JSON.stringify(own ? { probe: 1, subject, model, t: Date.now() } : { probe: 1, t: Date.now() });
+    prompt[id].inputs.edit_json = JSON.stringify(own ? { probe: 1, subject, model, t: Date.now() } : plateOnly ? { probe: 1, plate_only: 1, t: Date.now() } : { probe: 1, t: Date.now() });
     const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode: false });
     if (built.error) throw new Error("This node could not be queued. Check that it is not bypassed.");
 
