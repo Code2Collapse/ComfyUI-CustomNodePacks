@@ -86,6 +86,38 @@ class TrackResult:
         return m
 
 
+class FrameView:
+    """Frames [N, H, W, C] of a clip in any order, without copying the clip: 100 frames of 1080p are 2.5 GB.
+
+    As core's tracker wants them with channels_first=True ([n, 3, H, W] float, one frame at a time). Anything else asked
+    of it (another ComfyUI version) is answered by the real tensor."""
+
+    def __init__(self, frames: torch.Tensor, order: Optional[Sequence[int]] = None, channels_first: bool = False):
+        if isinstance(frames, FrameView):
+            order = frames.order if order is None else [frames.order[i] for i in order]
+            frames = frames.frames
+        self.frames, self.channels_first = frames, channels_first
+        self.order = list(range(int(frames.shape[0]))) if order is None else [int(i) for i in order]
+        h, w, c = (int(v) for v in frames.shape[1:])
+        self.shape = torch.Size((len(self.order), 3, h, w) if channels_first else (len(self.order), h, w, c))
+        self.dtype = torch.float32 if channels_first else frames.dtype
+        self.device = torch.device("cpu") if channels_first else frames.device
+
+    def __len__(self) -> int:
+        return len(self.order)
+
+    def __getitem__(self, i) -> torch.Tensor:
+        if isinstance(i, int):
+            return self[[i]][0]
+        x = self.frames[self.order[i] if isinstance(i, slice) else [self.order[k] for k in i]]
+        return x[..., :3].detach().to("cpu", torch.float32).movedim(-1, 1) if self.channels_first else x
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name in ("frames", "order", "channels_first"):
+            raise AttributeError(name)
+        return getattr(self[:], name)
+
+
 _busy_lock = threading.Lock()
 
 
@@ -317,7 +349,7 @@ class CoreSAM3:
 
     # ── video ──
     @_at_work
-    def track(self, frames_bhwc: torch.Tensor, init_masks: torch.Tensor) -> TrackResult:
+    def track(self, frames_bhwc: "torch.Tensor | FrameView", init_masks: torch.Tensor) -> TrackResult:
         """Track objects forward through ``frames_bhwc`` [N, H, W, 3] from their masks on its FIRST frame
         (``init_masks`` [O, H, W]). Core keeps the frames on the CPU and moves one at a time."""
         import comfy.model_management as mm
@@ -329,7 +361,7 @@ class CoreSAM3:
         mm.load_model_gpu(model)
         device, dtype = mm.get_torch_device(), model.model.get_dtype()
         net = model.model.diffusion_model
-        frames_in = frames_bhwc[..., :3].detach().to("cpu", torch.float32).movedim(-1, 1).contiguous()
+        frames_in = FrameView(frames_bhwc, channels_first=True)
         init = (init_masks > 0.5).float().unsqueeze(1).to(device=device, dtype=dtype)
         res = net.forward_video(images=frames_in, initial_masks=init, pbar=comfy_utils.ProgressBar(N),
                                 text_prompts=None, new_det_thresh=self.THRESHOLD, max_objects=O, detect_interval=1,
@@ -365,7 +397,7 @@ def track_clip(core, frames_bhwc: torch.Tensor, seed_hw: torch.Tensor, seed_fram
         for j in range(1, B - k):
             out[k + j] = fwd.frame(j)[0]
     if k > 0:
-        bwd = core.track(frames_bhwc[:k + 1].flip(0), init)
+        bwd = core.track(FrameView(frames_bhwc, range(k, -1, -1)), init)
         for j in range(1, k + 1):
             out[k - j] = bwd.frame(j)[0]
     return out
@@ -494,7 +526,7 @@ class CoreVideoTracker:
         for (p0, p1), oids in sorted(groups.items()):
             idx = order[p0:p1]
             seeds = torch.from_numpy(np.stack([self._seed(state, oid, order[p0]) for oid in oids]))
-            sub = frames[idx]                             # the frames in tracking order (reversed for backward)
+            sub = FrameView(frames, idx)                  # the frames in tracking order (reversed for backward)
             res = self.core.track(sub, seeds)
             runs.append((p0, p1, oids, res))
             state["calls"].append({"frames": [idx[0], idx[-1]], "objects": list(oids), "reverse": bool(reverse)})
