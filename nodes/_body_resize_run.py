@@ -6,8 +6,9 @@ core /view route (type=temp, subfolder=c2c_body_resize/<key>):
                  joints [n][18][2]|null, feet [n][2]|null, box [n][4]|null, spine {pts, r, unsure}|null, notes [...]}
                  coordinates in pixels of the w x h frame; pw x ph = size of the pictures below
   p00000.jpg    the plate                                   (only with an image)
-  b00000.jpg    the plate with the body taken out           (only with an image and a mask)
-  m00000.png    R = body mask, G = occluder mask, B = 255 where the background was never filmed (inside the body)
+  b00000.jpg    the plate with the body taken out (only with an image and a mask); where the
+                occluder covers the body: soft body colours instead
+  m00000.png    R = body mask with the part hidden by the occluder, G = occluder mask, B = 255 where the background was never filmed (inside the body)
 The node answers the window with ui {"body_resize": [{key, subfolder, n, w, h}]}.
 
 ROUTE  POST /c2c/body_resize/track {key, frame, to, pts [[x,y],...], r}  (frame pixels)
@@ -85,6 +86,12 @@ def with_flips(autos: dict, state: dict) -> dict:
     return {**autos, "spine": spine, "centre": B.centre_track(spine, autos.get("box"))}
 
 
+def line_of(autos: dict, t: int, w: int) -> Optional[tuple]:
+    """(points, half widths) of the automatic line on frame t in w-wide pixels."""
+    sp = autos.get("spine")
+    return None if sp is None else (sp["pts"][t] * (w / autos["w"]), sp["r"][t] * (w / autos["w"]))
+
+
 def needs_spine(state: dict) -> bool:
     return any((p.get("src") or {}).get("type") == "spine" or (p.get("src") or {}).get("rel") for p in state.get("parts") or [])
 
@@ -126,13 +133,25 @@ def render(state: dict, autos: dict, masks: np.ndarray, occ: Optional[np.ndarray
         M = np.clip(cut[t], 0, 1).astype(np.float32)
         O = np.zeros((H, W), np.float32) if occ is None else np.clip(occ[t], 0, 1).astype(np.float32)
         still = bool(skip and skip[t])
+        cov = guess = None
         touched = np.zeros((H, W), np.float32)
         if still:
             mx, my, A = ix, iy, M
         else:
             mx, my, miss = B.dense_map(B.node_map(state, autos, t, bodies(t)), W, H, U, autos["h"])
-            A = cv2.remap(M, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-            A = np.clip(A * (1 - B.smoothstep(B.VALID_LO, B.VALID_HI, miss)), 0, 1).astype(np.float32)
+            valid = 1 - B.smoothstep(B.VALID_LO, B.VALID_HI, miss)
+
+            def pull(a):
+                a = cv2.remap(a, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+                return np.clip(a * valid, 0, 1).astype(np.float32)
+            whole = M if occ is None else B.behind(masks[t], O, line_of(autos, t, W))
+            if occ is not None and layers is not None:
+                whole = B.apply_paint(np.clip(whole, 0, 1), layers[t]).astype(np.float32)
+            A = pull(whole)
+            if occ is not None:                         # the hand moves nothing: its cut in the body must not travel
+                cov = B.covered(M, whole, O)
+                guess = pull(cov)
+                M = whole
             pl = B.paint_layer(state, autos, t, "result", W, H, bodies)
             if pl is not None:
                 A, touched = B.apply_paint(A, pl).astype(np.float32), pl[1]
@@ -142,8 +161,10 @@ def render(state: dict, autos: dict, masks: np.ndarray, occ: Optional[np.ndarray
         scaled[t] = A * (1 - O)
         u = np.maximum(M, A)
         regen[t] = np.clip(B.dilate(u, int(mask_dilate)) * (1 - O), 0, 1)
+        if guess is not None:
+            guess = np.minimum(guess, scaled[t]) * (moved > 0)
         if images is None:
-            unfilmed[t] = hole[t]
+            unfilmed[t] = hole[t] if guess is None else np.maximum(hole[t], guess)
             continue
         out = np.array(images[t][..., :3], np.float32)
         need = hole[t] > 0.004
@@ -156,7 +177,11 @@ def render(state: dict, autos: dict, masks: np.ndarray, occ: Optional[np.ndarray
             out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - a) + fill * a
             unfilmed[t, y0:y1, x0:x1] = hole[t, y0:y1, x0:x1] * (1 - filmed)
         if not still:
-            fg, (x0, y0, x1, y1) = B.warp_rgb(images[t][..., :3], mx, my, (A > 0) & (moved > 0))
+            plate = images[t][..., :3]
+            if guess is not None:
+                unfilmed[t] = np.maximum(unfilmed[t], guess)
+                plate = B.skin_under(plate, np.clip(cut[t], 0, 1), O, cov)
+            fg, (x0, y0, x1, y1) = B.warp_rgb(plate, mx, my, (A > 0) & (moved > 0))
             if fg.size:
                 a = (A * (moved > 0))[y0:y1, x0:x1, None]
                 out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - a) + fg * a
@@ -211,14 +236,17 @@ def write_preview(autos: dict, masks: Optional[np.ndarray], occ: Optional[np.nda
         small = np.stack([np.clip(cv2.resize(np.asarray(im[..., :3], np.float32), (pw, ph),
                                              interpolation=cv2.INTER_AREA), 0, 1) for im in images])
     cam = None
+    lines = {"w": W, "spine": B.spine_finish(autos.get("raw"), autos["smoothing"])}
     grow = B.grow_px(pw)
     if small is not None and masks is not None:
         block = masks if occ is None else np.maximum(masks, occ)
         cam, _ = B.camera_moves(small, block)
     for t in range(n):
         rgb = np.zeros((ph, pw, 3), np.uint8)
+        whole = None
         if masks is not None:
-            rgb[..., 2] = np.clip(masks[t] * 255 + 0.5, 0, 255)
+            whole = B.behind(masks[t], None if occ is None else occ[t], line_of(lines, t, pw))
+            rgb[..., 2] = np.clip(whole * 255 + 0.5, 0, 255)
         if occ is not None:
             rgb[..., 1] = np.clip(occ[t] * 255 + 0.5, 0, 255)
         if small is not None:
@@ -230,6 +258,11 @@ def write_preview(autos: dict, masks: Optional[np.ndarray], occ: Optional[np.nda
                 if fill.size:
                     clean[y0:y1, x0:x1] = fill
                     rgb[y0:y1, x0:x1, 0] = ((1 - filmed) * 255).astype(np.uint8)
+                if occ is not None:
+                    cov = B.covered(masks[t], whole, occ[t])
+                    skin = B.skin_under(small[t], masks[t], occ[t], cov)
+                    a = np.clip(B.dilate(cov, 1), 0, 1)[..., None]
+                    clean = clean * (1 - a) + skin * a
                 cv2.imwrite(os.path.join(out, f"b{t:05d}.jpg"),
                             (np.clip(clean[..., ::-1], 0, 1) * 255 + 0.5).astype(np.uint8),
                             [cv2.IMWRITE_JPEG_QUALITY, 92])
