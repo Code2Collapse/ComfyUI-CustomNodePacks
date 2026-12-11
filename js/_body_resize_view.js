@@ -130,6 +130,8 @@ export async function getFrames(node, { onProgress, timeoutMs = 3_600_000, subje
  * "plate" keeps the links (it needs the image); the other jobs leave them out, so nothing upstream runs.
  * onProgress(done, total) follows ComfyUI's progress bar of this prompt. Cancel resolves {ok:false, code:"stopped"}.
  */
+const bodyJobs = new Map();   // prompt id -> resolve, for the Mask tab's own jobs (Cancel stops only these)
+
 export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000 } = {}) {
     const graph = node.graph || app.canvas?.graph || app.graph;
     const ids = subgraphPrefixes(app.graph, graph).map((p) => `${p}${node.id}`);
@@ -147,9 +149,10 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
     const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode: false });
     if (built.error) return { ok: false, code: "bad_request", error: "This node could not be queued. Check that it is not bypassed." };
 
-    let promptId = null, answer = null;
+    let promptId = null, answer = null, stopNow = null;
     const off = [], early = [];
     const done = new Promise((resolve) => {
+        stopNow = () => resolve({ ok: false, code: "stopped", error: "Stopped. The frames finished until now are kept." });
         // a fast job (a stored answer) can finish before queuePrompt returns its id: keep those events and replay them
         const on = (type, fn) => {
             const h = (e) => { if (!promptId) early.push(() => fn(e)); else fn(e); };
@@ -178,18 +181,27 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
         const res = await api.queuePrompt(0, { output: built.prompt, workflow }, { partialExecutionTargets: built.targets });
         promptId = res?.prompt_id ?? null;
         if (!promptId) return { ok: false, code: "failed", error: "ComfyUI did not queue the job." };
+        bodyJobs.set(promptId, stopNow);
         for (const f of early.splice(0)) f();
         return await done;
     } catch (e) {
         return { ok: false, code: "failed", error: String(e?.message || e).slice(0, 400) };
     } finally {
         for (const f of off) f();
+        if (promptId) bodyJobs.delete(promptId);
     }
 }
 
-/** Stop the running prompt (the Mask tab's Cancel). */
+/** The Mask tab's Cancel: stop only its own jobs (a waiting one leaves the queue, a running one is interrupted by id),
+ *  never another prompt that happens to run. */
 export async function interruptRun() {
-    await api.fetchApi("/interrupt", { method: "POST" });
+    const jobs = [...bodyJobs.entries()];
+    if (!jobs.length) return;
+    const ids = jobs.map(([id]) => id);
+    const post = (path, body) => api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await post("/queue", { delete: ids }).catch(() => {});
+    for (const id of ids) await post("/interrupt", { prompt_id: id }).catch(() => {});
+    for (const [, stop] of jobs) stop();
 }
 
 /** Follow a drawn line through the plate: {pts: {frame: [[x,y]...]}, lost: frame|null}. Frame pixels. */
