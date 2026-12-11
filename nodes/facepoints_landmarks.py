@@ -601,6 +601,7 @@ class FacepointsLandmarksC2C:
         "smoothed; screened points and rejected faces when asked.",
     )
     FUNCTION = "run_with_card"
+    HAS_INTERMEDIATE_OUTPUT = True                        # core resends the card when the node is served from its cache
     CATEGORY = "C2C/Face"
 
     # ---- controls ----------------------------------------------------------------------------------------------
