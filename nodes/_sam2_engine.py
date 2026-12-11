@@ -94,7 +94,10 @@ def _tracker_class():
                 else:
                     state["cached_features"] = {}
                 out = super()._get_image_feature(state, frame_idx, batch_size)
-                shared[key] = state["cached_features"][frame_idx]
+                picture, features = state["cached_features"][frame_idx]
+                for _p, other in shared.values():             # the position maps (88 MB) are the same for every frame
+                    features["vision_pos_enc"] = other["vision_pos_enc"]
+                shared[key] = (picture, features)
                 while len(shared) > FEATURE_FRAMES:
                     shared.popitem(last=False)
                 state["cached_features"] = {}
@@ -122,7 +125,7 @@ def load_model(path: str) -> torch.nn.Module:
 
 # ── the engine: one checkpoint, under ComfyUI's model management ─────────────────────────────────────────────────
 
-def _patcher(model):
+def _patcher(model, on_unload: Callable[[], None] = lambda: None):
     import comfy.model_management as mm
     from comfy.model_patcher import ModelPatcher
 
@@ -131,6 +134,10 @@ def _patcher(model):
 
         def partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
             return 0                                          # "not enough": core then unloads the whole model
+
+        def detach(self, unpatch_all=True):
+            on_unload()
+            return super().detach(unpatch_all)
 
     return WholeModelPatcher(model, load_device=mm.get_torch_device(), offload_device=mm.unet_offload_device())
 
@@ -189,7 +196,7 @@ class Engine:
             self._busy += 1
             try:
                 if self.patcher is None:
-                    self.patcher = _patcher(load_model(self.path))
+                    self.patcher = _patcher(load_model(self.path), self._features.clear)
                 patcher = self.patcher
                 dev = patcher.load_device
                 check_memory(dev)
