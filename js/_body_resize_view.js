@@ -70,16 +70,17 @@ const store = new WeakMap();        // node -> entry
 export const entryOf = (node) => store.get(node) || null;
 
 /** Runs the nodes before this one and resolves with the preview entry. onProgress(text) is optional. */
-export async function getFrames(node, { onProgress, timeoutMs = 3_600_000 } = {}) {
+export async function getFrames(node, { onProgress, timeoutMs = 3_600_000, subject = null, model = "auto" } = {}) {
     const graph = node.graph || app.canvas?.graph || app.graph;
     const ids = subgraphPrefixes(app.graph, graph).map((p) => `${p}${node.id}`);
     const { output, workflow } = await app.graphToPrompt();
     const id = ids.find((x) => output[x]);
     if (!id) throw new Error("This node is bypassed or muted, so it cannot run. Switch it on (Ctrl+B) and try again.");
     const inputs = output[id].inputs;
-    if (!Array.isArray(inputs.target_mask) && !Array.isArray(inputs.pose_keypoint)) throw new Error("Connect target_mask (or pose_keypoint for a person) first.");
+    const own = !!subject && Array.isArray(inputs.image);      // L9.519: the subject of the Mask tab stands in for target_mask
+    if (!own && !Array.isArray(inputs.target_mask) && !Array.isArray(inputs.pose_keypoint)) throw new Error("Connect target_mask (or pose_keypoint for a person) first, or find the subject in the Mask tab.");
     const prompt = JSON.parse(JSON.stringify(output));
-    prompt[id].inputs.edit_json = JSON.stringify({ probe: 1, t: Date.now() });
+    prompt[id].inputs.edit_json = JSON.stringify(own ? { probe: 1, subject, model, t: Date.now() } : { probe: 1, t: Date.now() });
     const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode: false });
     if (built.error) throw new Error("This node could not be queued. Check that it is not bypassed.");
 
@@ -120,6 +121,68 @@ export async function getFrames(node, { onProgress, timeoutMs = 3_600_000 } = {}
     }
     store.set(node, entry);
     return entry;
+}
+
+/**
+ * One job of the Mask tab (L9.519): queue only this node with edit_json = body and resolve with its "body_job" answer.
+ * "plate" keeps the links (it needs the image); the other jobs leave them out, so nothing upstream runs.
+ * onProgress(done, total) follows ComfyUI's progress bar of this prompt. Cancel resolves {ok:false, code:"stopped"}.
+ */
+export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000 } = {}) {
+    const graph = node.graph || app.canvas?.graph || app.graph;
+    const ids = subgraphPrefixes(app.graph, graph).map((p) => `${p}${node.id}`);
+    const { output, workflow } = await app.graphToPrompt();
+    const id = ids.find((x) => output[x]);
+    if (!id) return { ok: false, code: "bad_request", error: "This node is bypassed or muted, so it cannot run. Switch it on (Ctrl+B) and try again." };
+    if (body.do === "plate" && !Array.isArray(output[id].inputs.image)) {
+        return { ok: false, code: "bad_request", error: "Connect image to the body node: the Mask tab needs the video." };
+    }
+    const prompt = JSON.parse(JSON.stringify(output));
+    if (body.do !== "plate") {
+        for (const [k, v] of Object.entries(prompt[id].inputs)) if (Array.isArray(v)) delete prompt[id].inputs[k];
+    }
+    prompt[id].inputs.edit_json = JSON.stringify(body);
+    const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode: false });
+    if (built.error) return { ok: false, code: "bad_request", error: "This node could not be queued. Check that it is not bypassed." };
+
+    let promptId = null, answer = null;
+    const off = [];
+    const done = new Promise((resolve) => {
+        const on = (type, fn) => { api.addEventListener(type, fn); off.push(() => api.removeEventListener(type, fn)); };
+        const mine = (d) => !!promptId && d?.prompt_id === promptId;
+        on("executed", (e) => {
+            const d = e.detail;
+            const raw = d?.output?.body_job?.[0];
+            if (String(d?.node) === id && mine(d) && raw) { try { answer = JSON.parse(raw); } catch (_) { answer = null; } }
+        });
+        on("progress", (e) => { const d = e.detail; if (mine(d) && String(d?.node) === id) onProgress?.(Number(d.value) || 0, Number(d.max) || 0); });
+        on("execution_success", (e) => {
+            if (!mine(e.detail)) return;
+            resolve(answer || { ok: false, code: "failed", error: "The job finished without an answer. Reload the page after updating the pack." });
+        });
+        on("execution_cached", (e) => { if (mine(e.detail) && (e.detail?.nodes || []).map(String).includes(id)) resolve({ ok: false, code: "failed", error: "ComfyUI reused an old answer. Press again." }); });
+        on("execution_error", (e) => {
+            if (!mine(e.detail)) return;
+            resolve({ ok: false, code: "failed", error: String(e.detail?.exception_message || "the run failed").trim().slice(0, 400) });
+        });
+        on("execution_interrupted", (e) => { if (mine(e.detail)) resolve({ ok: false, code: "stopped", error: "Stopped. The frames finished until now are kept." }); });
+        setTimeout(() => resolve({ ok: false, code: "failed", error: "No answer from the run." }), timeoutMs);
+    });
+    try {
+        const res = await api.queuePrompt(0, { output: built.prompt, workflow }, { partialExecutionTargets: built.targets });
+        promptId = res?.prompt_id ?? null;
+        if (!promptId) return { ok: false, code: "failed", error: "ComfyUI did not queue the job." };
+        return await done;
+    } catch (e) {
+        return { ok: false, code: "failed", error: String(e?.message || e).slice(0, 400) };
+    } finally {
+        for (const f of off) f();
+    }
+}
+
+/** Stop the running prompt (the Mask tab's Cancel). */
+export async function interruptRun() {
+    await api.fetchApi("/interrupt", { method: "POST" });
 }
 
 /** Follow a drawn line through the plate: {pts: {frame: [[x,y]...]}, lost: frame|null}. Frame pixels. */

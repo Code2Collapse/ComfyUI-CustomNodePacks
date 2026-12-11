@@ -1840,7 +1840,7 @@ export function createMaskTab({
 
             head.append(title, stateBadge);
 
-            if (!m.installed && !dl) {
+            if (!m.installed && !dl && !m.never_get) {
                 const getBtn = document.createElement("button");
                 getBtn.type = "button";
                 getBtn.className = "c2c-mask-mini-btn";

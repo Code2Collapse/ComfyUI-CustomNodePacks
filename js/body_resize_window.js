@@ -11,13 +11,15 @@ import {
     guessKind, keyFrames, measureRadii, moveKey, nearestOnLine, newCage, newState, nodeMap,
     readSaved, removeKey, setEase, setValue, shiftDrag, strokesAt, writeSaved,
 } from "./_body_resize_core.js";
-import { BodyClip, BodyView, entryOf, getFrames, trackLine } from "./_body_resize_view.js";
+import { BodyClip, BodyView, entryOf, getFrames, interruptRun, runBodyJob, trackLine } from "./_body_resize_view.js";
+import { api } from "../../scripts/api.js";
+import { createMaskAdapter, resizeSubject } from "./_body_mask_adapter.js";
 import { openEditor } from "./c2c_ui/editor.js";
 import { timeline } from "./c2c_ui/timeline.js";
 import { button, emptyState, pillBar, section, selectRow, toggleRow } from "./c2c_ui/components.js";
 import { makeScrubInput } from "./c2c_ui/scrub_input.js";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";
-import makeMaskAdapter, { createMaskTab } from "./_body_mask_tab.js";
+import { createMaskTab } from "./_body_mask_tab.js";
 
 const STYLE_ID = "c2c-body-resize-styles";
 const PAINT_SCOPE_KEY = "c2c_body_resize_paint_scope";
@@ -743,7 +745,8 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     let removeOnSave = false;
     let pendingKind = null;
     let dirty = false;
-    let activeTab = savedRead.state ? "resize" : "mask";
+    const savedTab = savedRead.wrap?.ui?.tab;
+    let activeTab = savedTab === "mask" || savedTab === "resize" ? savedTab : (savedRead.state ? "resize" : "mask");
     let maskState = clone(savedRead.wrap?.find) || { objects: [], model: "auto", finder: "auto", words: "" };
     let maskEdited = false;
     let maskSpans = { known: [], empty: [] };
@@ -2958,6 +2961,8 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         else showBanner("Refreshing frames...");
         try {
             const entry = await getFrames(node, {
+                subject: resizeSubject(maskState),
+                model: maskState?.model || "auto",
                 onProgress: (txt) => {
                     if (closed) return;
                     if (!isRefresh) emptyStatus.textContent = txt;
@@ -3089,6 +3094,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                     h: meta?.h || state?.h || 1,
                 };
                 wrap.find = clone(maskState);
+                wrap.ui = { ...(wrap.ui || {}), tab: activeTab };
                 if (state) {
                     const out = clone(state);
                     if (meta?.n) out.n = meta.n;
@@ -3171,7 +3177,12 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 tl.repaint();
             },
         },
-        adapter: maskAdapter || makeMaskAdapter(node),
+        adapter: maskAdapter || createMaskAdapter({
+            fetchApi: (path, init) => api.fetchApi(path, init),
+            apiURL: (path) => api.apiURL(path),
+            runJob: (body, opts) => runBodyJob(node, body, opts),
+            interrupt: () => interruptRun(),
+        }),
         getFrame: () => currentFrame,
         setFrame: (f) => goToFrame(f),
         frameCount: () => meta?.n || 0,
