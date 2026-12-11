@@ -22,6 +22,7 @@ import contextlib
 import gc
 import json
 import logging
+import math
 import os
 import struct
 import threading
@@ -271,13 +272,22 @@ class Key:
 
     def __post_init__(self):
         object.__setattr__(self, "frame", int(self.frame))
+        if any(v not in (0, 1) for _x, _y, v in self.points):
+            raise ValueError("A point is 1 (add) or 0 (cut).")
         object.__setattr__(self, "points", tuple((float(x), float(y), int(v)) for x, y, v in self.points))
+        if self.box is not None:
+            object.__setattr__(self, "box", tuple(float(v) for v in self.box))
+            if len(self.box) != 4:
+                raise ValueError("A box is 4 numbers: left, top, right, bottom.")
+        places = [v for p in self.points for v in p[:2]] + list(self.box or ())
+        if not all(math.isfinite(v) and 0 <= v <= 1 for v in places):         # the tracker would take it without a word
+            raise ValueError(f"A mark on frame {self.frame} is not inside the picture. Positions go from 0 to 1.")
+        if self.box is not None and not (self.box[0] < self.box[2] and self.box[1] < self.box[3]):
+            raise ValueError(f"The box on frame {self.frame} has no size. Draw it again.")
         if self.mask is not None and (self.points or self.box is not None):
             raise ValueError("A key is either a finished mask or points and a box, not both.")
         if self.mask is None and not self.points and self.box is None:
             raise ValueError(f"The key on frame {self.frame} is empty. Click the subject, draw a box or paint it.")
-        if any(v not in (0, 1) for _x, _y, v in self.points):
-            raise ValueError("A point is 1 (add) or 0 (cut).")
 
 
 @dataclass
