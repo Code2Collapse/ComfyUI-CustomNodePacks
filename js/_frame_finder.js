@@ -27,7 +27,7 @@ export const PLAN_LOADER_TYPES = new Set([
 
 // wording: UX decision 2026-12-11
 const sampleNote = (n) =>
-    `Showing ${n} preview frames — frame count or order may differ from what this node receives.`;
+    `Showing ${n} preview frame${n === 1 ? "" : "s"} — frame count or order may differ from what this node receives.`;
 const LOADER_NOTE = "Showing the original video frames (same count and order). Your mask will scale to match the " +
     "resized input when you run.";
 

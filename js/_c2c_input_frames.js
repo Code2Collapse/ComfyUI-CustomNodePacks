@@ -34,7 +34,10 @@ export async function runInputFrames(node, inputName = "image") {
             throw new Error("The run was cancelled.");
         }
         const images = entry.outputs?.[built.previewIds[0]]?.images || [];
-        if (!images.length) throw new Error("The run stopped before it reached this input. See the error on the node.");
+        if (!images.length) {
+            const why = entry.status?.messages?.find((m) => m[0] === "execution_error")?.[1]?.exception_message;
+            throw new Error(`The run stopped before it reached this input. ${why?.trim() || "See the error on the node."}`);
+        }
         const urls = images.map((im) => api.apiURL(`/view?filename=${encodeURIComponent(im.filename)}` +
             `&subfolder=${encodeURIComponent(im.subfolder || "")}&type=${encodeURIComponent(im.type || "temp")}`));
         return { kind: "run", count: urls.length, width: 0, height: 0, url: (i) => urls[i], sampled: false, note: "" };
