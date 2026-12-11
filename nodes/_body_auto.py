@@ -200,9 +200,7 @@ class WordFinder:
     samples = 3
 
     def __init__(self, path: str, tag: str):
-        from . import _sam2_engine
         from .mask_matting.segmenters import _core_sam3
-        _sam2_engine.release_idle()
         self.core = _core_sam3.get(tag, path)
         self.title = "SAM 3.1" if "3.1" in tag or "31" in tag else "SAM 3"
 
@@ -316,6 +314,12 @@ class Subject:
         return out
 
 
+def _others(a: Seen, b: Seen) -> bool:
+    """Both surely named, and not the same kind: a dog that walks past a woman, not one thing with two names."""
+    ka, kb = (KIND.get(max(s.votes, key=s.votes.get)) for s in (a, b))
+    return bool(ka and kb and ka != kb and min(a.score, b.score) >= SURE)
+
+
 def link(frames: Dict[int, List[Seen]]) -> List[Subject]:
     """The same thing on the looked-at frames, by overlap or a short way. Only for ranking and names: who is who in
     the clip is the tracker's job."""
@@ -323,12 +327,15 @@ def link(frames: Dict[int, List[Seen]]) -> List[Subject]:
     for f in sorted(frames):
         pairs = []
         for i, sub in enumerate(subs):
-            a = sub.at[max(sub.at)].box
+            last = sub.at[max(sub.at)]
+            a = last.box
             for j, s in enumerate(frames[f]):
                 b = s.box
                 size = (math.sqrt(_area(a)) + math.sqrt(_area(b))) / 2
                 way = math.hypot(a[0] + a[2] - b[0] - b[2], a[1] + a[3] - b[1] - b[3]) / 2
                 ratio = max(_area(a), _area(b)) / max(1e-9, min(_area(a), _area(b)))
+                if _others(last, s) and _iou(a, b) < 0.6:
+                    continue
                 if _iou(a, b) > 0.2 or (way < 0.5 * size and ratio < 2.5):
                     pairs.append((_iou(a, b) - way, i, j))
         got_i, got_j = set(), set()
@@ -475,6 +482,7 @@ def find(key: str, words: str = "", finder: str = "auto", tick: Optional[Callabl
         if memo in _found:
             return json.loads(_found[memo])
     terms = [_light_word(w) for w in asked] if light else asked
+    release()                                                          # the tracker, if a click loaded it
     with clips.using(key):
         eye = _open(which, path)
         try:
