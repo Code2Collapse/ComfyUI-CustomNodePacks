@@ -1,15 +1,16 @@
 /**
- * Rooftop swing: our own masked hero (helmet with one wrap-round visor, split tail streamers, chevron suit) waits low on a
- * ledge in front of the sun, dives into open sky, swings from tower to tower on a grapple cable, then hangs under the
- * title board, which rocks in the upper middle. Printed-comic finish: dot screens and slightly shifted inks. Two suits; one is picked for each play.
+ * Spider-Man over the city (the owner of this pack states that he holds the rights): he waits low on a ledge in front of
+ * the sun, his spider-sense tingles, he dives into open sky, swings from tower to tower on his web, then hangs by one
+ * hand under the title board, which rocks in the upper middle. Printed-comic finish: dot screens and slightly shifted
+ * inks. Two suits, one is picked for each play: black with red webs, or the classic red and blue.
  */
 import { TAU, clamp, ease, hash, ik, keys, lerp, rgba, seg } from "./lib.mjs";
 
 const HIT = 2200, JUMP = 540, CATCH = 1080, LET = 1580, CATCH2 = 1750, END = 3920, SC = 1.25;                    // SC = body size
 const INK = "#120a26", PINK = "#ff3d7f", CYAN = "#22dbe8", GOLD = "#ffc247";
-const SUITS = [
-    { base: "#2b2a4c", dark: "#171530", lite: "#50508a", plate: "#ff9a2e", plate2: "#c85a1c", boot: "#ffb347", visor: "#9ffcff", glow: "#22dbe8", tail: "#ff9a2e", rim: "#ff7fa6", rim2: "#35d9ee" },
-    { base: "#e9dcc6", dark: "#a58f86", lite: "#fff8e8", plate: "#0f8f8c", plate2: "#0a5a64", boot: "#12706f", visor: "#ffe27a", glow: "#ffb13d", tail: "#12a39c", rim: "#ffb27f", rim2: "#58e6ee" },
+const SUITS = [                                                     // main cloth, red cloth, web lines, eye frame
+    { miles: true, base: "#1c1830", dark: "#0e0a1c", lite: "#4d4777", red: "#1c1830", redLite: "#4d4777", redDark: "#0e0a1c", acc: "#f0162f", web: "#ff2b41", frame: "#f0162f", lw: 1.7, glow: "#e9f6ff", rim: "#ff6f9c", rim2: "#35d9ee" },
+    { miles: false, base: "#1d4fc4", dark: "#122c78", lite: "#5f9bff", red: "#dd1830", redLite: "#ff6a52", redDark: "#8d0e2a", acc: "#14060f", web: "#4a0518", frame: "#14060f", lw: 1.5, glow: "#e9f6ff", rim: "#ffb27f", rim2: "#58e6ee" },
 ];
 /* A pose is measured from the hips: [torso, spine, head, near hand x y, far hand x y, near foot x y, far foot x y, near / far foot angle] */
 const CROUCH = [0.98, 0.34, -0.1, 74, 46, -96, -34, 20, 42, 118, 42, 0, 0];
@@ -73,8 +74,8 @@ export default {
             const q = state(t);
             if (t > 960) for (const [d, col, a] of [[52, PINK, 0.2], [28, CYAN, 0.26]]) ghost(S, state(t - d), L, t, col, a * seg(t, 960, 1060) * (1 - seg(t, LET - 30, LET + 20) + seg(t, CATCH2 + 50, CATCH2 + 120)));   // fast move: two clean shifted inks
             const hand = handOf(q), k = q.line ? q.shot ?? 1 : 0;
-            if (k > 0) { cable(S, [lerp(hand[0], q.line[0], k), lerp(hand[1], q.line[1], k)], hand, t, L); if (k > 0.97) S.both((c) => S.puff(c, ...q.line, 34, L.glow, 0.8)); }
-            hero(ctx, q, L, t); visorGlow(S, q, L, t);
+            if (k > 0) { cable(S, [lerp(hand[0], q.line[0], k), lerp(hand[1], q.line[1], k)], hand, t, L); if (k > 0.97) splat(S, ...q.line, 46); }
+            q.grip = t > 985; q.squint = seg(t, 170, 260) * (1 - seg(t, 520, 620)); hero(ctx, q, L, t); visorGlow(S, q, L); sense(S, q, t);
         });
         speed(S, t);
         if (after >= 0) burst(S, after);
@@ -111,7 +112,7 @@ const up = (a) => [Math.sin(a), -Math.cos(a)];
 
 function joints(p) {
     const u1 = up(p[0]), u2 = up(p[0] + p[1]), waist = [u1[0] * 42, u1[1] * 42], chest = [waist[0] + u2[0] * 36, waist[1] + u2[1] * 36], neck = [chest[0] + u2[0] * 36, chest[1] + u2[1] * 36];
-    const side = [-u2[1], u2[0]], sN = [neck[0] - u2[0] * 15 - side[0] * 9, neck[1] - u2[1] * 15 - side[1] * 9], sF = [neck[0] - u2[0] * 14 + side[0] * 15, neck[1] - u2[1] * 14 + side[1] * 15];
+    const side = [-u2[1], u2[0]], sN = [neck[0] - u2[0] * 17 - side[0] * 19, neck[1] - u2[1] * 17 - side[1] * 19], sF = [neck[0] - u2[0] * 14 + side[0] * 15, neck[1] - u2[1] * 14 + side[1] * 15];
     const ha = p[2], h = up((p[0] + p[1] * 1.4 + ha) * 0.5), head = [neck[0] + h[0] * 33, neck[1] + h[1] * 33];
     return { u1, u2, side, waist, chest, neck, sN, sF, head, ha, aN: ik(sN, [p[3], p[4]], 62, 62, 1), aF: ik(sF, [p[5], p[6]], 62, 62, 1), lN: ik([-3, 3], [p[7], p[8]], 88, 86, -1), lF: ik([7, 2], [p[9], p[10]], 88, 86, -1) };
 }
@@ -124,82 +125,160 @@ function ghost(S, q, L, t, col, a) {
     S.ctx.save(); S.ctx.globalAlpha = a; S.ctx.drawImage(b, q.hip[0] - R, q.hip[1] - R, R * 2, R * 2); S.ctx.restore();
 }
 
-/** q = { hip, rot, pose }. flat = one colour only (the ink ghosts). */
+/** Web lines on a limb: rings that sag towards the hand or foot, and lines along it. Fades from k0 to k1 when fade is set. */
+function limbWeb(c, a, b, prof, k0, k1, L, fade) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1, nx = dy / d, ny = -dx / d, n = Math.max(2, Math.round((k1 - k0) * d / 9));
+    const wide = (k) => { let i = 1; while (i < prof.length - 1 && prof[i][0] < k) i++; const p = prof[i - 1], q = prof[i], f = clamp((k - p[0]) / (q[0] - p[0])); return [lerp(p[1], q[1], f), lerp(p[2], q[2], f)]; };
+    const at = (k, w) => { const [f, g] = wide(k), o = w > 0 ? w * f : w * g; return [a[0] + dx * k + nx * o, a[1] + dy * k + ny * o]; };
+    const V = [-1.1, -0.45, 0.25, 0.8, 1.15];
+    c.strokeStyle = L.web; c.lineWidth = L.lw;
+    for (let i = 0; i < n; i++) {
+        const k = lerp(k0, k1, i / n), e = lerp(k0, k1, (i + 1) / n), bow = 0.35 * (k1 - k0) / n;
+        c.globalAlpha = fade ? 1 - i / n : 0.9; c.beginPath();
+        for (let j = 0; j < V.length; j++) { const v = at(k, V[j]); c.moveTo(...v); c.lineTo(...at(e, V[j])); if (j) { c.moveTo(...at(k, V[j - 1])); c.quadraticCurveTo(...at(k + bow * 2, (V[j] + V[j - 1]) / 2), ...v); } }
+        c.stroke();
+    }
+    c.globalAlpha = 1;
+}
+/** A round web: spokes from one point and sagging threads between them. rad(angle) gives the reach of a spoke. */
+function roundWeb(c, x, y, spokes, rings, step, off = 0, squash = 1) {
+    const at = (i, r) => { const q = off + (i / spokes) * TAU; return [x + Math.cos(q) * r, y + Math.sin(q) * r * squash]; };
+    c.beginPath();
+    for (let i = 0; i < spokes; i++) { c.moveTo(x, y); c.lineTo(...at(i, step * (rings + 0.6) * (1 + rings * 0.06))); }
+    for (let n = 1; n <= rings; n++) { const r = step * n * (1 + n * 0.06); for (let i = 0; i < spokes; i++) { c.moveTo(...at(i, r)); c.quadraticCurveTo(...at(i + 0.5, r * 0.8), ...at(i + 1, r)); } }
+    c.stroke();
+}
+/** The spider on the chest: small head, long body, eight bent legs. */
+function emblem(c, x, y, k, col) {
+    c.save(); c.translate(x, y); c.scale(k * 0.86, k); c.fillStyle = c.strokeStyle = col; c.lineWidth = 2.6; c.lineJoin = "miter";
+    c.beginPath(); c.ellipse(0, -5, 4, 4.6, 0, 0, TAU); c.ellipse(0, 5.5, 4.6, 8.5, 0, 0, TAU); c.fill(); c.beginPath();
+    for (const s of [-1, 1]) for (const [a, b, d, e] of [[9, -13, 11, -25], [15, -9, 20, -15], [15, 3, 19, 16], [9, 9, 10, 27]]) { c.moveTo(s * 2, (a + b) * 0.02 - 2); c.lineTo(s * a, b); c.lineTo(s * d, e); }
+    c.stroke(); c.restore();
+}
+
+/** q = { hip, rot, pose, squint }. flat = one colour only (the ink ghosts). */
 function hero(c, q, L, t, flat) {
     const p = q.pose, J = joints(p);
     c.save(); c.translate(...q.hip); c.rotate(q.rot); c.scale(SC, SC);
-    let dR = turn([-2.2, -1.9], -q.rot), dC = turn([2.2, 1.6], -q.rot), lit = turn([5, 5], -q.rot);
-    const part = (path, fill, lite) => {
+    let dR = turn([-2, -1.7], -q.rot), dC = turn([2, 1.5], -q.rot), lit = turn([5, 5], -q.rot);
+    const part = (path, fill, lite, deco) => {                      // rim lights, cloth with one lit edge, then the printed lines
         if (flat) { c.fillStyle = flat; c.beginPath(); path(); c.fill(); return; }
         for (const [d, col] of [[dC, L.rim2], [dR, L.rim]]) { c.save(); c.translate(...d); c.fillStyle = col; c.beginPath(); path(); c.fill(); c.restore(); }
         c.fillStyle = lite || fill; c.beginPath(); path(); c.fill();
-        if (lite) { c.save(); c.clip(); c.translate(...lit); c.fillStyle = fill; c.beginPath(); path(); c.fill(); c.restore(); }
+        if (!lite && !deco) return;
+        c.save(); c.clip();
+        if (lite) { c.save(); c.translate(...lit); c.fillStyle = fill; c.beginPath(); path(); c.fill(); c.restore(); }
+        if (deco) deco();
+        c.restore();
     };
-    const foot = (e, a, col) => part(() => {
+    const red = (far) => [far ? L.redDark : L.red, far ? null : L.redLite], blue = (far) => [far ? L.dark : L.base, far ? null : L.lite];
+    const foot = (e, a, far) => {
         const f = [Math.cos(a), Math.sin(a)], g = [-f[1], f[0]], w = (x, y) => [e[0] + f[0] * x + g[0] * y, e[1] + f[1] * x + g[1] * y];
-        blob(c, [w(-13, -9), w(6, -13), w(24, -1), w(39, 5), w(38, 12), w(-14, 12)]);
-    }, col);
+        part(() => blob(c, [w(-13, -9), w(6, -13), w(24, -1), w(39, 5), w(38, 12), w(-14, 12)]), ...red(far), () => {
+            c.strokeStyle = L.web; c.lineWidth = L.lw; c.beginPath();
+            if (!L.miles) { for (const x of [0, 10, 20, 30]) { c.moveTo(...w(x, -14)); c.quadraticCurveTo(...w(x + 6, 0), ...w(x, 13)); } c.moveTo(...w(-14, 0)); c.lineTo(...w(40, 8)); c.stroke(); return; }
+            c.fillStyle = far ? "#9d0f24" : L.acc; c.beginPath(); for (const v of [[-16, 7], [24, 6], [28, -6], [44, -6], [44, 16], [-16, 16]]) c.lineTo(...w(...v)); c.fill();   // red sole and toe
+        });
+    };
     const leg = (hip, l, a, far) => {
-        const b = far ? L.dark : L.base, hi = far ? null : L.lite, at = (k) => [lerp(l.mid[0], l.end[0], k), lerp(l.mid[1], l.end[1], k)];
-        part(() => flesh(c, l.mid, l.end, SHIN), b, hi);
-        part(() => flesh(c, hip, l.mid, THIGH), b, hi);
-        part(() => flesh(c, at(0.46), at(1.02), [[-0.04, 15, 18], [0.2, 13, 16], [0.8, 9, 10], [1, 9, 10]]), far ? L.plate2 : L.boot);
-        foot(l.end, a, far ? L.plate2 : L.boot);
-        if (!flat) { c.strokeStyle = far ? L.plate2 : L.plate; c.lineWidth = 3; c.beginPath(); c.moveTo(lerp(hip[0], l.mid[0], 0.25), lerp(hip[1], l.mid[1], 0.25)); c.quadraticCurveTo(l.mid[0], l.mid[1], ...at(0.46)); c.stroke(); }
+        const at = (k) => [lerp(l.mid[0], l.end[0], k), lerp(l.mid[1], l.end[1], k)], B = [[-0.04, 14, 20], [0.2, 13, 17], [0.8, 9, 10], [1, 9, 10]], b0 = at(0.34), b1 = at(1.02);
+        part(() => flesh(c, l.mid, l.end, SHIN), ...blue(far));
+        part(() => flesh(c, hip, l.mid, THIGH), ...blue(far), () => {
+            c.strokeStyle = far ? rgba(INK, 0.5) : L.miles ? "#37315c" : "#143a94"; c.lineWidth = 2.2; c.beginPath();      // the long thigh muscle and the knee
+            const u = (k, w) => { const dx = l.mid[0] - hip[0], dy = l.mid[1] - hip[1], d = Math.hypot(dx, dy) || 1; return [hip[0] + dx * k + dy / d * w, hip[1] + dy * k - dx / d * w]; };
+            c.moveTo(...u(0.1, -6)); c.quadraticCurveTo(...u(0.5, 4), ...u(0.86, -4)); c.moveTo(...u(0.82, 11)); c.quadraticCurveTo(...u(0.96, 2), ...u(0.86, -7)); c.stroke();
+        });
+        if (!L.miles) part(() => flesh(c, b0, b1, B), ...red(far), () => limbWeb(c, b0, b1, B, 0, 1, L));
+        foot(l.end, a, far);
     };
-    const arm = (sh, a, far) => {
-        const b = far ? L.dark : L.base, hi = far ? null : L.lite, g = Math.atan2(a.end[1] - a.mid[1], a.end[0] - a.mid[0]), m = [lerp(a.mid[0], a.end[0], 0.45), lerp(a.mid[1], a.end[1], 0.45)];
-        part(() => flesh(c, sh, a.mid, UPPER), b, hi);
-        part(() => flesh(c, a.mid, a.end, FORE), b, hi);
-        part(() => flesh(c, m, a.end, [[0, 13, 13], [0.35, 13, 12], [0.95, 9, 9]]), far ? L.plate2 : L.plate);   // the wrist launcher
-        part(() => { const w = (x, y) => [a.end[0] + Math.cos(g) * x - Math.sin(g) * y, a.end[1] + Math.sin(g) * x + Math.cos(g) * y]; blob(c, [w(-6, -9), w(8, -11), w(17, -5), w(17, 6), w(7, 10), w(-6, 8)]); }, b);
+    const hand = (a, far, grip) => {                                // a real hand: fist round the web, or the web-shooting sign
+        const g = Math.atan2(a.end[1] - a.mid[1], a.end[0] - a.mid[0]), w = (x, y) => [a.end[0] + Math.cos(g) * x - Math.sin(g) * y, a.end[1] + Math.sin(g) * x + Math.cos(g) * y];
+        const tip = L.miles ? (far ? "#a51029" : L.acc) : far ? L.redDark : L.red;
+        const finger = (x, y, u, v, wd) => part(() => flesh(c, w(x, y), w(u, v), [[-0.1, wd, wd], [0.5, wd, wd], [1.05, wd * 0.7, wd * 0.7]]), tip);
+        if (!grip) { finger(12, -5, 27, -9, 3.4); finger(12, 5, 25, 9, 3); finger(2, -7, 11, -17, 3.4); }
+        part(() => blob(c, [w(-7, -7), w(6, -10), w(16, -7), w(18, 2), w(13, 9), w(-7, 7)]), ...red(far), L.miles ? () => { c.fillStyle = tip; c.beginPath(); for (const v of [[8, -14], [24, -14], [24, 14], [6, 14]]) c.lineTo(...w(...v)); c.fill(); } : null);
+        if (grip && !flat) { c.strokeStyle = rgba(INK, 0.6); c.lineWidth = 1.5; c.beginPath(); for (const y of [-4, 0.5, 5]) { c.moveTo(...w(7, y)); c.lineTo(...w(17, y)); } c.stroke(); }
     };
-    // two split streamers from between the shoulders, blown against the movement
-    const back = [J.neck[0] - J.side[0] * 13 - J.u2[0] * 10, J.neck[1] - J.side[1] * 13 - J.u2[1] * 10], wind = turn(q.wind || [-0.94, -0.34], -q.rot);
-    for (const [k, len, col] of [[0, 150, flat || L.plate2], [1, 186, flat || L.tail]]) {
-        const A = [], B = [];
-        for (let i = 0; i <= 8; i++) { const s = i / 8, w = Math.sin(t * 0.017 - s * 5 + k * 1.3) * 22 * s + (k ? -8 : 14) * s, wd = lerp(7, 12, s) * (i === 8 ? 0.3 : 1), x = back[0] + wind[0] * len * s - wind[1] * w, y = back[1] + wind[1] * len * s + wind[0] * w; A.push([x - wind[1] * wd, y + wind[0] * wd]); B.unshift([x + wind[1] * wd, y - wind[0] * wd]); }
-        c.fillStyle = col; c.beginPath(); blob(c, [...A, ...B]); c.fill();
-    }
-    arm(J.sF, J.aF, true); leg([7, 2], J.lF, p[12], true);
+    const arm = (sh, a, far, grip) => {
+        part(() => flesh(c, sh, a.mid, UPPER), ...red(far), () => {
+            limbWeb(c, sh, a.mid, UPPER, -0.2, L.miles ? 0.75 : 1.05, L, L.miles);
+            if (!L.miles) { c.fillStyle = far ? L.dark : L.base; c.beginPath(); flesh(c, sh, a.mid, [[0.1, -6, 24], [0.5, -5, 24], [1.1, -6, 24]]); c.fill(); }   // blue on the inner side
+        });
+        part(() => flesh(c, a.mid, a.end, FORE), ...red(far), () => { if (!L.miles) limbWeb(c, a.mid, a.end, FORE, 0, 1.02, L); else { c.strokeStyle = "#37315c"; c.lineWidth = 2; c.beginPath(); c.moveTo(lerp(a.mid[0], a.end[0], 0.1), lerp(a.mid[1], a.end[1], 0.1)); c.lineTo(lerp(a.mid[0], a.end[0], 0.7), lerp(a.mid[1], a.end[1], 0.7)); c.stroke(); } });
+        hand(a, far, grip);
+    };
+    arm(J.sF, J.aF, true, false); leg([7, 2], J.lF, p[12], true);
+    const behind = q.grip || p[4] < -80; if (behind) arm(J.sN, J.aN, false, q.grip);   // a raised arm starts behind the chest and passes behind the face
     const T = (o, u, x, y) => [o[0] + u[0] * y - u[1] * x, o[1] + u[1] * y + u[0] * x];
-    part(() => blob(c, [T([0, 0], J.u1, 18, -16), T([0, 0], J.u1, 24, 4), T(J.waist, J.u1, 19, -4), T(J.waist, J.u2, 20, 12), T(J.chest, J.u2, 33, 2), T(J.chest, J.u2, 31, 18), T(J.neck, J.u2, 20, -5), T(J.neck, J.u2, 9, 6),
-        T(J.neck, J.u2, -9, 6), T(J.neck, J.u2, -22, -6), T(J.chest, J.u2, -32, 14), T(J.chest, J.u2, -30, -8), T(J.waist, J.u2, -18, 6), T(J.waist, J.u1, -19, -10), T([0, 0], J.u1, -29, 2), T([0, 0], J.u1, -20, -17)]), L.base, L.lite);
-    if (!flat) {
-        c.fillStyle = L.plate;                                      // two chevrons across the chest, belt, side seam
-        for (const [y, w] of [[19, 9], [1, 6]]) { c.beginPath(); for (const [x, v] of [[29, y + 10], [5, y - 12], [-24, y + 8], [-24, y + 8 - w], [5, y - 12 - w * 1.3], [29, y + 10 - w]]) c.lineTo(...T(J.chest, J.u2, x, v)); c.fill(); }
-        c.beginPath(); for (const [x, v] of [[22, 8], [22, 0], [-23, -1], [-23, 7]]) c.lineTo(...T([0, 0], J.u1, x, v + 8)); c.fill();
-        c.strokeStyle = rgba(INK, 0.45); c.lineWidth = 2.2; c.beginPath(); c.moveTo(...T([0, 0], J.u1, 6, 18)); c.quadraticCurveTo(...T(J.waist, J.u1, 9, 2), ...T(J.chest, J.u2, 5, -14)); c.stroke();
-    }
+    part(() => blob(c, [T([0, 0], J.u1, 18, -16), T([0, 0], J.u1, 24, 4), T(J.waist, J.u1, 18, -4), T(J.waist, J.u2, 20, 12), T(J.chest, J.u2, 33, 2), T(J.chest, J.u2, 31, 18), T(J.neck, J.u2, 20, -5), T(J.neck, J.u2, 9, 6),
+        T(J.neck, J.u2, -9, 6), T(J.neck, J.u2, -22, -6), T(J.chest, J.u2, -33, 14), T(J.chest, J.u2, -31, -8), T(J.waist, J.u2, -17, 6), T(J.waist, J.u1, -18, -10), T([0, 0], J.u1, -29, 2), T([0, 0], J.u1, -20, -17)]), ...red(false), () => {
+        const poly = (col, ...P) => { c.fillStyle = col; c.beginPath(); for (const v of P) c.lineTo(...v); c.fill(); }, C = (x, y) => T(J.chest, J.u2, x, y), W = (x, y) => T(J.waist, J.u1, x, y), O = (x, y) => T([0, 0], J.u1, x, y);
+        c.save(); c.translate(...J.chest); c.rotate(p[0] + p[1]); c.strokeStyle = L.web; c.lineWidth = L.lw;       // chest frame: x to his front, y down
+        if (L.miles) {                                              // red web runs from the neck over chest and shoulders and thins out
+            for (const [y, a] of [[-60, 1], [-12, 0.6], [2, 0.3]]) { c.save(); c.beginPath(); c.rect(-60, y, 120, y < -20 ? 48 : 14); c.clip(); c.globalAlpha = a; roundWeb(c, 5, -44, 18, 6, 10); c.restore(); }
+        } else roundWeb(c, 5, -20, 20, 8, 10);
+        c.strokeStyle = rgba(INK, L.miles ? 0.9 : 0.5); c.lineWidth = 2; c.beginPath(); c.moveTo(-30, 8); c.quadraticCurveTo(-12, 20, 5, 12); c.quadraticCurveTo(20, 19, 32, 6); c.stroke();   // chest muscle
+        c.restore();
+        if (!L.miles) {                                             // blue flanks leave a red front panel; red belt
+            poly(L.base, C(-40, 4), C(-22, 0), W(-10, 4), O(-12, 18), O(-12, -30), O(-40, -30), W(-40, 0));
+            poly(L.base, C(40, 4), C(25, 0), W(14, 4), O(14, 18), O(14, -30), O(44, -30), W(40, 0));
+            poly(L.base, O(-40, 8), O(40, 8), O(40, -30), O(-40, -30));
+            poly(L.lite, C(-40, 4), C(-27, 1), W(-15, 4), O(-22, 8), O(-40, 8), W(-40, 0));
+            poly(L.red, O(-40, 17), O(40, 17), O(40, 7), O(-40, 7));
+            c.strokeStyle = L.web; c.lineWidth = 1.5; c.beginPath(); for (let x = -28; x < 30; x += 8) { c.moveTo(...O(x, 17)); c.lineTo(...O(x + 1, 7)); } c.moveTo(...O(-40, 12)); c.lineTo(...O(40, 12)); c.stroke();
+        } else { c.strokeStyle = "#37315c"; c.lineWidth = 2; c.beginPath(); c.moveTo(...C(5, -10)); c.quadraticCurveTo(...W(7, 4), ...O(6, 8)); for (const y of [16, 2]) { c.moveTo(...W(-8, y)); c.quadraticCurveTo(...W(5, y - 5), ...W(16, y)); } c.stroke(); }
+        c.save(); c.translate(...J.chest); c.rotate(p[0] + p[1]); emblem(c, 6, -4, L.miles ? 1.12 : 0.8, L.acc); c.restore();
+    });
     leg([-3, 3], J.lN, p[11], false);
-    part(() => flesh(c, J.neck, J.head, [[-0.3, 13, 14], [0.2, 10, 12], [0.7, 10, 12]]), L.dark);
+    part(() => flesh(c, J.neck, J.head, [[-0.3, 13, 14], [0.2, 10, 12], [0.7, 10, 12]]), L.redDark);
     const keep = [dR, dC, lit]; [dR, dC, lit] = keep.map((d) => turn(d, -J.ha));
-    c.save(); c.translate(...J.head); c.rotate(J.ha);                // helmet: long skull, real jaw, one wrap-round visor, swept fin
-    const H = (...P) => () => blob(c, P);
-    part(H([-8, -35], [-34, -30], [-50, -12], [-25, -16]), L.plate2);
-    part(H([2, -33], [18, -27], [25, -10], [25, 4], [23, 16], [14, 27], [2, 26], [-12, 17], [-23, 8], [-27, -10], [-18, -28]), L.base, L.lite);
-    if (!flat) {
-        const line = (col, ...P) => { c.fillStyle = col; c.beginPath(); for (const q of P) c.lineTo(...q); c.fill(); };
-        c.fillStyle = L.plate; c.beginPath(); blob(c, [[4, -34], [-16, -32], [-29, -16], [-16, -22], [4, -27]]); c.fill();
-        line(INK, [25, -13], [-11, -12], [-18, -2], [-8, 5], [25, 8]);
-        line(L.visor, [24.5, -9], [-8, -8], [-12, -2], [-5, 1.5], [24.5, 4]);
-        line("#ffffff", [24, -7.5], [6, -7], [2, -3.5], [24, -3]);
-        c.strokeStyle = rgba(INK, 0.5); c.lineWidth = 2; c.beginPath(); c.moveTo(22, 15); c.lineTo(8, 14); c.lineTo(-6, 8); c.stroke();
-    }
+    c.save(); c.translate(...J.head); c.rotate(J.ha);               // the mask: an egg, turned a little to us, web from the nose, two big eyes
+    part(() => blob(c, [[-2, -37], [16, -34], [26, -20], [27, -2], [23, 14], [13, 28], [4, 30], [-8, 24], [-20, 11], [-27, -6], [-26, -22], [-16, -34]]), ...red(false), () => {
+        c.strokeStyle = L.web; c.lineWidth = L.lw; roundWeb(c, 11, 2, 16, 6, 8, 0.1, 1.08);
+        const e = 1 - 0.5 * (q.squint || 0), eye = (g, col) => {     // pointed at the nose, swept up and back
+            c.fillStyle = col;
+            c.beginPath(); c.moveTo(8 + g, 6 + g); c.quadraticCurveTo(4, (-8 - g) * e, -15 - g * 1.2, (-17 - g * 1.2) * e); c.quadraticCurveTo(-21 - g, (-3) * e, -13 - g, 7 * e + g); c.quadraticCurveTo(-3, 13 * e + g, 8 + g, 6 + g); c.fill();
+            c.beginPath(); c.moveTo(14 - g * 0.7, 6 + g); c.quadraticCurveTo(16, (-8 - g) * e, 25 + g, (-16 - g * 1.2) * e); c.quadraticCurveTo(29 + g, -2 * e, 24 + g, 7 * e + g); c.quadraticCurveTo(19, 11 * e + g, 14 - g * 0.7, 6 + g); c.fill();
+        };
+        if (L.miles) eye(4.6, "#07040f");
+        eye(2.6, L.frame); eye(0, "#fbffff");
+        c.fillStyle = "#c3def5"; c.beginPath(); c.moveTo(-17, 2 * e); c.quadraticCurveTo(-5, 8 * e, 6, 5 * e); c.quadraticCurveTo(-3, 11 * e, -12, 6 * e); c.fill();
+    });
     c.restore(); [dR, dC, lit] = keep;
-    arm(J.sN, J.aN, false);
+    if (!behind) arm(J.sN, J.aN, false, false);
     c.restore();
 }
-function visorGlow(S, q, L, t) {
-    const J = joints(q.pose), o = turn([J.head[0] + Math.cos(J.ha) * 16, J.head[1] + Math.sin(J.ha) * 16], q.rot), x = q.hip[0] + o[0] * SC, y = q.hip[1] + o[1] * SC, gl = Math.max(0, 1 - Math.abs(t - 330) / 130);
-    S.puff(S.g, x, y, 46, L.glow, 0.6 + gl * 0.4); if (gl > 0) S.flare(x, y, 0.28 * gl, L.glow, 0.28);
+function visorGlow(S, q, L) {
+    const J = joints(q.pose), o = turn([J.head[0] + Math.cos(J.ha) * 4, J.head[1] + Math.sin(J.ha) * 4], q.rot);
+    S.puff(S.g, q.hip[0] + o[0] * SC, q.hip[1] + o[1] * SC, 34, L.glow, 0.28);
+}
+/** Spider-sense: short wavy lines stand round the head. */
+function sense(S, q, t) {
+    const k = seg(t, 170, 250, ease.out3) * (1 - seg(t, 470, 540)); if (k <= 0) return;
+    const J = joints(q.pose), o = turn(J.head, q.rot), { ctx } = S;
+    ctx.save(); ctx.translate(q.hip[0] + o[0] * SC, q.hip[1] + o[1] * SC); ctx.lineJoin = "round"; ctx.lineCap = "round";
+    for (let i = 0; i < 6; i++) {
+        ctx.save(); ctx.rotate(J.ha + q.rot - 1.02 + i * 0.46); ctx.beginPath(); ctx.moveTo(0, -58);
+        for (let n = 1; n <= 4; n++) { const y = -58 - (n - 1) * 15 * k; ctx.quadraticCurveTo((n % 2 ? 15 : -15) * Math.cos(t * 0.02), y - 7.5 * k, 0, y - 15 * k); }
+        ctx.strokeStyle = INK; ctx.lineWidth = 10 * k; ctx.stroke(); ctx.strokeStyle = i % 2 ? "#ffffff" : GOLD; ctx.lineWidth = 4.5 * k; ctx.stroke(); ctx.restore();
+    }
+    ctx.restore();
+}
+/** A splat of web where the line sticks. */
+function splat(S, x, y, r) {
+    const c = S.ctx; c.save(); c.lineCap = "round"; c.fillStyle = "#ffffff"; c.beginPath(); c.arc(x, y, r * 0.2, 0, TAU); c.fill();
+    for (const [w, col] of [[4.5, rgba(INK, 0.5)], [2, "#ffffff"]]) { c.lineWidth = w; c.strokeStyle = col; roundWeb(c, x, y, 9, 3, r / 3.8, 0.3); } c.restore();
 }
 
-/** The grapple cable: thin, bright, with a little whip. */
+/** The web line: two white threads twisted round each other, with a little whip. */
 function cable(S, a, b, t, L) {
-    const sag = Math.sin(t * 0.03) * 5, mx = (a[0] + b[0]) / 2 + sag, my = (a[1] + b[1]) / 2, { ctx } = S;
-    ctx.strokeStyle = rgba(INK, 0.6); ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(...a); ctx.quadraticCurveTo(mx, my, ...b); ctx.stroke();
-    S.beam((c) => { c.moveTo(...a); c.quadraticCurveTo(mx, my, ...b); }, L.glow, 2.8, 0.95, "#f4ffff");
+    const sag = Math.sin(t * 0.03) * 5, mx = (a[0] + b[0]) / 2 + sag, my = (a[1] + b[1]) / 2, { ctx } = S, d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, n = Math.min(60, Math.ceil(d / 16)), ux = -(b[1] - a[1]) / d, uy = (b[0] - a[0]) / d;
+    const at = (k, o) => { const i = 1 - k; return [i * i * a[0] + 2 * i * k * mx + k * k * b[0] + ux * o, i * i * a[1] + 2 * i * k * my + k * k * b[1] + uy * o]; };
+    ctx.strokeStyle = rgba(INK, 0.6); ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(...a); ctx.quadraticCurveTo(mx, my, ...b); ctx.stroke();
+    S.beam((c) => { c.moveTo(...a); c.quadraticCurveTo(mx, my, ...b); }, L.glow, 1.4, 0.5, "#ffffff");
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.1; ctx.beginPath();
+    for (const s of [-1, 1]) for (let i = 0; i <= n; i++) ctx[i ? "lineTo" : "moveTo"](...at(i / n, s * 3.4 * Math.cos(i * 1.2)));
+    ctx.stroke();
 }
 
 /* ---- the city ---- */
@@ -299,7 +378,7 @@ function burst(S, after) {
     }
     ctx.fillStyle = PINK; ctx.beginPath();
     for (let x = -12; x <= 12; x++) for (let y = -8; y <= 8; y++) { const px = x * 30 + (y & 1) * 15, py = y * 26, d = Math.hypot(px, py * 1.4), r = 12 * clamp((d - 120) / 260) * k; if (r > 1 && d < 420 * k) { ctx.moveTo(px + r, py); ctx.arc(px, py, r, 0, 7); } }
-    ctx.fill(); ctx.restore();
+    ctx.fill(); ctx.strokeStyle = rgba(INK, 0.8); ctx.lineWidth = 4; roundWeb(ctx, 0, 0, 16, 7, 78 * k, 0.1, 0.72); ctx.restore();
 }
 
 const boardW = (S) => Math.min(1120, S.w * 0.84), BH = 208;
@@ -317,7 +396,7 @@ function board(S, t, L) {
     ctx.save(); ctx.rotate(tilt);
     ctx.drawImage(panel(S), -W / 2 - 40, -40, W + 80, H + 80);
     const sh = clamp((s - 0.45) / 0.5);
-    if (sh > 0 && sh < 1) { ctx.beginPath(); ctx.rect(-W / 2, 0, W, H); ctx.clip(); ctx.globalAlpha = 0.5 * Math.sin(Math.PI * sh); ctx.fillStyle = "#fffbe8"; const x = lerp(-W * 0.7, W * 0.7, sh); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 90, 0); ctx.lineTo(x + 10, H); ctx.lineTo(x - 80, H); ctx.fill(); }
+    if (sh > 0 && sh < 1) { ctx.beginPath(); ctx.rect(-W / 2, 0, W, H); ctx.clip(); ctx.globalAlpha = 0.28 * Math.sin(Math.PI * sh); ctx.fillStyle = "#fffbe8"; const x = lerp(-W * 0.7, W * 0.7, sh); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 90, 0); ctx.lineTo(x + 10, H); ctx.lineTo(x - 80, H); ctx.fill(); }
     ctx.restore();
     for (const x of [-1, 1]) {                                      // the cables are tied to the corner bolts
         const p = turn([x * (W / 2 - 28), 26], tilt); cable(S, ring, p, t + 60, L);
@@ -325,9 +404,9 @@ function board(S, t, L) {
     }
     ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(...ring, 15, 0, TAU); ctx.fill(); ctx.strokeStyle = GOLD; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(...ring, 11, 0, TAU); ctx.stroke();
     const pose = keys(s, [[0.1, LOW], [0.7, EASY, ease.outBack]]), rot = 0.26 * Math.exp(-0.45 * s) * Math.cos(s * 4.6 - 0.7), o = turn([pose[3] * SC, pose[4] * SC], rot);
-    const q = { hip: [grip[0] - o[0], grip[1] - o[1]], rot, pose, wind: [-0.9, 0.3 - th] };   // he hangs by one hand and lags behind the board
-    for (const c of [ctx, S.g]) { c.translate(...grip); c.scale(0.86, 0.86); c.translate(-grip[0], -grip[1]); }
-    hero(ctx, q, L, t * 0.6); visorGlow(S, q, L, 0);
+    const q = { hip: [grip[0] - o[0], grip[1] - o[1]], rot, pose, grip: true };   // he hangs by one hand and lags behind the board
+    for (const c of [ctx, S.g]) { c.translate(...grip); c.scale(0.92, 0.92); c.translate(-grip[0], -grip[1]); }
+    hero(ctx, q, L, t * 0.6); visorGlow(S, q, L);
     ctx.restore(); S.g.restore();
 }
 /** The board itself, painted once: ink frame, printed sunset panel, thick tumbling letters with shifted colours. */
@@ -338,6 +417,7 @@ function sign(S, k, W, H) {
     k.save(); k.beginPath(); k.rect(-W / 2 + 12, 13, W - 26, H - 28); k.clip();
     const lg = k.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, "#34186e"); lg.addColorStop(0.6, "#a3246f"); lg.addColorStop(1, "#ff6a55"); k.fillStyle = lg; k.fillRect(-W / 2, 0, W, H);
     k.fillStyle = "rgba(255,190,90,0.6)"; for (let y = 0; y < 9; y++) for (let x = -50; x < 50; x++) { k.beginPath(); k.arc(x * 15 + (y & 1) * 7.5, H - 8 - y * 13, Math.max(0, 6.5 - y * 0.75), 0, 7); k.fill(); }
+    k.strokeStyle = "rgba(255,255,255,0.5)"; k.lineWidth = 2.2; for (const x of [-1, 1]) roundWeb(k, x * (W / 2 - 13), 13, 24, 5, 22, 0);   // webs in the upper corners
     k.restore();
     for (const x of [-1, 1]) for (const y of [26, H - 28]) { k.fillStyle = INK; k.beginPath(); k.arc(x * (W / 2 - 28), y, 8, 0, 7); k.fill(); k.fillStyle = GOLD; k.beginPath(); k.arc(x * (W / 2 - 28), y, 4.5, 0, 7); k.fill(); }
     k.translate(0, H / 2);
