@@ -1,69 +1,101 @@
 /** Storm rex: thuds ring through a cup of water, then the tyrannosaur steps past the torch gate into the jeep lights and roars. */
-import { TAU, clamp, ease, hash, keys, lerp, poly, rng, seg } from "./lib.mjs";
-import { closed, crease, drawPart, fbm, field, folds, fuse, hide, lump, noise, part, sculpt, shade, skin, aside, barsFor, warm, wide } from "./monster_sculpt.mjs";
+import { TAU, clamp, ease, hash, keys, lerp, poly, rgba, rng, seg } from "./lib.mjs";
+import { blob, carve, closed, crease, drawPart, fbm, field, fuse, heavy, lump, noise, part, scales, sculpt, shade, skin, aside, barsFor, warm, wide } from "./monster_sculpt.mjs";
 
-const CUT = 820, HIT = 2020, THUDS = [140, 560], STEP = 1330, Q = 1.15;
+const CUT = 820, HIT = 2020, THUDS = [140, 560], STEP = 1330, END = 3230, Q = 1.25;
 
 /* ---------- the animal, side view, looking left. Units: the skull is about 560 long. ---------- */
-// lamps: 0 storm sky (blue, from above behind), 1 headlights (warm, low left), 2 lightning and torches from behind
+// How much of the headlights arrives: full on the snout and the jaws, almost nothing on the back of the skull and the neck.
+const beamOn = (x, y) => { const d = Math.hypot((x + 230) / 430, (y - 70) / 300); return 0.03 + 0.97 * clamp(1.22 - d) ** 1.7; };
+// lamps: 0 storm sky (a thin cold edge, else near black), 1 headlights (low left), 2 lightning behind
 const LAMPS = [
-    { d: [0.35, -0.8, 0.5], c: [0.17, 0.26, 0.4], wrap: 0.35, spec: 0.16, pow: 18, rim: 0.7 },
-    { d: [-0.78, 0.36, 0.42], c: [1.6, 1.36, 1.0], spec: 0.2, pow: 30, shadow: true },
-    { d: [0.5, -0.84, 0.12], c: [0.72, 1.0, 1.4], spec: 0.5, pow: 14, rim: 1.4, shadow: true }];
-const SKULL = [[-284, 34], [-303, 6], [-302, -42], [-282, -80], [-238, -100], [-182, -104], [-128, -118], [-88, -146], [-54, -180], [-10, -188], [26, -174], [56, -162], [98, -180], [146, -172], [194, -140], [224, -80], [214, 0], [184, 62], [142, 96], [92, 90], [48, 62], [0, 60], [-58, 62], [-118, 46], [-176, 38], [-232, 52], [-268, 52], [-284, 34]];
-const JAW = [[128, 10], [70, 14], [10, 34], [-60, 46], [-130, 42], [-200, 34], [-246, 28], [-272, 38], [-282, 68], [-262, 106], [-212, 124], [-140, 126], [-60, 136], [20, 150], [90, 144], [152, 108], [168, 50], [128, 10]];
-const NECK = [[150, -150], [250, -176], [360, -168], [480, -120], [620, -70], [800, -60], [980, -60], [980, 760], [520, 760], [440, 620], [380, 470], [330, 350], [260, 250], [180, 170], [110, 110], [70, 40], [90, -60], [150, -150]];
-/** One tooth: [x, y, length, width, lean]. Curved, worn, stained at the root. */
-const tooth = (c, [x, y, l, w, lean], s) => { c.moveTo(x - w / 2, y - s * 12); c.quadraticCurveTo(x - w * 0.62 + lean * 0.2, y + s * l * 0.5, x + lean, y + s * l); c.quadraticCurveTo(x + w * 0.62 + lean * 0.5, y + s * l * 0.45, x + w / 2, y - s * 12); c.closePath(); };
-const TOP = [[-282, 38, 34, 15, 5], [-262, 46, 48, 18, 8], [-238, 48, 62, 21, 12], [-210, 44, 74, 23, 15], [-180, 38, 80, 24, 17], [-149, 38, 70, 23, 16], [-119, 42, 78, 23, 17], [-90, 50, 62, 21, 14], [-63, 56, 52, 19, 13], [-38, 57, 44, 17, 11], [-15, 55, 34, 15, 9], [6, 52, 26, 13, 7]];
-const LOW = [[-268, 44, 36, 15, 4], [-246, 38, 48, 18, 7], [-221, 38, 58, 20, 9], [-193, 41, 62, 21, 11], [-164, 44, 54, 20, 10], [-136, 46, 58, 20, 11], [-108, 49, 48, 18, 10], [-82, 50, 42, 17, 9], [-57, 49, 34, 15, 8], [-34, 46, 28, 13, 7], [-13, 42, 22, 12, 6]];
+    { d: [0.2, -0.86, 0.34], c: [0.1, 0.145, 0.21], wrap: 0.2, spec: 0.5, pow: 22, rim: 1.3 },
+    { d: [-0.8, 0.3, 0.46], c: [1.75, 1.56, 1.24], spec: 0.42, pow: 34, shadow: true, mul: beamOn },
+    { d: [0.36, -0.9, 0.04], c: [0.62, 0.9, 1.3], spec: 0.7, pow: 16, rim: 2.1, shadow: true }];
+const SKULL = [[-290, 44], [-314, 20], [-320, -24], [-312, -72], [-288, -106], [-244, -122], [-190, -124], [-138, -132], [-100, -146], [-70, -174], [-34, -192], [2, -184], [28, -166], [60, -164], [104, -176], [152, -168], [198, -138], [224, -84], [216, 0], [186, 64], [142, 100], [92, 94], [48, 70], [0, 66], [-58, 70], [-118, 56], [-176, 46], [-232, 58], [-268, 62], [-290, 44]];
+const JAW = [[150, 0], [84, 14], [20, 40], [-60, 52], [-130, 48], [-200, 40], [-250, 36], [-280, 46], [-292, 78], [-282, 112], [-246, 134], [-180, 138], [-110, 146], [-40, 162], [30, 178], [98, 172], [160, 128], [184, 56], [150, 0]];
+const NECK = [[170, -70, 104, 330, -10, 140, -20, -10], [330, -10, 140, 620, 190, 290, -10, -40], [620, 190, 290, 900, 420, 420, -40, -40], [150, 70, 74, 240, 250, 96, 0, 10], [240, 250, 96, 300, 480, 170, 10, 0], [300, 480, 170, 330, 760, 260, 0, 0],
+    [170, -20, 46, 330, 190, 60, 74, 110], [330, 190, 60, 470, 420, 90, 110, 120], [190, -130, 46, 420, -90, 74, 30, 60], [420, -90, 74, 640, 40, 120, 60, 120], [560, 250, 150, 640, 480, 190, 150, 130], [150, 90, 34, 200, 250, 40, 60, 60]];
+/** One tooth: [x, y, length, width, lean]. Curved backwards, worn, stained at the root. */
+const tooth = (c, [x, y, l, w, lean], s) => { c.moveTo(x - w / 2, y - s * 14); c.bezierCurveTo(x - w * 0.62, y + s * l * 0.3, x - w * 0.2 + lean * 0.3, y + s * l * 0.75, x + lean, y + s * l); c.bezierCurveTo(x + w * 0.5 + lean * 0.5, y + s * l * 0.7, x + w * 0.62, y + s * l * 0.3, x + w / 2, y - s * 14); c.closePath(); };
+const TOP = [[-284, 48, 34, 15, 8], [-264, 54, 46, 18, 12], [-240, 56, 40, 19, 14], [-213, 50, 66, 23, 22], [-183, 44, 82, 25, 28], [-152, 46, 60, 23, 22], [-124, 52, 74, 24, 26], [-95, 60, 48, 21, 20], [-68, 65, 54, 19, 22], [-44, 67, 34, 17, 15], [-22, 65, 36, 14, 15], [-3, 63, 20, 12, 10], [13, 64, 22, 11, 9]];
+const LOW = [[-270, 52, 30, 15, 7], [-248, 44, 46, 18, 12], [-222, 44, 38, 19, 13], [-195, 47, 60, 22, 20], [-166, 50, 46, 20, 16], [-139, 53, 54, 20, 19], [-111, 55, 34, 18, 14], [-86, 56, 42, 16, 15], [-62, 55, 26, 15, 10], [-40, 52, 30, 13, 11], [-20, 47, 18, 11, 7]];
 const teeth = (row, s) => sculpt({
-    box: s < 0 ? [-310, -50, 40, 80] : [-310, 10, 40, 140], q: Q, R: 9, fat: 1.3, soft: 1, ao: 0.02, lamps: LAMPS,
-    mask: (c) => { c.beginPath(); row.forEach((t, i) => { const k = 0.62 + 0.5 * hash(i * 3 + 5 + s); tooth(c, [t[0] + (hash(i + 2) - 0.5) * 3, t[1], t[2] * k, t[3] * (0.8 + 0.2 * k), t[4] * (0.7 + hash(i + 8))], s); }); c.fill(); },
-    skin: (c) => { c.fillStyle = shade(c, 0, 45 - s * 8, 0, 45 + s * 66, [[0, "#6b4a2c"], [0.25, "#b99a68"], [1, "#efe3c4"]]); c.fillRect(-400, -200, 800, 500); },
-    bump: (x, y) => noise(x / 1.6, y / 22) * 1.1,
+    box: s < 0 ? [-310, -50, 40, 90] : [-310, 10, 40, 150], q: Q, R: 8, fat: 1.2, soft: 1, ao: 0.03, lamps: LAMPS,
+    mask: (c) => {                                                          // the gum and the teeth that sit in it
+        c.lineWidth = 17; c.strokeStyle = "#000"; c.beginPath(); row.forEach((t, i) => c[i ? "lineTo" : "moveTo"](t[0], t[1] - s * 7)); c.stroke();
+        c.beginPath(); row.forEach((t) => tooth(c, t, s)); c.fill();
+    },
+    relief: (c) => { for (const t of row) lump(c, t[0], t[1] - s * 3, t[3] * 0.5, 8, 0, 0.8); }, amp: 7,
+    skin: (c) => {
+        c.fillStyle = "#4a1c18"; c.fillRect(-400, -200, 800, 500);
+        row.forEach((t, i) => { const [x, y, l] = t, o = 0.75 + 0.25 * hash(i * 5 + s); c.fillStyle = shade(c, 0, y - s * 2, 0, y + s * l, [[0, "#3a2213"], [0.22, "#7d6038"], [0.6, rgba("#d9c69a", 1)], [1, "#f1e8d2"]]); c.globalAlpha = o; c.beginPath(); tooth(c, t, s); c.save(); c.clip(); c.fillRect(x - 40, s > 0 ? y - 3 : y - l - 4, 90, l + 7); c.restore(); }); c.globalAlpha = 1;
+    },
+    bump: (x, y) => noise(x / 1.6, y / 20) * 1.1, wet: () => 1.6,
 });
+/** Hide of the rex: fine pebbles everywhere, bigger plates only where plates(x, y) says so, and soft wrinkles. */
+const pebbles = (plates, wr) => (x, y) => {
+    const k = plates(x, y), w = wr(x, y), f = scales(x / 4.6 + 40, y / 4.2), n = fbm(x / 34, y / 30, 3);
+    let v = f * (0.75 + 0.5 * n) * (1 - 0.5 * k) + (fbm(x / 24 + 8, y / 24) - 0.5) * 5;
+    if (k > 0.02) v += k * 3.4 * scales(x / 13, y / 11);
+    if (w > 0.02) { const u = fbm((x * 0.93 + y * 0.36) / 15 + 30, (y * 0.93 - x * 0.36) / 60 + 9, 3), r = 1 - Math.min(1, Math.abs(u - 0.5) * 7); v -= w * 7 * r * r; }
+    return v;
+};
+/** Rain on skin: streams that run down and leave dry patches between them. */
+const runs = (x, y) => { const u = noise(x / 9 + 3 * noise(x / 40, y / 50), y / 120 + 7); return 0.35 + 2.6 * clamp((u - 0.56) * 5) + 0.9 * clamp((fbm(x / 60 + 2, y / 60 + 4, 2) - 0.46) * 5); };
+const hideTone = (c) => {
+    skin(c, "#5d4a38", "#2c2117", "#82704f");
+    for (let i = 0; i < 17; i++) { const x = -250 + i * 58 + hash(i) * 22; c.strokeStyle = `rgba(22,15,10,${0.2 + 0.2 * hash(i + 3)})`; c.lineWidth = 12 + 16 * hash(i + 5); c.beginPath(); c.moveTo(x, -230); c.quadraticCurveTo(x + 16, -120, x + 30 + 30 * hash(i + 8), -40 + 60 * hash(i + 2)); c.stroke(); }     // faint bands over the back
+};
 
-const [REX_TOP, REX_JAW, REX_NECK, STORM] = await (async () => {
+const [REX_TOP, REX_JAW, REX_NECK, REX_FANGS, REX_LOW, REX_CHEEK, STORM] = await (async () => {
     const top = await sculpt({
-        box: [-330, -205, 240, 110], q: Q, R: 92, fat: 0.86, amp: 44, lamps: LAMPS, mask: (c) => { closed(c, SKULL); c.fill(); },
+        box: [-335, -210, 240, 115], q: Q, amp: 30, fat: 0.8, melt: 30, lamps: LAMPS, wet: runs, mask: (c) => { closed(c, SKULL); c.fill(); },
+        form: [[-110, -40, 100, 70, -40, 112, -14, 0], [-250, -32, 72, -110, -42, 92, 0, 4], [-280, 14, 40, -60, 34, 36, 34, 52], [-285, -84, 26, -110, -108, 26, 18, 34],       // core, snout, upper lip, nose ridge
+            [-96, -126, 20, -44, -160, 27, 62, 70, 12], [-44, -160, 27, 14, -150, 21, 70, 60, 12], [22, -142, 22, 60, -76, 24, 60, 64, 12], [-96, 10, 26, 96, 24, 34, 62, 82, 16],        // tear-bone ridge, brow, behind the eye, cheek bone
+            [120, -70, 70, 150, 50, 66, 52, 60, 24], [60, -130, 46, 180, -120, 56, 20, 10], [180, -60, 80, 200, 30, 74, 0, 10], [-160, -84, 24, -100, -60, 20, 44, 40, 14]],          // jaw muscle, skull roof, back of the head
         relief: (c) => {
-            lump(c, -24, -152, 78, 32, -0.22, 0.85); lump(c, 66, -142, 52, 28, 0.2, 0.5); lump(c, 0, -134, 60, 13, 0.06, 0.7);     // brow horn, ridge, the lid hood
-            lump(c, 0, -110, 34, 22, 0.1, -0.95); lump(c, -112, -66, 70, 34, -0.22, -0.6); lump(c, 96, -62, 44, 60, 0.2, -0.5);     // eye socket, the two skull windows
-            lump(c, -272, -48, 34, 30, 0, 0.4); lump(c, -272, -58, 17, 10, -0.5, -1); lump(c, -272, -58, 11, 7, -0.5, -1);          // nostril
-            lump(c, 156, 26, 62, 84, 0.3, 0.75); lump(c, 46, 12, 96, 26, 0.16, 0.55); lump(c, -206, -16, 100, 26, 0.05, 0.3);       // jaw muscle, cheek bone, snout wall
-            crease(c, [[-286, 26], [-230, 32], [-170, 20], [-110, 26], [-50, 42], [20, 42], [84, 58]], 12, -0.55);                  // lip
-            crease(c, [[-250, -90], [-190, -84], [-136, -94], [-84, -124]], 12, 0.4);
-            crease(c, [[22, -126], [44, -112], [52, -88], [40, -70]], 7, -0.4); crease(c, [[-40, -100], [-22, -84], [8, -82], [34, -92]], 6, -0.5);   // bags under the eye
-            for (let i = 0; i < 11; i++) lump(c, -222 + i * 14, -96 - (i > 5 ? (i - 5) * 6 : 0), 6 + hash(i) * 5, 6 + hash(i + 4) * 4, 0, 0.35 + 0.3 * hash(i + 9));   // bumps on the nose
+            lump(c, -118, -62, 46, 25, -0.3, -0.75); lump(c, -10, -110, 34, 24, 0.05, -0.95); lump(c, 92, -74, 30, 48, 0.25, -0.55);      // the hollow in front of the eye, the socket, the window behind it
+            lump(c, -288, -56, 17, 10, -0.7, -1); lump(c, -286, -55, 11, 7, -0.7, -1); lump(c, -280, -74, 22, 9, -0.2, 0.5);                // nostril and its rim
+            crease(c, [[-300, 30], [-240, 40], [-176, 28], [-112, 36], [-52, 52], [20, 52], [90, 66]], 9, -0.5);                              // lip
+            crease(c, [[-40, -90], [-18, -80], [10, -82], [34, -94]], 5, -0.6); crease(c, [[-46, -78], [-16, -66], [20, -70], [44, -86]], 5, -0.45); // bags under the eye
+            for (let i = 0; i < 9; i++) lump(c, -262 + i * 20, -108 - (i > 5 ? (i - 5) * 5 : 0) - 4 * hash(i), 8 + hash(i) * 6, 6 + hash(i + 4) * 4, 0, 0.35 + 0.3 * hash(i + 9));
+            for (let i = 0; i < 7; i++) lump(c, -92 + i * 15, -140 - 22 * Math.sin((i / 6) * 2.4), 9, 7, 0.3, 0.4);                              // rough horn of the brow
         },
-        bump: folds(hide(4.2, 2.1, 15), 7, 0.94, -0.34, 17, 60, -60, 40),
-        skin: (c) => { skin(c, "#7a5a3c", "#3a2817", "#a58a5e"); c.fillStyle = shade(c, 0, -160, 0, 60, [[0, "rgba(40,24,14,0.75)"], [0.55, "rgba(40,24,14,0)"], [1, "rgba(190,160,110,0.35)"]]); c.fillRect(-400, -300, 900, 600); lump(c, 0, -110, 46, 32, 0.1, -0.7); },
+        bump: pebbles((x, y) => clamp((-y - 96) / 40) * clamp((x + 130) / 60) + clamp((x - 80) / 90) * 0.6, (x, y) => clamp((x + 40) / 120) * clamp((y + 50) / 70) * 0.9 + 0.12),
+        skin: (c) => { hideTone(c); c.fillStyle = shade(c, 0, -190, 0, 70, [[0, "rgba(18,12,8,0.72)"], [0.5, "rgba(18,12,8,0.1)"], [1, "rgba(150,128,92,0.3)"]]); c.fillRect(-400, -300, 900, 600); lump(c, -10, -108, 40, 28, 0.1, -0.85); lump(c, -118, -62, 46, 25, -0.3, -0.4); c.strokeStyle = "rgba(40,14,10,0.55)"; c.lineWidth = 8; c.beginPath(); c.moveTo(-300, 50); c.quadraticCurveTo(-240, 62, -176, 46); c.quadraticCurveTo(-110, 56, 0, 68); c.stroke(); },
     });
     const jaw = await sculpt({
-        box: [-305, 0, 180, 165], q: Q, R: 50, fat: 0.95, amp: 34, lamps: LAMPS, mask: (c) => { closed(c, JAW); c.fill(); },
-        relief: (c) => { crease(c, [[-282, 54], [-200, 54], [-100, 62], [0, 54], [80, 34]], 13, -0.55); lump(c, 100, 70, 80, 50, 0.1, 0.6); lump(c, -250, 78, 40, 26, 0.2, 0.4); },
-        bump: folds(hide(3.6, 2, 13), 6, 0.97, 0.2, 19, 70, 62, 96), skin: (c) => skin(c, "#8a6a48", "#463019", "#b79a6c"),
+        box: [-300, 5, 195, 190], q: Q, amp: 20, fat: 0.85, melt: 22, lamps: LAMPS, wet: runs, mask: (c) => { closed(c, JAW); c.fill(); },
+        form: [[-246, 84, 46, -80, 98, 50, 0, 10], [-80, 98, 50, 90, 104, 72, 10, 10], [-256, 66, 24, -20, 72, 22, 34, 46], [90, 80, 60, 150, 50, 50, 40, 30], [-250, 106, 26, -226, 112, 24, 30, 24]],
+        relief: (c) => { crease(c, [[-290, 62], [-200, 62], [-100, 70], [0, 64], [90, 42]], 8, -0.5); for (let i = 0; i < 6; i++) lump(c, -240 + i * 34, 120 + i * 4, 15, 9, 0.1, 0.3); },
+        bump: pebbles((x, y) => 0.3 * clamp((y - 110) / 40), (x, y) => clamp((x + 60) / 120) + 0.25 * clamp((y - 90) / 40)),
+        skin: (c) => { hideTone(c); c.fillStyle = "rgba(150,128,94,0.32)"; c.fillRect(-400, 0, 900, 300); c.strokeStyle = "rgba(40,14,10,0.6)"; c.lineWidth = 9; c.beginPath(); c.moveTo(-285, 44); c.quadraticCurveTo(-120, 50, 60, 24); c.stroke(); },
     });
     const ttop = await teeth(TOP, 1), tlow = await teeth(LOW, -1);
+    const cheek = await sculpt({                                            // skin that stretches between the jaws when they open
+        box: [-10, -60, 110, 60], q: 1, R: 46, fat: 0.35, amp: 14, lamps: LAMPS, wet: () => 2, mask: (c) => { c.beginPath(); c.moveTo(0, -58); c.quadraticCurveTo(46, 0, 0, 58); c.lineTo(108, 58); c.lineTo(108, -58); c.closePath(); c.fill(); },
+        relief: (c) => { for (let i = 0; i < 6; i++) crease(c, [[8 + i * 16, -60], [34 + i * 13, 0], [8 + i * 16, 60]], 6, i % 2 ? 0.5 : -0.6); }, bump: (x, y) => scales(x / 4, y / 9) * 0.8,
+        skin: (c) => { c.fillStyle = shade(c, 10, 0, 100, 0, [[0, "#6b2a22"], [0.4, "#5a3526"], [1, "#3c2c20"]]); c.fillRect(-60, -100, 300, 220); },
+    });
     const neck = await sculpt({
-        box: [60, -190, 820, 620], q: 0.8, R: 190, fat: 0.85, amp: 60, lamps: LAMPS, soft: 3, mask: (c) => { closed(c, NECK); c.fill(); },
-        relief: (c) => {
-            lump(c, 330, 60, 190, 70, 0.5, 0.7); lump(c, 300, -90, 160, 44, 0.12, 0.55); lump(c, 560, 260, 200, 170, 0.6, 0.6); lump(c, 430, 170, 220, 34, 0.85, -0.6); lump(c, 620, 40, 190, 70, 0.2, 0.5);
-            lump(c, 250, 120, 190, 46, 0.95, 0.5); lump(c, 190, 60, 120, 20, 1.0, -0.5);
-        },
-        bump: folds(hide(5.5, 2.4, 19), 17, 0.82, 0.57, 34, 150, -60, 60),
-        skin: (c) => { skin(c, "#735335", "#33220f", "#9c8054"); c.fillStyle = shade(c, 300, -160, 180, 320, [[0, "rgba(30,18,10,0.7)"], [0.5, "rgba(30,18,10,0)"], [1, "rgba(200,170,120,0.4)"]]); c.fillRect(0, -300, 1000, 1200); c.fillStyle = shade(c, 230, 0, 760, 120, [[0, "rgba(8,6,6,0)"], [1, "rgba(8,6,6,0.88)"]]); c.fillRect(0, -300, 1000, 1200); },
+        box: [60, -200, 900, 620], q: 0.75, amp: 40, fat: 0.8, melt: 34, round: 22, soft: 3, lamps: LAMPS.map((l, i) => (i === 1 ? { ...l, c: [1.2, 1.02, 0.78], mul: (x, y) => 0.9 * clamp(1.05 - Math.hypot((x - 90) / 300, (y - 190) / 330)) ** 1.5 } : l)), wet: runs,
+        form: NECK, mask: (c) => { blob(c, NECK); },
+        relief: (c) => { for (let i = 0; i < 6; i++) crease(c, [[90 + i * 26, 70 + i * 60], [190 + i * 30, 100 + i * 62], [270 + i * 34, 60 + i * 60]], 14, -0.35); lump(c, 400, 90, 190, 60, 0.6, -0.5); },
+        bump: pebbles((x, y) => clamp((-y + 40 + x * 0.25) / 120) * 0.9, (x, y) => clamp((y + 40) / 120)),
+        skin: (c) => { hideTone(c); c.fillStyle = "rgba(20,14,10,0.35)"; c.fillRect(-100, -300, 1200, 1200); },
     });
     const storm = await field([-900, -500, 900, 200], 0.3, (x, y) => {
         const w = fbm(x / 260, y / 120, 3), v = fbm(x / 190 + w * 2.2, y / 95 + w * 1.6, 5), h = clamp((y + 500) / 700), l = clamp((v - 0.36) * 2.3) ** 1.5 * (0.35 + h);
         return [7 + 40 * l + 8 * h, 12 + 66 * l + 17 * h, 22 + 96 * l + 28 * h, 1];
     });
-    // the snout and its teeth never move against each other: one picture. The neck side fades into the neck.
-    return [fuse([ttop, top], (x, y) => (x < 120 ? 1 : 1 - ease.inOut(clamp((x - 120 + Math.max(0, -y - 60) * 0.3) / 85)))), fuse([tlow, jaw], (x) => 1 - ease.inOut(clamp((x - 92) / 72))), neck, storm];
+    // the back of the head fades into the neck, the back of the jaw into the throat
+    return [fuse([top], (x, y) => (x < 130 ? 1 : 1 - ease.inOut(clamp((x - 130 + Math.max(0, -y - 60) * 0.3) / 80)))), fuse([jaw], (x) => 1 - ease.inOut(clamp((x - 110) / 70))), neck, ttop, tlow, cheek, storm];
 })();
 
 /* ---------- shot A: the cup on the dashboard ---------- */
+/** A light out of focus: nearly even, a little brighter at the rim, with a soft edge. */
+const disc = (S, col) => S.bake("disc" + col, 200, 200, (b) => { const g = b.createRadialGradient(0, 0, 0, 0, 0, 98); [[0, 0.62], [0.5, 0.66], [0.72, 0.8], [0.82, 0.7], [0.92, 0.22], [1, 0]].forEach(([k, a]) => g.addColorStop(k, rgba(col, a))); b.fillStyle = g; b.fillRect(-100, -100, 200, 200); }, 0.8);
 function cup(S, t) {
     const hit = THUDS.reduce((a, s) => a + (t > s ? Math.exp(-(t - s) / 110) : 0), 0), cam = { zoom: 1.04 + t * 0.00009, shake: hit * 9, roll: -0.015 };
     const oval = (c, x, y, rx, ry, a = 0, b = TAU) => { c.beginPath(); c.ellipse(x, y, rx, ry, 0, a, b); };
@@ -75,9 +107,11 @@ function cup(S, t) {
             for (let i = 0; i < 60; i++) { b.fillStyle = `rgba(4,9,13,${0.35 + hash(i + 8) * 0.4})`; b.beginPath(); b.ellipse((i % 2 ? 1 : -1) * (420 + hash(i) * 520), 60 - hash(i + 5) * 190, 24 + hash(i + 1) * 70, 12 + hash(i + 2) * 36, hash(i + 3) * 3, 0, TAU); b.fill(); } b.filter = "none";
             b.filter = "blur(7px)"; b.strokeStyle = "#04070b"; b.lineWidth = 26; b.beginPath(); b.moveTo(-900, -330); b.lineTo(900, -300); b.stroke(); b.filter = "none";
         }, 0.5), -920, -530, 1840, 1060);
-        for (const [x, y, r, col, a] of [[-560, -70, 78, "#ffb765", 0.6], [-470, -64, 60, "#ffd9a0", 0.5], [520, -110, 64, "#ff5a36", 0.5], [610, -104, 52, "#ff5a36", 0.4], [-340, -300, 74, "#ff8a2e", 0.75], [260, -300, 74, "#ff8a2e", 0.75]]) {   // lamps out of focus
-            c.globalCompositeOperation = "lighter"; c.globalAlpha = a * 0.55; c.fillStyle = col; oval(c, x, y, r, r); c.fill(); c.globalAlpha = 1; S.puff(c, x, y, r * 3, col, a * 0.5); S.puff(g, x, y, r, col, a * 0.5); c.globalCompositeOperation = "source-over";
+        c.globalCompositeOperation = "lighter";                        // lamps out of focus: soft discs, each with its own brightness
+        for (const [x, y, r, col, a] of [[-590, -84, 92, "#ffb765", 0.5], [-486, -62, 58, "#ffd9a0", 0.22], [540, -112, 84, "#ff5a36", 0.4], [636, -98, 48, "#ff5a36", 0.2], [-350, -290, 104, "#ff8a2e", 0.62], [262, -300, 88, "#ff8a2e", 0.4], [-196, -120, 30, "#8fc4e6", 0.14], [390, -30, 36, "#ffc98a", 0.14]]) {
+            const f = 0.9 + 0.1 * Math.sin(t * 0.017 + x); c.globalAlpha = a * f; c.drawImage(disc(S, col), x - r * 1.2, y - r * 1.2, r * 2.4, r * 2.4); c.globalAlpha = 1; S.puff(c, x, y, r * 3.2, col, a * 0.4); S.puff(g, x, y, r, col, a * 0.35);
         }
+        c.globalCompositeOperation = "source-over";
         for (let i = 0; i < 70; i++) {                                // drops run down the windscreen
             const x = (hash(i) - 0.5) * 1800, sp = hash(i + 2) > 0.72 ? 0.34 : 0.012, y = ((hash(i + 5) * 760 + t * sp * (0.5 + hash(i + 7))) % 760) - 520, r = 3 + hash(i + 9) * 7;
             c.fillStyle = "rgba(6,12,20,0.5)"; oval(c, x, y - 1, r, r * 1.25); c.fill(); c.fillStyle = `rgba(190,220,240,${0.25 + 0.4 * hash(i + 1)})`; oval(c, x, y + r * 0.45, r * 0.62, r * 0.5); c.fill();
@@ -95,13 +129,14 @@ function cup(S, t) {
         S.puff(c, X - 60, by - 40, 150, "#d8f0ff", 0.35, 90); c.restore();
         c.save(); oval(c, X, Y + 12, RX - 10, RY - 6); c.clip();      // the water: rings from the thud
         c.fillStyle = shade(c, 0, Y - RY, 0, Y + RY, [[0, "#a9d4e6"], [0.35, "#4c86a1"], [1, "#0f2a3b"]]); c.fillRect(X - RX, Y - RY, RX * 2, RY * 2.4); S.puff(c, X - 110, Y - 20, 120, "#ffc98a", 0.55, 34); S.puff(c, X + 120, Y - 26, 90, "#ff7a52", 0.4, 24);
-        for (const s of THUDS) if (t > s) {
-            const a = Math.exp(-(t - s) / 420), run = (t - s) * 0.1;
-            for (let i = 0; i < 9; i++) {
-                const r = ((i * 25 + run) % 225) / 225, k = a * Math.sin(Math.PI * clamp(r * 1.05)) ** 0.6, w = 9 * (0.35 + r), rx = (RX - 6) * r, ry = (RY - 4) * r;
-                c.lineWidth = w; c.strokeStyle = `rgba(5,22,34,${0.85 * k})`; oval(c, X, Y + 14 + w, rx, ry); c.stroke();
-                c.lineWidth = w * 0.7; c.strokeStyle = `rgba(235,250,255,${0.95 * k})`; oval(c, X, Y + 12, rx, ry, Math.PI * 0.94, Math.PI * 2.06); c.stroke(); c.strokeStyle = `rgba(255,200,140,${0.6 * k})`; oval(c, X, Y + 12, rx, ry, Math.PI * 0.1, Math.PI * 0.9); c.stroke();
+        for (const s of THUDS) if (t > s) {                               // each footstep sends out four rings, one after the other; they widen and die
+            for (let i = 0; i < 4; i++) {
+                const age = t - s - i * 52, r = age / 430; if (age <= 0 || r >= 1) continue;
+                const k = [1, 0.75, 0.5, 0.3][i] * (1 - r) ** 1.1 * clamp(age / 40), w = 4 + 11 * r, rx = (RX - 8) * r, ry = (RY - 6) * r;
+                c.lineWidth = w; c.strokeStyle = `rgba(4,20,32,${0.9 * k})`; oval(c, X, Y + 13 + w * 0.8, rx, ry); c.stroke();
+                c.lineWidth = w * 0.6; c.strokeStyle = `rgba(236,250,255,${k})`; oval(c, X, Y + 12, rx, ry, Math.PI * 0.96, Math.PI * 2.04); c.stroke(); c.strokeStyle = `rgba(255,196,130,${0.7 * k})`; oval(c, X, Y + 12, rx, ry, Math.PI * 0.14, Math.PI * 0.86); c.stroke();
             }
+            const a = Math.exp(-(t - s) / 70); S.puff(c, X, Y + 12 - 12 * a, 34, "#eafaff", 0.9 * a, 16);       // the drop that jumps up in the middle
         }
         c.restore();
         c.lineWidth = 9; c.strokeStyle = "rgba(190,222,238,0.85)"; oval(c, X, Y, RX, RY); c.stroke(); c.lineWidth = 3; c.strokeStyle = "rgba(20,44,60,0.8)"; oval(c, X, Y + 5, RX - 6, RY - 4); c.stroke();
@@ -148,12 +183,21 @@ function gate(c, S) {
     c.fillStyle = shade(c, 0, -400, 0, 500, [[0, "rgba(4,9,18,0.3)"], [0.6, "rgba(5,11,20,0.58)"], [1, "rgba(3,6,10,0.5)"]]); c.fillRect(-930, -530, 1860, 1070);
     for (let i = 0; i < 26; i++) S.puff(c, -900 + hash(i) * 1800, FL - 10 - hash(i + 3) * 190, 260 + hash(i + 5) * 200, "#6f9db8", 0.1, 60 + hash(i + 7) * 60);
 }
-const gatePic = (S) => S.bake("gate", 1840, 1060, (b) => gate(b, S)), jeepPic = (S) => S.bake("jeep", 440, 240, (b) => { b.translate(0, 104); jeep(b); });
+const gatePic = (S) => S.bake("gate", 1840, 1060, (b) => gate(b, S)), jeepPic = (S) => S.bake("jeep", 440, 240, (b) => { b.translate(0, 104); jeep(b); wetDown(S, b); });
 function flame(S, c, x, y, t, s, seed) {
     const fl = 0.85 + 0.15 * Math.sin(t * 0.021 + seed) * Math.sin(t * 0.013 + seed * 3);
     c.save(); c.globalCompositeOperation = "lighter"; S.puff(c, x, y - 20 * s, 230 * s * fl, "#ff7a1e", 0.55); S.puff(S.g, x, y - 26 * s, 60 * s, "#ff8a2a", 0.8 * fl);
     for (let i = 0; i < 11; i++) { const k = (t * 0.0017 + i / 11 + seed) % 1, w = Math.sin(t * 0.011 + i * 2.2 + seed) * 12 * k * s, r = (26 * (1 - k) ** 0.8 + 4) * s; S.puff(c, x + w - k * 14 * s, y - k * 92 * s, r, k < 0.35 ? "#fff0b0" : k < 0.65 ? "#ffa833" : "#ff4a12", 0.85 * (1 - k), r * 1.6); }
     c.restore();
+}
+/** Night, rain and mud over the finished jeep: dark on the side away from the lamps, a wet edge on top. */
+function wetDown(S, c) {
+    c.globalCompositeOperation = "source-atop";
+    c.fillStyle = shade(c, 0, -210, 0, 0, [[0, "rgba(8,14,22,0.35)"], [0.45, "rgba(6,10,16,0.45)"], [1, "rgba(3,5,8,0.86)"]]); c.fillRect(-220, -240, 440, 260);
+    c.fillStyle = shade(c, -200, 0, 190, 0, [[0, "rgba(2,4,8,0.55)"], [0.6, "rgba(2,4,8,0.12)"], [1, "rgba(255,225,170,0.12)"]]); c.fillRect(-220, -240, 440, 260);
+    for (let i = 0; i < 260; i++) { const x = -190 + hash(i) * 390, h = hash(i + 4) ** 2.2 * 62, r = 1 + 4 * hash(i + 9) ** 3; c.fillStyle = `rgba(${52 + 20 * hash(i)},${38 + 12 * hash(i)},24,${0.35 + 0.4 * hash(i + 6)})`; c.beginPath(); c.ellipse(x, -18 - h, r * 1.5, r, 0, 0, TAU); c.fill(); }     // mud
+    c.strokeStyle = "rgba(200,226,240,0.45)"; c.lineWidth = 1; for (let i = 0; i < 46; i++) { const x = -170 + hash(i + 31) * 340, y = -112 + hash(i + 2) * 34; c.beginPath(); c.moveTo(x, y); c.lineTo(x + 1.5, y + 4 + 13 * hash(i + 7)); c.stroke(); }   // water runs
+    c.globalCompositeOperation = "source-over"; c.fillStyle = "rgba(190,220,238,0.75)"; c.fillRect(-174, -113.5, 112, 1.6); c.fillRect(16, -117.5, 132, 1.6); c.fillStyle = "rgba(255,190,120,0.5)"; c.fillRect(-140, -200, 118, 1.8);
 }
 /** The park jeep from the side, nose to the right. Wheels at y = 0. */
 function jeep(c) {
@@ -164,9 +208,9 @@ function jeep(c) {
     c.fillStyle = "rgba(235,245,250,0.5)"; c.fillRect(-176, -113, 116, 3); c.fillRect(14, -117, 136, 3);
     c.strokeStyle = "#12171a"; c.lineWidth = 3; c.beginPath(); c.moveTo(14, -112); c.lineTo(14, -60); c.moveTo(-58, -98); c.lineTo(-58, -60); c.stroke();
     P("rgba(150,190,205,0.22)", [-18, -188], [18, -118], [-4, -118], [-30, -186]);
-    for (const [x, hair] of [[-30, "#2b1d14"], [-100, "#7d5c34"]]) {    // two people on the seats
-        c.fillStyle = "#1d2a30"; c.beginPath(); c.moveTo(x - 24, -100); c.quadraticCurveTo(x - 24, -136, x - 6, -141); c.quadraticCurveTo(x + 14, -138, x + 18, -100); c.fill();
-        c.fillStyle = "#8a6a52"; c.beginPath(); c.moveTo(x - 8, -138); c.lineTo(x + 5, -138); c.lineTo(x + 8, -146); c.quadraticCurveTo(x + 14, -152, x + 11, -160); c.quadraticCurveTo(x + 6, -172, x - 6, -168); c.quadraticCurveTo(x - 13, -158, x - 8, -138); c.fill();
+    for (const [x, hair] of [[-30, "#0f0b08"], [-100, "#2a2013"]]) {    // two people on the seats
+        c.fillStyle = "#10181c"; c.beginPath(); c.moveTo(x - 24, -100); c.quadraticCurveTo(x - 24, -136, x - 6, -141); c.quadraticCurveTo(x + 14, -138, x + 18, -100); c.fill();
+        c.fillStyle = "#3a2a21"; c.beginPath(); c.moveTo(x - 8, -138); c.lineTo(x + 5, -138); c.lineTo(x + 8, -146); c.quadraticCurveTo(x + 14, -152, x + 11, -160); c.quadraticCurveTo(x + 6, -172, x - 6, -168); c.quadraticCurveTo(x - 13, -158, x - 8, -138); c.fill();
         c.fillStyle = hair; c.beginPath(); c.moveTo(x + 11, -163); c.quadraticCurveTo(x + 6, -176, x - 8, -172); c.quadraticCurveTo(x - 18, -162, x - 11, -146); c.quadraticCurveTo(x - 6, -152, x - 4, -160); c.closePath(); c.fill();
     }
     c.strokeStyle = "#1b2226"; c.lineWidth = 8; c.beginPath(); c.moveTo(-150, -112); c.lineTo(-140, -196); c.lineTo(-22, -198); c.lineTo(20, -116); c.moveTo(-58, -110); c.lineTo(-56, -196); c.stroke(); c.strokeStyle = "rgba(150,180,195,0.6)"; c.lineWidth = 2; c.beginPath(); c.moveTo(-142, -199); c.lineTo(-22, -201); c.lineTo(22, -120); c.stroke();
@@ -180,39 +224,54 @@ function jeep(c) {
 }
 
 function rex(S, c, t, o) {
-    const k = [1, o.lamp, o.bolt], th = -o.jaw, PX = 112, PY = 34, lit = 0.35 + 0.65 * o.lamp, L = (r, g, b) => `rgb(${r * lit},${g * lit},${b * lit})`;
+    const k = [1, o.lamp, o.bolt], th = -o.jaw, PX = 112, PY = 34, lit = 0.12 + 0.88 * o.lamp, L = (r, g, b) => `rgb(${r * lit},${g * lit},${b * lit})`, open = clamp(o.jaw * 3);
     const J = (x, y) => [PX + (x - PX) * Math.cos(th) - (y - PY) * Math.sin(th), PY + (x - PX) * Math.sin(th) + (y - PY) * Math.cos(th)];
     const inJaw = (fn) => { c.save(); c.translate(PX, PY); c.rotate(th); c.translate(-PX, -PY); fn(); c.restore(); };
     drawPart(S, c, "rexN", REX_NECK, k);
     c.save(); c.translate(120, 10); c.rotate(o.head); c.translate(-120, -10);
     if (o.jaw > 0.04) {
-        const a = J(-236, 60), b = J(-60, 76), p = J(0, 46), q = J(96, 60), g = c.createRadialGradient(60, 60, 10, -60, 90, 300); g.addColorStop(0, "#050102"); g.addColorStop(0.45, L(58, 12, 11)); g.addColorStop(1, L(150, 56, 46));
-        c.fillStyle = g; c.beginPath(); c.moveTo(-262, 34); c.quadraticCurveTo(-120, 14, 60, 30); c.lineTo(140, 50); c.lineTo(...J(80, 70)); c.lineTo(...b); c.lineTo(...a); c.quadraticCurveTo(-150, 90, -262, 34); c.fill();
-        c.strokeStyle = `rgba(${230 * lit},${120 * lit},${104 * lit},0.35)`; c.lineWidth = 5; for (let i = 0; i < 8; i++) { const x = -214 + i * 30; c.beginPath(); c.moveTo(x, 40); c.quadraticCurveTo(x + 10, 54, x + 26, 38); c.stroke(); }   // palate
-        inJaw(() => {                                                    // tongue
-            c.fillStyle = shade(c, 0, -6, 0, 70, [[0, L(236, 128, 112)], [0.5, L(168, 58, 52)], [1, "#2a0808"]]); c.beginPath(); c.moveTo(70, 70); c.bezierCurveTo(30, -4, -60, 4, -120, 22); c.bezierCurveTo(-170, 34, -206, 20, -212, 36); c.bezierCurveTo(-206, 64, -120, 72, 70, 92); c.fill();
-            c.strokeStyle = `rgba(255,225,205,${0.5 * lit})`; c.lineWidth = 4; c.beginPath(); c.moveTo(20, 26); c.bezierCurveTo(-30, 8, -80, 14, -128, 28); c.stroke();
+        const a = J(-250, 70), b = J(-60, 80), back = J(76, 70);
+        const hole = () => { c.beginPath(); c.moveTo(-280, 40); c.quadraticCurveTo(-120, 20, 60, 40); c.lineTo(120, 50); c.lineTo(...back); c.lineTo(...b); c.lineTo(...a); c.quadraticCurveTo(-190, 100, -280, 40); c.closePath(); };
+        c.save(); hole(); c.clip();
+        const g = c.createRadialGradient(70, 84, 20, -10, 90, 290); g.addColorStop(0, "#020001"); g.addColorStop(0.36, L(20, 4, 4)); g.addColorStop(0.7, L(84, 24, 20)); g.addColorStop(1, L(150, 62, 50)); c.fillStyle = g; c.fillRect(-330, -20, 520, 420);
+        c.globalAlpha = 0.5; c.drawImage(part(S, "rexF", REX_FANGS), -262, 12, 300, 118); c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = 0.16 * o.lamp; c.drawImage(S.sprites.get("rexF1"), -262, 12, 300, 118); c.restore(); c.globalAlpha = 1;      // the far row, in shadow
+        for (let i = 0; i < 11; i++) { const x = -250 + i * 24, d = 24 + i * 3.4, f = (1 - i / 11) ** 1.3; c.strokeStyle = `rgba(0,0,0,${0.55 * f})`; c.lineWidth = 7; c.beginPath(); c.moveTo(x, 44); c.quadraticCurveTo(x + 18, 44 + d, x + 50, 46); c.stroke(); c.strokeStyle = `rgba(${236 * lit},${140 * lit},${120 * lit},${0.5 * f})`; c.lineWidth = 2.4; c.beginPath(); c.moveTo(x + 4, 46); c.quadraticCurveTo(x + 21, 40 + d, x + 50, 44); c.stroke(); }     // ridges of the palate
+        c.restore();
+        inJaw(() => {                                                    // tongue: thick at the root, dark in the throat, wet on top
+            c.globalAlpha = 0.45; c.drawImage(part(S, "rexL", REX_LOW), -250, -34, 300, 118); c.globalAlpha = 1;
+            const tongue = () => { c.beginPath(); c.moveTo(96, 80); c.bezierCurveTo(70, -14, -20, -14, -90, 18); c.bezierCurveTo(-140, 38, -190, 22, -214, 38); c.bezierCurveTo(-222, 58, -150, 78, 96, 100); c.closePath(); };
+            tongue(); c.fillStyle = shade(c, -210, 0, 70, 0, [[0, L(188, 92, 80)], [0.45, L(140, 54, 46)], [0.8, L(48, 13, 12)], [1, "#0a0202"]]); c.fill();
+            c.save(); tongue(); c.clip(); c.fillStyle = shade(c, 0, 10, 0, 74, [[0, "rgba(0,0,0,0)"], [1, "rgba(10,0,0,0.85)"]]); c.fillRect(-230, -20, 340, 130);
+            c.strokeStyle = "rgba(40,6,6,0.6)"; c.lineWidth = 6; c.beginPath(); c.moveTo(60, 18); c.bezierCurveTo(0, 4, -80, 24, -190, 42); c.stroke();
+            c.strokeStyle = `rgba(255,236,220,${0.75 * lit})`; c.lineWidth = 3; for (let i = 0; i < 9; i++) { const x = -196 + i * 22, y = 33 - 22 * Math.sin(clamp((i + 0.6) / 9) * 2.1) ** 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x + 8 + 9 * hash(i), y - 3); c.stroke(); } c.restore();
         });
-        c.fillStyle = shade(c, 10, 0, 130, 0, [[0, L(120, 44, 34)], [1, L(70, 48, 32)]]); c.beginPath(); c.moveTo(14, 48); c.quadraticCurveTo(78, 70, ...p); c.lineTo(...q); c.lineTo(150, 76); c.lineTo(120, 20); c.closePath(); c.fill();     // cheek skin between the jaws
-        c.strokeStyle = "rgba(20,6,4,0.5)"; c.lineWidth = 4; for (let i = 1; i < 4; i++) { const m = i / 4; c.beginPath(); c.moveTo(20 + m * 70, 42); c.quadraticCurveTo(80 + m * 34, 60, lerp(p[0], q[0], m), lerp(p[1], q[1], m)); c.stroke(); }
+        const p = [78, 66], q = J(62, 62), mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;                  // skin across the corner of the mouth
+        c.save(); c.translate(mx - 20, my); c.rotate(th / 2); c.scale(1, Math.max(0.2, Math.hypot(p[0] - q[0], p[1] - q[1]) / 74)); drawPart(S, c, "rexC", REX_CHEEK, [1, o.lamp * 0.75, o.bolt * 0.3]); c.restore();
+        if (open > 0.6) for (let i = 0; i < 5; i++) {                       // threads of spit, they stretch and shiver
+            const x = [-236, -180, -120, -66, -24][i], A = [x + 12, 92 - (i > 2 ? 10 : 0)], B = J(x + 30, 40 + 6 * hash(i)), s = 16 * Math.sin(t * 0.012 + i * 2); if (i % 2 && o.jaw > 0.5) continue;
+            c.strokeStyle = `rgba(235,240,245,${0.34 * lit})`; c.lineWidth = 1.7; c.beginPath(); c.moveTo(...A); c.quadraticCurveTo((A[0] + B[0]) / 2 + 16 + s * 0.4, (A[1] + B[1]) / 2 + s * 0.3, ...B); c.stroke();
+        }
     }
-    inJaw(() => drawPart(S, c, "rexJ", REX_JAW, k)); drawPart(S, c, "rexT", REX_TOP, k);
-    const e = 0.4 + 0.6 * Math.max(o.lamp, o.bolt), E = (r, g, b) => `rgb(${r * e},${g * e},${b * e})`;       // amber eye; the slit closes in the headlights
-    c.save(); c.translate(0, -112); c.rotate(0.1); c.scale(0.74, 0.74); c.fillStyle = "#0a0604"; c.beginPath(); c.ellipse(0, 0, 22, 16, 0, 0, TAU); c.fill(); c.beginPath(); c.ellipse(0, 2, 18, 12.5, 0, 0, TAU); c.clip();
-    const eg = c.createRadialGradient(0, 2, 2, 0, 2, 17); eg.addColorStop(0, E(255, 214, 84)); eg.addColorStop(0.65, E(224, 130, 22)); eg.addColorStop(1, "#2b1003"); c.fillStyle = eg; c.fillRect(-24, -18, 48, 38);
-    c.fillStyle = "#050201"; c.beginPath(); c.ellipse(-2, 2, 6 - 3.4 * o.lamp, 12, 0.1, 0, TAU); c.fill(); c.fillStyle = `rgba(255,255,255,${0.95 * e})`; c.beginPath(); c.ellipse(-8, -3, 3.4, 2.6, 0, 0, TAU); c.fill(); c.fillStyle = "rgba(8,4,2,0.75)"; c.fillRect(-24, -20, 48, 14); c.restore();
-    c.save(); c.globalCompositeOperation = "lighter"; S.puff(c, -5, -112, 26, "#ffc04a", 0.4 * o.lamp); c.restore();
+    inJaw(() => { c.save(); c.translate(0, 20 * (1 - open)); drawPart(S, c, "rexL", REX_LOW, k); c.restore(); drawPart(S, c, "rexJ", REX_JAW, k); });
+    c.save(); c.translate(0, -24 * (1 - open)); drawPart(S, c, "rexF", REX_FANGS, k); c.restore(); drawPart(S, c, "rexT", REX_TOP, k);      // the lip hides the teeth until the mouth opens
+    const e = 0.25 + 0.75 * Math.max(o.lamp, o.bolt * 0.7), E = (r, g, b) => `rgb(${r * e},${g * e},${b * e})`;       // a small amber eye under the brow; the pupil closes in the headlights
+    c.save(); c.translate(-10, -110); c.rotate(0.12); c.fillStyle = "#040201"; c.beginPath(); c.ellipse(0, 0, 19, 13, 0, 0, TAU); c.fill(); c.beginPath(); c.moveTo(-15, 2); c.quadraticCurveTo(-4, -10, 14, -3); c.quadraticCurveTo(6, 10, -15, 2); c.clip();
+    const eg = c.createRadialGradient(-1, 0, 1, -1, 0, 12); eg.addColorStop(0, E(255, 206, 92)); eg.addColorStop(0.6, E(205, 118, 24)); eg.addColorStop(1, "#1d0a02"); c.fillStyle = eg; c.fillRect(-20, -14, 40, 28);
+    c.fillStyle = "#030101"; c.beginPath(); c.arc(-1, -0.5, 6.4 - 3.4 * o.lamp, 0, TAU); c.fill(); c.fillStyle = "rgba(6,3,2,0.6)"; c.fillRect(-20, -16, 40, 11); c.fillStyle = `rgba(255,255,255,${0.95 * e})`; c.beginPath(); c.ellipse(-5, -3, 2.2, 1.7, 0, 0, TAU); c.fill(); c.restore();
+    c.strokeStyle = `rgba(190,215,235,${0.3 + 0.4 * o.bolt})`; c.lineWidth = 1.6;                                // water drips off the chin and the lip
+    for (let i = 0; i < 12; i++) { const u = (t * 0.0021 + hash(i)) % 1, h = i < 6 ? [-290 + i * 50, 60] : J(-270 + (i - 6) * 50, 136 + (i - 6) * 5); c.beginPath(); c.moveTo(h[0], h[1] + 190 * u * u); c.lineTo(h[0], h[1] + 190 * u * u + 6 + 16 * u); c.stroke(); }
     c.restore();
 }
 
 function park(S, t) {
     const { ctx } = S, hw = S.hw, after = t - HIT, T = t / 1000;
-    const roar = keys(t, [[HIT - 190, 0], [HIT, 1, ease.out3], [2900, 1], [3350, 0.35]]), step = t > STEP ? Math.exp(-(t - STEP) / 130) : 0;
-    const bolt = Math.max(Math.exp(-(t - CUT) / 230), after >= 0 ? Math.exp(-after / 420) : 0);
+    // the mouth stays open to the end; the last lightning leaves the head as an outline over the dying headlights
+    const roar = keys(t, [[HIT - 190, 0], [HIT, 1, ease.out3], [2900, 0.94], [END, 0.86], [END + 160, 1.04, ease.out3], [3900, 1]]), step = t > STEP ? Math.exp(-(t - STEP) / 130) : 0, last = t - END;
+    const bolt = Math.max(Math.exp(-(t - CUT) / 230), after >= 0 ? 0.8 * Math.exp(-after / 420) : 0, last >= 0 ? Math.exp(-Math.max(0, last - 90) / 900) : 0);
     const cam = {
         x: aside(S, 0.45) + keys(t, [[CUT, -110], [HIT - 60, 0], [3600, -20]]), y: keys(t, [[CUT, 26], [HIT, -8], [3600, 0]]), roll: keys(t, [[CUT, -0.012], [HIT, 0.018], [3700, 0.004]]),
         zoom: keys(t, [[CUT, 1], [HIT - 60, 1.07], [HIT + 130, 1.17, ease.out3], [3800, 1.1]]), shake: step * 12 + (after > 0 ? 13 * Math.exp(-after / 420) : 0) };
-    const rise = keys(t, [[CUT, 0], [STEP, 0.62], [1660, 0.66], [HIT, 1]]), lamp = keys(t, [[CUT, 0.1], [STEP, 0.55], [HIT - 80, 1], [3800, 0.95]]);
+    const rise = keys(t, [[CUT, 0], [STEP, 0.62], [1660, 0.66], [HIT, 1]]), lamp = keys(t, [[CUT, 0.04], [STEP, 0.4], [HIT - 80, 1], [END - 10, 0.95], [END + 120, 0.5], [3900, 0.42]]), jl = keys(t, [[END - 10, 1], [END + 120, 0.5], [3900, 0.4]]);
     ctx.fillStyle = "#04070b"; ctx.fillRect(-hw, -500, S.w, 1000);
     S.cam(cam, 0.62, (c) => {
         wide(S, c, gatePic(S), -920, -530, 1840, 1060);
@@ -222,17 +281,17 @@ function park(S, t) {
         c.restore();
         for (const s of [-1, 1]) { const x = GX + s * 248, y = -316; c.fillStyle = "#0d0a08"; c.beginPath(); poly(c, [[x - 34, y - 6], [x + 34, y - 6], [x + 20, y + 18], [x - 20, y + 18]]); c.fill(); flame(S, c, x, y - 8, t, 1.05, 0.4 + s * 0.2); }
         const blink = 0.5 + 0.5 * Math.sin(T * 7); for (let i = 0; i < 4; i++) { const x = GX + 420 + i * 185; S.puff(c, x, -204, 34, "#ffb02e", 0.8 * blink); S.puff(S.g, x, -204, 16, "#ffb02e", 0.8 * blink); }
-        if (t < CUT + 420) boltLine(S, (t - CUT) / 420);
+        if (t < CUT + 420) boltLine(S, (t - CUT) / 420); else if (last >= 0 && last < 420) boltLine(S, last / 420, -560);
     });
     S.cam(cam, 0.85, (c) => {                                            // jeep and its beams in the rain
-        c.save(); c.translate(-470, 258); c.drawImage(jeepPic(S), -220, -224, 440, 240);
-        c.globalCompositeOperation = "lighter";
-        for (const [x0, y, a] of [[182, -88, 1], [-16, -209, 0.5]]) { c.fillStyle = shade(c, x0, 0, x0 + 820, 0, [[0, `rgba(255,232,180,${0.2 * a})`], [0.35, `rgba(255,214,150,${0.09 * a})`], [1, "rgba(255,200,130,0)"]]); for (const q of [1, 0.72, 0.45, 0.2]) { c.beginPath(); poly(c, [[x0, y - 6], [x0 + 820, y - 120 - 250 * q], [x0 + 820, y - 120 + 200 * q], [x0, y + 6]]); c.fill(); } S.puff(c, x0, y, 90 * a + 20, "#ffe9bb", 0.95); S.puff(S.g, x0 - 470, y + 258, 46, "#ffe2a8", 0.9 * a); }
+        c.save(); c.translate(-470, 258); c.globalAlpha = 0.3; c.save(); c.scale(1, -0.62); c.drawImage(jeepPic(S), -220, -224, 440, 240); c.restore(); c.globalAlpha = 1; c.drawImage(jeepPic(S), -220, -224, 440, 240);
+        c.globalCompositeOperation = "lighter"; c.globalAlpha = jl;
+        for (const [x0, y, a] of [[182, -88, 1], [-16, -209, 0.5]]) { c.fillStyle = shade(c, x0, 0, x0 + 820, 0, [[0, `rgba(255,232,180,${0.2 * a})`], [0.35, `rgba(255,214,150,${0.09 * a})`], [1, "rgba(255,200,130,0)"]]); for (const q of [1, 0.72, 0.45, 0.2]) { c.beginPath(); poly(c, [[x0, y - 6], [x0 + 820, y - 120 - 250 * q], [x0 + 820, y - 120 + 200 * q], [x0, y + 6]]); c.fill(); } S.puff(c, x0, y, 90 * a + 20, "#ffe9bb", 0.95); S.puff(S.g, x0 - 470, y + 258, 46, "#ffe2a8", 0.9 * a * jl); }
         S.puff(c, 400, 12, 330, "#ffd596", 0.42, 34); S.puff(c, -184, -88, 60, "#ff2a1a", 0.8); c.restore();
     });
     S.cam(cam, 1.12, (c) => {                                            // walks in from the right, lowers, throws the head up, roars
         c.save(); c.translate(lerp(800, 196, rise) + Math.max(0, hw - 800) * 0.3, keys(t, [[CUT, -170], [STEP, -60], [1680, 0], [HIT, -96, ease.out2], [3800, -84]]) + step * 10 + Math.sin(T * 5) * 3); c.scale(1.14, 1.14);
-        rex(S, c, t, { head: keys(t, [[CUT, -0.1], [STEP, -0.16], [1720, -0.2], [HIT, 0.2, ease.out3], [2900, 0.16], [3500, 0.02]]) + roar * Math.sin(t * 0.043) * 0.012, jaw: 0.05 + roar * 0.64 + roar * Math.sin(t * 0.06) * 0.016, lamp, bolt: 0.2 + 0.95 * bolt });
+        rex(S, c, t, { head: keys(t, [[CUT, -0.1], [STEP, -0.16], [1720, -0.2], [HIT, 0.2, ease.out3], [2900, 0.16], [3500, 0.02]]) + roar * Math.sin(t * 0.043) * 0.012, jaw: 0.05 + roar * 0.64 + roar * Math.sin(t * 0.06) * 0.016, lamp, bolt: 0.16 + 0.95 * bolt });
         c.restore();
         if (roar > 0.05) { const m = (after + 120) * 0.0016; c.save(); c.globalCompositeOperation = "lighter"; for (let i = 0; i < 26; i++) { if (m < i / 26) break; const k = (m - i / 26) % 1; S.puff(c, -40 - k * 520, 70 + (hash(i) - 0.5) * 240 * k + k * 40, 50 + 170 * k, "#f2e6d2", 0.42 * roar * (1 - k) * clamp(k * 5), 40 + 90 * k); } c.restore(); }   // breath
         S.sparks({ t0: HIT - 20, n: 46, x: -40, y: 80, speed: [500, 2300], dir: Math.PI - 0.05, spread: 0.95, cols: ["#ffeccb", "#cfe6f2"], seed: 4, life: [260, 700], grav: 900, w: 2.6, trail: 22 });
@@ -241,48 +300,36 @@ function park(S, t) {
     for (const [n, v, w, a, l] of [[90, 1.7, 1.5, 0.2, 46], [34, 2.4, 2.8, 0.22, 100]]) { ctx.strokeStyle = `rgba(196,220,236,${a + bolt * 0.18})`; ctx.lineWidth = w; ctx.beginPath(); for (let i = 0; i < n; i++) { const y = ((t * v * (0.85 + 0.3 * hash(i + n)) + hash(i * 3 + n) * 1200) % 1200) - 620, x = (hash(i + n * 2) - 0.5) * S.w * 1.25 - y * (sx / 700); ctx.moveTo(x, y); ctx.lineTo(x - (sx * l) / 700, y + l); } ctx.stroke(); }
     ctx.strokeStyle = "rgba(200,225,240,0.4)"; ctx.lineWidth = 1.5; ctx.beginPath(); for (let i = 0; i < 46; i++) { const u = t * 0.004 + hash(i), k = u % 1, n = Math.floor(u), x = (hash(i * 7 + n) - 0.5) * S.w, y = 290 + hash(i * 5 + n) * 200; ctx.moveTo(x + 14 * k + 4, y); ctx.ellipse(x, y, 4 + 14 * k, 1 + 4 * k, 0, 0, TAU); } ctx.stroke();
 }
-function boltLine(S, k) {
-    const r = rng(12), a = (1 - k) ** 1.5, pts = [], b = []; let x = 170, y = -500;
+function boltLine(S, k, dx = 0) {
+    const r = rng(12), a = (1 - k) ** 1.5, pts = [], b = []; let x = 170 + dx, y = -500;
     for (let i = 0; i < 13; i++) { pts.push([x, y]); x += (r() - 0.42) * 74; y += 34 + r() * 20; }
     [x, y] = pts[4]; for (let i = 0; i < 7; i++) { b.push([x, y]); x += 24 + r() * 34; y += 20 + r() * 30; }
     S.beam((c) => poly(c, pts, false), "#8fc4ff", 5, a); S.beam((c) => poly(c, b, false), "#8fc4ff", 2.4, a * 0.8);
 }
 
-/* ---------- the word: heavy hand-cut letters, yellow to red with a black edge ---------- */
-function letters(S, size) {
-    const L = S.title(size, 2.15), w = size * 0.2, e = w * 0.46, mid = w * 0.43, out = [];
-    if (!L) return null;
-    for (const g of L.glyphs) for (const l of g.lines) for (let i = 1; i < l.length; i++) {       // every stroke is a wedge of its own
-        const a = l[i - 1], b = l[i], an = Math.atan2(b[1] - a[1], b[0] - a[0]), u = [Math.cos(an), Math.sin(an)], n = out.length, h = (k) => w * (0.46 + 0.17 * hash(n * 7 + k));
-        const A = [a[0] - u[0] * e, a[1] - u[1] * e], B = [b[0] + u[0] * e, b[1] + u[1] * e], m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], o = (p, d) => [p[0] - u[1] * d, p[1] + u[0] * d];
-        out.push([o(A, h(1)), o(m, mid), o(B, h(2)), o(B, -h(3)), o(m, -mid), o(A, -h(4))]);
-    }
-    return out;
-}
+/* ---------- the word: heavy hand-cut letters, yellow with one red line round them ---------- */
 function wordPic(S) {
-    const size = 100, W = Math.min(S.w, 1500);
-    return S.bake("word" + S.text, W, 280, (c) => {
-        const L = letters(S, size), gr = shade(c, 0, -58, 0, 58, [[0, "#ffe24a"], [0.42, "#ffb01c"], [0.62, "#f0521a"], [1, "#b3120c"]]);
-        const run = (lw, col) => {
-            c.lineWidth = lw; c.strokeStyle = c.fillStyle = col; c.lineJoin = "miter"; c.miterLimit = 2; c.beginPath();
-            if (L) { for (const p of L) poly(c, p); if (lw) c.stroke(); for (const p of L) { c.beginPath(); poly(c, p); c.fill(); } return; }
-            c.textAlign = "center"; c.textBaseline = "middle"; S.fitText(c, S.text, "900 $px Impact, system-ui, sans-serif", size); if (lw) c.strokeText(S.text, 0, 0); c.fillText(S.text, 0, 0);
-        };
-        c.shadowColor = "rgba(0,0,0,0.9)"; c.shadowBlur = 26; run(21, "#0a0503"); c.shadowBlur = 0; run(13, "#d8200f"); run(7, "#140604"); run(0, gr);
-    });
+    const W = Math.min(S.w, 1400);
+    return S.bake("word" + S.text, W, 220, (c, b) => carve(b, S.k, (k) => heavy(S, k, { size: 80, track: 2.35, w: 27, sx: 0.97 }), (d, nx, ny, x, y) => {
+        if (d < -9.5) return [4, 2, 1, clamp((d + 18) / 8.5) ** 2 * 0.8];
+        if (d < -4) { const a = clamp(d + 9.5), z = clamp(d + 9.5) * (1 - 0.35 * clamp((y + 50) / 100)); return [205 * z, 24 * z, 14 * z, 0.8 + 0.2 * a]; }
+        if (d < 0) return [14, 4, 2, 1];
+        const bevel = clamp(1 - d / 6), l = clamp(0.5 - (nx * 0.5 + ny * 0.85)) * 1.3, v = 1 - 0.3 * clamp((y + 44) / 88), n = 0.9 + 0.2 * fbm(x / 5, y / 26, 3), m = lerp(1, 0.45 + 0.8 * l, bevel) * v * n;
+        return [255 * m, (206 - 26 * clamp((y + 44) / 88)) * m, 34 * m, clamp(d * 1.5 + 0.4)];
+    }, { rough: 1.5, r: 1.6, reach: 18 }));
 }
 function title(S, t) {
-    const k = seg(t, HIT + 260, HIT + 560, ease.out4), s = lerp(1.5, 1, k) * (1 + (t - HIT) * 0.000016), W = Math.min(S.w, 1500), { ctx } = S;
-    const b = wordPic(S);
-    ctx.save(); ctx.globalAlpha = clamp(k * 1.6); ctx.translate(0, 356); ctx.scale(s, s); ctx.drawImage(b, -W / 2, -140, W, 280); ctx.restore();
+    const k = seg(t, HIT + 260, HIT + 560, ease.out4), s = lerp(1.4, 1, k) * (1 + (t - HIT) * 0.000016), W = Math.min(S.w, 1400), { ctx } = S, b = wordPic(S);
+    ctx.globalAlpha = k; ctx.fillStyle = shade(ctx, 0, 190, 0, 420, [[0, "rgba(2,4,8,0)"], [0.5, "rgba(2,4,8,0.62)"], [1, "rgba(2,4,8,0.9)"]]); ctx.fillRect(-S.hw, 190, S.w, 320); ctx.globalAlpha = 1;
+    ctx.save(); ctx.globalAlpha = clamp(k * 1.6); ctx.translate(0, 318); ctx.scale(s, s); ctx.drawImage(b, -W / 2, -110, W, 220); ctx.restore();
 }
 
 export default {
-    id: "film-storm-rex", dur: 3800, hit: HIT, hold: 40,
+    id: "film-storm-rex", dur: 3900, hit: HIT, hold: 40,
     draw(S, t) {
-        if (!S.baked.has("gate")) warm(S, [[REX_NECK, "rexN"], [REX_JAW, "rexJ"], [REX_TOP, "rexT"]], [gatePic(S), jeepPic(S), wordPic(S)]);     // nothing is painted or sent to the card later
+        if (!S.baked.has("gate")) warm(S, [[REX_NECK, "rexN"], [REX_JAW, "rexJ"], [REX_TOP, "rexT"], [REX_FANGS, "rexF"], [REX_LOW, "rexL"], [REX_CHEEK, "rexC"]], [gatePic(S), jeepPic(S), wordPic(S)]);     // nothing is painted or sent to the card later
         if (t < CUT) cup(S, t); else park(S, t);
         S.bloom(0.9); if (t > HIT + 260) title(S, t);
-        S.flash(t >= CUT ? 0.3 * Math.exp(-(t - CUT) / 90) : 0, "#bfe0ff"); S.bars = barsFor(S, 0.4, 426); S.grainA = 0.06;
+        S.flash(t >= CUT ? 0.22 * Math.exp(-(t - CUT) / 90) + (t >= END ? 0.16 * Math.exp(-(t - END) / 120) : 0) : 0, "#bfe0ff"); S.bars = barsFor(S, 0.4, 406); S.grainA = 0.06;
     },
 };

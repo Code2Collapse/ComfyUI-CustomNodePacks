@@ -6,7 +6,7 @@
  * headlights or a beam can light the creature on every frame for the price of a few drawImage calls.
  * The work runs while the scene file loads, in slices of a few ms, so the page never stands still.
  */
-import { TAU, clamp, curve, hash, rgba, rng } from "./lib.mjs";
+import { TAU, clamp, curve, hash, limb, rgba, rng, traceLine } from "./lib.mjs";
 
 const _ch = new MessageChannel(), _wait = [];
 _ch.port1.onmessage = () => _wait.shift()?.();
@@ -55,24 +55,44 @@ const _read = (W, H, q, box, fn, bg) => {
     c.setTransform(q, 0, 0, q, -box[0] * q, -box[1] * q); c.lineJoin = "round"; c.lineCap = "round"; fn(c);
     const d = c.getImageData(0, 0, W, H).data; cv.width = cv.height = 1; return d;
 };
-/**
- * box [x0, y0, x1, y1] in units, q pixels per unit. mask(c) fills the outline. R = how far in from the edge the body is
- * still round. relief(c) paints grey on mid grey (lighter = higher), amp its height in units. bump(x, y) fine height in
- * units. skin(c) paints the colour. lamps: [{ d: [x, y, z] towards the lamp, c: [r, g, b] strength, wrap, spec, pow, rim,
- * shadow }]. Returns { box, W, H, px: [one RGBA array per lamp] }.
- */
-export async function sculpt({ box, q = 1, mask, R = 60, fat = 1, relief, amp = 20, bump, skin, lamps, soft = 2, ao = 0.06 }) {
-    const W = Math.round((box[2] - box[0]) * q), H = Math.round((box[3] - box[1]) * q), N = W * H;
-    const M = _read(W, H, q, box, mask), K = _read(W, H, q, box, skin), D = new Float32Array(N), rq = R * q;
-    await breathe();
-    for (let i = 0; i < N; i++) D[i] = M[i * 4 + 3] > 127 ? 1e4 : 0;
+/** Distance in pixels to the nearest empty pixel: D is > 0 inside on entry. */
+function chamfer(D, W, H) {
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (!D[i]) continue;
         if (y) D[i] = Math.min(D[i], D[i - W] + 1, x ? D[i - W - 1] + 1.414 : 1e4, x < W - 1 ? D[i - W + 1] + 1.414 : 1e4); if (x) D[i] = Math.min(D[i], D[i - 1] + 1); }
     for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const i = y * W + x; if (!D[i]) continue;
         if (y < H - 1) D[i] = Math.min(D[i], D[i + W] + 1, x ? D[i + W - 1] + 1.414 : 1e4, x < W - 1 ? D[i + W + 1] + 1.414 : 1e4); if (x < W - 1) D[i] = Math.min(D[i], D[i + 1] + 1); }
+}
+/** Outline of a list of muscles, see `form` below. */
+export const blob = (c, form) => { for (const [a, b, r, d, e, q] of form) { c.beginPath(); limb(c, [a, b], [d, e + 0.01], r, q); c.fill(); } };
+const _form = (form, melt) => {
+    const P = form.map(([x, y, r, X, Y, R, z = 0, Z = z, k = melt]) => ({ x, y, r, dx: X - x, dy: Y - y, dr: R - r, z, dz: Z - z, k, m: 1 / ((X - x) ** 2 + (Y - y) ** 2 || 1) }));
+    return (x, y) => {
+        let v = -60;
+        for (const p of P) {
+            const u = x - p.x, w = y - p.y, t = Math.max(0, Math.min(1, (u * p.dx + w * p.dy) * p.m)), r = p.r + p.dr * t, a = u - p.dx * t, b = w - p.dy * t, d = Math.sqrt(a * a + b * b);
+            const h = p.z + p.dz * t + (d < r ? Math.sqrt(r * r - d * d) : (r - d) * 1.6), q = Math.max(0, p.k - Math.abs(h - v)); v = Math.max(h, v) + (q * q) / (4 * p.k);
+        }
+        return v;
+    };
+};
+/**
+ * box [x0, y0, x1, y1] in units, q pixels per unit. mask(c) fills the outline. R = how far in from the edge the body is
+ * still round. relief(c) paints grey on mid grey (lighter = higher), amp its height in units. bump(x, y) fine height in
+ * units. skin(c) paints the colour. lamps: [{ d: [x, y, z] towards the lamp, c: [r, g, b] strength, wrap, spec, pow, rim,
+ * shadow, mul(x, y) how much of it arrives there }]. form: muscles instead of the round edge, [x, y, r, x2, y2, r2, z, z2,
+ * blend] tapered tubes that melt into each other (melt = how softly; blend per muscle). wet(x, y): shine. Returns { box, W, H, px: [one RGBA array per lamp] }.
+ */
+export async function sculpt({ box, q = 1, mask, R = 60, fat = 1, relief, amp = 20, bump, skin, lamps, soft = 2, ao = 0.06, form, melt = 16, round = 0, wet }) {
+    const W = Math.round((box[2] - box[0]) * q), H = Math.round((box[3] - box[1]) * q), N = W * H;
+    const M = _read(W, H, q, box, mask), K = _read(W, H, q, box, skin), D = new Float32Array(N), rq = R * q;
+    await breathe();
+    if (round) { const rr = Math.round(round * q); let m = new Float32Array(N); for (let i = 0; i < N; i++) m[i] = M[i * 4 + 3] / 255; m = blur(m, W, H, rr); for (let i = 0; i < N; i++) M[i * 4 + 3] = 255 * clamp((m[i] - 0.5) * (2 * rr + 1) + 0.5); await breathe(); }
+    for (let i = 0; i < N; i++) D[i] = M[i * 4 + 3] > 127 ? 1e4 : 0;
+    chamfer(D, W, H);
     await breathe();
     let Z = new Float32Array(N); const G = relief ? _read(W, H, q, box, relief, "#808080") : null;
     for (let i = 0; i < N; i++) { const k = 1 - Math.min(1, D[i] / rq); Z[i] = Math.sqrt(1 - k * k) * rq * fat + (G ? ((G[i * 4] - 128) / 127) * amp * q : 0); }
+    if (form) { const f = _form(form, melt); await rows(H, (y) => { const uy = box[1] + y / q; for (let x = 0, i = y * W; x < W; x++, i++) if (M[i * 4 + 3]) Z[i] = f(box[0] + x / q, uy) * q * fat + (G ? ((G[i * 4] - 128) / 127) * amp * q : 0); else Z[i] = -20 * q; }); }
     if (soft) Z = blur(Z, W, H, soft);
     await breathe();
     if (bump) await rows(H, (y) => { const uy = box[1] + y / q; for (let x = 0, i = y * W; x < W; x++, i++) if (M[i * 4 + 3]) Z[i] += bump(box[0] + x / q, uy) * q; });
@@ -85,12 +105,14 @@ export async function sculpt({ box, q = 1, mask, R = 60, fat = 1, relief, amp = 
             const xl = x ? i - 1 : i, xr = x < W - 1 ? i + 1 : i, yu = y ? i - W : i, yd = y < H - 1 ? i + W : i;
             let nx = (Z[xl] - Z[xr]) / 2, ny = (Z[yu] - Z[yd]) / 2; const nl = 1 / Math.sqrt(nx * nx + ny * ny + 1), nz = nl; nx *= nl; ny *= nl;
             const occ = Math.max(0.16, Math.min(1.25, 0.9 + (Z[i] - B[i]) * ao / q));
+            const ux = box[0] + x / q, uy = box[1] + y / q, gl = wet ? wet(ux, uy) : 1;
             for (const l of L) {
+                const mu = l.mul ? l.mul(ux, uy) : 1; if (mu <= 0.002) { l.px[i * 4 + 3] = a; continue; }
                 let df = nx * l.d[0] + ny * l.d[1] + nz * l.d[2]; const w = l.wrap || 0; df = Math.max(0, (df + w) / (1 + w));
                 if (l.shadow && df > 0) { let sh = 1; for (let s = 2, st = 2.2 * q; s < 13; s++) { const r = s * st * (1 + s * 0.12), X = (x + l.sx * r) | 0, Y = (y + l.sy * r) | 0; if (X < 0 || Y < 0 || X >= W || Y >= H) break; const o = Z[Y * W + X] - Z[i] - l.up * r; if (o > 0) sh = Math.min(sh, 1 - o / (5 * q)); } df *= Math.max(l.shadow === true ? 0.06 : l.shadow, sh); }
-                const hh = nx * l.h[0] + ny * l.h[1] + nz * l.h[2], sp = hh > 0 && df > 0 ? (l.spec || 0) * hh ** (l.pow || 24) * Math.min(1, df * 3) : 0;
+                const hh = nx * l.h[0] + ny * l.h[1] + nz * l.h[2], sp = hh > 0 && df > 0 ? gl * (l.spec || 0) * hh ** (l.pow || 24) * Math.min(1, df * 3) : 0;
                 const rm = l.rim ? l.rim * (1 - nz) ** 2 * Math.max(0, nx * l.sx + ny * l.sy) : 0, o = i * 4;
-                for (let k = 0; k < 3; k++) l.px[o + k] = l.c[k] * occ * (K[o + k] * df + 255 * sp + (40 + K[o + k] * 0.8) * rm);
+                for (let k = 0; k < 3; k++) l.px[o + k] = l.c[k] * mu * occ * (K[o + k] * df + 255 * sp + (40 + K[o + k] * 0.8) * rm);
                 l.px[o + 3] = a;
             }
         }
@@ -168,3 +190,34 @@ export function wide(S, c, img, x, y, w, h) {
 export const barsFor = (S, most, keep) => { const b = (1000 - S.w / 2.39) / 2; return b > 0 ? Math.min(most, (500 - keep) / b) : most; };
 /** A tall window shows less at the sides: how far the camera moves towards a subject on the right. */
 export const aside = (S, k) => Math.max(0, 800 - S.hw) * k;
+/**
+ * Carved lettering: paint(c) draws any text or strokes, the edge is worn a little by `rough` (units), and
+ * ink(d, nx, ny, x, y) -> [r, g, b, a] colours each point. d = distance to the edge (+ inside), n = slope of the bevel.
+ * Works the same for our own letters and for a system font, so no alphabet looks poorer than another.
+ */
+export function carve(b, k, paint, ink, { rough = 2, r = 2, reach = 14, seed = 1 } = {}) {
+    const W = b.width, H = b.height, N = W * H, cv = _cv(W, H), c = cv.getContext("2d", { willReadFrequently: true });
+    c.setTransform(k, 0, 0, k, W / 2, H / 2); c.fillStyle = c.strokeStyle = "#fff"; c.lineJoin = "miter"; paint(c);
+    const im = c.getImageData(0, 0, W, H), p = im.data; let m = new Float32Array(N); for (let i = 0; i < N; i++) m[i] = p[i * 4 + 3] / 255;
+    const rr = Math.max(1, Math.round(r * k)); m = blur(m, W, H, rr);
+    const I = new Float32Array(N), O = new Float32Array(N), gn = 2 * rr + 1;
+    for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) { if (m[i] > 0.001) m[i] = (m[i] - 0.5) * gn + (fbm(x / k / 13 + seed, y / k / 13, 3) - 0.5) * 2 * rough * k; else m[i] = -gn; const n = m[i] > 0; I[i] = n ? 1e4 : 0; O[i] = n ? 0 : 1e4; }
+    chamfer(I, W, H); chamfer(O, W, H);
+    for (let i = 0; i < N; i++) I[i] = I[i] > 0 ? Math.max(0, I[i] - 0.5 + Math.min(0.5, m[i]) - 0.5) : -(O[i] - 0.5);
+    const B = blur(I, W, H, Math.max(1, Math.round(1.2 * k)));
+    for (let y = 1, i = W; y < H - 1; y++) for (let x = 0; x < W; x++, i++) {
+        const d = I[i] / k, o = i * 4; if (d < -reach || !x || x === W - 1) { p[o + 3] = 0; continue; }
+        const v = ink(d, (B[i - 1] - B[i + 1]) / 2, (B[i - W] - B[i + W]) / 2, (x - W / 2) / k, (y - H / 2) / k);
+        p[o] = v[0]; p[o + 1] = v[1]; p[o + 2] = v[2]; p[o + 3] = v[3] * 255;
+    }
+    for (let i = 0; i < W; i++) p[i * 4 + 3] = p[(N - W + i) * 4 + 3] = 0;
+    b.getContext("2d").putImageData(im, 0, 0); cv.width = cv.height = 1;
+}
+/** The title in our letters, squeezed sideways by sx, as strokes; any other alphabet in a heavy system font. */
+export function heavy(S, c, { size, track, w, sx = 1, r = 0, cap = "butt", font = "900 $px Impact, 'Arial Black', 'Noto Sans CJK SC', 'Microsoft YaHei', system-ui, sans-serif" }) {
+    const L = S.title(size, track);
+    if (!L) { c.textAlign = "center"; c.textBaseline = "middle"; const f = S.fitText(c, S.text, font, size * 1.25); c.lineJoin = "round"; c.lineWidth = f.size * 0.035; c.fillText(S.text, 0, size * 0.05); c.strokeText(S.text, 0, size * 0.05); return; }
+    const q = Math.min(1, (L.u * 6) / size); c.lineWidth = w * q; c.lineCap = cap; c.lineJoin = "miter"; c.miterLimit = 3; c.beginPath();
+    for (const g of L.glyphs) for (const l of g.lines) traceLine(c, l.map((v) => [v[0] * sx, v[1]]), 1, r * q);
+    c.stroke();
+}
