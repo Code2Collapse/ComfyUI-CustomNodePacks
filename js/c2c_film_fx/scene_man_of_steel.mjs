@@ -4,7 +4,7 @@ import { at, baker, bar, basis, body, cloud, decal, egg, fbm, put, sculpt, sheet
 
 const HIT = 1980, GO = 900;
 const M = { suit: 0, boot: 1, trunk: 1, belt: 2, skin: 3, glove: 3, head: 3, neck: 3, hair: 4, cape: 1 };
-const MATS = [{ col: "#1c4fa8", spec: 0.34, gloss: 20, sheen: 0.35, tex: 0.22, tf: 1.6 }, { col: "#b5121b", spec: 0.34, gloss: 22, sheen: 0.35, tex: 0.12, tf: 1.2 }, { col: "#e7ad22", spec: 0.8, gloss: 30 }, { col: "#d79b78", spec: 0.2, gloss: 16, sheen: 0.12 }, { col: "#07080d", spec: 0.22, gloss: 14, rim: 0.12, tex: 0.5, tf: 1.5 }];
+const MATS = [{ col: "#1c4fa8", spec: 0.34, gloss: 20, sheen: 0.35, tex: 0.22, tf: 1.6 }, { col: "#b5121b", spec: 0.34, gloss: 22, sheen: 0.35, tex: 0.12, tf: 1.2 }, { col: "#e7ad22", spec: 0.8, gloss: 30 }, { col: "#d79b78", spec: 0.2, gloss: 16, sheen: 0.12 }, { col: "#08090f", spec: 0.1, gloss: 10, rim: 0.08, tex: 0.5, tf: 1.5 }];
 const COLD = { lights: [{ d: [-0.45, -0.7, 0.6], col: "#dbe8ff", i: 1.75 }, { d: [0.85, -0.35, 0.1], col: "#9fc6ff", i: 3, rim: 2.6 }, { d: [-0.9, -0.3, 0.05], col: "#bcd2ff", i: 2, rim: 3 }], amb: ["#45546e", "#1d232e"], expo: 1.15 };
 const WARM = { lights: [{ d: [-0.4, -0.5, 0.75], col: "#ffe9d2", i: 1.5 }, { d: [0.9, -0.25, 0.05], col: "#ffb45a", i: 6, rim: 2.2 }, { d: [-0.85, -0.45, 0.05], col: "#ffcf9a", i: 2.2, rim: 3 }, { d: [0.1, 0.9, 0.2], col: "#ff9a5a", i: 1, rim: 2 }], amb: ["#4b5a8c", "#6b3d2c"], expo: 1.12 };
 
@@ -28,18 +28,18 @@ const face = () => decal(132, 176, (c) => {
 });
 function dress(p, s) {
     const { prims, j } = body(p, M, s, { bulk: 1.16, neck: 1.15, gloveCut: 0.86, bootCut: 0.24, trunkCut: 0.1 }), h = j.h, H = j.H, HT = { tag: "head", k: 6 * s }, hr = { tag: "hair", k: 5 * s, skin: 1 };
-    prims.push(egg(h(0, 20, -8), H, [28.5, 25, 31], 4, hr), egg(h(-5, 38, 12), H, [23, 11, 17], 4, hr), egg(h(12, 35, 14), H, [16, 11, 15], 4, hr), egg(h(0, 3, -15), H, [27, 24, 22], 4, hr));
-    for (let i = 0; i < 5; i++) prims.push(bar(h(-19 + i * 5, 33 + i, 24), h(2 + i * 6, 47 - i * 2, 6), 4.5 * s, 5 * s, 4, { ...hr, k: 3 * s }));       // combed to one side
+    prims.push(egg(h(0, 20, -8), H, [28.5, 25, 31], 4, hr), egg(h(-4, 34, 9), H, [25, 10, 20], 4, hr), egg(h(11, 32, 11), H, [17, 10, 18], 4, hr), egg(h(0, 3, -15), H, [27, 24, 22], 4, hr));
+    for (let i = 0; i < 5; i++) prims.push(bar(h(-20 + i * 7, 28 + i * 1.6, 23 + (i % 2)), h(-8 + i * 7, 41 - i * 1.2, 2), 5 * s, 4 * s, 4, { ...hr, k: 6 * s }));       // combed to one side
     for (const q of [-1, 1]) prims.push(egg(h(q * 25, 12, 2), H, [4, 12, 10], 4, hr));
     prims.push(bar(h(3, 33, 27), h(6, 25, 30), 2.6 * s, 2.2 * s, 4, { ...hr, k: 1 }), bar(h(6, 25, 30), h(1.5, 20.5, 31), 2.2 * s, 1.2 * s, 4, { ...hr, k: 1 }));  // the curl
-    for (const q of [-1, 1]) prims.push(bar(j.c(q * 18, 178, 4), j.c(q * 60, 160, 4), 15 * s, 17 * s, 1, { tag: "cape", k: 4 * s }), bar(j.c(q * 18, 178, 4), j.c(q * 40, 146, 26), 10 * s, 7 * s, 1, { tag: "cape", k: 6 * s }));
+    for (const q of [-1, 1]) prims.push(bar(j.c(q * 18, 178, 4), j.c(q * 58, 161, 2), 11 * s, 14 * s, 1, { tag: "cape", k: 4 * s }), bar(j.c(q * 18, 178, 4), j.c(q * 34, 150, 24), 8 * s, 4 * s, 1, { tag: "cape", k: 6 * s }));
     prims.push(egg(at(j.pel, j.P, 0, 27, 23, s), j.P, [10 * s, 7.5 * s, 5 * s], 2, { tag: "x", k: 1 }));
     const waist = (x, y, z, m) => (y > 21.5 && y < 32 ? 2 : y <= 21.5 && m === 0 ? 1 : m);
     const local = { pel: { o: j.pel, B: j.P, s, fn: waist }, torso: { o: j.pel, B: j.P, s, fn: waist }, neck: { o: j.c(0, 160, 0), B: j.C, s, fn: (x, y, z, m) => (y < 5 + Math.abs(x) * 0.4 ? 0 : m) } };
     return { prims, j, local, decals: [{ tag: "torso", o: j.c(0, 121, 0), B: j.C, s, w: 72, h: 57, img: shield() }, { tag: "head", o: h(0, 2, 0), B: H, s, w: 44, h: 58.6, img: face(), z: 6 }] };
 }
 const POSES = {
-    kneel: () => dress({ pel: [14, 112, -30], P: basis(0, 0.45, -0.05), C: basis(0, 0.85, -0.2), H: basis(0, 0.06, -0.03), armL: [[-0.5, 0.85, 0.2], [-0.08, 0.98, 0.14]], armR: [[0.66, 0.6, 0.45], [-0.5, 0.2, 0.84]], legL: [[-0.3, 0.82, 0.48], [0.1, 0.16, -0.98], [0, 0.6, -0.8]], legR: [[0.56, -0.02, 0.83], [0.03, 0.99, -0.12], [0.25, 0.35, 0.9]] }, 1),
+    kneel: () => dress({ pel: [14, 112, -30], P: basis(0, 0.25, -0.05), C: basis(0, 0.5, -0.44), H: basis(0, 0.12, -0.12), armL: [[-0.3, 0.94, 0.14], [0.04, 0.99, 0.1]], armR: [[0.66, 0.6, 0.45], [-0.5, 0.2, 0.84]], legL: [[-0.3, 0.82, 0.48], [0.1, 0.16, -0.98], [0, 0.6, -0.8]], legR: [[0.56, -0.02, 0.83], [0.03, 0.99, -0.12], [0.25, 0.35, 0.9]] }, 1),
     fly: () => dress({ pel: [4, 70, 0], P: basis(0.14, -0.05, 0.05), C: basis(0.2, 0.02, 0.11), H: basis(0.12, -0.1, 0.02), armL: [[-0.3, -0.93, 0.2], [0.1, -0.97, 0.2]], armR: [[0.66, 0.72, -0.12], [-0.32, 0.68, 0.64]], legL: [[-0.1, 0.98, 0.05], [0.03, 0.96, -0.24], [0, 0.97, 0.2]], legR: [[0.24, 0.8, 0.54], [-0.16, 0.72, -0.66], [-0.05, 0.96, -0.1]] }, 1),
 };
 const paintPose = (n, L) => (c, cv) => { const d = POSES[n](); sculpt(c, cv, d.prims, { mats: MATS, local: d.local, decals: d.decals, ...L }); };

@@ -212,7 +212,7 @@ export default {
         });
         // the cape snaps open in front of the light
         if (t >= HIT - 90) {
-            const o = ease.outBack(seg(t, HIT - 60, HIT + 170)), sc = keys(t, [[HIT - 90, 0.8], [HIT + 200, 1.1, ease.out3], [3900, 1.22, (k) => k]]), y = keys(t, [[HIT - 90, 40], [HIT + 160, -56, ease.out3], [3900, -70]]) + Math.sin(after * 0.0022) * 7;
+            const o = ease.outBack(seg(t, HIT - 60, HIT + 170)), sc = keys(t, [[HIT - 90, 0.8], [HIT + 200, 1.0, ease.out3], [3900, 1.06, (k) => k]]), y = keys(t, [[HIT - 90, 40], [HIT + 160, -96, ease.out3], [3900, -112]]) + Math.sin(after * 0.0022) * 7;
             for (const c of [ctx, S.g]) { c.save(); c.globalAlpha = seg(t, HIT - 90, HIT - 30); c.translate(0, y); c.rotate(Math.sin(after * 0.0016) * 0.025); c.scale(sc, sc); }
             wings(S, clamp(o, 0, 1.15), t); put(ctx, pic(S, "glide"), 620, 720);
             const h = joints("glide").h; S.both((c) => { for (const q of [-1, 1]) S.puff(c, ...h(q * 8.5, 3, 24).slice(0, 2), 9, "#eaf3ff", 0.75, 5); });
