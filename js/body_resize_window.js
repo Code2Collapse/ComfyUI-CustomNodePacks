@@ -849,7 +849,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     legendEl.className = "c2c-body-legend";
     legendEl.hidden = true;
     legendEl.innerHTML =
-        `<span><span class="c2c-body-swatch c2c-body-swatch--hole"></span>Dark red = uncovered background</span>` +
+        `<span><span class="c2c-body-swatch c2c-body-swatch--hole"></span>Dark red = never filmed (model fills it)</span>` +
         `<span><span class="c2c-body-swatch c2c-body-swatch--pin"></span>Anchor pin</span>` +
         `<span><span class="c2c-body-swatch c2c-body-swatch--width"></span>Width ring</span>`;
 
@@ -1775,7 +1775,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             return;
         }
         const items = [
-            `<span><span class="c2c-body-swatch c2c-body-swatch--hole"></span>Dark red = uncovered background</span>`,
+            `<span><span class="c2c-body-swatch c2c-body-swatch--hole"></span>Dark red = never filmed (model fills it)</span>`,
             `<span><span class="c2c-body-swatch c2c-body-swatch--pin"></span>Anchor pin</span>`,
         ];
         const cageOn = !!state.cage && state.cage.on !== false;
