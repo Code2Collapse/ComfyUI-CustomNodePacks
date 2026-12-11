@@ -1769,11 +1769,9 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
         }
         if (tool === "draw") {
             const rp = redrawPartId ? state.parts?.find((x) => x.id === redrawPartId) : null;
-            legendEl.innerHTML = rp
-                ? `<span></span><span>Double-click or Enter = finish · Esc = cancel</span>`
-                : `<span>Click = add point</span><span>Double-click or Enter = finish line (1 click = dot) · Esc = cancel</span>`;
+            legendEl.innerHTML = `<span><span class="c2c-body-swatch c2c-body-swatch--add"></span></span><span>Double-click or Enter = finish · Esc = cancel</span>`;
             // a part name can come from someone else's workflow file: text only, never HTML
-            if (rp) legendEl.firstChild.textContent = `${rp.name}: click its root, then along to the tip`;
+            legendEl.firstChild.appendChild(document.createTextNode(rp ? `New line for ${rp.name}` : "New part line"));
             return;
         }
         const items = [
@@ -1945,7 +1943,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             }
             partsListEl.appendChild(row);
         }
-        partsHintNote.hidden = state.kind !== "bird";
+        partsHintNote.hidden = state.kind !== "bird" || !(state.parts || []).some((p) => p.src?.type === "spine");
 
         // Cage buttons (only show grid presets when Cage is On)
         const cageOn = !!state.cage && state.cage.on !== false;
@@ -1983,7 +1981,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             const isMissing = missingSet.has(p.id);
             partHeaderNote.textContent = isMissing
                 ? `${p.name} is not visible on frame ${currentFrame}.`
-                : `${p.name}${p.src?.type === "drawn" ? (p.src.tracked ? " · tracked" : p.src.rel ? " · follows body" : " · keyed") : ""}`;
+                : `${p.name}${p.src?.type === "drawn" ? (p.src.tracked ? " · tracked" : p.src.rel ? " · auto-follows" : " · keyed") : ""}`;
             partLenParam.scrub.set(Number(ev(p.length, currentFrame, 1)) * 100);
             syncKeyDot(partLenParam.keyBtn, p.length);
             partWidParam.scrub.set(Number(ev(p.width, currentFrame, 1)) * 100);
@@ -2165,7 +2163,8 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             return;
         }
 
-        const cageActive = !!state.cage && state.cage.on !== false && !!autos.box?.[currentFrame] && viewMode !== "original";
+        const drawing = tool === "draw";
+        const cageActive = !drawing && !!state.cage && state.cage.on !== false && !!autos.box?.[currentFrame] && viewMode !== "original";
         const isEditingDrag = !!(drag && drag.kind !== "pan" && drag.kind !== "paint");
 
         // Ghost of untouched body lines while dragging for instant before/after reference
@@ -2227,9 +2226,10 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             }
         }
 
-        // Draw part lines, control dots, width rings, tip rotate handle (dimmed when Cage is active)
+        // Draw part lines, control dots, width rings, tip rotate handle (dimmed when Cage or Draw is active)
         for (const p of state.parts || []) {
             if (p.on === false) continue;
+            if (drawing && redrawPartId && p.id === redrawPartId) continue;
             const line = body.lines[p.id];
             if (!line) continue;
             const isSel = p.id === selectedPartId;
@@ -2237,9 +2237,9 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             const ctrl = viewMode === "original" ? line.ctrl : line.dstCtrl;
 
             g.save();
-            g.strokeStyle = isSel ? C.cyan : C.dim;
-            g.lineWidth = isSel && !cageActive ? 2.2 : 1.25;
-            g.globalAlpha = cageActive ? 0.22 : (isSel ? 0.95 : 0.48);
+            g.strokeStyle = isSel && !drawing ? C.cyan : C.dim;
+            g.lineWidth = isSel && !cageActive && !drawing ? 2.2 : 1.25;
+            g.globalAlpha = cageActive || drawing ? 0.22 : (isSel ? 0.95 : 0.48);
             if (dense.length > 1) {
                 g.beginPath();
                 dense.forEach((pt, i) => {
@@ -2249,7 +2249,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 g.stroke();
             }
 
-            if (cageActive) { g.restore(); continue; }
+            if (cageActive || drawing) { g.restore(); continue; }
 
             // Width rings & bars on selected part (Result / Mask views)
             if (isSel && viewMode !== "original") {
@@ -2369,8 +2369,8 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             g.restore();
         }
 
-        // Draw Pin (red diamond)
-        if (body.pin && viewMode !== "original") {
+        // Draw Pin (red diamond — hidden while drawing a line)
+        if (body.pin && viewMode !== "original" && !drawing) {
             const sp = toScreen(body.pin.dst);
             const hot = hoverHit?.kind === "pin" || drag?.kind === "pin";
             const sz = hot ? 8 : 6.5;
@@ -2408,14 +2408,9 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 g.restore();
             }
             if (hoverCursor) {
-                const rp = redrawPartId ? state.parts?.find((x) => x.id === redrawPartId) : null;
-                const msg = rp
-                    ? (drawPts.length === 0 ? `${rp.name}: click its root, then along to the tip`
-                        : drawPts.length === 1 ? `${rp.name}: click next point · Enter = dot · Esc = cancel`
-                        : `${rp.name}: click to add · Double-click or Enter = finish · Esc = cancel`)
-                    : (drawPts.length === 0 ? "Click to start part"
-                        : drawPts.length === 1 ? "Click next point · Enter = dot"
-                        : "Click to add · Double-click or Enter = finish");
+                const msg = drawPts.length === 0 ? (redrawPartId ? "Click root" : "Click to start")
+                    : drawPts.length === 1 ? "Click next · Enter = dot"
+                    : "Enter = finish";
                 drawHudPill(g, hoverCursor[0] + 14, hoverCursor[1] - 12, msg, C.ok, C);
             }
         }
