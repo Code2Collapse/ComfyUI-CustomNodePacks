@@ -39,6 +39,9 @@ const ERROR_COPY = {
 };
 
 const CSS = `
+.c2c-mask-root [hidden],
+.c2c-mask-pane [hidden],
+.c2c-mask-pane[hidden] { display: none !important; }   /* .c2c-ui-btn's display:inline-flex would beat [hidden] */
 .c2c-mask-root {
   display: flex;
   width: 100%;
@@ -874,7 +877,7 @@ export function createMaskTab({
         bannerEl.appendChild(msg);
 
         for (const f of fixList || []) {
-            if (!f || !f.id) continue;
+            if (!f || !f.id || f.id === "sam3.1") continue;  // owner rule: SAM 3.1 is never downloaded here
             const sizeTxt = f.size_mb ? ` (${formatSizeMb(f.size_mb)})` : "";
             const btn = document.createElement("button");
             btn.type = "button";
@@ -946,6 +949,7 @@ export function createMaskTab({
             setTool("point");
         },
     });
+    emptyGetSamBtn.hidden = true;  // owner rule: SAM 3.1 is never downloaded from this window
     emptyFinderCard.append(emptyFinderTitle, emptyFinderHint, emptyGetSamBtn, emptyGetLightBtn, emptyClickOnlyBtn);
 
     const findRow = document.createElement("div");
