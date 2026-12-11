@@ -10,7 +10,7 @@ const CSS = `
 .c2cfx-card{border:1px solid var(--c2c-border,#2a3560);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.03)}
 .c2cfx-card[data-on="1"]{outline:2px solid var(--c2c-accent,#6ea8ff);outline-offset:-1px}
 .c2cfx-pic{display:block;width:100%;aspect-ratio:16/10;background:#05070f;border:0;padding:0;cursor:pointer}.c2cfx-pic canvas{width:100%;height:100%;display:block}
-.c2cfx-row{display:flex;align-items:center;gap:6px;padding:7px 9px}.c2cfx-row b{flex:1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c2cfx-row{display:flex;align-items:center;gap:6px;padding:7px 9px}.c2cfx-row b{flex:1;font-weight:500;line-height:1.25;min-height:2.5em;display:flex;align-items:center}
 .c2cfx button.b{font:inherit;color:inherit;background:rgba(255,255,255,.07);border:1px solid var(--c2c-border,#2a3560);border-radius:6px;padding:3px 9px;cursor:pointer}
 .c2cfx button.b:hover{background:rgba(255,255,255,.14)}.c2cfx button:focus-visible,.c2cfx input:focus-visible{outline:2px solid var(--c2c-accent,#6ea8ff);outline-offset:1px}
 .c2cfx label{display:flex;align-items:center;gap:6px;padding:0 9px 8px;opacity:.85;cursor:pointer}.c2cfx p{margin:0;opacity:.85}`;
@@ -52,7 +52,7 @@ export function openGallery(api) {
             if (!open) return;
             try {
                 const tmp = document.createElement("canvas"), fx = await makeEffect(tmp, id, { w: 1280, h: 800, scale: 0.3, title: api.title, intensity: "normal" });
-                fx.draw(fx.total * (fx.classic ? 0.5 : 0.74)); cv.getContext("2d").drawImage(tmp, 0, 0, cv.width, cv.height); fx.dispose();
+                fx.draw(fx.total * (fx.classic ? 0.5 : 0.84)); cv.getContext("2d").drawImage(tmp, 0, 0, cv.width, cv.height); fx.dispose();
             } catch (_) { /* the card still works without a picture */ }
         }
     })();
