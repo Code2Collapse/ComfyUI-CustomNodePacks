@@ -148,9 +148,13 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
     if (built.error) return { ok: false, code: "bad_request", error: "This node could not be queued. Check that it is not bypassed." };
 
     let promptId = null, answer = null;
-    const off = [];
+    const off = [], early = [];
     const done = new Promise((resolve) => {
-        const on = (type, fn) => { api.addEventListener(type, fn); off.push(() => api.removeEventListener(type, fn)); };
+        // a fast job (a stored answer) can finish before queuePrompt returns its id: keep those events and replay them
+        const on = (type, fn) => {
+            const h = (e) => { if (!promptId) early.push(() => fn(e)); else fn(e); };
+            api.addEventListener(type, h); off.push(() => api.removeEventListener(type, h));
+        };
         const mine = (d) => !!promptId && d?.prompt_id === promptId;
         on("executed", (e) => {
             const d = e.detail;
@@ -174,6 +178,7 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
         const res = await api.queuePrompt(0, { output: built.prompt, workflow }, { partialExecutionTargets: built.targets });
         promptId = res?.prompt_id ?? null;
         if (!promptId) return { ok: false, code: "failed", error: "ComfyUI did not queue the job." };
+        for (const f of early.splice(0)) f();
         return await done;
     } catch (e) {
         return { ok: false, code: "failed", error: String(e?.message || e).slice(0, 400) };
