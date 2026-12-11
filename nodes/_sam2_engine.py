@@ -162,12 +162,22 @@ def free_commit_mb() -> Optional[int]:
     return int(st.free_page >> 20) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
 
 
-def check_memory(device) -> None:
+def weights_mb(path: str) -> int:
+    """What the checkpoint takes in memory (float32), read from its header. 0 when there is no such file: loading it
+    then says so."""
+    try:
+        return int(sum(math.prod(s) for s in read_header(path).values()) * 4 >> 20)
+    except OSError:
+        return 0
+
+
+def check_memory(device, extra_mb: int = 0) -> None:
     """Stop with a sentence while there still is memory. When Windows has none left, torch's CPU kernels do not raise
     an error: they write to address 0 and take ComfyUI down (measured, docs/evidence/L9.519/track)."""
     free = free_commit_mb() if device.type == "cpu" else None
-    if free is not None and free < CPU_STEP_MB:
-        raise MemoryError(f"Tracking on the CPU needs about {CPU_STEP_MB / 1000:.0f} GB of free memory, {free / 1000:.1f} "
+    need = CPU_STEP_MB + extra_mb                             # extra_mb = weights that are not loaded yet
+    if free is not None and free < need:
+        raise MemoryError(f"Tracking on the CPU needs about {need / 1000:.1f} GB of free memory, {free / 1000:.1f} "
                           "GB is left. Close other programs, or use the graphics card. The finished frames are kept.")
 
 
@@ -198,6 +208,8 @@ class Engine:
             self._busy += 1
             try:
                 if self.patcher is None:
+                    if mm.get_torch_device().type == "cpu":
+                        check_memory(mm.get_torch_device(), weights_mb(self.path))
                     self.patcher = _patcher(load_model(self.path), self._features.clear)
                 patcher = self.patcher
                 dev = patcher.load_device
