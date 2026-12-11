@@ -130,8 +130,13 @@ def _files(entry: Entry) -> List[str]:
     return got
 
 
+def files_of(model_id: str) -> List[str]:
+    """Every whole file of the entry on this PC, best name first."""
+    return [p for p in _files(CATALOG[model_id]) if _complete(p)]
+
+
 def path_of(model_id: str) -> Optional[str]:
-    return next((p for p in _files(CATALOG[model_id]) if _complete(p)), None)
+    return next(iter(files_of(model_id)), None)
 
 
 def _target(entry: Entry) -> str:

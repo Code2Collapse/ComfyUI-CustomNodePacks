@@ -443,6 +443,35 @@ class Masks:
             fh.seek(self.HEAD)
             return np.frombuffer(fh.read(self.n), np.uint8) == 1
 
+    def state(self):
+        """(known, empty) as [n] bool: empty = tracked, but the object is not on that frame."""
+        with self._open("rb") as fh:
+            fh.seek(self.HEAD)
+            known = np.frombuffer(fh.read(self.n), np.uint8) == 1
+            some = np.array([bool(k) and any(fh.read(self.step)) if k else bool(fh.seek(self.step, 1)) and False
+                             for k in known], bool)
+        return known, known & ~some
+
+    def forget(self) -> None:
+        """No frame is known any more (a new track starts; old frames must not mix with new ones)."""
+        with self._open("r+b") as fh:
+            fh.seek(self.HEAD)
+            fh.write(bytes(self.n + self.n * self.step))
+
+    def state(self):
+        """(known, empty), each [n] bool. empty = tracked, but the object is not on that frame."""
+        with self._open("rb") as fh:
+            fh.seek(self.HEAD)
+            known = np.frombuffer(fh.read(self.n), np.uint8) == 1
+            some = [np.frombuffer(fh.read(self.step), np.uint8).any() for _ in range(self.n)]
+        return known, known & ~np.array(some, bool)
+
+    def forget(self) -> None:
+        """No frame is known any more: a new track starts, and old frames must not mix with new ones."""
+        with self._open("r+b") as fh:
+            fh.seek(self.HEAD)
+            fh.write(bytes(self.n + self.n * self.step))
+
     def _at(self, t: int) -> int:
         t = int(t)
         if not 0 <= t < self.n:
