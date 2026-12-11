@@ -1106,10 +1106,22 @@ async function askRunOnce(node) {
         { title, okLabel: "Run once", cancelLabel: "Close" })) runAndOpen(node);
 }
 
+/** A message that stays until the returned function is called. Frontends from 1.61 return an id and dismiss by it; older
+ *  ones remove the same message object. One that has neither gets a message with a lifetime. */
+function busyToast(summary, detail) {
+    const toast = app.extensionManager?.toast;
+    if (toast?.loading && toast.dismiss) {
+        const id = toast.loading(summary, { description: detail });
+        return () => toast.dismiss(id);
+    }
+    const message = { severity: "info", summary, detail, ...(toast?.remove ? {} : { life: 6000 }) };
+    toast?.add?.(message);
+    return () => toast?.remove?.(message);
+}
+
 /** Runs what feeds the image input (nothing is added to the graph), then opens the editor on those frames. */
 async function runAndOpen(node) {
-    const toast = { severity: "info", summary: "Video Mask Editor", detail: "Running. The editor opens when the frames are ready." };
-    app.extensionManager?.toast?.add(toast);
+    const done = busyToast("Video Mask Editor", "Running. The editor opens when the frames are ready.");
     try {
         const src = await runInputFrames(node);
         openEditor(node, src);
@@ -1117,7 +1129,7 @@ async function runAndOpen(node) {
         __c2cReport("video_mask_editor.run_once", e);
         c2cAlert(String(e?.message || e), { title: "No frames to show" });
     } finally {
-        app.extensionManager?.toast?.remove?.(toast);
+        done();
     }
 }
 
