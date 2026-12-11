@@ -28,7 +28,8 @@ every job it runs.
 ## Setting it up
 
 1. **Your farm user.** Set the environment variable `C2C_USER_NAME` before ComfyUI starts, and declare that name in
-   `renderfarm/config/users.json` with a `role` (`admin` or `user`), the `projects` you may submit under (`"*"` = any)
+   `renderfarm/config/users.local.json` (same layout as the shipped `users.json`; it is never committed, and its entries
+   win) with a `role` (`admin` or `user`), the `projects` you may submit under (`"*"` = any)
    and `max_concurrent_jobs`. Admins can pause or cancel anyone's jobs in the dashboard; users only their own.
 2. **Register the backend** in `renderfarm/config/backends.json`:
    - `name`, `type` (`comfyui_native`), `base_url`;
@@ -114,7 +115,7 @@ Get `prompt_json` from ComfyUI's **Save (API Format)** export. A bare `{"node_id
 ### Common mistakes
 
 - **"the C2C_USER_NAME environment variable is not set"** or **"user ... is not declared in users.json"**: set the
-  variable before starting ComfyUI and add the user.
+  variable before starting ComfyUI and add the user to `users.local.json`.
 - **`<no backends configured>`** in the backend list, or **"backend ... exists but is disabled"**: register the backend
   and set `"enabled": true`.
 - **"does not offer compute profile ..."**: pick a profile listed in that backend's `compute_profiles`.

@@ -243,6 +243,8 @@ user/
 renderfarm/config/audit.db
 renderfarm/config/audit.db-wal
 renderfarm/config/audit.db-shm
+# this machine's own farm users
+renderfarm/config/users.local.json
 
 # (the C2C Farm test suite stays local too: renderfarm/tests/ above)
 
