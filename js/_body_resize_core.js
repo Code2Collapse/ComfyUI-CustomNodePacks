@@ -640,3 +640,52 @@ export function newState(meta, kind = guessKind(meta), size = 1) {
     }
     return s;
 }
+
+// ── saved edit: format 1 and 2 (nodes/_body_resize.py from_v2; design section 7) ─────────────────────────────────
+export const FORMAT = 2;
+
+/**
+ * The saved text -> {state, wrap, error}. state = the one-body form the window edits (null = none or mask-only);
+ * wrap = the format-2 parts that are not the body (kept untouched for writeSaved), null for format 1.
+ * error = plain words when the text cannot be used (a newer format), else "".
+ */
+export function readSaved(text) {
+    const none = { state: null, wrap: null, error: "" };
+    if (!text || !String(text).trim()) return none;
+    let d;
+    try { d = JSON.parse(text); } catch (_) { return none; }
+    if (!d || typeof d !== "object" || d.probe) return none;
+    const v = Number(d.v ?? 1);
+    if (v > FORMAT) return { ...none, error: "This edit was saved by a newer version of the pack. Update the pack to open it (the saved edit is kept)." };
+    if (!(Number(d.w) > 0 && Number(d.h) > 0)) return none;
+    if (v < 2) return { state: d, wrap: null, error: "" };
+    const find = d.find && typeof d.find === "object" ? d.find : {};
+    const body = d.body && typeof d.body === "object" ? d.body : {};
+    const objs = (find.objects || []).filter((o) => o && typeof o === "object");
+    const order = [...(d.order || []).map(String), ...objs.map((o) => String(o.id)), ...Object.keys(body)];
+    const sid = order.find((i) => body[i] && typeof body[i] === "object") ?? null;
+    const wrap = { ...clone(d), sid };
+    if (sid === null) return { state: null, wrap, error: "" };
+    const one = clone(body[sid]);
+    delete one.w; delete one.h; delete one.v;
+    const state = { v: 1, w: d.w, h: d.h, ...one };
+    if (d.n != null) state.n = d.n;
+    return { state, wrap, error: "" };
+}
+
+/** The window's state (+ the wrap readSaved gave) -> the text to save. Without a wrap it is format 1, exactly as before. */
+export function writeSaved(state, wrap) {
+    if (!wrap) return JSON.stringify(state);
+    const out = clone(wrap);
+    const sid = wrap.sid ?? String(out.find?.objects?.[0]?.id ?? 1);
+    delete out.sid;
+    if (state) {
+        const one = clone(state);
+        delete one.v; delete one.w; delete one.h; delete one.n;
+        out.body = { ...(out.body || {}), [sid]: one };
+        out.w = state.w; out.h = state.h;
+        if (state.n != null) out.n = state.n;
+    }
+    out.v = 2;
+    return JSON.stringify(out);
+}

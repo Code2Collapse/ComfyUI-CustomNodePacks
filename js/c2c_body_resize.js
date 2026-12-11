@@ -21,13 +21,50 @@ function showState(node) {
     node.setDirtyCanvas?.(true, true);
 }
 
+/** L9.519: an old save can leave the new find value empty; empty means Auto (the Python default). */
+function fixFind(node) {
+    const f = wOf(node, "find");
+    if (f && (f.value === "" || f.value == null)) f.value = "Auto";
+}
+
+/** After an automatic Run: what was used, and one chip per subject; a chip saves that choice (format 2, mask only). */
+function showAuto(node, msg) {
+    const raw = msg?.body_auto?.[0];
+    if (!raw) return;
+    let info;
+    try { info = JSON.parse(raw); } catch (_) { return; }
+    for (const w of [...(node.widgets || [])].filter((x) => x.name?.startsWith("c2c_auto_"))) {
+        node.widgets.splice(node.widgets.indexOf(w), 1);
+    }
+    const st = node.addWidget("button", "c2c_auto_status", null, () => {});
+    st.label = info.status || "";
+    st.serialize = false;
+    for (const chip of (info.chips || []).slice(0, 8)) {
+        const on = chip.id === info.used?.id && chip.label === info.used?.label;
+        const b = node.addWidget("button", `c2c_auto_chip_${chip.id}`, null, () => {
+            const ej = wOf(node, "edit_json");
+            if (!ej) return;
+            ej.value = JSON.stringify({ v: 2, w: 1, h: 1, find: { use: "own", objects: [chip] }, order: [chip.id] });
+            ej.callback?.(ej.value);
+            showState(node);
+        });
+        b.label = on ? `[ ${chip.label} ] used` : `Use ${chip.label}`;
+        b.serialize = false;
+    }
+    const sz = node.computeSize?.();
+    if (sz) node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+    node.setDirtyCanvas?.(true, true);
+}
+
 function install(node) {
     if (node.__c2cBodyResize) return;
     node.__c2cBodyResize = true;
     addOpenEditorButton(node);
     const configure = node.onConfigure;
-    node.onConfigure = function () { const r = configure?.apply(this, arguments); showState(this); return r; };
-    queueMicrotask(() => showState(node));
+    node.onConfigure = function () { const r = configure?.apply(this, arguments); fixFind(this); showState(this); return r; };
+    const executed = node.onExecuted;
+    node.onExecuted = function (msg) { const r = executed?.apply(this, arguments); showAuto(this, msg); return r; };
+    queueMicrotask(() => { fixFind(node); showState(node); });
 }
 
 registerWindowEditor(TYPE, (node) => openBodyResizeWindow(node, {

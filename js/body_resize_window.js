@@ -9,7 +9,7 @@
 import {
     allTracks, autosFrom, backwardPoint, buildBody, cageDrag, cageHandles, editKeyFrames, ev,
     guessKind, keyFrames, measureRadii, moveKey, nearestOnLine, newCage, newState, nodeMap,
-    removeKey, setEase, setValue, shiftDrag, strokesAt,
+    readSaved, removeKey, setEase, setValue, shiftDrag, strokesAt, writeSaved,
 } from "./_body_resize_core.js";
 import { BodyClip, BodyView, entryOf, getFrames, trackLine } from "./_body_resize_view.js";
 import { openEditor } from "./c2c_ui/editor.js";
@@ -660,12 +660,7 @@ function trackEaseAt(track, f) {
 }
 
 function parseSavedState(editText) {
-    if (!editText || !String(editText).trim()) return null;
-    try {
-        const d = JSON.parse(editText);
-        if (d && typeof d === "object" && !d.probe && Number(d.w) > 0 && Number(d.h) > 0) return d;
-    } catch (_) { /* ignore malformed saved text */ }
-    return null;
+    return readSaved(editText).state;           // format 1 and 2; a newer format is refused in openBodyResizeWindow
 }
 
 function eyeSvg(on) {
@@ -698,6 +693,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
     let autos = null;
     let palette = null;
     let closed = false;
+    const savedRead = readSaved(editText);      // {state, wrap, error}: wrap keeps format 2's other parts on save
     let removeOnSave = false;
     let pendingKind = null;
     let dirty = false;
@@ -2851,6 +2847,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
         if (!state) {
             const saved = parseSavedState(editText);
+            if (savedRead.error) ed?.setStatus(savedRead.error, "warn");
             if (saved) {
                 state = saved;
                 const notes = [];
@@ -3004,10 +3001,11 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 save(live, "");
                 return;
             }
+            if (savedRead.error) { ed?.setStatus(savedRead.error, "warn"); return; }    // never overwrite a newer edit
             if (!state) return;
             const out = clone(state);
             if (meta?.n) out.n = meta.n;
-            save(live, JSON.stringify(out));
+            save(live, writeSaved(out, savedRead.wrap));
         },
         onRestore: restored,
         onClose: () => {

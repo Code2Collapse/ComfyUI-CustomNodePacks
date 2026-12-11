@@ -893,22 +893,30 @@ class Auto:
 
 
 def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto", finder: str = "auto",
-             edge: bool = True, out: Optional[np.ndarray] = None) -> Auto:
-    """Find, cut and track the best subject of an IMAGE tensor. find_mode = the node's Find: Auto or Words."""
-    if find_mode not in ("Auto", "Words"):
+             edge: bool = True, out: Optional[np.ndarray] = None, obj: Optional[dict] = None) -> Auto:
+    """Find, cut and track the best subject of an IMAGE tensor. find_mode = the node's Find: Auto or Words.
+    obj = a subject saved before (a chip the user clicked, or the edit's find.objects): no search, only its track."""
+    if obj is None and find_mode not in ("Auto", "Words"):
         raise AutoError("bad_request", f"Find is {find_mode!r}: nothing to do.")
-    asked = split_words(words) if find_mode == "Words" else []
-    if find_mode == "Words" and not asked:
+    asked = split_words(words) if find_mode == "Words" and obj is None else []
+    if obj is None and find_mode == "Words" and not asked:
         raise AutoError("bad_request", "Find is set to Words, but no word is typed. Type one, for example: snake.")
-    _finder_file(finder, asked)                                        # say what is missing before any work
+    if obj is None:
+        _finder_file(finder, asked)                                    # say what is missing before any work
     _tracker_file(model)
     key = clips.put(image, _ticker(2 * int(image.shape[0])))
     with clips.using(key):
         try:
-            got = find(key, ",".join(asked), finder)
-            if not got["objects"]:
-                raise AutoError("nothing_found", got["note"], [f["id"] for f in got["fix"]])
-            best = got["objects"][0]
+            if obj is None:
+                got = find(key, ",".join(asked), finder)
+                if not got["objects"]:
+                    raise AutoError("nothing_found", got["note"], [f["id"] for f in got["fix"]])
+                best = got["objects"][0]
+            else:
+                best = {k: v for k, v in obj.items() if k != "chip"}
+                best.setdefault("label", "Subject")
+                best["is"] = best.get("is") if best.get("is") in PIN else "any"
+                got = {"objects": [best], "title": "your saved choice", "note": "", "words": {}}
             run = track(key, best, model)
         finally:
             release()
@@ -917,14 +925,16 @@ def auto_run(image, find_mode: str = "Auto", words: str = "", model: str = "auto
                                              "click it.")
         masks = full_masks(key, run["masks"], image, edge=edge, out=out)
     others, pin = [o["label"] for o in got["objects"][1:]], PIN[best["is"]]
+    chip = best.get("chip") or {}
     status = " ".join(filter(None, (
         f"Used: {best['label']}.", f"Also seen: {', '.join(others)}." if others else "",
         f"Found by {got['title']}, tracked by {run['title']}. Pinned at: {pin}.", got["note"])))
-    report = {"used": best["label"], "is": best["is"], "sure": best["chip"]["sure"], "score": best["chip"]["score"],
+    report = {"used": best["label"], "is": best["is"], "sure": chip.get("sure", True), "score": chip.get("score"),
               "also": others, "found_by": got["title"], "tracked_by": run["title"], "model": run["model"], "pin": pin,
-              "key_frame": best["chip"]["frame"], "empty": run["empty"], "from_store": run["cached"], "words": got["words"],
+              "key_frame": chip.get("frame"), "empty": run["empty"], "from_store": run["cached"], "words": got["words"],
               "note": got["note"]}
-    return Auto(masks, {k: best[k] for k in ("id", "label", "is")}, got["objects"], key, pin, status, report)
+    return Auto(masks, {k: best[k] for k in ("id", "label", "is") if k in best}, got["objects"], key, pin, status,
+                report)
 
 
 # ── jobs of the window ────────────────────────────────────────────────────────────────────────────────────────

@@ -23,6 +23,8 @@ STATE (the node's edit_json widget; coordinates are pixels of a w x h frame, res
    "flips":[frame,...],
    "cage":{"on":true,"pts":[[u,v],...],"d":T[[du,dv],...]},       0..1 in the body's box
    "paint":[{"f":frame,"to":last frame or -1 = the end,"on":"result|cutout","add":true,"r":px,"pts":[[x,y],...]}]}
+  FORMAT 2 (L9.519): {"v":2, "w","h","n", "find":{recipe, "objects":[...]}, "order":[ids], "body":{"<id>": the
+  fields above}, "paint":[mask strokes]}; read by from_v2(). An edit that uses nothing new is still written as v1.
   T = a plain value, or keys {"k":[[frame, value, "smooth|linear|hold"], ...]} (the third entry is the way to the
   NEXT key, default smooth). {"probe":1} = only write the window's preview files.
 
@@ -70,14 +72,43 @@ def parse_state(text) -> Optional[dict]:
         raise ValueError(f"{NODE}: edit_json must be an object written by the editor.")
     if d.get("probe"):
         return {"probe": 1}
-    if int(d.get("v", 1)) > 1:
+    v = int(d.get("v", 1))
+    if v > FORMAT:
         raise ValueError(f"{NODE}: this edit was saved by a newer version of the pack. Update the pack to run it.")
+    if v == 2:
+        d = from_v2(d)
     if not (float(d.get("w") or 0) > 0 and float(d.get("h") or 0) > 0):
         raise ValueError(f"{NODE}: edit_json has no frame size (w, h). Open the editor and save again.")
+    if d.get("mask_only"):
+        return d
     ids = [p.get("id") for p in d.get("parts") or []]
     if len(set(ids)) != len(ids) or None in ids:
         raise ValueError(f"{NODE}: every part in edit_json needs its own id.")
     return d
+
+
+FORMAT = 2                  # the newest edit format this file reads
+
+
+def from_v2(d: dict) -> dict:
+    """Format 2 (design section 7) -> the one-body form above. The subject that owns the resize is the first id of
+    "order" that has a "body" block; without any block it is a mask-only edit: {"mask_only": True, ...}, which runs the
+    node's plain path with its scale widget. "_find" (the recipe), "_subject" and "_v2" travel along; the engine
+    ignores keys that start with "_"."""
+    find = d.get("find") if isinstance(d.get("find"), dict) else {}
+    body = d.get("body") if isinstance(d.get("body"), dict) else {}
+    objects = [o for o in find.get("objects") or [] if isinstance(o, dict)]
+    order = [str(i) for i in d.get("order") or []] + [str(o.get("id")) for o in objects] + list(body)
+    sid = next((i for i in order if isinstance(body.get(i), dict)), None)
+    base = {"w": d.get("w"), "h": d.get("h"), "_find": find, "_v2": True}
+    if d.get("n") is not None:
+        base["n"] = d["n"]
+    if sid is None:
+        subject = next((o for o in objects if str(o.get("id")) in order[:1]), objects[0] if objects else None)
+        return {**base, "mask_only": True, "_subject": subject}
+    one = {k: v for k, v in body[sid].items() if k not in ("w", "h", "v")}
+    subject = next((o for o in objects if str(o.get("id")) == sid), None)
+    return {"v": 1, **base, **one, "_subject": subject}
 
 
 def ev(track, f: float, default=None):
