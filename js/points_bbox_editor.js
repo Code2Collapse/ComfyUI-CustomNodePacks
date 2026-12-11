@@ -30,6 +30,8 @@ import { C } from './_c2c_theme.js';
 import { drawEditorEmptyState } from "./_editor_empty_state.js";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { claimUndo } from "./_c2c_undo_scope.js";
+import { fillVueRow } from "./c2c_ui/node_panel.js";
+import { vueNodesActive } from "./_widget_visibility.js";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // Targets the unified MaskEditMEC (mode=points_bbox) plus legacy classes.
@@ -561,6 +563,7 @@ function installEditor(node) {
     ensureC2CKit();
     const root = document.createElement("div");
     root.className = "c2ck";
+    fillVueRow(root);
     // Inset the editor from the node body so LiteGraph keeps a hit area for
     // its border / resize corner. Without this the DOM widget swallows every
     // pointer event and the user cannot grab the node edge or the bottom-
@@ -835,7 +838,9 @@ function installEditor(node) {
         // black band below (the "slop"). Size it explicitly: host minus toolbar.
         const hostH = root.clientHeight || root.offsetHeight || 0;
         const tbH = (tb.offsetHeight || 36);
-        if (hostH > tbH + 40) canvasWrap.style.height = (hostH - tbH) + "px";
+        // Nodes 2.0: the row decides the height and flex fills it; a fixed height there held the node open and, when the
+        // node was mounted again in a subgraph, pushed the editor over the settings above.
+        canvasWrap.style.height = !vueNodesActive() && hostH > tbH + 40 ? (hostH - tbH) + "px" : "";
         const r = canvasWrap.getBoundingClientRect();
         // Parent ComfyUI canvas applies CSS transform: scale(zoom) to DOM
         // widgets. Divide by the layout-vs-visual ratio to recover the
