@@ -341,14 +341,14 @@ const reach = (a, b, l1, l2, pole) => {
     const x = (l1 * l1 - l2 * l2 + n * n) / (2 * n), h = Math.sqrt(Math.max(0, l1 * l1 - x * x)), s = norm(add(pole, u, -dot(pole, u)));
     return [add(add(a, u, x), s, h), add(a, u, n)];
 };
-/** Joints and directions of one body for the shader. kind, gun: see BODY. */
+/** Joints and directions of one body for the shader. kind, gun: see BODY. ps.sw = half the width of the shoulders. */
 export function pose(ps, kind = 0, gun = 0, wide = 0) {
     const p = { ...STAND, ...ps }, Y = turn(p.yaw), W = (v) => add(p.at, mul(Y, v)), D = (v) => mul(Y, v);
     const Bp = turn(p.yaw + p.hipT[0], p.hipT[1], p.hipT[2]), Bc = turn(p.yaw + p.chest[0], p.chest[1], p.chest[2]), Bh = turn(p.yaw + p.head[0], p.head[1], p.head[2]);
     const hip = W(p.hip), sp = add(hip, mul(Bp, [0, 0.14, 0])), ch = add(sp, mul(Bc, [0, 0.17, 0])), nk = add(ch, mul(Bc, [0, 0.225, -0.012])), hd = add(add(nk, mul(Bc, [0, 0.05, 0.004])), mul(Bh, [0, 0.105, 0.014]));
     const J = new Float32Array(48), B = new Float32Array(63), put = (i, v) => J.set(v, i * 3), bas = (i, m) => B.set(m, i * 9);
     const arm = (i, x, h, e, n, d, b) => { const a = add(ch, mul(Bc, [x, 0.148, -0.01])), [m, w] = reach(a, W(h), 0.285, 0.262, D(e)); put(i, a); put(i + 1, m); put(i + 2, w); bas(b, basis(add(norm(sub(w, m)), D(d)), D(n))); return w; };
-    arm(0, 0.178, p.hL, p.eL, p.nL, p.dL, 3); arm(3, -0.178, p.hR, p.eR, p.nR, p.dR, 4);
+    const sw = p.sw || 0.178; arm(0, sw, p.hL, p.eL, p.nL, p.dL, 3); arm(3, -sw, p.hR, p.eR, p.nR, p.dR, 4);
     const leg = (i, x, f, k, t, b) => { const a = add(hip, mul(Bp, [x, -0.05, 0])), [m, w] = reach(a, W(f), 0.44, 0.43, D(k)); put(i, a); put(i + 1, m); put(i + 2, w); bas(b, turn(p.yaw + t[0], t[1])); };
     leg(6, 0.092, p.fL, p.kL, p.tL, 5); leg(9, -0.092, p.fR, p.kR, p.tR, 6);
     put(12, hip); put(13, ch); put(14, nk); put(15, hd); bas(0, Bp); bas(1, Bc); bas(2, Bh);

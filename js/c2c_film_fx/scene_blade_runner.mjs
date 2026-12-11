@@ -2,9 +2,9 @@
 import { HEAD, LIGHT, camera, cast, film3d, norm, perform, pose } from "./body3d.mjs";
 import { clamp, ease, hash, keys, seg } from "./lib.mjs";
 import { band, plain } from "./named_kit.mjs";
-import { figure } from "./wild_kit.mjs";
+import { LADY, figure } from "./wild_kit.mjs";
 
-const HIT = 1950, BIG = 13, HOLO = [9.6, -10.2, -13.5];       // the hologram: size and place
+const HIT = 1950, BIG = 20, HOLO = [14.4, -19.2, -16.5];       // the hologram: size and place
 const CITY = `${HEAD}
 uniform vec3 Car;uniform mat3 Cb;uniform vec4 Hg;uniform vec3 Hp; // the car; Hg: light of the hologram; Hp: where she stands
 int ci;
@@ -13,7 +13,7 @@ float carD(vec3 p){vec3 q=(p-Car)*Cb;vec3 a=vec3(abs(q.x),q.yz);float d=1e3;ci=0
  float cb=ell(q-vec3(0,.26,-.10),vec3(.72,.48,1.25));cb=max(cb,-q.y+.1);if(cb<d){d=cb;ci=1;}
  float pod=box(a-vec3(1.12,-.08,-1.25),vec3(.26,.30,.80),.12);pod=min(pod,box(a-vec3(1.10,-.10,1.35),vec3(.20,.22,.50),.1));d=min(d,pod);d=min(d,box(a-vec3(.66,.52,-1.9),vec3(.05,.26,.36),.03));if(d==pod)ci=0;
  d=min(d,max(a.x-.035-.02,max(abs(q.y+.0)-.01,abs(q.z)-2.)));return d;}
-vec3 haze(vec3 rd){float h=rd.y;vec3 c=mix(vec3(1.02,.29,.030),vec3(.36,.065,.010),smoothstep(-.05,.62,h));c=mix(c,vec3(1.15,.40,.06),exp(-h*h*38.)*.75);float s=max(dot(rd,normalize(vec3(-.42,.20,-1.))),0.);c+=vec3(1.1,.58,.18)*(.42*pow(s,14.)+.8*smoothstep(.9962,.9972,s));c*=.86+.26*fbm(rd.xy*vec2(2.4,6.)+vec2(T*.00004,0.));return c*.62;}
+vec3 haze(vec3 rd){float h=rd.y;vec3 c=mix(vec3(1.02,.29,.030),vec3(.36,.065,.010),smoothstep(-.05,.62,h));c=mix(c,vec3(1.15,.40,.06),exp(-h*h*38.)*.75);float s=max(dot(rd,normalize(vec3(-.42,.20,-1.))),0.);c+=vec3(1.1,.58,.18)*(.42*pow(s,14.)+.8*smoothstep(.9945,.9985,s)+.10*smoothstep(.97,.9962,s)*step(s,.9972)*0.);c*=.86+.26*fbm(rd.xy*vec2(2.4,6.)+vec2(T*.00004,0.));return c*.62;}
 void main(){
  vec2 uv=uvAt();vec3 ro=Cp,rd=rayAt(uv),hz=haze(rd),c=hz;vec3 hl=vec3(1.,.10,.55)*Hg.w;
  // towers in the haze
@@ -42,13 +42,13 @@ void main(){
  O=vec4(film(c*1.18),1.);}`;
 const FIG = `${HEAD}
 #define BODIES 1
-${figure(`
+${figure(`${LADY}
 vec2 headFor(vec3 p,float kind){
  vec2 r;vec3 a=vec3(abs(p.x),p.yz);float an=atan(p.x,p.z+.02);
- if(kind<29.5){r=headOf(p,1.);return r;}
- r=headOf(p,3.);r.x=min(r.x,1e3);put(r,smin(r.x+.004,cap(a,vec3(.013,.035,.091),vec3(.046,.042,.073),.0034,.0018),.004),5.2);
- float st=.0007*sin(an*60.+p.y*8.);float h=ell(p-vec3(0,.044,-.020),vec3(.092,.098,.106));h=smin(h,ell(p-vec3(0,-.045,-.030),vec3(.099,.085,.082)),.05);
- h=smax(h,-ell(p-vec3(0,-.040,.112),vec3(.064,.110,.085)),.012);h=smax(h,-(p.y+.112),.012);put(r,h+st,5.);return r;}
+ if(kind<29.5){r=headOf(p,3.);float hr=ell(p-vec3(0,.040,-.020),vec3(.083,.096,.103));hr=smax(hr,-ell(p-vec3(0,-.040,.100),vec3(.070,.118,.080)),.010);hr=smax(hr,-(p.y+.045),.014);put(r,hr,5.);return r;}
+ r=lady(p,0.);float st=.0016*sin(an*34.+4.*sin(p.y*12.))+.0007*sin(an*97.+p.y*9.);float h=ell(p-vec3(0,.046,-.020),vec3(.088,.097,.106));h=smin(h,ell(p-vec3(0,-.045,-.034),vec3(.095,.090,.078)),.05); // a blue bob with a fringe
+ h=smax(h,-ell(p-vec3(0,-.046,.112),vec3(.062,.110,.085)),.010);vec3 q=a-vec3(.082,-.045,.030);h=smin(h,ell(q,vec3(.018,.085,.046)),.022);h=smax(h,-(p.y+.112+.016*sin(an*13.)+.010*sin(an*31.+1.)),.008);
+put(r,h+st,5.);return r;}
 void wear(vec3 p,int k,vec3 c,vec3 q,vec3 hp,float tr,inout vec2 r){
  if(K[0].x<29.5){float ky=clamp((.14-q.y)/.86,0.,1.),an=atan(q.x,q.z);float s=(length(vec2(q.x,q.z*1.18-.02*ky*sin(T*.004)))-mix(.160,.285,ky)-.012*ky*sin(an*8.+1.)-.010*ky*sin(T*.006+an*3.))*.75;s=smax(s,max(q.y-.12,-q.y-.74),.02);if(q.z>0.)s=smax(s,-(abs(q.x)-.015-.12*max(0.,-q.y)),.012);
   float jk=smin(tr-.022,s,.10);put(r,max(jk,-q.y-.75),8.);vec3 n=c-vec3(0,.225,-.018);float g=length(vec2(n.x,n.z*1.05)),w=abs(g-.094-.22*n.y)-.013;w=max(w,abs(n.y)-.075+.5*max(n.z,0.));put(r,w*.8,9.);}
@@ -65,14 +65,17 @@ void main(){vec2 uv=uvAt();
   vec3 al=m<1.5?vec3(.02):m<2.5?vec3(.42,.27,.2):m<5.9?vec3(.030,.020,.014):m<6.5?vec3(.015):m<8.5?vec3(.060,.048,.036):vec3(.16,.125,.085);if(m>8.5)al*=.7+.6*n3(p*60.);
   vec3 c=al*vec3(1.,.42,.12)*(.50+.5*n.y)*H.a;c+=vec3(1.,.40,.09)*f*.55*(.4+.6*max(dot(n,normalize(vec3(-.6,.35,-.6))),0.))*H.a;vec3 L=normalize(Lk-p);c+=vec3(1.,.14,.60)*On*(al*3.2*max(dot(n,L)+.2,0.)+.75*f*max(dot(n,L)+.35,0.)+.10*pow(max(dot(n,normalize(L+v)),0.),18.));O=vec4(film(c*1.2),1.);return;}
  float y=p.y;float ed=On-.12*h2(floor(vec2(hp.x*30.,T/50.)));float a=smoothstep(ed,ed-.10,y);
- vec3 pk=vec3(1.,.20,.58),bl=vec3(.18,.42,1.),c;vec3 L1=normalize(vec3(-.5,.5,.7)),L2=normalize(vec3(.8,.1,.2));float d=max(dot(n,L1)*.6+.4,0.);
- if(m<1.5||m==6.){c=mix(vec3(.16,.03,.42),vec3(.62,.12,.80),d);c+=.6*pow(max(dot(n,normalize(L1+v)),0.),24.);}
- else if(m<2.5){c=mix(vec3(.62,.10,.42),vec3(1.25,.66,.80),d);c=mix(c,vec3(.75,.02,.20),.85*smoothstep(.013,.005,length((hp-vec3(0,-.061,.088))*vec3(.45,1.1,.2))));c=mix(c,vec3(.10,.02,.16),.75*smoothstep(.009,.003,abs(length((vec2(abs(hp.x),hp.y)-vec2(.0305,.011))*vec2(.70,1.3))-.013))*step(.02,hp.z));c=mix(c,vec3(.55,.18,.8),.28*smoothstep(.03,.0,length(vec2(abs(hp.x)-.034,(hp.y-.028)*1.8)))*step(.02,hp.z));}
- else if(m<5.15&&m>4.5){c=mix(vec3(.03,.10,.55),vec3(.16,.55,1.2),d*(.15+1.1*n3(hp*vec3(130.,5.,130.))));c+=vec3(.4,.8,1.)*.7*pow(max(dot(n,normalize(L1+v)),0.),16.);}
- else if(m<5.9)c=vec3(.05,.05,.3);else if(m<8.5){c=mix(vec3(.16,.10,.75),vec3(.55,.35,1.2),d);}
- else{vec3 e=hp-vec3(sign(hp.x)*.0305,.011,.0725);c=mix(vec3(.9,.8,1.),vec3(.01,.0,.03),smoothstep(.0100,.0088,length(e.xy)));c+=1.2*smoothstep(.0035,.002,length(e.xy-vec2(-.003,.004)));}
- c*=mix(.55,1.,H.a);c+=mix(pk,bl,.5+.5*sin(y*3.))*f*1.1;float sc=.80+.20*sin(y*620.);c*=sc;c*=.93+.07*sin(y*9.-T*.006);c+=vec3(1.,.6,.9)*1.5*smoothstep(.05,.0,abs(y-ed+.03))*(1.-step(2.1,On));
- a*=.90*smoothstep(.74,1.0,y);c=c/(1.+c*.28);O=vec4(clamp(c,0.,1.)*a,a);}`;
+ vec3 pk=vec3(1.,.16,.56),bl=vec3(.14,.40,1.),c;vec3 L1=normalize(vec3(-.5,.5,.7));float d=clamp(dot(n,L1)*.62+.38,0.,1.);d*=d;float nv=max(dot(n,v),0.),op=.46;
+ vec3 cq=(p-J[13])*B[1],qq=(p-J[12])*B[0];bool face=length(hp-vec3(0,-.01,0))<.155&&m>1.5;vec3 sk=mix(vec3(.50,.07,.42),vec3(1.12,.50,.74),d);
+ if(m<1.5||m==6.){bool bare=cq.y>.115||min(min(cap(p,J[0],J[1],.06,.05),cap(p,J[1],J[2],.05,.04)),min(cap(p,J[3],J[4],.06,.05),cap(p,J[4],J[5],.05,.04)))<.006;c=bare?sk:mix(vec3(.13,.03,.50),vec3(.66,.14,.95),d);if(!bare){float sq=step(.90,fract(cq.y*60.))*.5+step(.86,h2(floor(vec2(atan(cq.x,cq.z)*26.,cq.y*60.))));c+=vec3(.9,.5,1.)*.22*sq;}op=bare?.50:.56;}
+ else if(m<2.5){c=sk;if(face){c=ladyPaint(hp,vec3(1.),vec3(.16,.05,.40),vec3(.95,.05,.30),.45)*mix(vec3(.62,.14,.52),vec3(1.28,.70,.88),d);op=.86;}}
+ else if(m<5.9){float s1=n3(vec3(hp.x*150.,hp.y*6.,hp.z*150.));c=mix(vec3(.02,.07,.50),vec3(.20,.62,1.35),d*(.2+1.3*s1));c*=.55+.6*smoothstep(.25,.6,s1);op=.80;}
+ else if(m<8.5){c=mix(vec3(.12,.08,.75),vec3(.50,.34,1.25),d);op=.42;}
+ else{c=eyePaint(hp,vec3(.25,.9,1.),0.)*vec3(1.1,.9,1.25);op=.95;}
+ c*=mix(.5,1.,H.a);float fe=pow(1.-nv,2.6);c+=mix(pk,bl,.5+.5*sin(y*3.+1.))*fe*1.7;op=min(1.,op+fe*.5); // a shell of light: thin in the middle, bright at the edge
+ float sc=.5+.5*sin(y*560.);c*=1.-(face?.06:.20)*sc;op*=1.-(face?.03:.16)*sc;c*=.93+.07*sin(y*9.-T*.006);c+=vec3(1.,.6,.9)*1.5*smoothstep(.05,.0,abs(y-ed+.03))*(1.-step(2.1,On));
+ a*=op*smoothstep(.82,1.08,y);c=c/(1.+c*.22);
+O=vec4(clamp(c,0.,1.)*a,a);}`;
 const G = await film3d({ city: CITY, fig: FIG });
 
 const K_POSES = [
@@ -86,8 +89,8 @@ const HY = -0.75, LEG = { hip: [0, 0.95, -0.12], fL: [0.12, 0.09, -0.05], fR: [-
 const SHE = [
     [0, { ...LEG, yaw: HY, chest: [0, 0.0, 0], head: [0.1, 0.1, 0], hL: [0.3, 0.9, 0.1], hR: [-0.3, 0.9, 0.1] }],
     [1250, { ...LEG, yaw: HY, hipT: [0, 0.1, 0], chest: [0, 0.14, 0], head: [-0.1, 0.16, 0.05], hL: [0.24, 0.92, 0.2], hR: [-0.28, 1.05, 0.3], eR: [-1, -0.4, 0] }],
-    [HIT, { ...LEG, yaw: HY, hipT: [0, 0.40, 0], chest: [0.12, 0.72, 0], head: [0.28, 0.34, 0.16], hL: [0.24, 0.66, 0.3], hR: [-0.30, 0.98, 0.92], eL: [1, 0, -0.4], eR: [-1, -0.2, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
-    [3900, { ...LEG, yaw: HY, hipT: [0, 0.44, 0], chest: [0.14, 0.80, 0], head: [0.32, 0.34, 0.22], hL: [0.24, 0.64, 0.32], hR: [-0.3, 0.94, 0.98], eL: [1, 0, -0.4], eR: [-1, -0.2, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
+    [HIT, { ...LEG, yaw: HY, hipT: [0, 0.62, 0], chest: [0.10, 1.00, 0], head: [0.22, 0.30, 0.14], hL: [0.20, 0.74, 0.34], hR: [-0.20, 1.10, 0.68], eL: [1, -0.2, -0.5], eR: [-0.8, -1, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
+    [3900, { ...LEG, yaw: HY, hipT: [0, 0.68, 0], chest: [0.12, 1.06, 0], head: [0.26, 0.30, 0.20], hL: [0.20, 0.72, 0.36], hR: [-0.20, 1.09, 0.70], eL: [1, -0.2, -0.5], eR: [-0.8, -1, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
 ];
 
 export default {
@@ -95,11 +98,11 @@ export default {
     draw(S, t) {
         const { ctx, g } = S, after = t - HIT;
         const on = keys(t, [[820, 0.6], [960, 0.9], [1450, 2.2, ease.inOut]]), gl = t < 820 ? 0 : Math.max(1 - seg(t, 1000, 1500), hash(Math.floor(t / 70)) > 0.93 ? 0.5 : 0, after > 0 ? Math.exp(-after / 90) : 0), lit = seg(t, 860, 1500) * (0.92 + 0.08 * Math.sin(t * 0.05));
-        const P = keys(t, [[0, [-1.9, 0.75, 4.9]], [1200, [-1.55, 0.62, 4.5]], [3900, [-0.95, 0.55, 4.15], ease.out2]]), A = keys(t, [[0, [-0.8, 2.6, -6]], [900, [0.2, 2.9, -6]], [HIT, [0.95, 3.0, -6]], [3900, [1.05, 2.8, -6]]]);
-        const hum = seg(t, 120, 420) * (1 - seg(t, 620, 1000)), cam = camera([P[0] + 0.012 * hum * Math.sin(t * 0.11), P[1] + 0.012 * hum * Math.sin(t * 0.083), P[2]], A, keys(t, [[0, 1.35], [HIT, 1.5], [3900, 1.6]]), 0.012 * Math.sin(t * 0.001));
+        const P = keys(t, [[0, [-1.9, 0.75, 4.9]], [1200, [-1.55, 0.62, 4.5]], [3900, [-0.95, 0.55, 4.15], ease.out2]]), A = keys(t, [[0, [-0.8, 2.6, -6]], [900, [0.2, 2.9, -6]], [HIT, [0.95, 2.45, -6]], [3900, [1.05, 2.05, -6]]]);
+        const hum = seg(t, 120, 420) * (1 - seg(t, 620, 1000)), cam = camera([P[0] + 0.012 * hum * Math.sin(t * 0.11), P[1] + 0.012 * hum * Math.sin(t * 0.083), P[2]], A, keys(t, [[0, 1.35], [HIT, 1.45], [3900, 1.5]]), 0.012 * Math.sin(t * 0.001));
         const cp = (q) => keys(q, [[0, [-5.5, 5.4, 11]], [520, [-3.6, 4.5, -4.5], (k) => k], [1100, [-7.5, 6.6, -34], (k) => k], [2000, [-26, 13, -90], (k) => k], [3900, [-60, 30, -190], (k) => k]]), c0 = cp(t), c1 = cp(t + 60), z = norm([c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]]), x0 = norm([z[2], 0, -z[0]]), bank = 0.22 + 0.15 * Math.sin(t * 0.003), x = [x0[0] * Math.cos(bank), Math.sin(bank), x0[2] * Math.cos(bank)], y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
         if (!G.put(S, ctx, "city", { ...cam.vals, Car: c0, Cb: [...x, ...y, ...z], Hg: [0, 0, 0, lit], Hp: HOLO }, { max: 0.5e6 })) plain(S, "#7a2a06", "#e0801e");
-        const her = pose(perform(t, SHE), 31, 0, 0.1), b = BIG, v = cam.vals, sc = (q) => [(q[0] - HOLO[0]) / b, (q[1] - HOLO[1]) / b, (q[2] - HOLO[2]) / b], world = (q) => [q[0] * b + HOLO[0], q[1] * b + HOLO[1], q[2] * b + HOLO[2]], face = cam.toScreen(world(her.joint(15)));
+        const her = pose({ ...perform(t, SHE), sw: 0.150 }, 31, 0, 0.1), b = BIG, v = cam.vals, sc = (q) => [(q[0] - HOLO[0]) / b, (q[1] - HOLO[1]) / b, (q[2] - HOLO[2]) / b], world = (q) => [q[0] * b + HOLO[0], q[1] * b + HOLO[1], q[2] * b + HOLO[2]], face = cam.toScreen(world(her.joint(15)));
         if (on > 0.61) {
             S.puff(ctx, face[0], face[1] + 60, 620, "#ff2a8a", 0.26 * lit, 520);
             G.put(S, ctx, "fig", { ...v, Cp: sc(v.Cp), ...cast(her), Md: 1, On: on, Gg: gl, Lk: [0, 0, 0] }, { max: 0.5e6, light: 0.20 });
@@ -125,7 +128,7 @@ export default {
     },
     /** Wide thin letters that switch on line by line, like a tired sign. */
     title(S, t, after) {
-        const k = seg(after, 560, 1150), out = 1 - seg(t, 3660, 3860); if (k <= 0) return; const { ctx, g } = S, Y = 296, fl = k < 1 ? (hash(Math.floor(t / 80)) > 0.35 ? 1 : 0.55) : 1, o = { size: 96, track: 3.4, cap: "butt", join: "miter", k: ease.inOut(k) };
+        const k = seg(after, 560, 1150), out = 1 - seg(t, 3660, 3860); if (k <= 0) return; const { ctx, g } = S, Y = 258, fl = k < 1 ? (hash(Math.floor(t / 80)) > 0.35 ? 1 : 0.55) : 1, o = { size: 96, track: 3.4, cap: "butt", join: "miter", k: ease.inOut(k) };
         band(S, Y, 170, 0.80 * seg(after, 480, 900) * out, "14,4,2");
         for (const [c, a] of [[g, 0.6], [ctx, 1]]) {
             c.save(); c.translate(0, Y); c.globalAlpha = a * out * fl;

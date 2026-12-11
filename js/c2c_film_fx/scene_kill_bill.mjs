@@ -126,7 +126,7 @@ export default {
         } else {
             const T = after, y = perform(T, STANCE), k = keys(T, [[0, 0], [560, 0.05], [1020, 1, ease.inOut], [2100, 1.05, ease.out2]]), mix = (a, b) => a.map((v, i) => lerp(v, b[i], k));
             const cam = camera(mix([0.30, 1.42, 2.1], [0.02, 0.62, 4.3]), mix([-0.06, 1.46, 0], [0.04, 0.60, 0]), lerp(3.3, 2.42, k), lerp(-0.05, 0, k));
-            const far = nobody(), v = { ...cam.vals, ...cast(armed(y, 30, R(-1, 0.55, 0.05)), far, far, far), Md: 1, Lp: [0, 0, 0] };
+            y.sw = 0.162; const far = nobody(), v = { ...cam.vals, ...cast(armed(y, 30, R(-1, 0.55, 0.05)), far, far, far), Md: 1, Lp: [0, 0, 0] };
             if (!G.put(S, ctx, "fight", v)) plain(S, "#ffc400", "#f0a800");
             snow(S, t);
             this.title(S, t, after);
