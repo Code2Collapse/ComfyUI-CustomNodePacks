@@ -576,6 +576,7 @@ function _canvasMenuItems(canvas) {
         null,
         { content: "🍝 Noodle Style", has_submenu: true, submenu: { options: styleMenu } },
         { content: "✨ Completion FX", has_submenu: true, submenu: { options: E.FX_IDS.map((f) => _pick(f, curFx, f, setFx)) } },
+        ...(window.__C2C_FX?.menu ? [window.__C2C_FX.menu()] : []),
         {
             content: "〰 Pipe Shape",
             has_submenu: true,
@@ -631,9 +632,9 @@ app.registerExtension({
             id: FX_SETTING_ID,
             name: "Noodle completion FX",
             tooltip:
-                "The ONE finish effect, drawn on the wires that ran: signal-sweep (light wave), web-swing (comic " +
+                "The finish effect on the wires that ran (a full-screen effect, when chosen, plays instead): signal-sweep (light wave), web-swing (comic " +
                 "acrobat swinging node to node), plasma-clash, warp-jump, comic-burst, cyber-cascade, ember-flare, " +
-                "arcade-chomp; random picks one. Off in the Lite performance tier and under reduced motion.",
+                "arcade-chomp; random picks one of these; pacman, coin, ring, star, invader = a small rider on every wire. Off in the Lite performance tier and under reduced motion.",
             type: "combo",
             options: E.FX_IDS,
             defaultValue: E.DEFAULT_FX,
@@ -688,7 +689,11 @@ app.registerExtension({
                 _execNode = id === null || id === undefined ? null : _tail(id);
                 if (_execNode) _executed.add(_execNode);
             });
-            api.addEventListener("execution_success", () => { _execNode = null; try { _triggerFx(); } catch (_) {} });
+            api.addEventListener("execution_success", () => {
+                _execNode = null;
+                // a chosen full-screen scene (c2c_completion_fx.js) plays instead of the wires, never on top of them
+                try { if (!window.__C2C_FX?.sceneActive?.()) _triggerFx(); } catch (_) {}
+            });
             for (const ev of ["execution_error", "execution_interrupted"]) api.addEventListener(ev, () => { _execNode = null; });
         } catch (_) {}
         try { RT.runState.onRunState(() => _sched.kick()); } catch (_) {}
