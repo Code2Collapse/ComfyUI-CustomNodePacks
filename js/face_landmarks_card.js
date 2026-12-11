@@ -346,20 +346,24 @@ function expectedScores(node) {
 function swapGate(node) {
     let to = [];
     try { to = node.getOutputNodes?.(0) || []; } catch (_e) { /* not resolvable: say nothing */ }
-    const hit = to.find((n) => n?.type === "MiniMaxH3_SwapControl" && !linkedInput(n, "confidence_gate"));
+    const all = to.filter((n) => n?.type === "MiniMaxH3_SwapControl");
+    for (const n of all) {
+        followEdit(widget(n, "confidence_gate"), "callback");
+        followEdit(n, "onConnectionsChange");                // its gate can become linked or free again
+    }
+    const hit = all.find((n) => !linkedInput(n, "confidence_gate"));
     const w = hit && widget(hit, "confidence_gate");
     if (!w) return null;
-    followEdit(w);
     const gate = Number(w.value);
     return Number.isFinite(gate) ? gate : null;
 }
 
-/** A later edit of this widget updates the cards that speak about it. */
-function followEdit(w) {
-    if (!w || w._c2cFaceCardHook) return;
-    w._c2cFaceCardHook = true;
-    const orig = w.callback;
-    w.callback = function (...a) {
+/** A later edit (widget callback) or rewiring (node onConnectionsChange) updates the gate lines that speak about it. */
+function followEdit(target, key) {
+    if (!target || target._c2cFaceCardHook) return;
+    target._c2cFaceCardHook = true;
+    const orig = target[key];
+    target[key] = function (...a) {
         const r = orig?.apply(this, a);
         queueMicrotask(() => { for (const n of LIVE) renderGate(n); });
         return r;
@@ -505,7 +509,7 @@ function build(node) {
     w.options.getMinHeight = () => st.need + 2 * MARGIN;
     w.onPanelResize = () => { redraw(st); fit(node); };
     if (node.size[0] < MIN_W) node.size[0] = MIN_W;
-    for (const k of SCORE_WIDGETS) followEdit(widget(node, k));
+    for (const k of SCORE_WIDGETS) followEdit(widget(node, k), "callback");
     LIVE.add(node);
     const removed = node.onRemoved;
     node.onRemoved = function (...a) {
