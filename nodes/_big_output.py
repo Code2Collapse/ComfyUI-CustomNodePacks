@@ -35,6 +35,7 @@ GB = 1024 ** 3
 RAM_SHARE = 0.25                        # larger than this share of the PC's RAM: disk
 RAM_SPARE = 2 * GB                      # keep this much free RAM for everything else
 DISK_SPARE = 2 * GB                     # never fill the disk further than this
+REST_STEP = GB                          # RAM the written frames may use before rest() lets them go
 SMALL = 16 * 1024 ** 2                  # an array below this always stays in RAM
 
 
@@ -46,6 +47,15 @@ def _ram():
         return int(v.total), int(v.available)
     except Exception:  # noqa: BLE001
         return 0, 0
+
+
+def _resident() -> int:
+    """RAM this process uses now; 0 = unknown (rest() then acts once and leaves the rest to the system)."""
+    try:
+        import psutil
+        return int(psutil.Process().memory_info().rss)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def folder() -> str:
@@ -85,6 +95,7 @@ class Outputs:
         self.disk = wants_disk(int(total_bytes))
         self._where = where
         self._arrays = []
+        self._low = None
 
     def zeros(self, shape, dtype=np.float32) -> np.ndarray:
         shape = tuple(int(s) for s in shape)
@@ -99,9 +110,17 @@ class Outputs:
         return np.zeros(shape, dtype)
 
     def rest(self) -> None:
-        """Let the pages written so far leave RAM. The values stay; the next read brings them back."""
+        """Call after each frame: the pages may leave RAM. The values stay; the next read brings them back. Acts only
+        when the process grew by REST_STEP since the last time: dropping on every frame made Windows fetch the same
+        pages again and again (152 million page faults in three runs of 100 frames, measured)."""
+        if not self._arrays:
+            return
+        now = _resident()
+        if self._low is not None and 0 <= now - self._low < REST_STEP:
+            return
         for arr in self._arrays:
             _drop(arr)
+        self._low = _resident()
 
 
 def _drop(arr: np.ndarray) -> None:
