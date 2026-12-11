@@ -3,7 +3,7 @@
  *
  * Two kinds of finish effect, one at a time:
  *   - on the wires: drawn by c2c_noodle_styles.js, setting `mec.noodle.completion_fx`;
- *   - full screen: ten film scenes and the 32 classic effects of before L9.424 under their old ids, setting
+ *   - full screen: 34 film scenes (one file each in c2c_film_fx/, scene_<id>.mjs) and the 32 classic effects of before L9.424 under their old ids, setting
  *     `c2c.completion_fx.style`. "wires-only" (the default) = no full-screen effect. A chosen one plays instead of the
  *     wire effect; an old saved value (tron, saber-duel, ...) plays its own effect again.
  *
@@ -28,10 +28,18 @@ const CHIME_ALIAS = { mario: "square-arp", tron: "low-saw", saber: "hum-clash" }
 const WIRES = "wires-only";
 /** Film scenes: new ids, so an old saved value never changes its look. */
 export const FILMS = [
-    ["film-saber-duel", "Saber duel"], ["film-light-grid", "Light grid race"], ["film-web-swing", "Web swing + board"],
-    ["film-code-rain", "Code rain"], ["film-neon-noir", "Neon noir corridor"], ["film-night-drive", "Night drive"],
-    ["film-golden-blade", "Golden blade"], ["film-beam-trap", "Beam trap"], ["film-ring-world", "Ring world"],
-    ["film-voxel-night", "Voxel night"]];
+    ["film-saber-duel", "Saber duel (Star Wars style)"], ["film-light-grid", "Light grid race (Tron style)"], ["film-web-swing", "Spider-Man: web swing"],
+    ["film-code-rain", "Code rain (Matrix style)"], ["film-neon-noir", "Neon noir corridor"], ["film-night-drive", "Night drive"],
+    ["film-golden-blade", "Golden blade"], ["film-beam-trap", "Beam trap (Ghostbusters style)"], ["film-ring-world", "Ring world"],
+    ["film-voxel-night", "Voxel night"],
+    ["film-john-wick", "John Wick"], ["film-joker", "Joker"], ["film-one-ring", "The Lord of the Rings: the One Ring"],
+    ["film-dark-knight", "Batman: the Dark Knight"], ["film-man-of-steel", "Superman: Man of Steel"], ["film-scarlet-bolt", "The Flash"],
+    ["film-portals", "Avengers: portals"], ["film-mirror-city", "Doctor Strange: mirror city"], ["film-spider-verse", "Spider-Verse"],
+    ["film-storm-rex", "Jurassic Park: storm rex"], ["film-sand-worm", "Dune: sand worm"], ["film-atomic-king", "Godzilla: atomic breath"],
+    ["film-neo-slide", "Akira: bike slide"], ["film-storm-rig", "Mad Max Fury Road: war rig"], ["film-liquid-steel", "Terminator 2: liquid metal"],
+    ["film-black-hole", "Interstellar: black hole"], ["film-folding-city", "Inception: folding city"], ["film-clock-tower", "Back to the Future: clock tower"],
+    ["film-ghost-ship", "Pirates of the Caribbean: ghost ship"], ["film-kill-bill", "Kill Bill"], ["film-everything-bagel", "Everything Everywhere: the bagel"],
+    ["film-alien", "Alien"], ["film-oppenheimer", "Oppenheimer"], ["film-blade-runner", "Blade Runner 2049"]];
 /** The 32 effects that were removed in L9.424, in their old order and under their old ids. */
 export const CLASSICS = ["confetti", "fireworks", "starwars", "tron", "spiderman", "spiderman-swing", "matrix", "portal", "mario",
     "saber-clash", "saber-duel", "stranger", "dragonball", "trophy", "level-up", "sparkles", "balloons", "pokemon", "minecraft",
@@ -171,7 +179,7 @@ async function _openChooser() {
         const [g] = await Promise.all([import(new URL("./c2c_film_fx/gallery.mjs", import.meta.url).href), _load()]);
         g.openGallery({
             groups: [["Simple", "", [[WIRES, _label(WIRES)], ["random", "Random"]]],
-                ["Film scenes", "new drawings, about three and a half seconds", FILMS],
+                ["Film scenes", "drawn in code, about four seconds each", FILMS],
                 ["Classics", "the earlier effects, back under their old names", CLASSICS.map((id) => [id, id])]],
             current: () => _setting("style", WIRES), choose: (id) => _put("style", id),
             set: _randomSet, setSet: (ids) => _put("random_set", ids.join(",")),
@@ -183,7 +191,7 @@ function _menu() {
     const cur = _setting("style", WIRES), item = ([id, n]) => ({ content: `${id === cur ? "✓ " : "  "}${n}`, callback: () => { _put("style", id); if (id !== WIRES) _preview(id); } });
     return { content: "Finish scene (full screen)", has_submenu: true, submenu: { options: [
         { content: "Choose and preview...", callback: _openChooser }, item([WIRES, "On the wires only"]), item(["random", "Random"]), null,
-        ...FILMS.map(item), { content: "Classics", has_submenu: true, submenu: { options: CLASSICS.map((id) => item([id, id])) } }] } };
+        { content: "Film scenes", has_submenu: true, submenu: { options: FILMS.map(item) } }, { content: "Classics", has_submenu: true, submenu: { options: CLASSICS.map((id) => item([id, id])) } }] } };
 }
 /** Settings row: one button that opens the chooser. The value is the random set (ids with commas; empty = all). */
 function _chooserRow() {

@@ -508,25 +508,27 @@ function dragActive(e) {
     if (!_drag || e.pointerId !== _drag.pointerId) return false;
     if (classicDragging()) return true;
     if (vueDraggingFlag()) return true;
-    if (_drag.vueHeader) {
+    // A title press can also be a resize from a top corner: the node then changes place and size together. Only Alt+drag
+    // (core moves a copy, this node stays) still goes by the way of the pointer.
+    if (_drag.vueHeader && _drag.alt) {
         const p = pointerToGraph(e);
         const dx = (p.x - _drag.ox) * (app.canvas?.ds?.scale ?? 1);
         const dy = (p.y - _drag.oy) * (app.canvas?.ds?.scale ?? 1);
         if (Math.hypot(dx, dy) > 3) _drag.moved = true;
         return _drag.moved;
     }
-    if (_drag.vueNode && !_drag.moved) _drag.moved = downNodeMoved();
+    if (_drag.vueNode && !_drag.alt && !_drag.moved) _drag.moved = downNodeMoved();
     return _drag.moved;
 }
 
-/** Nodes 2.0, pressed on the body: it can be a slider, a text box or a resize corner. Only a node that has really
- *  moved, at the same size, is being dragged. */
+/** Nodes 2.0: the press can be a slider, a text box or a resize corner. Only a node that has really moved, at the same
+ *  size, is being dragged. Two pixels at least: the first step of a slow resize changes the size by less than one. */
 function downNodeMoved() {
     const item = _drag.downItem;
     const was = item && _drag.snapshot.get(unitKey(item));
     if (!was) return false;
     const now = rectOf(item);
-    return (now.x !== was.x || now.y !== was.y) && Math.abs(now.w - was.w) < 1 && Math.abs(now.h - was.h) < 1;
+    return Math.hypot(now.x - was.x, now.y - was.y) * (app.canvas?.ds?.scale ?? 1) >= 2 && Math.abs(now.w - was.w) < 1 && Math.abs(now.h - was.h) < 1;
 }
 
 function onPointerMove(e) {

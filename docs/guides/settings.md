@@ -145,6 +145,12 @@ Batching: `c2c.autobatch.mode` (Off / Internal / Universal) is the panel switch.
 - What it does: 🎉 themed celebration when a queue finishes (confetti, saber-clash, tron, matrix…).
 - When to change: Leave on; turn it off when you do not use this feature or want less on screen.
 
+### `c2c.completion_fx.style` - Finish effect: full screen (film scenes and classics)
+
+- Default: `wires-only` · Type: combo · Source: `js/c2c_completion_fx.js`
+- What it does: One full-screen scene after a run that succeeds: 34 film scenes, 32 classics, or `random`. It plays instead of the effect on the wires. See [finish effects](../finish-effects.md).
+- When to change: Pick a scene when you want a big finish; a click or Esc skips it.
+
 ### `mec.noodle.completion_fx` - Finish effect: on the wires (the one completion effect)
 
 - Default: `"signal-sweep"` (DEFAULT_FX in js/c2c_noodle_engine.js) · Type: combo · Source: `js/c2c_noodle_styles.js:631`

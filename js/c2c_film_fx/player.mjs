@@ -28,6 +28,8 @@ export async function makeEffect(canvas, id, opt) {
     if (_isFilm(id)) {
         const sc = (await _import(_sceneFile(id))).default, st = new Stage(canvas);
         st.resize(opt.w, opt.h, opt.scale);
+        // a scene with shaders or many painted pictures gets ready here, in small steps, before anything is on screen
+        if (sc.prepare) { try { await sc.prepare(st, { intensity, title }); } catch (e) { st.dispose(); throw e; } }
         return {
             total: sc.dur + sc.hold,
             draw(ms) {                                    // the picture stands still for a moment at the hit
