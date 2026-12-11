@@ -606,6 +606,27 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 
 Defaults and saved workflows are unchanged.
 
+## Fixes 2026-12-11: copied mask editors, VAE crash, page load, re-runs
+
+- **VAE Merge (MEC)** and the multi-GPU VAE copy no longer share memory with the original VAE. This could end the whole
+  ComfyUI process when memory was freed after a merge.
+- **Image Mask Editor**: a copied or pasted node gets its own masks and video keyframes, also when it is pasted into a
+  subgraph. Painting in the copy no longer changes the original. An older workflow in which two editors share one set
+  of masks gets a separate copy for one of them when it loads.
+- **Video Mask Editor**: opens behind a resize node and inside a subgraph whose video loader is outside. When a run is
+  needed first, *Run once* does it and says why if it stops. The "Running" message closes by itself.
+- **No re-run without a change**: a hidden seed (Image Mask Editor, MaskOps, Mask Tools, Nano Banana, Magnific) stays as it is while
+  nothing reads it, so the node and everything after it stay cached and a paid request is not repeated by accident.
+  This also works for MaskOps inside a subgraph.
+- **Opening the page** no longer makes an older ComfyUI-Manager run an update check in every installed pack (issue #5).
+- **Nodes 2.0**: new nodes are saved with the height they are shown with, the points editor stays in its own row in a
+  subgraph, and the **?** button sits in the node header.
+- The missing-input mark is a ring on the socket, only on required inputs. An empty Video Frame Player shows only its
+  empty state. A model download says *done* only when the model is listed. Five example workflows have no overlapping
+  nodes any more.
+- **Render farm**: your own users go into `renderfarm/config/users.local.json` (not in git). The shipped `users.json`
+  holds only the example user `farm_admin`. If you used a name from the shipped file, add it to your local file.
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
