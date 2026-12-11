@@ -1,6 +1,8 @@
 /** editor_id generation, validation, duplicate detection on paste. */
 
-import { copyStore } from "./api.js";
+import { app } from "../../../scripts/app.js";
+import { apiUrl, copyStore } from "./api.js";
+import { reportFailure as __c2cReport } from "../_c2c_report.js";
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{7,63}$/;
 
@@ -31,33 +33,53 @@ export function ensureEditorId(node) {
     return w.value;
 }
 
-export function collectEditorIds(graph, skipNodeId = null) {
+const SESSION = "video_session_id";                     // the video mode's keyframe store (js/video_mask_editor.js)
+
+/** Every value of the widget `name` on the other nodes of the workflow: the main graph and every subgraph. */
+export function collectIds(skipNode, name = "editor_id") {
     const ids = new Set();
-    const nodes = graph?._nodes || graph?.nodes || [];
-    for (const n of nodes) {
-        if (skipNodeId != null && n.id === skipNodeId) continue;
-        const w = getEditorIdWidget(n);
-        if (w?.value && isValidEditorId(w.value)) ids.add(w.value);
+    const seen = new Set();
+    const graphs = [app.rootGraph ?? app.graph, skipNode?.graph];
+    while (graphs.length) {
+        const g = graphs.pop();
+        if (!g || seen.has(g)) continue;
+        seen.add(g);
+        for (const n of g._nodes || g.nodes || []) {
+            if (n?.subgraph) graphs.push(n.subgraph);
+            if (!n || n === skipNode) continue;
+            const v = n.widgets?.find((w) => w.name === name)?.value;
+            if (typeof v === "string" && v) ids.add(v);
+        }
     }
     return ids;
 }
 
+async function _copyVideoSession(from, to) {
+    const q = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+    const r = await fetch(apiUrl(`/mec/video_mask_editor/copy?${q}`), { method: "POST" });
+    if (!r.ok) throw new Error(`video keyframes were not copied (${r.status})`);
+}
+
+/**
+ * A pasted node gets its own stores (painted frames, video keyframes), filled with a copy of the original's, so
+ * painting in the copy never changes the original.
+ */
 export async function dedupeOnConfigure(node) {
     const w = getEditorIdWidget(node);
-    if (!w?.value || !isValidEditorId(w.value)) {
-        w.value = makeEditorId();
-        return;
+    const s = node.widgets?.find((x) => x.name === SESSION);
+    if (w && !isValidEditorId(w.value)) w.value = makeEditorId();
+    if (!node.graph) return;
+    // "Convert to Subgraph" builds the new node while the old one is still there: look once that is done
+    await Promise.resolve();
+    if (!node.graph) return;
+    const jobs = [];
+    for (const [widget, copy] of [[w, copyStore], [s, _copyVideoSession]]) {
+        const old = widget?.value;
+        if (typeof old !== "string" || !old || !collectIds(node, widget.name).has(old)) continue;
+        widget.value = makeEditorId();
+        jobs.push(copy(old, widget.value));
     }
-    const graph = node.graph;
-    if (!graph) return;
-    const others = collectEditorIds(graph, node.id);
-    if (!others.has(w.value)) return;
-    const old = w.value;
-    const neu = makeEditorId();
-    w.value = neu;
-    try {
-        await copyStore(old, neu);
-    } catch (e) {
-        console.warn("[IME] copy on dedupe failed:", e);
+    for (const r of await Promise.allSettled(jobs)) {
+        if (r.status === "rejected") __c2cReport("image_mask_editor.copy_on_paste", r.reason);
     }
 }

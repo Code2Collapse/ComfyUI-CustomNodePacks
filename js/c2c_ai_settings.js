@@ -29,7 +29,7 @@ const SETTING_FIRSTRUN = "c2c.ai.firstRunCompleted";
 const VERBATIM_KEYCHAIN_NOTICE =
 `Importing your API keys
 
-C2C found "All API Keys Of Comfy.txt" in your project folder. We can save these keys into your operating system's secure credential store (Windows Credential Manager / macOS Keychain / Linux Secret Service) so they're encrypted at rest and only readable by your user account.
+C2C can read your API keys from a text file. We can save these keys into your operating system's secure credential store (Windows Credential Manager / macOS Keychain / Linux Secret Service) so they're encrypted at rest and only readable by your user account.
 
 What happens next:
   1. We read the file once.
@@ -167,7 +167,7 @@ tensor-shape introspection) is already active and needs <i>zero</i> setup. Addin
 a backend below just upgrades it from rule-based to plain-English AI replies.</p>
 <p style="color:var(--c2c-sub)">This wizard will:
  1. Detect any local AI servers (Ollama, LM Studio, llama.cpp).
- 2. Offer to import any API keys you have in <code>All API Keys Of Comfy.txt</code>.
+ 2. Offer to import any API keys you have in a text file.
  3. Save a starting configuration. Nothing is sent anywhere until you actually use an AI feature.</p>`,
         buttons: [
             { label: "Skip — I'll set up later", value: "skip" },
@@ -257,16 +257,19 @@ a backend below just upgrades it from rule-based to plain-English AI replies.</p
     void continueLocal;
 
     // Step 3 — Import keys from txt
-    const txtPathCandidate = "d:\\PROJECT\\Custom_Nodes\\All API Keys Of Comfy.txt";
+    const pathInput = document.createElement("input");
+    Object.assign(pathInput, { type: "text", placeholder: "Full path of the text file, for example C:\\keys.txt" });
+    pathInput.setAttribute("aria-label", "Full path of the text file with your API keys");
+    pathInput.style.cssText = "width:100%;box-sizing:border-box;padding:6px 8px;border-radius:5px;font:inherit;" +
+        "background:var(--c2c-bg);color:var(--c2c-fg);border:1px solid var(--c2c-border)";
     const importChoice = await modal({
         title: "Step 2 of 3 — API Keys",
         body: (() => {
             const div = document.createElement("div");
             div.innerHTML =
-                `<p>Cloud providers need API keys. We can read them from your existing
-                 file and store them in your OS credential store (encrypted at rest).</p>
-                 <p style="color:var(--c2c-sub);font-size:11px">Suggested file:
-                 <code>${txtPathCandidate}</code></p>`;
+                `<p>Cloud providers need API keys. If you keep yours in a text file, C2C can read it and
+                 store them in your OS credential store (encrypted at rest).</p>`;
+            div.appendChild(pathInput);
             div.appendChild(preBlock(VERBATIM_KEYCHAIN_NOTICE));
             return div;
         })(),
@@ -278,9 +281,10 @@ a backend below just upgrades it from rule-based to plain-English AI replies.</p
     });
 
     let imported = [];
-    if (importChoice === "import") {
+    const txtPath = pathInput.value.trim().replace(/^"|"$/g, "");
+    if (importChoice === "import" && txtPath) {
         try {
-            const res = await apiPost("/c2c/ai/keys/import_txt", { path: txtPathCandidate });
+            const res = await apiPost("/c2c/ai/keys/import_txt", { path: txtPath });
             imported = res.imported || [];
         } catch (exc) {
             await modal({
@@ -295,7 +299,7 @@ a backend below just upgrades it from rule-based to plain-English AI replies.</p
             const del = await modal({
                 title: "Imported successfully",
                 body: `<p>Stored in keychain:</p><ul>${imported.map(k => `<li><code>${k}</code></li>`).join("")}</ul>
-                       <p>Delete the original <code>All API Keys Of Comfy.txt</code> file now? (recommended — the keys are now safer in the credential store)</p>`,
+                       <p>Delete the original text file now? (recommended — the keys are now safer in the credential store)</p>`,
                 buttons: [
                     { label: "Keep .txt file", value: "keep" },
                     { label: "Delete .txt file", value: "delete", primary: true },
@@ -307,7 +311,7 @@ a backend below just upgrades it from rule-based to plain-English AI replies.</p
                 await modal({
                     title: "Delete the file",
                     body: `<p>To finish, please delete the file manually:</p>
-                           <p><code>${txtPathCandidate}</code></p>
+                           <p><code>${escAttr(txtPath)}</code></p>
                            <p style="color:var(--c2c-sub)">C2C deliberately won't auto-delete user files.</p>`,
                     buttons: [{ label: "Done", value: true, primary: true }],
                 });

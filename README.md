@@ -253,7 +253,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[MEC] Loaded 44 MaskEditControl nodes.` in the console to confirm.
+Look for `[C2C] CustomNodePacks: 107 nodes loaded (...)` in the console to confirm (the number changes between versions).
 
 ---
 
@@ -605,6 +605,27 @@ On Linux, ComfyUI could hang forever at startup when the Python `keyring` packag
 - **C2C settings**: more nodes now pick up two quick saves of the settings file that carry the same file time.
 
 Defaults and saved workflows are unchanged.
+
+## Fixes 2026-12-11: copied mask editors, VAE crash, page load, re-runs
+
+- **VAE Merge (MEC)** and the multi-GPU VAE copy no longer share memory with the original VAE. This could end the whole
+  ComfyUI process when memory was freed after a merge.
+- **Image Mask Editor**: a copied or pasted node gets its own masks and video keyframes, also when it is pasted into a
+  subgraph. Painting in the copy no longer changes the original. An older workflow in which two editors share one set
+  of masks gets a separate copy for one of them when it loads.
+- **Video Mask Editor**: opens behind a resize node and inside a subgraph whose video loader is outside. When a run is
+  needed first, *Run once* does it and says why if it stops. The "Running" message closes by itself.
+- **No re-run without a change**: a hidden seed (Image Mask Editor, MaskOps, Mask Tools, Nano Banana, Magnific) stays as it is while
+  nothing reads it, so the node and everything after it stay cached and a paid request is not repeated by accident.
+  This also works for MaskOps inside a subgraph.
+- **Opening the page** no longer makes an older ComfyUI-Manager run an update check in every installed pack (issue #5).
+- **Nodes 2.0**: new nodes are saved with the height they are shown with, the points editor stays in its own row in a
+  subgraph, and the **?** button sits in the node header.
+- The missing-input mark is a ring on the socket, only on required inputs. An empty Video Frame Player shows only its
+  empty state. A model download says *done* only when the model is listed. Five example workflows have no overlapping
+  nodes any more.
+- **Render farm**: your own users go into `renderfarm/config/users.local.json` (not in git). The shipped `users.json`
+  holds only the example user `farm_admin`. If you used a name from the shipped file, add it to your local file.
 
 ## Merged and removed nodes
 
@@ -2534,7 +2555,7 @@ python -m pytest tests/test_sam_multi_mask_picker.py -v
 | `Model '...' is not installed and downloading is off` | Put the named file in the folder the message gives, or tick the node's `allow_download` (MaskOps: `auto_download`) |
 | Result says `approximate` / `model-free` | The model is missing; the node used its model-free method. Its `model_status` says why |
 | CUDA out of memory | Enable `offload_to_cpu` in SAM Model Loader, use `float16` dtype, reduce image resolution |
-| Nodes not showing in menu | Check console for `[MEC] Loaded 44` message. If missing, check for import errors in the console output |
+| Nodes not showing in menu | Check the console for the `[C2C] CustomNodePacks: ... nodes loaded` line. If it is missing, check for import errors in the console output |
 | The browser hangs on the loading screen or the canvas stops responding | Start ComfyUI with `C2C_NO_FRONTEND=1`. This pack then serves no browser code, and its nodes still run. If the problem goes away, it comes from this pack's front end: please send the browser console (F12) output. |
 | Runs feel slow on big image batches | Image batching (Settings > C2C > Image batching) only splits a batch when it would not fit in memory. The tensor inspector computes nothing during a run. `C2C_TENSOR_INSPECTOR=0` turns it off completely. The Insight node timer no longer waits for the GPU after each node; `C2C_INSIGHT=0` turns that hook off, `C2C_INSIGHT_SYNC=1` brings back exact per-node GPU times for profiling. |
 | A core mask / image node is slow on long batches | Set Image batching to **Universal**. For operations C2C has a proven faster version of (today: core **Grow Mask**, **Feather Mask** and **Quantize Image**), Universal runs that version instead: it is checked against the original node on this machine before first use (results must be identical to the bit) and timed once per frame size, and the original runs wherever it is faster (e.g. tiny masks). Measured on the CPU testbed, on 97 frames of 720p, for the whole graph: Grow Mask 1.6-2.9x faster; Feather Mask 1.3x faster at a 64 px feather and 2.6x at 256 px (no measurable change at 16 px). Quantize Image runs core's own per-frame code on several frames at once (8 threads): 3.0-4.4x faster on 24 frames of 2048x1080. `C2C_AUTOBATCH_ADAPTERS=0` turns these replacements off; the timings are kept in `user/default/c2c/autobatch_profiles.json`. |

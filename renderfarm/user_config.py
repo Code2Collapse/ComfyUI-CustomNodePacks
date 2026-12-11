@@ -1,6 +1,6 @@
 """C2C Farm user/project + backend configuration.
 
-`config/users.json`  — maps the C2C_USER_NAME env var to a role (admin/user),
+`config/users.json` (+ `users.local.json`) — maps the C2C_USER_NAME env var to a role (admin/user),
                        project tags, and a per-user concurrency cap.
 `config/backends.json` — the registered compute backends + compute profiles.
 
@@ -17,6 +17,7 @@ import threading
 
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
 USERS_PATH = os.path.join(CONFIG_DIR, "users.json")
+LOCAL_USERS_PATH = os.path.join(CONFIG_DIR, "users.local.json")   # this machine's own users (git-ignored)
 BACKENDS_PATH = os.path.join(CONFIG_DIR, "backends.json")
 
 _cache_lock = threading.Lock()
@@ -47,18 +48,20 @@ def current_user_name() -> str:
     if not name:
         raise RuntimeError(
             "C2C Farm: the C2C_USER_NAME environment variable is not set. Set it to your "
-            "farm user name (must exist in renderfarm/config/users.json) and restart "
-            "ComfyUI. Example (PowerShell): $env:C2C_USER_NAME = 'varig'"
+            "farm user name (add it to renderfarm/config/users.local.json) and restart "
+            "ComfyUI. Example (PowerShell): $env:C2C_USER_NAME = 'farm_admin'"
         )
     return name
 
 
 def get_user(name: str | None = None) -> dict:
     name = name or current_user_name()
-    users = _load_json(USERS_PATH).get("users", {})
+    users = dict(_load_json(USERS_PATH).get("users", {}))
+    if os.path.exists(LOCAL_USERS_PATH):
+        users.update(_load_json(LOCAL_USERS_PATH).get("users", {}))
     if name not in users:
         raise RuntimeError(
-            f"C2C Farm: user '{name}' is not declared in renderfarm/config/users.json. "
+            f"C2C Farm: user '{name}' is not declared in renderfarm/config/users.json or users.local.json. "
             f"Known users: {sorted(users)}. Add an entry with a role (admin/user), "
             f"projects, and max_concurrent_jobs."
         )

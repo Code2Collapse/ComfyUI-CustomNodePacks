@@ -150,56 +150,31 @@ function _toast(msg, severity = "info", life = 3500) {
 // -----------------------------------------------------------------------
 // ComfyUI-Manager mapping cache
 // -----------------------------------------------------------------------
-// Manager exposes /customnode/getmappings?mode=nightly and
-// /customnode/getlist?mode=local. Both let us map a custom-node pack
-// folder name to its GitHub URL. Cache the result; both endpoints are
-// slow and only needed at copy/paste time.
+// Maps a custom-node folder name to its GitHub URL from Manager's own list. Asked for at the first copy, never at
+// page load, and always with skip_update=true: without it, Manager releases before its 2026-11-24 change run
+// `git fetch` in every installed pack to answer this request, and stop the server while they do (GitHub #5, L9.488).
+// mode=local reads the list shipped with Manager, so this makes no network call either.
 let _packMapCache = null;
 let _packMapPromise = null;
 
-async function _fetchPackMap() {
-    if (_packMapCache) return _packMapCache;
-    if (_packMapPromise) return _packMapPromise;
-    _packMapPromise = (async () => {
-        const out = {}; // packFolderName -> { url, title, class_types: Set }
-        const tryFetch = async (url) => {
-            try {
-                const r = await fetch(url);
-                if (!r.ok) return null;
-                return await r.json();
-            } catch (_) { return null; }
-        };
-        // Primary: /customnode/getmappings returns
-        // { "<repo_url>": [["<class>", ...], { title_aux, ...}] }
-        const map = await tryFetch("/customnode/getmappings?mode=nightly")
-                 || await tryFetch("/customnode/getmappings?mode=cache");
-        if (map && typeof map === "object") {
-            for (const [repoUrl, entry] of Object.entries(map)) {
-                if (!Array.isArray(entry) || entry.length < 1) continue;
-                const classes = entry[0] || [];
-                const meta = entry[1] || {};
-                const folder = (repoUrl.split("/").pop() || "").replace(/\.git$/i, "");
-                if (!folder) continue;
-                out[folder] ||= { url: repoUrl, title: meta.title_aux || folder, class_types: new Set() };
-                for (const c of classes) out[folder].class_types.add(c);
-            }
-        }
-        // Augment with installed-pack list (mode=local) for packs not in the
-        // public mapping.
-        const list = await tryFetch("/customnode/getlist?mode=local");
-        if (list && Array.isArray(list?.custom_nodes)) {
-            for (const n of list.custom_nodes) {
-                const url = n.reference || n.files?.[0];
-                if (!url) continue;
-                const folder = (url.split("/").pop() || "").replace(/\.git$/i, "");
-                if (!folder) continue;
-                out[folder] ||= { url, title: n.title || folder, class_types: new Set() };
-                if (n.title && !out[folder].title) out[folder].title = n.title;
-            }
-        }
-        _packMapCache = out;
-        return out;
-    })();
+async function _loadPackMap() {
+    const out = {}; // packFolderName -> { url, title }
+    let list = null;
+    try {
+        const r = await fetch("/customnode/getlist?mode=local&skip_update=true");
+        if (r.ok) list = await r.json();
+    } catch (_) { /* Manager is not installed or not reachable: no URLs */ }
+    for (const n of Object.values(list?.node_packs || list?.custom_nodes || {})) {
+        const url = [n?.reference, n?.repository, n?.files?.[0]].find((u) => /^https?:\/\//i.test(u || ""));
+        if (!url) continue;
+        const folder = (url.replace(/\/+$/, "").split("/").pop() || "").replace(/\.git$/i, "");
+        if (folder) out[folder] ||= { url, title: n.title || folder };
+    }
+    return out;
+}
+
+function _fetchPackMap() {
+    _packMapPromise ||= _loadPackMap().then((m) => (_packMapCache = m));
     return _packMapPromise;
 }
 
@@ -373,11 +348,12 @@ async function _gatherSubgraph(nodes) {
 }
 
 // Synchronous variant used by the `copy` event hook (which cannot await).
-// Uses only the already-warmed `_packMapCache`; if the cache hasn't loaded
-// yet the provenance.pack_url comes back null but everything else is intact.
+// Uses only the loaded `_packMapCache`. The first copy in a tab starts loading it (see _loadPackMap), so that one
+// copy carries pack_url = null; everything else in it is intact.
 function _provenanceForSync(node) {
     const folder = _packFolderForNode(node);
     if (!folder) return null;
+    if (!_packMapCache) _fetchPackMap().catch(() => {});
     const e = _packMapCache?.[folder];
     return {
         pack_folder: folder,
@@ -1135,8 +1111,6 @@ app.registerExtension({
             };
         } catch (__c2cErr) { __c2cReport("c2c_clipboard", __c2cErr); }
         console.log("[MEC.clipboard] v" + CLIP_VERSION + " loaded \u2014 keydown takeover for Ctrl+C only (Ctrl+V left to native so image/workflow paste keeps working), Ctrl+Alt+C/V explicit fallback, auto-copy=" + isAutoCopyEnabled());
-        // Pre-warm the pack map (non-blocking).
-        _fetchPackMap().catch(() => {});
 
         legacyCanvasMenu("clipboard", _mergeCanvasMenuItems);
         legacyNodeMenu("clipboard", _mergeNodeMenuItems);

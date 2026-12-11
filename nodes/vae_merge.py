@@ -43,7 +43,6 @@ Public class:
 
 from __future__ import annotations
 
-import copy
 import gc
 import json
 import logging
@@ -70,6 +69,11 @@ except ImportError:  # loaded as a plain file (tests): the same module by path, 
     except Exception:  # pragma: no cover - layout keys are display only: never take the node down
         def with_layout(spec, layout):
             return spec
+
+try:
+    from ._vae_copy import copy_vae
+except ImportError:  # loaded as a plain file (tests)
+    from nodes._vae_copy import copy_vae
 
 logger = logging.getLogger("MEC.VAEMerge")
 
@@ -918,7 +922,7 @@ class VAEMergeMEC:
 
             # ── Build the output VAE wrapper ──
             try:
-                merged_vae = copy.deepcopy(vae_a)
+                merged_vae = copy_vae(vae_a)
             except Exception as exc:
                 # A22 L9.135: never load the merge into vae_a itself - that changes the upstream (cached) VAE for
                 # every other branch of the graph.

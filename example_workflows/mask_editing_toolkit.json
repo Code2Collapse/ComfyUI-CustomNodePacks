@@ -110,7 +110,7 @@
       "id": 2,
       "type": "ImageMaskEditorC2C",
       "pos": [
-        430,
+        453,
         110
       ],
       "size": [
@@ -2287,8 +2287,8 @@
       "id": 3,
       "type": "ImageMaskEditorC2C",
       "pos": [
-        430,
-        790
+        453,
+        966
       ],
       "size": [
         420,
@@ -4464,7 +4464,7 @@
       "id": 4,
       "type": "MaskToolsMEC",
       "pos": [
-        880,
+        993,
         110
       ],
       "size": [
@@ -6175,7 +6175,7 @@
       "id": 5,
       "type": "MaskCompositeAdvanced",
       "pos": [
-        1260,
+        1409,
         260
       ],
       "size": [
@@ -6349,7 +6349,7 @@
       "id": 6,
       "type": "MaskMath",
       "pos": [
-        1740.09375,
+        1919,
         110
       ],
       "size": [
@@ -6469,7 +6469,7 @@
       "id": 7,
       "type": "MaskPreviewOverlay",
       "pos": [
-        1740.09375,
+        1919,
         333
       ],
       "size": [
@@ -6752,7 +6752,7 @@
       "id": 8,
       "type": "PreviewImage",
       "pos": [
-        2184.828125,
+        2394,
         569
       ],
       "size": [
@@ -6807,7 +6807,7 @@
       "id": 9,
       "type": "MaskPreviewOverlay",
       "pos": [
-        2184.828125,
+        2394,
         110
       ],
       "size": [
@@ -7090,7 +7090,7 @@
       "id": 10,
       "type": "PreviewImage",
       "pos": [
-        2629.5625,
+        2869,
         110
       ],
       "size": [
@@ -7246,10 +7246,10 @@
       "id": 1,
       "title": "1. Draw Shapes",
       "bounding": [
-        405,
+        428,
         10,
-        455,
-        1230
+        470,
+        1757
       ],
       "color": "#8A8",
       "flags": {}
@@ -7258,10 +7258,10 @@
       "id": 2,
       "title": "2. Transform",
       "bounding": [
-        830,
+        968,
         10,
-        308.28125,
-        636
+        346,
+        557
       ],
       "color": "#A88",
       "flags": {}
@@ -7270,10 +7270,10 @@
       "id": 3,
       "title": "3. Composite & Math",
       "bounding": [
-        1210,
+        1384,
         160,
-        465.09375,
-        316
+        440,
+        344
       ],
       "color": "#88A",
       "flags": {}
@@ -7282,9 +7282,9 @@
       "id": 4,
       "title": "4. Preview",
       "bounding": [
-        1690.09375,
+        1894,
         10,
-        874.46875,
+        880,
         727
       ],
       "color": "#8A8",

@@ -176,6 +176,11 @@ function analyze() {
         "PHOTOMAKER", "UPSCALE_MODEL", "NOISE", "SAMPLER", "SIGMAS", "GUIDER",
         "FACE_ANALYSIS", "INSIGHTFACE", "BBOX", "SEGS",
     ]);
+    // The frontend does not set `optional` on every slot: the node definition lists them, and core draws an optional
+    // socket as a hollow circle.
+    const hollow = 7;                                        // LiteGraph RenderShape.HollowCircle
+    const isOptional = (n, inp) => !!inp.optional || inp.shape === hollow
+        || !!n.constructor?.nodeData?.input?.optional?.[inp.name];
     const dangling = [];
     for (const n of nodes) {
         if ((n.mode || 0) === 4) continue;
@@ -184,7 +189,7 @@ function analyze() {
             const inp = n.inputs[i];
             if (!inp) continue;
             if (inp.link != null) continue;
-            if (inp.optional || inp.widget) continue;
+            if (inp.widget || isOptional(n, inp)) continue;
             const t = (inp.type || "").toString().toUpperCase();
             // Primitive widget types (despite being unconnected slots when shown
             // in some custom packs) are NEVER "dangling" — they are widgets.
@@ -265,10 +270,12 @@ function installDrawPatch() {
             }
             if (dangArr && !collapsed) {
                 ctx.setLineDash([]);
-                ctx.fillStyle = COL.dang;
+                // a ring around the socket itself (UX decision 2026-12-11): the socket keeps its type colour
+                ctx.strokeStyle = COL.dang;
                 for (const d of dangArr) {
-                    const sy = 14 + d.slot * 14 + 6;
-                    ctx.beginPath(); ctx.arc(-6, sy, 3, 0, Math.PI * 2); ctx.fill();
+                    if (node.inputs?.[d.slot]?.name !== d.name) continue;        // inputs changed since the last check
+                    const p = node.getInputPos?.(d.slot) ?? node.getConnectionPos(true, d.slot);
+                    ctx.beginPath(); ctx.arc(p[0] - node.pos[0], p[1] - node.pos[1], 6.5, 0, Math.PI * 2); ctx.stroke();
                 }
             }
             ctx.restore();

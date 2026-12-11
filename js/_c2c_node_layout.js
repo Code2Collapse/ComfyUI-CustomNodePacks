@@ -186,8 +186,10 @@ function textWidth(s) {
     } catch (_e) { return s.length * 6; }
 }
 
-const chipText = (c) => (c.group ? `${c.name} (${c.count})${c.changed ? `, ${c.changed} changed` : ""} ${c.open ? "▾" : "▸"}`
-    : `${c.name} ${c.count} ${c.open ? "▾" : "▸"}`);
+const pausedText = (c) => (c.paused ? " · Seed (paused)" : "");
+const chipText = (c) => (c.group
+    ? `${c.name} (${c.count})${c.changed ? `, ${c.changed} changed` : ""}${pausedText(c)} ${c.open ? "▾" : "▸"}`
+    : `${c.name} ${c.count}${pausedText(c)} ${c.open ? "▾" : "▸"}`);
 const grouped = (chips) => chips[0]?.group === true;       // the group button replaces the "More:" label
 
 /** Content height of the bar at a node width: the same flex-wrap the element does, from measured text widths. */
@@ -242,7 +244,8 @@ function drawBar(node, bar) {
         chip.className = "c2c-section-chip";
         chip.dataset.section = c.name;
         chip.textContent = chipText(c);
-        chip.title = c.group ? (c.open ? "Hide all of these controls" : "Show the other controls, by topic")
+        chip.title = c.paused ? "Hidden seeds do not change on Queue. Open this group to let it update."
+            : c.group ? (c.open ? "Hide all of these controls" : "Show the other controls, by topic")
             : c.open ? `Hide the ${c.name} controls` : `Show the ${c.name} controls (${c.count})`;
         chip.setAttribute("aria-expanded", String(c.open));
         Object.assign(chip.style, { font: "inherit", lineHeight: "16px", cursor: "pointer", borderRadius: "10px",
@@ -290,24 +293,30 @@ export function relayoutNode(node) {
     const sectionsActive = sectionsOn();
     const open = openSet(node);
     const counts = new Map();
+    const paused = new Set();                                // sections that hide a seed set to change (_c2c_hidden_seed.js)
+    const pauses = globalThis.__c2cHiddenSeedExt === true;   // only said while that module runs on this page
     let changed = false, edited = 0;
     for (const w of node.widgets) {
         const r = spec.rules.get(w.name);
         if (!r) continue;
         let want = ruled(node, r);
+        w.__c2cUnused = !want;                               // read by _c2c_hidden_seed.js
         if (want && r.section && sectionsActive) {
             counts.set(r.section, (counts.get(r.section) || 0) + 1);
             if (spec.group && r.def !== undefined && !sameValue(w.value, r.def)) edited += 1;
             want = open.has(r.section);
+            const ctl = w.linkedWidgets?.find((x) => x.name === "control_after_generate");
+            if (pauses && !want && ctl && ctl.value !== "fixed" && !ownSocketLinked(node, w)) paused.add(r.section);
         }
         if (ownSocketLinked(node, w)) want = true;
         changed = show(w, want) || changed;
     }
-    let chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name) }));
+    let chips = [...counts].map(([name, count]) => ({ name, count, open: open.has(name), paused: paused.has(name) }));
     if (spec.group && chips.length) {
         // An open section keeps the group open, so a graph saved with the older section bar looks as it was left.
         const all = { name: spec.group, count: chips.reduce((n, c) => n + c.count, 0), changed: edited,
                       open: open.size > 0, group: true };
+        all.paused = !all.open && paused.size > 0;           // open: the section that hides the seed says it
         chips = all.open ? [all, ...chips] : [all];
     }
     const sig = JSON.stringify(chips);

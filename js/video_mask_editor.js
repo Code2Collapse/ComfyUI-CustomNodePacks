@@ -16,6 +16,7 @@
 
 import { app } from "../../scripts/app.js";
 import { findUpstreamFrameSource } from "./_frame_finder.js";
+import { runInputFrames } from "./_c2c_input_frames.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { c2cAlert, c2cConfirm } from "./_c2c_dialog.js";
 import { setHidden } from "./_widget_visibility.js";
@@ -142,7 +143,7 @@ function _loadImage(url) {
         const img = new Image();
         img.decoding = "async";
         img.onload = () => resolve(img);
-        img.onerror = reject;
+        img.onerror = () => reject(new Error(`picture not found: ${url}`));
         img.src = url;
     });
 }
@@ -195,8 +196,9 @@ class FrameCache {
 
 // ─── Editor model ───────────────────────────────────────────────────
 class VideoMaskEditor {
-    constructor(node) {
+    constructor(node, given = null) {
         this.node = node;
+        this.given = given;              // frames from a "Run once" of this editor
         this.sessionId = VideoMaskEditor.sessionOf(node);
         this.source = null;
         this.frames = null;
@@ -273,16 +275,15 @@ class VideoMaskEditor {
     // ── loading ─────────────────────────────────────────────────────
     async load() {
         const maxPx = _setting("c2c.vme.previewMaxPx", 4096, 0, 16384);
-        const src = await findUpstreamFrameSource(this.node, { planMaxPx: maxPx });
+        const src = this.given || await findUpstreamFrameSource(this.node, { planMaxPx: maxPx });
         if (!src.count) {
-            c2cAlert("Video Mask Editor\n\nNo frames found for the image input. Run the workflow once (Queue) so the " +
-                     "video upstream has frames to show, then open the editor again.");
+            this.noFrames = true;
             return false;
         }
         this.source = src;
         this.count = src.count;
         this.frames = new FrameCache(src, _setting("c2c.vme.cacheFrames", 48, 4, 2000));
-        const im0 = await this.frames.ensure(0);
+        const im0 = await this.frames.ensure(0).catch((e) => { throw Object.assign(e, { frame: 1 }); });
         this.W = src.width > 0 ? src.width : im0.naturalWidth;
         this.H = src.height > 0 ? src.height : im0.naturalHeight;
         this.maskCanvas = _el("canvas");
@@ -1094,9 +1095,47 @@ class VideoMaskEditor {
 }
 
 // ─── Modal ──────────────────────────────────────────────────────────
-function openEditor(node) {
+/** No frames to show: say what to do, and offer the run when something is connected. */
+async function askRunOnce(node) {
+    const title = "No frames to show";
+    if (!node.inputs?.some((i) => i.name === "image" && i.link != null)) {
+        c2cAlert("Connect a video or image to the image input, then reopen the editor.", { title });
+        return;
+    }
+    if (await c2cConfirm("Run the workflow once so this node has frames to display, then reopen the editor.",
+        { title, okLabel: "Run once", cancelLabel: "Close" })) runAndOpen(node);
+}
+
+/** A message that stays until the returned function is called. Frontends from 1.61 return an id and dismiss by it; older
+ *  ones remove the same message object. One that has neither gets a message with a lifetime. */
+function busyToast(summary, detail) {
+    const toast = app.extensionManager?.toast;
+    if (toast?.loading && toast.dismiss) {
+        const id = toast.loading(summary, { description: detail });
+        return () => toast.dismiss(id);
+    }
+    const message = { severity: "info", summary, detail, ...(toast?.remove ? {} : { life: 6000 }) };
+    toast?.add?.(message);
+    return () => toast?.remove?.(message);
+}
+
+/** Runs what feeds the image input (nothing is added to the graph), then opens the editor on those frames. */
+async function runAndOpen(node) {
+    const done = busyToast("Video Mask Editor", "Running. The editor opens when the frames are ready.");
+    try {
+        const src = await runInputFrames(node);
+        openEditor(node, src);
+    } catch (e) {
+        __c2cReport("video_mask_editor.run_once", e);
+        c2cAlert(String(e?.message || e), { title: "No frames to show" });
+    } finally {
+        done();
+    }
+}
+
+function openEditor(node, given = null) {
     if (document.querySelector("[data-vme-modal]")) return;
-    const ed = new VideoMaskEditor(node);
+    const ed = new VideoMaskEditor(node, given);
     const font = "font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;";
     const overlay = _el("div", `position:fixed;inset:0;z-index:var(--c2c-z-modal,10000);display:flex;flex-direction:column;
         background:${C.bg};color:${C.text};${font}font-size:13px;`);
@@ -1573,11 +1612,18 @@ function openEditor(node) {
     syncSwatches();
     syncToggles();
     ed.load().then(async (ok) => {
-        if (!ok) { close(false); return; }
+        if (!ok) { close(false); if (ed.noFrames) askRunOnce(node); return; }
         meta.textContent = `${ed.W} × ${ed.H} · ${ed.count} frame${ed.count === 1 ? "" : "s"}`;
-        if (ed.source.sampled || ed.source.kind === "single") {
+        if (ed.source.sampled || ed.source.note || ed.source.kind === "single") {
             banner.hidden = false;
             banner.textContent = ed.source.note || "These frames are a preview and may not match the batch this node receives.";
+            if (ed.source.sampled || ed.source.kind === "single") {
+                const run = _el("button", `margin-left:10px;font:inherit;color:${C.text};background:transparent;cursor:pointer;pointer-events:auto;` +
+                    `border:1px solid ${C.border};border-radius:5px;padding:2px 10px;`,
+                    { type: "button", textContent: "Run once", title: "Run what feeds this node and show its exact frames" });
+                run.onclick = async () => { await close(false); if (closing) runAndOpen(node); };
+                banner.append(run);
+            }
         }
         ed.cur = -1;
         await ed.goto(0);
@@ -1589,8 +1635,10 @@ function openEditor(node) {
         canvas.focus();
     }).catch((e) => {
         __c2cReport("video_mask_editor.load", e);
-        c2cAlert("Video Mask Editor could not load its frames: " + (e?.message || e));
         close(false);
+        c2cConfirm(e?.frame ? `Could not load frame ${e.frame} of ${ed.count}. Check that the source file still exists and try again.`
+            : "Could not load video frames. Check that the source file still exists and try again.",
+            { title: "Video Mask Editor", okLabel: "Retry", cancelLabel: "Close" }).then((again) => { if (again) openEditor(node, given); });
     });
 }
 
