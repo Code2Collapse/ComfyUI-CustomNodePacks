@@ -485,6 +485,7 @@ def look_frames(n: int, k: int) -> List[int]:
 
 _found: "OrderedDict[tuple, str]" = OrderedDict()         # a Run with another scale must not load the finder again
 _lock = threading.RLock()
+_work = threading.Lock()   # one tracker job at a time: two windows must not drive one model together
 
 
 def _ticker(total: int) -> Callable[[], None]:
@@ -765,7 +766,9 @@ def _walk(clip, path: str, starts: list, cuts: list, tick, cancel) -> bool:
             tick()
         return s.cancelled
 
-    if _say(run):
+    with _work:
+        stopped = _say(run)
+    if stopped:
         return True
     try:
         clips.save_masks(name, {1: out})
@@ -805,7 +808,8 @@ def cut(key: str, obj: dict, frame: int, model: str = "auto") -> dict:
                 ready = _tracked(clip, base)
             under = ready.read(k.frame)
             _something(k, under)
-        mask = _say(lambda: _session(clip, path).preview(k, under))
+        with _work:
+            mask = _say(lambda: _session(clip, path).preview(k, under))
         name = recipe_name(key, path, obj)
         clip.masks(name, create=True).write(k.frame, mask)
     return {"id": num, "masks": name, "frame": k.frame, "area": round(float(mask.mean()), 5), "model": os.path.basename(path),
