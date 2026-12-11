@@ -1,10 +1,12 @@
 """The decoded clip and its masks on disk, shared by the body window's jobs and Run (L9.519; helper, not a node).
 
 put() writes a clip once. Every later click, track or Run of the same pictures reads the files, so the video is not
-decoded again and no second copy of it sits in RAM.
+decoded again and no second copy of it sits in RAM. put() reads every byte of the clip to name it (about 50 ms per
+1080p frame), so a click uses the key it got and opens ``Clip(key)``; it does not call put() again.
 
 <temp>/c2c_body_clip/<key>/            key = 32 hex digits, the content of the clip
-  meta.json     {v, key, n, w, h, pw, ph, full}        written last: a folder without it is not used
+  meta.json     {v, key, n, w, h, pw, ph, full}        written last; a clip without it, or with a
+                                        picture missing, is written again by the next put()
   p00000.jpg    960 px wide picture (same size and quality as the window's plate pictures)
   f00000.jpg    full size, only when the plate is larger than that and the disk has room ("full": true)
   o1.bits       masks of object 1, see Masks
@@ -37,7 +39,7 @@ log = logging.getLogger("C2C.BodyClip")
 FOLDER = "c2c_body_clip"
 MASK_FOLDER = "c2c_body_masks"
 KEY_RE = re.compile(r"^[0-9a-f]{32}$")
-PART_RE = re.compile(r"^[0-9a-f]{32}\.part-[0-9a-f]{8}$")
+PART_RE = re.compile(r"^[0-9a-f]{32}\.(part|gone)-[0-9a-f]{8}$")     # being written | being deleted
 FILE_RE = re.compile(r"^(meta\.json|[pf]\d{5}\.jpg|o\d{1,4}\.bits(\.[0-9a-f]{8})?)$")
 GB = 1024 ** 3
 CLIP_CAP = 4 * GB
@@ -77,20 +79,42 @@ def _size(path: str) -> int:
     return sum(f.stat().st_size for f in os.scandir(path) if f.is_file(follow_symlinks=False))
 
 
-def _remove(path: str) -> bool:
-    """Delete one of our folders, file by file. Anything foreign in it stays (and so does the folder)."""
-    ok = True
-    for f in os.scandir(path):
-        if not FILE_RE.match(f.name) or not f.is_file(follow_symlinks=False):
-            ok = False
-            continue
+def _move(a: str, b: str, replace: bool = False) -> None:
+    """Rename; a virus scanner on Windows may hold a fresh file for a moment, so it is tried for up to 0.2 s."""
+    for left in (4, 3, 2, 1, 0):
         try:
-            os.remove(f.path)
-        except OSError:                                                # open in another thread on Windows
-            ok = False
-    if ok:
-        os.rmdir(path)
-    return ok
+            return os.replace(a, b) if replace else os.rename(a, b)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
+def _remove(path: str) -> bool:
+    """Delete one of our folders: all of it or nothing. It is renamed first; Windows refuses that while one of its files
+    is open, and then it stays as it is. Foreign files are kept, in a folder of the old name."""
+    ours, foreign = [], False
+    for f in os.scandir(path):
+        if FILE_RE.match(f.name) and f.is_file(follow_symlinks=False):
+            ours.append(f.name)
+        else:
+            foreign = True
+    if foreign and not ours:
+        return False
+    gone = path if PART_RE.match(os.path.basename(path)) else f"{path}.gone-{uuid.uuid4().hex[:8]}"
+    try:
+        if gone != path:
+            os.rename(path, gone)
+        for name in ours:
+            os.remove(os.path.join(gone, name))
+        if not foreign:
+            os.rmdir(gone)
+        elif gone != path:
+            os.rename(gone, path)
+    except OSError as exc:                                             # the next tidy() deletes what is left
+        log.debug("remove: %s", exc)
+        return False
+    return not foreign
 
 
 def tidy(root: str, cap: int, need: int = 0, keep: Optional[str] = None, written: int = 0) -> int:
@@ -106,7 +130,7 @@ def tidy(root: str, cap: int, need: int = 0, keep: Optional[str] = None, written
             try:
                 age = now - e.stat().st_mtime
                 if PART_RE.match(e.name):
-                    if age > PART_OLD_S and e.path not in _used:
+                    if ".gone-" in e.name or (age > PART_OLD_S and e.path not in _used):
                         _remove(e.path)
                 elif KEY_RE.match(e.name):
                     rows.append((age <= HOLD_S, -age, e.path, _size(e.path)))
@@ -172,9 +196,58 @@ def clip_key(images) -> str:
     return h.hexdigest()
 
 
+def _meta(path: str) -> Optional[dict]:
+    """The clip's meta.json, or None when it is missing or damaged."""
+    try:
+        with open(os.path.join(path, "meta.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        return m if m["v"] == 1 and m["full"] in (True, False) and all(
+            type(m[k]) is int and m[k] > 0 for k in ("n", "w", "h", "pw", "ph")) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _whole(path: str) -> bool:
+    """meta.json is readable and no picture is missing or empty."""
+    m = _meta(path)
+    if m is None:
+        return False
+    try:
+        have = {f.name for f in os.scandir(path) if f.stat().st_size > 0}
+    except OSError:
+        return False
+    return all(f"{c}{t:05d}.jpg" in have for c in ("pf" if m["full"] else "p") for t in range(m["n"]))
+
+
+def _same(a: str, b: str) -> bool:
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def _settle(part: str, path: str) -> None:
+    """The finished folder ``part`` becomes ``path``. When a broken copy is there, its pictures are replaced one by one
+    (meta.json last), so the masks in it are kept and a file somebody has open does not stop the repair."""
+    if _whole(path):
+        return                                                         # another job stored the same clip first
+    if not os.path.isdir(path):
+        return _move(part, path)
+    for name in sorted(os.listdir(part), key=lambda f: f == "meta.json"):
+        a, b = os.path.join(part, name), os.path.join(path, name)
+        try:
+            _move(a, b, replace=True)
+        except PermissionError:
+            if not _same(a, b):
+                raise OSError(f"{name} of this clip is in use by another program. Close that program and press "
+                              "Get frames again.") from None
+
+
 def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> str:
-    """Store an IMAGE tensor [n,h,w,3+]. Returns the key; the same pictures are written only once. tick() runs after
-    each frame and may raise to cancel (nothing is left behind)."""
+    """Store an IMAGE tensor [n,h,w,3+]. Returns the key; the same pictures are written only once (a
+    clip that lost a file is written again). tick() runs after each frame and may raise to cancel (nothing is left
+    behind)."""
     from ._body_resize_run import proxy_size
     if getattr(images, "ndim", 0) != 4 or images.shape[-1] < 3 or not images.shape[0]:
         raise ValueError(f"image must be [frames, height, width, 3]; this one has shape {tuple(images.shape)}.")
@@ -182,8 +255,9 @@ def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> s
     os.makedirs(root, exist_ok=True)
     key = clip_key(images)
     path = os.path.join(root, key)
-    if os.path.isfile(os.path.join(path, "meta.json")) and touch(key, root):
-        return key
+    with _lock:
+        if _whole(path) and touch(key, root):
+            return key
     n, h, w = (int(v) for v in images.shape[:3])
     pw, ph = proxy_size(w, h)
     part = f"{path}.part-{uuid.uuid4().hex[:8]}"
@@ -217,13 +291,7 @@ def put(images, tick=None, root: Optional[str] = None, cap: int = CLIP_CAP) -> s
         with open(os.path.join(part, "meta.json"), "w", encoding="utf-8") as fh:
             json.dump({"v": 1, "key": key, "n": n, "w": w, "h": h, "pw": pw, "ph": ph, "full": full}, fh)
         with _lock:
-            if os.path.isdir(path) and not os.path.isfile(os.path.join(path, "meta.json")):
-                _remove(path)
-            try:
-                os.rename(part, path)
-            except OSError:
-                if not os.path.isfile(os.path.join(path, "meta.json")):
-                    raise                                              # else: another job stored the same clip first
+            _settle(part, path)
         tidy(root, cap, 0, key)
         return key
     finally:
@@ -243,11 +311,9 @@ class Clip:
     def __init__(self, key: str, root: Optional[str] = None):
         self.root = root or clip_root()
         self.key, self.path = key, _dir(self.root, key)
-        try:
-            with open(os.path.join(self.path, "meta.json"), encoding="utf-8") as fh:
-                m = json.load(fh)
-        except (OSError, ValueError):
-            raise ClipGone("The stored frames of this clip are gone. Press Get frames again.") from None
+        m = _meta(self.path)
+        if m is None:
+            raise ClipGone("The stored frames of this clip are gone. Press Get frames again.")
         self.n, self.w, self.h, self.pw, self.ph, self.full = (m[k] for k in ("n", "w", "h", "pw", "ph", "full"))
         self._seen: "OrderedDict[int, np.ndarray]" = OrderedDict()
         touch(key, self.root)
@@ -264,12 +330,16 @@ class Clip:
         if not big and t in self._seen:
             self._seen.move_to_end(t)
             return self._seen[t]
+        data = im = None
         try:
             data = np.fromfile(os.path.join(self.path, f"{'f' if big else 'p'}{t:05d}.jpg"), np.uint8)
             im = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
         except OSError:
-            im = None
+            pass
         if im is None:
+            if data is not None:                                       # damaged: the next put() must not trust this clip
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.path, "meta.json"))
             raise ClipGone(f"Frame {t} of the stored clip is gone. Press Get frames again.")
         im = im[..., ::-1].copy()
         im.flags.writeable = False                                     # shared: a caller that paints must copy
@@ -287,21 +357,23 @@ class Clip:
 # ── masks, one bit per pixel ──────────────────────────────────────────────────────────────────────────────────
 class Masks:
     """<path>: 32 byte head (b"C2CB", version, n, h, w), n bytes "this frame is known", then n packed frames. One
-    frame can be written without touching the others, so a cancelled track keeps what it has."""
+    frame can be written without touching the others, so a cancelled track keeps what it has. Files are opened and
+    created under the module's lock: threads never create one twice, and save_masks never meets an open file."""
     HEAD = 32
 
     def __init__(self, path: str, shape=None):
         self.path = path
-        if shape is not None and not os.path.isfile(path):
-            n, h, w = (int(v) for v in shape)
-            tmp = f"{path}.{uuid.uuid4().hex[:8]}"
-            with open(tmp, "wb") as fh:
-                fh.write(b"C2CB" + np.array([1, n, h, w], "<u4").tobytes())
-                fh.truncate(self.HEAD + n + n * h * ((w + 7) // 8))
-            os.replace(tmp, path)
-        with open(path, "rb") as fh:
-            head = fh.read(self.HEAD)
-            size = os.fstat(fh.fileno()).st_size
+        with _lock:
+            if shape is not None and not os.path.isfile(path):
+                n, h, w = (int(v) for v in shape)
+                tmp = f"{path}.{uuid.uuid4().hex[:8]}"
+                with self._open("wb", tmp) as fh:
+                    fh.write(b"C2CB" + np.array([1, n, h, w], "<u4").tobytes())
+                    fh.truncate(self.HEAD + n + n * h * ((w + 7) // 8))
+                _move(tmp, path, replace=True)
+            with self._open("rb") as fh:
+                head = fh.read(self.HEAD)
+                size = os.fstat(fh.fileno()).st_size
         v = np.frombuffer(head[4:20], "<u4") if len(head) == self.HEAD else np.zeros(4, "<u4")
         self.n, self.h, self.w = (int(x) for x in v[1:])
         self.row = (self.w + 7) // 8
@@ -311,9 +383,19 @@ class Masks:
         if shape is not None and tuple(int(x) for x in shape) != (self.n, self.h, self.w):
             raise ValueError(f"The stored masks are {self.n} x {self.w} x {self.h}, not this clip's size.")
 
+    @contextlib.contextmanager
+    def _open(self, mode: str, path: Optional[str] = None):
+        with _lock:
+            try:
+                fh = open(path or self.path, mode)
+            except FileNotFoundError:
+                raise ClipGone("These masks are gone. Track the object again.") from None
+            with fh:
+                yield fh
+
     def known(self) -> np.ndarray:
         """[n] bool: tracked or painted. An empty mask on a known frame means "not visible"."""
-        with open(self.path, "rb") as fh:
+        with self._open("rb") as fh:
             fh.seek(self.HEAD)
             return np.frombuffer(fh.read(self.n), np.uint8) == 1
 
@@ -330,7 +412,7 @@ class Masks:
         if m.shape != (self.h, self.w):
             raise ValueError(f"The mask is {m.shape}, the clip needs {(self.h, self.w)}.")
         bits = np.packbits(m > (0.5 if m.dtype.kind == "f" else 0), axis=1)
-        with open(self.path, "r+b") as fh:
+        with self._open("r+b") as fh:
             fh.seek(self.HEAD + self.n + t * self.step)
             fh.write(bits.tobytes())
             fh.flush()
@@ -340,7 +422,7 @@ class Masks:
     def read(self, t: int) -> np.ndarray:
         """[h,w] bool (all False when the frame is not known)."""
         t = self._at(t)
-        with open(self.path, "rb") as fh:
+        with self._open("rb") as fh:
             fh.seek(self.HEAD + self.n + t * self.step)
             bits = np.frombuffer(fh.read(self.step), np.uint8).reshape(self.h, self.row)
         return np.unpackbits(bits, axis=1, count=self.w).astype(bool)
@@ -389,9 +471,17 @@ def save_masks(name: str, masks: dict, root: Optional[str] = None, cap: int = MA
         need = _size(part)
         tidy(root, cap, need, name, need)
         with _lock:
-            if os.path.isdir(path):
-                _remove(path)
-            os.rename(part, path)
+            old = f"{path}.part-{uuid.uuid4().hex[:8]}" if os.path.isdir(path) else None
+            if old:
+                _move(path, old)
+            try:
+                _move(part, path)
+            except OSError:
+                if old:
+                    _move(old, path)                                   # the masks from before stay
+                raise
+            if old:
+                _remove(old)
     finally:
         with _lock:
             _used.pop(part, None)
@@ -402,10 +492,12 @@ def save_masks(name: str, masks: dict, root: Optional[str] = None, cap: int = MA
 def load_masks(name: str, root: Optional[str] = None) -> Optional[dict]:
     """{object id: Masks}, or None when this PC does not have them (track again from the recipe)."""
     root = root or mask_root()
-    if not touch(name, root):
-        return None
     try:
-        got = {int(f.name[1:-5]): Masks(f.path) for f in os.scandir(_dir(root, name)) if re.match(r"^o\d+\.bits$", f.name)}
+        with _lock:
+            if not touch(name, root):
+                return None
+            got = {int(f.name[1:-5]): Masks(f.path) for f in os.scandir(_dir(root, name))
+                   if re.match(r"^o\d+\.bits$", f.name)}
     except (OSError, ValueError) as exc:
         log.warning("[C2C] Stored masks cannot be read, they are tracked again: %s", exc)
         return None
