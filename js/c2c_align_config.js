@@ -22,6 +22,21 @@ export const OPTIONS = Object.freeze({
     thickness:    ["c2c.align.thickness", 1.5],
 });
 
+/** Newer frontends have smart guides of their own, on by default. While they are on, C2C leaves the drag to them: two
+ *  snaps pull one node to two places. `cfg.coreGuides` holds that state; it is not an option of ours. */
+export const CORE_GUIDES = Object.freeze({ id: "Comfy.Canvas.SmartGuides.Enabled", gridId: "pysssss.SnapToGrid" });
+
+/** True when the frontend's own guides run. `read(id)` gives undefined on a frontend without them. The frontend
+ *  switches its guides off itself while "Always snap to grid" is on. */
+export function coreGuidesOn(read) {
+    return read(CORE_GUIDES.id) === true && read(CORE_GUIDES.gridId) !== true;
+}
+
+/** The person asked for C2C lines or snapping, but the frontend's guides have the drag. */
+export function standsBack(cfg) {
+    return !!cfg.coreGuides && cfg.enabled && (cfg.guides || cfg.snap === "always");
+}
+
 export const SNAP_MODES = [
     { value: "guides", text: "With the guide lines (default)" },
     { value: "always", text: "Always, even when the lines are off" },
@@ -75,11 +90,11 @@ export function clean(key, value) {
 }
 
 export function snapActive(cfg) {
-    return cfg.enabled && (cfg.snap === "always" || (cfg.snap === "guides" && cfg.guides));
+    return cfg.enabled && !cfg.coreGuides && (cfg.snap === "always" || (cfg.snap === "guides" && cfg.guides));
 }
 
 export function linesActive(cfg) {
-    return cfg.enabled && cfg.guides;
+    return cfg.enabled && !cfg.coreGuides && cfg.guides;
 }
 
 /** Only then does the feature listen to the pointer or draw on the canvas. */
@@ -108,9 +123,10 @@ export function cardRows(cfg) {
 export function stateText(cfg) {
     if (!cfg.enabled) return { word: "Off", text: "C2C Align is off: no guides, no snapping, no shortcuts." };
     const on = [];
+    const core = standsBack(cfg) ? " ComfyUI's own smart guides are on, so they do the lines and the snapping while you drag." : "";
     if (linesActive(cfg)) on.push("guide lines");
     if (snapActive(cfg)) on.push("snapping");
     if (cfg.shortcuts) on.push("shortcuts");
     const word = linesActive(cfg) ? "Guides" : snapActive(cfg) ? "Snap" : cfg.shortcuts ? "Keys" : "Menu";
-    return { word, text: on.length ? `On: ${on.join(", ")}.` : "On: right-click menu only." };
+    return { word, text: on.length ? `On: ${on.join(", ")}.${core}` : `On: right-click menu only.${core}` };
 }

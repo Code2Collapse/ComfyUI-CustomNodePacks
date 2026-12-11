@@ -22,7 +22,7 @@ import {
 } from "./c2c_align_core.js";
 import {
     OPTIONS, SNAP_MODES, BYPASS_KEYS, GUIDE_COLORS, RANGES, defaults, clean,
-    snapActive, linesActive, dragActive as dragWorkActive, bypassHeld, stateText,
+    snapActive, linesActive, dragActive as dragWorkActive, bypassHeld, stateText, CORE_GUIDES, coreGuidesOn,
 } from "./c2c_align_config.js";
 import { openAlignCard, refreshAlignCard } from "./c2c_align_card.js";
 import { C2COmniBar } from "./c2c_omnibar.js";
@@ -49,7 +49,7 @@ const CMD = {
 
 /** Live copy of the settings. Filled in setup() and by each setting's onChange (the frontend calls onChange before it
  *  stores the value, so the new value is taken from the argument, never read back). */
-const _cfg = defaults();
+const _cfg = { ...defaults(), coreGuides: false };
 let _ready = false;
 
 function setting(id, fallback) {
@@ -69,6 +69,29 @@ async function saveOption(key, value) {
 function optionChanged(key, value) {
     _cfg[key] = clean(key, value);
     if (_ready) applyConfig();
+}
+
+/** The frontend's own smart guides (1.61.13 and newer): follow their switch, whoever turns it. An older frontend has no
+ *  such setting, so nothing changes there. */
+function syncCoreGuides() {
+    const on = coreGuidesOn((id) => setting(id, undefined));
+    if (on === _cfg.coreGuides) return;
+    _cfg.coreGuides = on;
+    if (_ready) applyConfig();
+}
+
+function watchCoreGuides() {
+    syncCoreGuides();
+    // the event is sent before or after the value is stored, depending on the frontend
+    const later = () => setTimeout(syncCoreGuides, 0);
+    for (const id of [CORE_GUIDES.id, CORE_GUIDES.gridId]) app.ui?.settings?.addEventListener?.(`${id}.change`, later);
+}
+
+/** "Use the C2C guides": turns the frontend's own ones off. */
+async function takeOverGuides() {
+    try { await app.extensionManager?.setting?.set?.(CORE_GUIDES.id, false); }
+    catch (err) { console.warn("[C2C Align] could not change", CORE_GUIDES.id, err); }
+    syncCoreGuides();
 }
 
 /** Attach or detach the drag work to match the options, then refresh the pill and an open card. */
@@ -261,7 +284,7 @@ function toggleGuides() {
 }
 
 function toggleSnap() {
-    return toggleOption("snap", snapActive(_cfg) ? "never" : _cfg.guides ? "guides" : "always");
+    return toggleOption("snap", snapActive({ ..._cfg, coreGuides: false }) ? "never" : _cfg.guides ? "guides" : "always");
 }
 
 function toggleFeature() {
@@ -757,7 +780,7 @@ function menuEntries() {
 function switchEntries() {
     return [
         { content: _cfg.guides ? "Guide lines: turn off" : "Guide lines: turn on", callback: () => toggleGuides() },
-        { content: snapActive(_cfg) ? "Snapping: turn off" : "Snapping: turn on", callback: () => toggleSnap() },
+        { content: snapActive({ ..._cfg, coreGuides: false }) ? "Snapping: turn off" : "Snapping: turn on", callback: () => toggleSnap() },
         { content: "Turn C2C Align off", callback: () => toggleFeature() },
         { content: "Options...", callback: () => showCard() },
     ];
@@ -782,7 +805,7 @@ function alignSubmenu(always = false) {
 // ── options card + OmniPill ────────────────────────────────────────────────
 
 function showCard(anchor = null) {
-    openAlignCard({ cfg: _cfg, save: saveOption, anchor: anchor ?? C2COmniBar.getPill?.()?.getBoundingClientRect?.() ?? null });
+    openAlignCard({ cfg: _cfg, save: saveOption, takeOver: takeOverGuides, anchor: anchor ?? C2COmniBar.getPill?.()?.getBoundingClientRect?.() ?? null });
 }
 
 /** The "Align" pill in the C2C drop-down of the top bar: what is on at a glance, a click opens the options. */
@@ -829,9 +852,9 @@ app.registerExtension({
         row("enabled", "On", "boolean",
             "The whole feature: guide lines, snapping, align shortcuts and menu entries. Off leaves no drag listeners and no canvas drawing behind."),
         row("guides", "Smart guides while dragging", "boolean",
-            "Show a line when the dragged node or group lines up with another one. Key: Alt+Shift+G."),
+            "Show a line when the dragged node or group lines up with another one. Key: Alt+Shift+G. While ComfyUI's own smart guides are on (Settings > Lite Graph > Smart Guides), C2C stands back and they do this."),
         row("snap", "Snapping", "combo",
-            "Pull the dragged node onto the line. 'Never' keeps the lines as a visual help only.", { options: SNAP_MODES }),
+            "Pull the dragged node onto the line. 'Never' keeps the lines as a visual help only. While ComfyUI's own smart guides are on, they do the snapping and this waits.", { options: SNAP_MODES }),
         row("equalSpacing", "Equal-spacing guides", "boolean",
             "Also show and snap to equal gaps between neighbours."),
         row("snapPx", "Snap distance (screen px)", "number",
@@ -891,6 +914,7 @@ app.registerExtension({
     },
     async setup() {
         for (const [key, [id, d]] of Object.entries(OPTIONS)) _cfg[key] = clean(key, setting(id, d));
+        watchCoreGuides();
         _ready = true;
         mountPill();
         applyConfig();

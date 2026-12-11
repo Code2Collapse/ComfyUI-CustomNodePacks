@@ -28,6 +28,12 @@ the menu. A short message says what is on now.
 | Include groups | on | Off: groups are not lined up and are not snap targets. A drag that carries a group is left alone |
 | Minimum gap | 30 | Smallest space that Smart align and Distribute leave |
 
+**Together with ComfyUI's own smart guides.** Newer frontends (seen in 1.61.13) have guides of their own, on by default:
+Settings > Lite Graph > Smart Guides. Two snaps would pull one node to two places, so while those are on C2C draws no
+lines and does not snap during a drag; the card says so. Press **Use the C2C guides instead** in the card to turn the
+ComfyUI ones off. Your C2C choices are kept, and they work again as soon as the other guides are off. The align shortcuts
+and menus always work. Older frontends are unchanged.
+
 The card shows only the options that do something in the current state. With the guide lines and snapping both off there
 are no pointer listeners and no canvas drawing. Settings saved before 2026-12-10 keep their meaning.
 The options are data in `js/c2c_align_config.js`; the card is `js/c2c_align_card.js`.

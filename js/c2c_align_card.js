@@ -7,7 +7,7 @@
  */
 import { toggleRow, sliderRow, selectRow } from "./c2c_ui/components.js";
 import { ensureStyles } from "./c2c_ui/theme.js";
-import { SNAP_MODES, BYPASS_KEYS, GUIDE_COLORS, RANGES, OPTIONS, cardRows, snapActive, stateText } from "./c2c_align_config.js";
+import { SNAP_MODES, BYPASS_KEYS, GUIDE_COLORS, RANGES, OPTIONS, cardRows, snapActive, standsBack, stateText } from "./c2c_align_config.js";
 
 const STYLE_ID = "c2c-align-card-v1";
 const CSS = `
@@ -127,11 +127,11 @@ function buildRow(key, cfg, save) {
 
 /** Everything that changes which rows exist or what they say. Sliders are not part of it: a rebuild would end a drag. */
 function signature(cfg) {
-    return JSON.stringify(Object.keys(OPTIONS).filter((k) => !RANGES[k]).map((k) => cfg[k]));
+    return JSON.stringify(Object.keys(OPTIONS).filter((k) => !RANGES[k]).map((k) => cfg[k]).concat(!!cfg.coreGuides));
 }
 
 function render() {
-    const { box, cfg, save } = _open;
+    const { box, cfg, save, takeOver } = _open;
     const active = document.activeElement;
     const keep = box.contains(active) ? active.closest("[data-key]")?.dataset.key : null;
     const scroll = box.scrollTop;
@@ -150,6 +150,15 @@ function render() {
     const master = toggleRow("C2C Align", { value: cfg.enabled, onChange: (v) => save("enabled", v) });
     master.dataset.key = "enabled";
     const out = [head, el("p", "c2c-align-card__state", stateText(cfg).text), master];
+    if (standsBack(cfg) && takeOver) {
+        const row = el("div", "c2c-align-card__foot"), b = el("button", "c2c-ui-focusable", "Use the C2C guides instead");
+        b.type = "button";
+        b.title = "Turns ComfyUI's own smart guides off. You can turn them on again in Settings > Lite Graph > Smart Guides.";
+        b.dataset.key = "takeOver";
+        b.addEventListener("click", takeOver);
+        row.append(b);
+        out.splice(2, 0, row);
+    }
 
     let section = "";
     for (const key of cardRows(cfg)) {
@@ -210,7 +219,7 @@ export function closeAlignCard() {
 }
 
 /** @param {{cfg: object, save: (key: string, value: any) => Promise<void>, anchor: DOMRect|null}} opts cfg is live */
-export function openAlignCard({ cfg, save, anchor = null }) {
+export function openAlignCard({ cfg, save, takeOver = null, anchor = null }) {
     closeAlignCard();
     ensureStyles();
     if (!document.getElementById(STYLE_ID)) {
@@ -228,7 +237,7 @@ export function openAlignCard({ cfg, save, anchor = null }) {
         e.stopPropagation();
     });
     const outside = (e) => { if (!box.contains(e.target)) closeAlignCard(); };
-    _open = { box, cfg, save, anchor, outside, back: document.activeElement, sig: "" };
+    _open = { box, cfg, save, takeOver, anchor, outside, back: document.activeElement, sig: "" };
     document.body.append(box);
     render();
     document.addEventListener("pointerdown", outside, true);
