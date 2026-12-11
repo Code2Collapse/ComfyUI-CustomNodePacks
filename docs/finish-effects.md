@@ -20,7 +20,7 @@ whole queue is done".
 | John Wick | `film-john-wick` | A fight in a hall of mirrors and neon; a gold coin joins the title |
 | Joker | `film-joker` | The dance on the long stairs, coloured smoke, a hand of cards |
 | The Lord of the Rings: the One Ring | `film-one-ring` | The ring falls through fire, its script lights up, the burning eye |
-| Batman: the Dark Knight | `film-dark-knight` | Rain, the signal on the clouds, a dive from a gargoyle |
+| Batman: the Dark Knight | `film-dark-knight` | Rain, the signal on the clouds, a dive from a gargoyle, the landing on a tower |
 | Superman: Man of Steel | `film-man-of-steel` | One fist on the ice, the take-off, up into the sunrise |
 | The Flash | `film-scarlet-bolt` | A red and gold bolt; time stops and the rain hangs in the air |
 | Avengers: portals | `film-portals` | One man with a shield, then the portals open behind him |
