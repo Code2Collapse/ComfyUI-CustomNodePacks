@@ -83,24 +83,24 @@ const K_POSES = [
     [420, { at: [-1.05, 0, 0.25], yaw: Math.PI - 0.25, hip: [0, 0.96, 0], chest: [0, 0.06, 0], head: [0.0, -0.1, 0], hL: [0.24, 0.86, -0.1], hR: [-0.24, 0.84, 0.16], fL: [0.12, 0.09, 0.22], fR: [-0.12, 0.12, -0.24], tL: [0.1, 0], tR: [-0.1, 0.5] }],
     [850, { at: [-1.0, 0, -0.05], yaw: Math.PI - 0.2, hip: [0, 0.98, 0], chest: [0, 0.03, 0], head: [0.1, -0.12, 0], hL: [0.25, 0.84, 0.05], hR: [-0.25, 0.84, 0.05], fL: [0.14, 0.09, 0.05], fR: [-0.14, 0.09, -0.05], tL: [0.25, 0], tR: [-0.25, 0] }],
     [1500, { at: [-1.0, 0, -0.05], yaw: Math.PI - 0.3, hip: [0, 0.98, 0], chest: [-0.05, -0.02, 0], head: [-0.22, -0.3, 0], hL: [0.26, 0.84, 0.05], hR: [-0.26, 0.84, 0.05], fL: [0.14, 0.09, 0.05], fR: [-0.14, 0.09, -0.05], tL: [0.25, 0], tR: [-0.25, 0] }],
-    [3900, { at: [-1.0, 0, -0.05], yaw: Math.PI - 0.32, hip: [0, 0.98, 0], chest: [-0.08, -0.04, 0], head: [-0.28, -0.36, 0], hL: [0.26, 0.84, 0.05], hR: [-0.26, 0.84, 0.05], fL: [0.14, 0.09, 0.05], fR: [-0.14, 0.09, -0.05], tL: [0.25, 0], tR: [-0.25, 0] }],
+    [4250, { at: [-1.0, 0, -0.05], yaw: Math.PI - 0.32, hip: [0, 0.98, 0], chest: [-0.08, -0.04, 0], head: [-0.28, -0.36, 0], hL: [0.26, 0.84, 0.05], hR: [-0.26, 0.84, 0.05], fL: [0.14, 0.09, 0.05], fR: [-0.14, 0.09, -0.05], tL: [0.25, 0], tR: [-0.25, 0] }],
 ];
 const HY = -0.75, LEG = { hip: [0, 0.95, -0.12], fL: [0.12, 0.09, -0.05], fR: [-0.12, 0.09, 0.12], curl: [0.2, 0.85] };
 const SHE = [
     [0, { ...LEG, yaw: HY, chest: [0, 0.0, 0], head: [0.1, 0.1, 0], hL: [0.3, 0.9, 0.1], hR: [-0.3, 0.9, 0.1] }],
     [1250, { ...LEG, yaw: HY, hipT: [0, 0.1, 0], chest: [0, 0.14, 0], head: [-0.1, 0.16, 0.05], hL: [0.24, 0.92, 0.2], hR: [-0.28, 1.05, 0.3], eR: [-1, -0.4, 0] }],
     [HIT, { ...LEG, yaw: HY, hipT: [0, 0.62, 0], chest: [0.10, 1.00, 0], head: [0.22, 0.30, 0.14], hL: [0.20, 0.74, 0.34], hR: [-0.20, 1.10, 0.68], eL: [1, -0.2, -0.5], eR: [-0.8, -1, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
-    [3900, { ...LEG, yaw: HY, hipT: [0, 0.68, 0], chest: [0.12, 1.06, 0], head: [0.26, 0.30, 0.20], hL: [0.20, 0.72, 0.36], hR: [-0.20, 1.09, 0.70], eL: [1, -0.2, -0.5], eR: [-0.8, -1, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
+    [4250, { ...LEG, yaw: HY, hipT: [0, 0.68, 0], chest: [0.12, 1.06, 0], head: [0.26, 0.30, 0.20], hL: [0.20, 0.72, 0.36], hR: [-0.20, 1.09, 0.70], eL: [1, -0.2, -0.5], eR: [-0.8, -1, 0], nR: [0.2, -1, 0], nL: [-0.2, 0, -1] }],
 ];
 
 export default {
-    id: "film-blade-runner", dur: 3900, hit: HIT, hold: 60, prepare: () => G.prepare(),
+    id: "film-blade-runner", dur: 4250, hit: HIT, hold: 60, prepare: () => G.prepare(),
     draw(S, t) {
         const { ctx, g } = S, after = t - HIT;
         const on = keys(t, [[820, 0.6], [960, 0.9], [1450, 2.2, ease.inOut]]), gl = t < 820 ? 0 : Math.max(1 - seg(t, 1000, 1500), hash(Math.floor(t / 70)) > 0.93 ? 0.5 : 0, after > 0 ? Math.exp(-after / 90) : 0), lit = seg(t, 860, 1500) * (0.92 + 0.08 * Math.sin(t * 0.05));
-        const P = keys(t, [[0, [-1.9, 0.75, 4.9]], [1200, [-1.55, 0.62, 4.5]], [3900, [-0.95, 0.55, 4.15], ease.out2]]), A = keys(t, [[0, [-0.8, 2.6, -6]], [900, [0.2, 2.9, -6]], [HIT, [0.95, 2.45, -6]], [3900, [1.05, 2.05, -6]]]);
-        const hum = seg(t, 120, 420) * (1 - seg(t, 620, 1000)), cam = camera([P[0] + 0.012 * hum * Math.sin(t * 0.11), P[1] + 0.012 * hum * Math.sin(t * 0.083), P[2]], A, keys(t, [[0, 1.35], [HIT, 1.45], [3900, 1.5]]), 0.012 * Math.sin(t * 0.001));
-        const cp = (q) => keys(q, [[0, [-5.5, 5.4, 11]], [520, [-3.6, 4.5, -4.5], (k) => k], [1100, [-7.5, 6.6, -34], (k) => k], [2000, [-26, 13, -90], (k) => k], [3900, [-60, 30, -190], (k) => k]]), c0 = cp(t), c1 = cp(t + 60), z = norm([c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]]), x0 = norm([z[2], 0, -z[0]]), bank = 0.22 + 0.15 * Math.sin(t * 0.003), x = [x0[0] * Math.cos(bank), Math.sin(bank), x0[2] * Math.cos(bank)], y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        const P = keys(t, [[0, [-1.9, 0.75, 4.9]], [1200, [-1.55, 0.62, 4.5]], [4250, [-0.95, 0.55, 4.15], ease.out2]]), A = keys(t, [[0, [-0.8, 2.6, -6]], [900, [0.2, 2.9, -6]], [HIT, [0.95, 2.45, -6]], [4250, [1.05, 2.05, -6]]]);
+        const hum = seg(t, 120, 420) * (1 - seg(t, 620, 1000)), cam = camera([P[0] + 0.012 * hum * Math.sin(t * 0.11), P[1] + 0.012 * hum * Math.sin(t * 0.083), P[2]], A, keys(t, [[0, 1.35], [HIT, 1.45], [4250, 1.5]]), 0.012 * Math.sin(t * 0.001));
+        const cp = (q) => keys(q, [[0, [-5.5, 5.4, 11]], [520, [-3.6, 4.5, -4.5], (k) => k], [1100, [-7.5, 6.6, -34], (k) => k], [2000, [-26, 13, -90], (k) => k], [3900, [-60, 30, -190], (k) => k], [4250, [-72, 36, -225], (k) => k]]), c0 = cp(t), c1 = cp(t + 60), z = norm([c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]]), x0 = norm([z[2], 0, -z[0]]), bank = 0.22 + 0.15 * Math.sin(t * 0.003), x = [x0[0] * Math.cos(bank), Math.sin(bank), x0[2] * Math.cos(bank)], y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
         if (!G.put(S, ctx, "city", { ...cam.vals, Car: c0, Cb: [...x, ...y, ...z], Hg: [0, 0, 0, lit], Hp: HOLO }, { max: 0.5e6 })) plain(S, "#7a2a06", "#e0801e");
         const her = pose({ ...perform(t, SHE), sw: 0.150 }, 31, 0, 0.1), b = BIG, v = cam.vals, sc = (q) => [(q[0] - HOLO[0]) / b, (q[1] - HOLO[1]) / b, (q[2] - HOLO[2]) / b], world = (q) => [q[0] * b + HOLO[0], q[1] * b + HOLO[1], q[2] * b + HOLO[2]], face = cam.toScreen(world(her.joint(15)));
         if (on > 0.61) {
@@ -128,11 +128,11 @@ export default {
     },
     /** Wide thin letters that switch on line by line, like a tired sign. */
     title(S, t, after) {
-        const k = seg(after, 560, 1150), out = 1 - seg(t, 3660, 3860); if (k <= 0) return; const { ctx, g } = S, Y = 258, fl = k < 1 ? (hash(Math.floor(t / 80)) > 0.35 ? 1 : 0.55) : 1, o = { size: 96, track: 3.4, cap: "butt", join: "miter", k: ease.inOut(k) };
-        band(S, Y, 170, 0.80 * seg(after, 480, 900) * out, "14,4,2");
+        const k = seg(after, 480, 960), out = 1 - seg(t, 4050, 4240); if (k <= 0) return; const { ctx, g } = S, Y = 258, fl = k < 1 ? (hash(Math.floor(t / 80)) > 0.35 ? 1 : 0.55) : 1, o = { size: 96, track: 3.4, cap: "butt", join: "miter", k: ease.inOut(k) };
+        band(S, Y, 170, 0.80 * seg(after, 400, 820) * out, "14,4,2");
         for (const [c, a] of [[g, 0.6], [ctx, 1]]) {
             c.save(); c.translate(0, Y); c.globalAlpha = a * out * fl;
-            if (c === ctx) { const j = after < 1150 ? 9 * (hash(Math.floor(t / 60)) - 0.5) : 0; c.globalCompositeOperation = "lighter"; c.save(); c.translate(-4 - j, 0); S.word(c, { ...o, w: 11, col: "#ff2a6e" }); c.restore(); c.save(); c.translate(4 + j, 0); S.word(c, { ...o, w: 11, col: "#12a6b8" }); c.restore(); c.globalCompositeOperation = "source-over"; S.word(c, { ...o, w: 10.5, col: "#ffe3c2" }); }
+            if (c === ctx) { const j = after < 980 ? 9 * (hash(Math.floor(t / 60)) - 0.5) : 0; c.globalCompositeOperation = "lighter"; c.save(); c.translate(-4 - j, 0); S.word(c, { ...o, w: 11, col: "#ff2a6e" }); c.restore(); c.save(); c.translate(4 + j, 0); S.word(c, { ...o, w: 11, col: "#12a6b8" }); c.restore(); c.globalCompositeOperation = "source-over"; S.word(c, { ...o, w: 10.5, col: "#ffe3c2" }); }
             else S.word(c, { ...o, w: 15, col: "#ff6a1c" }); c.restore();
         }
         ctx.save(); ctx.globalAlpha = 0.22 * out * clamp(k * 2); ctx.fillStyle = "#140402"; for (let y = Y - 56; y < Y + 56; y += 6) ctx.fillRect(-S.hw, y, S.w, 2); ctx.restore();

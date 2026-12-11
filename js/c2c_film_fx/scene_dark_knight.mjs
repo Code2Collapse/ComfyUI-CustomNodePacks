@@ -1,4 +1,4 @@
-/** Batman: rain over Gotham, the signal on the clouds, a dive from a gargoyle, and the cape snapping open in the light. */
+/** Batman: rain over Gotham, the signal on the clouds, a dive from a gargoyle, and the landing on a tower with the cape open in the light. */
 import { TAU, clamp, ease, hash, keys, lerp, limb, rgba, seg } from "./lib.mjs";
 import { at, baker, bar, basis, boltPts, body, cloud, decal, egg, fbm, put, rgb, sculpt, sheet, smooth, titlePic } from "./hero_kit.mjs";
 
@@ -45,7 +45,7 @@ function dress(p, s, o = {}) {
     return { prims, j, local, decals };
 }
 const POSES = {
-    glide: () => dress({ pel: [0, 50, 0], P: basis(0.06, 0.22, 0), C: basis(0.02, 0.1, 0), H: basis(0, 0.2, 0), armL: [[-0.95, -0.22, 0.12], [-0.95, -0.12, 0.28]], armR: [[0.95, -0.22, 0.12], [0.95, -0.12, 0.28]], legL: [[-0.3, 0.8, 0.5], [0.1, 0.72, -0.66], [-0.1, 0.9, 0.2]], legR: [[0.17, 0.97, 0.1], [0.06, 0.95, -0.3], [0.12, 0.9, 0.3]] }, 0.86),
+    land: () => dress({ pel: [0, 26, 0], P: basis(0.14, 0.02, 0), C: basis(-0.04, 0.16, 0.02), H: basis(0.02, 0.2, 0), armL: [[-0.34, 0.92, 0.12], [-0.16, 0.95, 0.24]], armR: [[0.34, 0.92, 0.12], [0.16, 0.95, 0.24]], legL: [[-0.27, 0.94, 0.16], [-0.14, 0.97, -0.12], [-0.42, 0.3, 0.86]], legR: [[0.27, 0.94, 0.22], [0.1, 0.97, -0.16], [0.42, 0.3, 0.86]] }, 0.86, { bulk: 1.26, neck: 1.7 }),
     crouch: () => dress({ pel: [-62, 92, 0], P: basis(0.75, 0, 0.5), C: basis(0.75, 0.1, 0.62), H: basis(0.95, 0.12, 0.16), armL: [[0.2, 0.85, 0.5], [0.62, 0.75, 0.2]], armR: [[0.1, 0.8, 0.55], [0.55, 0.8, 0.25]], handR: "open", legL: [[0.8, -0.55, 0.0], [-0.35, 0.9, 0], [0.95, 0.15, 0.2]], legR: [[0.72, -0.38, 0.6], [-0.45, 0.9, 0.1], [0.9, 0.2, 0.4]] }, 0.92),
     dive: () => dress({ pel: [-50, -10, 0], P: basis(1.15, 0, 1.45), C: basis(1.05, 0, 1.5), H: basis(1.1, 0, 0.95), armL: [[-0.75, -0.3, 0.4], [-0.95, -0.2, 0.1]], armR: [[-0.8, 0.42, 0.5], [-0.95, 0.1, 0.1]], legL: [[-0.98, -0.1, -0.2], [-0.98, 0.14, 0], [-0.95, 0.2, 0]], legR: [[-0.9, 0.2, 0.3], [-0.93, -0.35, 0], [-0.95, -0.1, 0]] }, 0.8),
 };
@@ -72,7 +72,17 @@ function paintStone(c, cv) {
     for (let i = 0; i < 5; i++) P.push(bar([-400 + i * 96, 408, 90], [-400 + i * 96, 440, 96], 15, 12, 4, sm));
     sculpt(c, cv, P, { mats: MATS, lights: LIGHT, amb: AMB, expo: 1.1 });
 }
-export const sprites = { stone: [860, 1000, paintStone], crouch: [420, 560, paintPose("crouch")], glide: [620, 720, paintPose("glide")], dive: [760, 420, paintPose("dive")] };
+/** The top of the tower he lands on. */
+function paintPerch(c, cv) {
+    const P = [], st = { tag: "stone", k: 5, skin: 1.6 };
+    for (const [y, r, x] of [[-150, 22, 300], [-108, 15, 268], [-70, 27, 286]]) P.push(bar([-x, y, 60], [x, y, 60], r, r, 4, st));
+    for (const x of [-250, 250]) P.push(bar([x, -70, 70], [x, 260, 70], 44, 48, 4, st));
+    for (let i = -3; i <= 3; i++) P.push(bar([i * 62, -40, 40], [i * 62, 260, 40], 25, 27, 4, st));
+    for (let i = -4; i <= 4; i++) P.push(egg([i * 62, -110, 80], basis(0, 0, 0), [17, 13, 14], 4, { ...st, k: 3 }));
+    sculpt(c, cv, P, { mats: MATS, lights: LIGHT, amb: AMB, expo: 0.8 });
+    const g = c.createLinearGradient(-280, 0, 280, 0); g.addColorStop(0, "#1a2436"); g.addColorStop(0.5, "#0a0d15"); g.addColorStop(1, "#2a2214"); c.globalCompositeOperation = "destination-over"; c.fillStyle = g; c.fillRect(-270, -150, 540, 400);
+}
+export const sprites = { perch: [720, 480, paintPerch], stone: [860, 1000, paintStone], crouch: [420, 560, paintPose("crouch")], land: [620, 720, paintPose("land")], dive: [760, 420, paintPose("dive")] };
 const pic = (S, n) => S.bake(`dk-${n}`, ...sprites[n]), J = {}, joints = (n) => (J[n] ??= POSES[n]().j);
 
 const CLOTH = ["#020306", "#0a0e17", "#232f45", "#5d7699"];
@@ -98,6 +108,20 @@ function wings(S, o, t) {
     };
     sheet(S.ctx, P, { nu: 72, nv: 7, cols: ["#010203", "#05070c", "#10161f", "#2c394e"], light: [-0.45, -0.5, 0.7], gain: 1.15, bias: -0.06 });
     S.both((c) => { c.strokeStyle = GOLD; c.globalAlpha = c === S.g ? 0.35 : 0.8; c.lineWidth = 2.2; c.beginPath(); top.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.stroke(); c.globalAlpha = 1; });
+}
+
+/** The cape over the shoulders, in front of the arms: it opens at the neck and shows the chest. */
+function mantle(S, o, t, j) {
+    for (const q of [-1, 1]) {
+        const sh = q < 0 ? j.shL : j.shR, nx = j.neck[0] + q * 13, ny = j.neck[1] - 12, ed = [];
+        sheet(S.ctx, (u, v) => {
+            const e = u ** 0.8, x0 = lerp(nx, sh[0] + q * 56, e), y0 = lerp(ny, sh[1] + 10, e ** 2.6) - Math.sin(e * Math.PI) * 5;       // neck, over the shoulder
+            const sc = Math.abs(Math.sin(u * Math.PI * 2)) ** 0.75, x1 = lerp(nx + q * 46, sh[0] + q * lerp(56, 128, o), u), y1 = sh[1] + lerp(300, 356, Math.sin(u * 2.4)) - sc * 24;
+            const p = [lerp(x0, x1, u < 0.02 ? v ** 0.8 : v ** lerp(0.8, 1.25, u)) + Math.sin(v * 4 + u * 5 - t * 0.008) * 4 * v, lerp(y0, y1, v), Math.cos(u * Math.PI * 5) * 9 * (0.2 + v) + Math.sin(u * Math.PI) * 26];
+            if (v === 0) ed.push(p); return p;
+        }, { nu: 40, nv: 12, cols: ["#010204", "#080b13", "#1b2536", "#56698a"], light: [q < 0 ? -0.5 : 0.4, -0.6, 0.65], gain: 1.1 });
+        S.both((c) => { c.strokeStyle = q < 0 ? "#8fb0dc" : GOLD; c.globalAlpha = c === S.g ? 0.2 : 0.7; c.lineWidth = 2; c.beginPath(); ed.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.stroke(); c.globalAlpha = 1; });
+    }
 }
 
 /* ---- city ---- */
@@ -178,7 +202,7 @@ function rain(S, rt, n, len, sp, w, a, seed, slow) {
 
 const title = (S) => titlePic(S, "dk-title", { size: 124, track: 1.75, w: 25, max: 0.78, deep: [0, 13, 13], side: ["#3a2a0c", "#060506"], edge: [[0, "#fff0b4"], [0.3, "#d79a26"], [0.55, "#6b4410"], [0.75, "#ffd56a"], [1, "#8a5a14"]], edgeW: 5.5, face: [[0, "#4d535e"], [0.42, "#15181f"], [0.5, "#05060a"], [1, "#262b35"]], wear: 0.3 });
 const CAM0 = { x: 0, y: 0, zoom: 1, roll: 0, shake: 0 };
-const B = baker([(S) => world(S, CAM0, 0, 0, 1), (S) => pic(S, "stone"), (S) => pic(S, "crouch"), (S) => pic(S, "dive"), (S) => pic(S, "glide"), title, () => ["crouch", "glide"].forEach(joints)]);
+const B = baker([(S) => world(S, CAM0, 0, 0, 1), (S) => pic(S, "stone"), (S) => pic(S, "crouch"), (S) => pic(S, "dive"), (S) => pic(S, "land"), (S) => pic(S, "perch"), title, () => ["crouch", "land"].forEach(joints)]);
 
 export default {
     id: "film-dark-knight", dur: 3900, hit: HIT, hold: 70, prepare: B.prepare,
@@ -214,8 +238,10 @@ export default {
         if (t >= HIT - 90) {
             const o = ease.outBack(seg(t, HIT - 60, HIT + 170)), sc = keys(t, [[HIT - 90, 0.8], [HIT + 200, 1.0, ease.out3], [3900, 1.06, (k) => k]]), y = keys(t, [[HIT - 90, 40], [HIT + 160, -96, ease.out3], [3900, -112]]) + Math.sin(after * 0.0022) * 7;
             for (const c of [ctx, S.g]) { c.save(); c.globalAlpha = seg(t, HIT - 90, HIT - 30); c.translate(0, y); c.rotate(Math.sin(after * 0.0016) * 0.025); c.scale(sc, sc); }
-            wings(S, clamp(o, 0, 1.15), t); put(ctx, pic(S, "glide"), 620, 720);
-            const h = joints("glide").h; S.both((c) => { for (const q of [-1, 1]) S.puff(c, ...h(q * 8.5, 3, 24).slice(0, 2), 9, "#eaf3ff", 0.75, 5); });
+            const j = joints("land"); S.both((c) => { c.save(); c.translate(0, 0); }); wings(S, clamp(o, 0, 1.15), t); S.both((c) => c.restore());
+            put(ctx, pic(S, "perch"), 720, 480, 0, 428 + 260 * (1 - seg(t, HIT - 90, HIT + 60, ease.out3)));
+            put(ctx, pic(S, "land"), 620, 720); mantle(S, clamp(o, 0, 1.1), t, j);
+            const h = j.h; S.both((c) => { for (const q of [-1, 1]) S.puff(c, ...h(q * 8.5, 3, 24).slice(0, 2), 9, "#eaf3ff", 0.75, 5); });
             ctx.restore(); S.g.restore();
         }
         rain(S, rt, 110, 90, 2.3, 1.9, 0.26, 40, slow); rain(S, rt, 34, 170, 3.4, 3.4, 0.13, 90, slow);

@@ -97,7 +97,7 @@ const WICK = [
     [HIT, { at: [0.02, 0, 0.18], yaw: 0.12, hip: [0, 0.94, 0], hipT: [0.1, 0.03, 0], chest: [0.28, 0.05, 0], head: [-0.1, 0.06, 0], hL: [0.1, 1.32, 0.42], hR: [-0.15, 1.44, 0.56], eL: [1, -0.8, 0], eR: [-1, -0.7, 0], nL: [-0.8, 0, 0.5], nR: [1, 0, 0], fL: [0.16, 0.09, 0.2], fR: [-0.18, 0.09, -0.2], tL: [0.15, 0], tR: [-0.6, 0], ...AIM }],
     [2130, { at: [0.02, 0, 0.17], yaw: 0.12, hip: [0, 0.94, -0.01], hipT: [0.1, 0, 0], chest: [0.28, -0.02, 0], head: [-0.1, 0.03, 0], hL: [0.12, 1.32, 0.4], hR: [-0.17, 1.55, 0.46], eL: [1, -0.8, 0], eR: [-1, -0.6, 0], nL: [-0.8, 0, 0.5], nR: [1, 0, 0], fL: [0.16, 0.09, 0.2], fR: [-0.18, 0.09, -0.2], tL: [0.15, 0], tR: [-0.6, 0], ...AIM }],
     [2750, { at: [0.02, 0, 0.2], yaw: 0.06, hip: [0, 0.98, 0], chest: [0.05, 0.03, 0], head: [-0.06, 0.1, 0.03], hL: [0.27, 0.86, 0.14], hR: [-0.27, 0.9, 0.2], eL: [0.6, -0.2, -1], eR: [-0.6, -0.2, -1], nL: [-1, 0, 0.1], nR: [1, 0, 0.1], dR: [0, -0.2, 0.15], fL: [0.14, 0.09, 0.1], fR: [-0.16, 0.09, -0.08], tL: [0.25, 0], tR: [-0.35, 0], curl: [0.5, 0.8] }],
-    [4000, { at: [0.02, 0, 0.24], yaw: 0.02, hip: [0, 0.985, 0], chest: [0.02, 0.05, 0], head: [-0.02, 0.12, 0.02], hL: [0.27, 0.85, 0.12], hR: [-0.27, 0.88, 0.16], eL: [0.6, -0.2, -1], eR: [-0.6, -0.2, -1], nL: [-1, 0, 0.1], nR: [1, 0, 0.1], dR: [0, -0.3, 0.08], fL: [0.14, 0.09, 0.1], fR: [-0.16, 0.09, -0.08], tL: [0.25, 0], tR: [-0.35, 0], curl: [0.5, 0.8] }],
+    [4350, { at: [0.02, 0, 0.24], yaw: 0.02, hip: [0, 0.985, 0], chest: [0.02, 0.05, 0], head: [-0.02, 0.12, 0.02], hL: [0.27, 0.85, 0.12], hR: [-0.27, 0.88, 0.16], eL: [0.6, -0.2, -1], eR: [-0.6, -0.2, -1], nL: [-1, 0, 0.1], nR: [1, 0, 0.1], dR: [0, -0.3, 0.08], fL: [0.14, 0.09, 0.1], fR: [-0.16, 0.09, -0.08], tL: [0.25, 0], tR: [-0.35, 0], curl: [0.5, 0.8] }],
 ];
 const GUNUP = { hL: [0.06, 1.3, 0.46], hR: [-0.06, 1.34, 0.5], eL: [1, -0.6, 0], eR: [-1, -0.6, 0], nL: [-1, 0, 0], nR: [1, 0, 0], curl: [0.7, 0.8] };
 const FALL = (x, z, yaw, s = 1) => ({ at: [x, 0, z], yaw, hip: [0, 0.2, -0.2], hipT: [0, -1.25, 0.1 * s], chest: [0.2 * s, -1.5, 0.1 * s], head: [0.3 * s, -1.2, 0.2], hL: [0.6, 0.12, -0.75], hR: [-0.55, 0.1, -0.5], eL: [1, 0.3, 0], eR: [-1, 0.3, 0], nL: [0, 1, 0], nR: [0, 1, 0], fL: [0.2, 0.1, 0.6], fR: [-0.18, 0.16, 0.45], kL: [0.4, 1, 0.3], kR: [-0.3, 1, 0.3], tL: [0.5, -1.1], tR: [-0.5, -0.9], curl: [0.3, 0.3] });
@@ -123,15 +123,15 @@ function cracks() {                                           // one shot glass:
 const RAYS = cracks();
 
 export default {
-    id: "film-john-wick", dur: 4000, hit: HIT, hold: 70, prepare: () => G.prepare(),
+    id: "film-john-wick", dur: 4350, hit: HIT, hold: 70, prepare: () => G.prepare(),
     /** The title, painted on the first frame (still see-through then), so no later frame waits for it. */
     word: (S) => wordPic(S, "wick", { font: "800 $px 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', Arial, 'Liberation Sans', sans-serif", size: 190, sx: 0.86, gap: 20, max: 0.8, face: [[0, "#fff4cf"], [0.42, "#e9bd58"], [0.5, "#8a5a17"], [0.56, "#f3cf77"], [1, "#b27a26"]], edge: [[0, "#fff8e0"], [1, "#4a2c08"]], edgeW: 2.2, deep: [0, 9, 9], side: ["#7a4e14", "#1c1004"] }),
     draw(S, t) {
         if (this._k !== S.text + S.W) { this._k = S.text + S.W; this.word(S); }
         const { ctx, g } = S, after = t - HIT, w = pose(perform(t, WICK), 0, 1), a = pose(perform(t, FOE1), 1, t < 700 ? 1 : 0), b = pose(perform(t, FOE2), 1, 0);
         const kick = SHOTS.reduce((m, s) => Math.max(m, t >= s ? Math.exp(-(t - s) / 70) : 0), 0);
-        const P = keys(t, [[0, [1.1, 1.0, 5.6]], [1180, [-0.75, 1.05, 5.0]], [1780, [-0.1, 1.28, 4.7]], [HIT, [0.0, 1.32, 4.35], ease.in2], [4000, [0.12, 1.25, 4.9], ease.out2]]), A = keys(t, [[0, [0.15, 1.02, 0]], [1180, [-0.22, 1.02, 0]], [1780, [0, 1.12, 0]], [2900, [0, 0.86, 0]]]);
-        const cam = camera([P[0] + kick * 0.02 * Math.sin(t), P[1] + kick * 0.015, P[2]], A, keys(t, [[0, 3.0], [1180, 3.2], [HIT, 3.9], [2900, 3.35], [4000, 3.5]]), keys(t, [[0, -0.05], [700, 0.03], [1300, -0.04], [1800, 0]]));
+        const P = keys(t, [[0, [1.1, 1.0, 5.6]], [1180, [-0.75, 1.05, 5.0]], [1780, [-0.1, 1.28, 4.7]], [HIT, [0.0, 1.32, 4.35], ease.in2], [4350, [0.12, 1.25, 4.9], ease.out2]]), A = keys(t, [[0, [0.15, 1.02, 0]], [1180, [-0.22, 1.02, 0]], [1780, [0, 1.12, 0]], [2900, [0, 0.86, 0]]]);
+        const cam = camera([P[0] + kick * 0.02 * Math.sin(t), P[1] + kick * 0.015, P[2]], A, keys(t, [[0, 3.0], [1180, 3.2], [HIT, 3.9], [2900, 3.35], [4350, 3.5]]), keys(t, [[0, -0.05], [700, 0.03], [1300, -0.04], [1800, 0]]));
         const S0 = S, ok = G.get(S0); if (ok) ok.picture("emb", (this._e ||= emblem()));
         if (!G.put(S, ctx, "hall", { ...cam.vals, ...cast(w, a, b), Jn: w.joint(13), Mz: [...w.muzzle, kick > 0.05 ? kick * 1.5 : 0] })) plain(S, "#07101f", "#2a0a24");
         if (kick > 0.02) { const m = cam.toScreen(w.muzzle); S.flare(m[0], m[1], kick * 0.55, "#ffb45e", after >= 0 ? 0.8 : 0.4); }
@@ -148,7 +148,7 @@ export default {
         S.flash(after >= 0 ? 0.2 * Math.exp(-after / 60) : 0, "#ffe2b0"); S.bars = 0.42 * seg(t, 0, 260, ease.out3); S.grainA = 0.035;
     },
     title(S, t, after) {
-        const { ctx, g } = S, Y = 262, out = 1 - seg(t, 3780, 3980), sweep = seg(after, 640, 1050, ease.out3);
+        const { ctx, g } = S, Y = 262, out = 1 - seg(t, 4150, 4340), sweep = seg(after, 640, 1050, ease.out3);
         const T = this.word(S);
         const o = T.L.list.find((l) => l.ch === "O" || l.ch === "0"), ox = o ? o.x + o.w / 2 : 0, oR = o ? T.L.size * 0.385 : 92, oy = o ? Y : Y - 190;
         band(S, Y, 210, 0.82 * seg(after, 300, 800) * out, "2,3,8");

@@ -94,14 +94,14 @@ function googly(S, c, x, y, r, px, py, a = 1) {
 const loose = (s, i) => { const a = Math.PI / 2 + (hash(i) - 0.5) * 5.5 * Math.exp(-s * 1.9) * Math.cos(s * (9 + 5 * hash(i + 4)) + i); return [Math.cos(a) * 0.98, Math.sin(a) * 0.98]; };
 
 export default {
-    id: "film-everything-bagel", dur: 3900, hit: HIT, hold: 70, prepare: () => G.prepare(),
+    id: "film-everything-bagel", dur: 4250, hit: HIT, hold: 70, prepare: () => G.prepare(),
     word: (S) => wordPic(S, "bagel", { font: "900 $px 'Arial Rounded MT Bold', 'Arial Black', 'Segoe UI Black', 'DejaVu Sans', Arial, sans-serif", size: 168, sx: 0.92, gap: 6, max: 0.84, face: [[0, "#ffffff"], [1, "#ffffff"]], edge: [[0, "#0b0a10"], [1, "#0b0a10"]], edgeW: 11, join: "round", deep: [0, 12, 8], side: ["#0b0a10", "#0b0a10"] }),
     draw(S, t) {
         if (this._k !== S.text + S.W) { this._k = S.text + S.W; this.word(S); }
         const { ctx, g } = S, after = t - HIT, s = after / 1000, wh = seg(after, 0, 260, ease.out3), eg = seg(after, 30, 200, ease.out2);
         const b = after < 0 ? pose(perform(t, CALM), 31, 0, 0.02) : null, fan = seg(after, 0, 420, ease.outBack), base = { ...perform(HIT, CALM) };
         const list = b ? [b, pose({ at: [0, -90, 0] }, 31), pose({ at: [0, -90, 0] }, 31)] : ARMS.map((a) => pose(blend(base, a, fan), 31, 0, 0.02));
-        const P = keys(t, [[0, [0.3, 1.9, 2.1]], [900, [0.12, 1.45, 3.1], ease.inOut], [HIT - 60, [0, 1.46, 2.3], ease.in2], [HIT + 160, [0, 1.38, 2.95], ease.out3], [3900, [0, 1.42, 2.7], ease.out2]]), A = keys(t, [[0, [0, 1.92, -1.5]], [900, [0, 1.5, 0]], [HIT, [0, 1.44, 0]], [3900, [0, 1.40, 0]]]);
+        const P = keys(t, [[0, [0.3, 1.9, 2.1]], [900, [0.12, 1.45, 3.1], ease.inOut], [HIT - 60, [0, 1.46, 2.3], ease.in2], [HIT + 160, [0, 1.38, 2.95], ease.out3], [4250, [0, 1.42, 2.7], ease.out2]]), A = keys(t, [[0, [0, 1.92, -1.5]], [900, [0, 1.5, 0]], [HIT, [0, 1.44, 0]], [4250, [0, 1.40, 0]]]);
         const cam = camera(P, A, keys(t, [[0, 1.7], [900, 2.1], [HIT, 2.1]]), 0.06 * Math.sin(t * 0.0016) * (after < 0 ? 1 : Math.exp(-s * 2)) + 0.05 * Math.exp(-Math.max(0, s) * 6) * (after >= 0 ? 1 : 0));
         const BC = [0, 1.72, -1.5], pu = loose(Math.max(0, s), 2.7), puR = 0.27;
         if (!G.put(S, ctx, "bagel", { ...cam.vals, ...cast(...list), Wh: wh, Eg: eg, Bc: BC, Pu: [pu[0] * 0.24, -pu[1] * 0.24, puR * lerp(1.8, 1, eg), 0] }, { max: 0.9e6 })) plain(S, "#e9e9ee", "#8d8d99");
@@ -134,7 +134,7 @@ export default {
         }
     },
     title(S, t, after) {
-        const { ctx } = S, T = this.word(S), out = 1 - seg(t, 3680, 3870); if (after < 480) return;
+        const { ctx } = S, T = this.word(S), out = 1 - seg(t, 4050, 4240); if (after < 480) return;
 
         T.L.list.forEach((l, i) => { // each letter comes from its own world
             const k = seg(after, 480 + i * 45, 760 + i * 45, ease.outBack); if (k <= 0) return; const a = (l.x - 8 + T.w / 2) / T.w, b = (l.x + l.w + 8 + T.w / 2) / T.w, y = 240 + (1 - k) * 260 * (i % 2 ? 1 : -1) * 0.6 + 5 * Math.sin(t * 0.004 + i), cx = l.x + l.w / 2, rot = (hash(i + 3) - 0.5) * 0.12 * k + (1 - k) * (i % 2 ? 1 : -1);
