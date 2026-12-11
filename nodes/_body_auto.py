@@ -749,7 +749,8 @@ def full_size(mask: np.ndarray, rgb: Optional[np.ndarray], size: Tuple[int, int]
     ys, xs = np.nonzero(m.any(1))[0], np.nonzero(m.any(0))[0]
     box = np.s_[max(0, ys[0] - 4 * r):ys[-1] + 4 * r + 1, max(0, xs[0] - 4 * r):xs[-1] + 4 * r + 1]
     part = m[box]
-    grey = cv2.cvtColor(np.ascontiguousarray(rgb[box][..., :3], np.float32), cv2.COLOR_RGB2GRAY)
+    pic = np.nan_to_num(rgb[box][..., :3].astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0)     # else NaN in the mask
+    grey = cv2.cvtColor(np.ascontiguousarray(pic), cv2.COLOR_RGB2GRAY)
     soft = np.clip(guided_filter(grey, part, r, 1e-3), 0, 1)
     disc = np.ones((2 * r + 1, 2 * r + 1), np.uint8)
     m[box] = np.where(cv2.dilate(part, disc) > cv2.erode(part, disc), soft, part)
