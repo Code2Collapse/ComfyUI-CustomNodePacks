@@ -102,7 +102,8 @@ SAME = {w: k for k, ws in {
     "person": "people man men woman women boy girl child children kid actor actress dancer human",
     "bird": "vulture eagle hawk falcon condor crane egret heron owl crow raven pigeon dove parrot duck goose swan "
             "chicken rooster hen peacock stork gull",
-    "snake": "python cobra viper serpent boa anaconda rattlesnake"}.items() for w in ws.split()}
+    "snake": "python cobra viper serpent boa anaconda rattlesnake",
+    "dog": "puppy pup hound doggy", "cat": "kitten kitty", "horse": "pony foal stallion mare"}.items() for w in ws.split()}
 
 
 class AutoError(ValueError):
@@ -301,7 +302,14 @@ def _list(words: Sequence[str]) -> str:
 def _light_word(word: str) -> Optional[str]:
     """The RT-DETR name that covers a typed word, or None."""
     from comfy.ldm.rt_detr.rtdetr_v4 import COCO_CLASSES as names
-    for w in (word, word[:-1] if word.endswith("s") else word):
+    stems = [word]
+    if word.endswith("ies"):
+        stems.append(word[:-3] + "y")                          # puppies -> puppy
+    if word.endswith("es"):
+        stems.append(word[:-2])                                # foxes -> fox
+    if word.endswith("s"):
+        stems.append(word[:-1])
+    for w in stems:
         hit = w if w in names else SAME.get(w)
         if hit in names:
             return hit
