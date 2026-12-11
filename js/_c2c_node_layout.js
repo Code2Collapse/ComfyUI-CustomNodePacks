@@ -277,6 +277,7 @@ export function relayoutNode(node) {
         const r = spec.rules.get(w.name);
         if (!r) continue;
         let want = ruled(node, r);
+        w.__c2cUnused = !want;                               // read by _c2c_hidden_seed.js
         if (want && r.section && sectionsActive) {
             counts.set(r.section, (counts.get(r.section) || 0) + 1);
             want = open.has(r.section);

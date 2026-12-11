@@ -444,6 +444,8 @@ def build_spec() -> Dict[str, Any]:
     mats = _mat_classes()
     return {
         "always": list(ALWAYS),
+        # who reads the seed: LocateAnything, chosen or used by "auto" for a text prompt (node.py _la_sam_text_grounding)
+        "seed_readers": {"segmenters": ["locate_anything"], "sockets": ["text_prompt"]},
         "feature": [f for f in FEATURE if f not in TRIMAP_WIDGETS],
         "sockets": list(SOCKETS),
         "toggles": {k: (list(v) if isinstance(v, tuple) else v)
