@@ -668,7 +668,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
             one = torch.zeros((1, 64, 64))
             return {"ui": {"body_resize": [entry]},
                     "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
-                               torch.zeros((1, 64, 64, 3)), one, one)}
+                               torch.zeros((1, 64, 64, 3)), one, one, one)}
         frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
         ref = img if img is not None else tm
         fallback = (ref.shape[2], ref.shape[1]) if ref is not None else (512, 512)
@@ -690,7 +690,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
         one = torch.zeros((1, 64, 64))
         return {"ui": {"body_resize": [entry]},
                 "result": (frames[:1], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
-                           torch.zeros((1, 64, 64, 3)), one, one)}
+                           torch.zeros((1, 64, 64, 3)), one, one, one)}
 
     def _edited(self, state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how, mask_dilate,
                 line_width, smoothing):
