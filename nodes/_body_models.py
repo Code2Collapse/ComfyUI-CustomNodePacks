@@ -11,7 +11,8 @@ ROUTES
   GET  /c2c/body_resize/models            {"models": listing(), "never_download": bool}
   POST /c2c/body_resize/models/get {id}   {"ok": true, "status", "job"} | {"ok": false, "code", "error"}
        The browser sends an id of CATALOG and nothing else counts: no address, folder or hash comes from it. Refused for
-       another machine (code local_only), for an unknown id, and while "Never download models" is on.
+       another machine (code local_only), for an unknown id, for SAM 3.1 (code not_here: never downloaded here) and
+       while "Never download models" is on.
   Progress, pause, resume and cancel are the Model Browser's: /c2c/models/downloads and /{job}/{pause|resume|cancel}.
 
 The download itself (folder check, .part file, SHA-256, retry) is model_browser_routes + model_download_manager.
@@ -54,6 +55,9 @@ class Entry:
 def _sam2(key: str, title: str, use: str, size: int, sha: str, *files: str) -> Entry:
     return Entry(f"sam2.1_{key}", "cut", title, use, "sam2", files, "Kijai/sam2-safetensors", files[0], size, sha,
                  "Apache-2.0", "https://github.com/facebookresearch/sam2/blob/main/LICENSE")
+
+
+NEVER_GET = frozenset({"sam3.1"})   # owner rule (L9.519): shown and used when present, never downloaded here
 
 
 CATALOG: Dict[str, Entry] = {e.id: e for e in (
@@ -167,7 +171,7 @@ def listing() -> List[dict]:
         rows.append({"id": e.id, "job": e.job, "title": e.title, "use": e.use, "size_mb": size_mb(e), "licence": e.licence,
                      "licence_note": e.licence_note, "licence_url": e.licence_url, "nc": e.nc, "installed": bool(have),
                      "file": os.path.basename(have) if have else e.files[0], "folder": f"models/{e.folder}",
-                     "can_download": not have and not off, "note": note})
+                     "can_download": not have and not off and e.id not in NEVER_GET, "note": note})
     return rows
 
 
@@ -192,6 +196,9 @@ async def start(model_id) -> dict:
         raise Refused("unknown", "This model is not on the body node's list.")
     if path_of(e.id):
         return {"status": "installed"}
+    if e.id in NEVER_GET:
+        raise Refused("not_here", f"{e.title} is not downloaded by this node. Put {e.files[0]} in models/{e.folder} "
+                                  f"yourself if you want it: https://huggingface.co/{e.repo}")
     folder = _target(e)
     if policy.never_download():
         raise Refused("never_download", f"Downloads are off (C2C setting Never download models). Turn it off, or put "
@@ -233,4 +240,4 @@ def register_routes(server) -> None:
             return web.json_response({"ok": True, **await start(body.get("id") if isinstance(body, dict) else None)})
         except Refused as exc:
             return web.json_response({"ok": False, "code": exc.code, "error": str(exc)},
-                                     status=409 if exc.code == "disk" else 403 if exc.code == "never_download" else 400)
+                                     status=409 if exc.code == "disk" else 403 if exc.code in ("never_download", "not_here") else 400)
