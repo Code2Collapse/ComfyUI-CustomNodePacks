@@ -54,8 +54,7 @@ ALWAYS = (
     "sam_box_crop", "band_fusion",
     # 2026-12-14 4-step (Neon spec): pass 2 protect + pass 4 finish, every backend / pipeline; folded behind the
     # node's "More" bar in their sections (node._SECTIONS "Protect / Subtract" / "Finish & Comp")
-    "exclude_text", "finish_mode", "extend_left", "extend_right", "extend_up", "extend_down",
-    "comp_mask_expand", "comp_mask_feather",
+    "exclude_text", "finish_mode", "comp_mask_expand", "comp_mask_feather",
 )
 
 #: Pipeline-level widgets: they belong to the NODE, not to a backend, so no
@@ -67,6 +66,7 @@ ALWAYS = (
 FEATURE = (
     # 2026-12-14 4-step: pass 2 protect amounts (gated on exclude_text in TOGGLES)
     "exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand", "exclude_fill_holes",
+    "extend_left", "extend_right", "extend_up", "extend_down",          # gated on finish_mode in TOGGLES
     # colour / compositing stage
     "despill_strength", "preserve_skin",
     "lightwrap_strength", "lightwrap_radius",
@@ -216,6 +216,8 @@ TOGGLES: Dict[str, Any] = {
     # always; a wired exclude_mask with empty text uses their values too)
     **dict.fromkeys(("exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand", "exclude_fill_holes"),
                     ("exclude_text", "")),
+    # the directional extend shows once a finish_mode is picked (it also runs on auto when set, e.g. from the Studio)
+    **dict.fromkeys(("extend_left", "extend_right", "extend_up", "extend_down"), ("finish_mode", "auto")),
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }
