@@ -38,6 +38,7 @@ from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
 from . import _fg_decontam            # L9.530 c: clean premultiplied foreground (appended output)
+from . import _propagate              # L9.536: paint-once propagate + interface band (appended)
 from . import _temporal_smooth         # L9.530 b: flow-warped EMA of alpha in the unknown band
 from . import _pre_grade              # L9.535: analysis-only pre-key grade (segmenter / protect / matter only)
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
@@ -438,6 +439,22 @@ def _with_pre_grade_info(out, pg_info):
     return tuple(out)
 
 
+def _with_info_key(out, key, value):
+    """L9.536: info[key] = value; ``value`` None = ``out`` unchanged (bit-identical)."""
+    if value is None or len(out) < 8 or not isinstance(out[7], str):
+        return out
+    try:
+        info = json.loads(out[7])
+    except Exception:  # noqa: BLE001
+        return out
+    if not isinstance(info, dict):
+        return out
+    info[key] = value
+    out = list(out)
+    out[7] = json.dumps(info, default=str)
+    return tuple(out)
+
+
 def _with_track_health(out, unique_id, anchors_used):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
     to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
@@ -673,6 +690,9 @@ _SECTIONS = {
                      "comp_mask_feather"), "Finish & Comp"),
     # L9.535 (Neon 18:14 spec): analysis-only pre-key grade
     **dict.fromkeys(("pre_grade_mode", "pre_lift", "pre_gamma", "pre_gain", "pre_saturation"), "Pre-Key Grade"),
+    # L9.536 (Neon 18:20 phase 1)
+    "propagate_mode": "Video",
+    **dict.fromkeys(("interface_band_px", "interface_feather_px"), "Protect / Subtract"),
 }
 
 
@@ -782,7 +802,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "object_order",                                                               # + L9.463 P4
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                      "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535
+                      "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
+                      + _propagate.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536
 
 
 class MaskOpsMEC:
@@ -834,6 +855,8 @@ class MaskOpsMEC:
         "MASK",
         # L9.530 c (2026-12-14): appended, the first 21 never move
         "IMAGE",
+        # L9.536 (2026-12-14): appended, the first 22 never move
+        "MASK",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -844,6 +867,7 @@ class MaskOpsMEC:
         "binary_mask",
         "comp_mask",
         "clean_foreground",
+        "interface_band",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -871,6 +895,8 @@ class MaskOpsMEC:
         "mask when both are 0.",
         "Premultiplied foreground with the edge colour decontaminated (fg_decontam: blur-fusion FG estimation, "
         "optional despill). The same tensor as foreground when fg_decontam = off. Experimental.",
+        "Hairline / interface-edge band: dilate(target) n dilate(protect) by interface_band_px (pass 2 Protect "
+        "active), feathered by interface_feather_px. Empty (zeros) when interface_band_px = 0 or no Protect pass.",
     )
 
     @classmethod
@@ -1273,6 +1299,8 @@ class MaskOpsMEC:
                 }),
                 # L9.535 (2026-12-14): appended last; "off" = exactly as before
                 **_pre_grade.appended_inputs(),
+                # L9.536 (2026-12-14): appended last; off / 0 = exactly as before
+                **_propagate.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1387,14 +1415,15 @@ class MaskOpsMEC:
                 comp_mask_expand=0, comp_mask_feather=0.0,
                 temporal_smooth="off", smooth_strength=0.5,
                 fg_decontam="off", fg_despill_strength=1.0,
-                pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0):
+                pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0,
+                propagate_mode="off", interface_band_px=0, interface_feather_px=0.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1408,6 +1437,14 @@ class MaskOpsMEC:
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
+        _prop_info = None                             # L9.536: "off" never enters (bit-identical outputs)
+        if str(propagate_mode or "off") != "off" and external_mask is not None:
+            _prop, _prop_info = _propagate.propagate(
+                image, external_mask, str(propagate_mode), int(frame_annotation or 0),
+                dict(segmenter=segmenter, model=model, precision=precision, attention=attention, offload=offload,
+                     auto_download=auto_download))
+            if _prop is not None:
+                external_mask = _prop
         _anc = None                                   # L9.530 d: "" never enters (bit-identical outputs)
         if str(anchors or "").strip() and not str(picks or "").strip():
             _anc = _anchors.parse(anchors, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
@@ -1416,7 +1453,7 @@ class MaskOpsMEC:
                 picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
         kw = {k: v for k, v in locals().items()
               if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "four", "_pg",
-                           "_pg_info") + w2_names}
+                           "_pg_info", "_prop", "_prop_info") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
         for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
@@ -1442,6 +1479,7 @@ class MaskOpsMEC:
             out = _temporal_smooth.apply_to_outputs(
                 out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
                 split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
+        self._protect_pair = None                                                # L9.536: (target alpha, protect)
         try:
             out = self._protect_pass(out, kw, four)                              # pass 2 (skipped at defaults)
         finally:
@@ -1453,7 +1491,28 @@ class MaskOpsMEC:
         out = _with_track_health(out, unique_id, _anc)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
         out = _with_pre_grade_info(out, _pg_info)                                # L9.535 (None = unchanged)
-        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg)
+        out = _with_info_key(out, "propagate", _prop_info)                       # L9.536 (None = unchanged)
+        band, band_info = self._interface_band(out, int(interface_band_px or 0), float(interface_feather_px or 0.0))
+        out = _with_info_key(out, "interface_band", band_info)
+        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band)
+
+    def _interface_band(self, out, band_px, feather):
+        """L9.536: (interface_band [B,H,W], info or None). Zeros like alpha when band_px = 0 / no Protect pass."""
+        pair = getattr(self, "_protect_pair", None)
+        self._protect_pair = None
+        alpha = out[1] if len(out) > 1 and isinstance(out[1], torch.Tensor) else None
+        zeros = (torch.zeros_like(alpha) if alpha is not None else torch.zeros(1, 64, 64))
+        if band_px <= 0:
+            return zeros, None
+        if pair is None:
+            return zeros, {"applied": False, "note": "interface_band_px > 0 but the Protect pass did not run "
+                                                     "(set exclude_text or wire exclude_mask)"}
+        band = _propagate.interface_band(pair[0], pair[1], band_px, feather)
+        if band is None:
+            return zeros, {"applied": False, "note": "no target / protect mask"}
+        band = band.to(device=zeros.device, dtype=zeros.dtype)
+        return band, {"applied": True, "band_px": band_px, "feather_px": feather,
+                      "coverage": round(float(band.mean()), 6)}
 
     def _protect_pass(self, raw, kw, four):
         """Pass 2 (Neon 4-step spec): combine a protect mask with mask (output 0) and alpha (output 1). Skipped
@@ -1494,6 +1553,7 @@ class MaskOpsMEC:
         excl = _four_step.prepare_exclusion(src, (H, W), B, four.get("exclude_threshold", 0.5),
                                             four.get("exclude_expand", 0), bool(four.get("exclude_fill_holes", True)))
         mode = str(four.get("exclude_mode") or "subtract")
+        self._protect_pair = (target_a, excl)                    # L9.536: interface band (pre-protect target)
         if isinstance(target_m, torch.Tensor) and tuple(target_m.shape[-2:]) == (H, W):
             raw[0] = _four_step.combine(target_m, excl.to(target_m.device), mode)
         raw[1] = _four_step.combine(target_a, excl.to(target_a.device), mode)
