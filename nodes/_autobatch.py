@@ -151,6 +151,16 @@ CURATED: dict[str, dict[str, Any]] = {
 }
 
 
+#: L9.527 chunk-adapted nodes: frame inputs for the wrapper; the adapter's plan decides what is sliced.
+CHUNK_ADAPTED: dict[str, dict[str, Any]] = {
+    "MaskToImage": {"frames": ["mask"], "work_factor": 4.0},
+    "ImageCompositeMasked": {"frames": ["destination", "source", "mask"], "work_factor": 4.0},
+    "ImageBlend": {"frames": ["image1", "image2"], "work_factor": 4.0},
+    "CropByBBoxes": {"frames": ["image"], "work_factor": 4.0},
+    "ImageResizeKJv2": {"frames": ["image", "mask"], "work_factor": 4.0},
+}
+
+
 #: Folder names of the C2C packs: "internal" mode batches their nodes (and the CURATED core list) only.
 C2C_PACKS = (
     "ComfyUI-CustomNodePacks", "ComfyUI-NukeMaxNodes", "ComfyUI-NukeNodePack",
@@ -770,6 +780,11 @@ def _effective_wrap_specs(
     if mode in ("curated", "internal", "universal"):
         for name, spec in CURATED.items():
             if name not in never and (mode != "universal" or name in node_class_mappings):
+                specs[name] = {**specs.get(name, {}), **dict(spec)}
+        # L9.527: zero-loss chunk adapters (nodes/_autobatch_adapters.py CHUNK_ADAPTERS) - proven bit-identical to the
+        # unbatched call; the generic chunker is wrong or refused for these (CropByBBoxes bbox index, KJ's INT outputs)
+        for name, spec in CHUNK_ADAPTED.items():
+            if name not in never and name in node_class_mappings:
                 specs[name] = {**specs.get(name, {}), **dict(spec)}
 
     for name, spec in nodes_dict.items():
@@ -2017,6 +2032,36 @@ def _run_universal_chunked(
         raise
 
 
+def _run_chunk_adapted(
+    class_name: str,
+    call: Callable[..., Any],
+    bound: Mapping[str, Any],
+    max_frames: int | None,
+    budget_bytes: int | None,
+    work_factor: float,
+    orig_call: Callable[[], Any],
+) -> Any:
+    """L9.527: a node with a zero-loss chunk adapter. Chunked only when an explicit cap / budget asks for it or the
+    whole batch would not fit in free RAM; anything the adapter does not support runs the original unchunked."""
+    if not _autobatch_enabled():
+        return orig_call()
+
+    def choose(frames: Mapping[str, torch.Tensor], n: int) -> int | None:
+        if max_frames is not None and int(max_frames) > 0 and n > int(max_frames):
+            return int(max_frames)
+        bpf = _input_bytes_per_frame(frames, work_factor) if frames else 0
+        if not bpf:
+            return None
+        if budget_bytes is not None:
+            k = int(budget_bytes) // bpf
+            return max(1, k) if k < n else None
+        verdict, k = _plan_fit(n, bpf, 0, 0, torch.device("cpu"))
+        return int(k) if verdict == "chunk" else None
+
+    used, res = _adapters.run_chunk_adapter(class_name, call, bound, choose)
+    return res if used else orig_call()
+
+
 def _make_universal_wrapper(
     orig: Callable[..., Any],
     class_name: str,
@@ -2036,6 +2081,10 @@ def _make_universal_wrapper(
         bound = _bind_node_kwargs(orig, self, *args, **kwargs)
         if bound is None:
             return orig(self, *args, **kwargs)
+
+        if class_name in _adapters.CHUNK_ADAPTERS:
+            return _run_chunk_adapted(class_name, lambda **kw: orig(self, **kw), bound, max_frames, budget_bytes, work_factor,
+                                      lambda: orig(self, *args, **kwargs))
 
         if _universal_adapters_on():
             used, res = _adapters.try_adapter(class_name, lambda **kw: orig(self, **kw), bound)
@@ -2099,6 +2148,10 @@ def _make_universal_v3_wrapper(
         if bound is None:
             return orig_func(cls, *args, **kwargs)
 
+        if class_name in _adapters.CHUNK_ADAPTERS:
+            return _run_chunk_adapted(class_name, lambda **kw: orig_func(cls, **kw), bound, max_frames, budget_bytes, work_factor,
+                                      lambda: orig_func(cls, *args, **kwargs))
+
         if _universal_adapters_on():
             used, res = _adapters.try_adapter(class_name, lambda **kw: orig_func(cls, **kw), bound)
             if used:
@@ -2160,6 +2213,10 @@ def _make_wrapper(
         if bound is None:
             return orig(self, *args, **kwargs)
 
+        if class_name in _adapters.CHUNK_ADAPTERS:
+            return _run_chunk_adapted(class_name, lambda **kw: orig(self, **kw), bound, max_frames, budget_bytes, work_factor,
+                                      lambda: orig(self, *args, **kwargs))
+
         frame_inputs, static, batch_size = _frame_inputs_from_bound(bound, names)
         if not frame_inputs or batch_size <= 1:
             return orig(self, *args, **kwargs)
@@ -2205,6 +2262,10 @@ def _make_v3_wrapper(
         bound = _bind_node_kwargs(orig_func, cls, *args, **kwargs)
         if bound is None:
             return orig_func(cls, *args, **kwargs)
+
+        if class_name in _adapters.CHUNK_ADAPTERS:
+            return _run_chunk_adapted(class_name, lambda **kw: orig_func(cls, **kw), bound, max_frames, budget_bytes, work_factor,
+                                      lambda: orig_func(cls, *args, **kwargs))
 
         frame_inputs, static, batch_size = _frame_inputs_from_bound(bound, names)
         if not frame_inputs or batch_size <= 1:
