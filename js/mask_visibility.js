@@ -63,6 +63,15 @@ function valueOf(node, name) {
 
 /** Whether this widget's feature switch is currently on. */
 function toggleAllows(node, name, spec) {
+    // CONTRACT Z (L9.536): interface_band_px & interface_feather_px only apply when Protect pass is active;
+    // interface_feather_px additionally requires interface_band_px > 0.
+    if (name === "interface_band_px" || name === "interface_feather_px") {
+        const hasExcludeText = !!String(valueOf(node, "exclude_text") || "").trim();
+        const hasExcludeMask = !!node.inputs?.some((i) => i?.name === "exclude_mask" && i.link != null);
+        if (!hasExcludeText && !hasExcludeMask) return false;
+        if (name === "interface_feather_px") return Number(valueOf(node, "interface_band_px") || 0) > 0;
+        return true;
+    }
     const rule = spec.toggles?.[name];
     if (rule === undefined) return true;
     if (Array.isArray(rule)) {
@@ -224,7 +233,7 @@ function apply(node) {
 /** The switches whose value a rule reads: a fixed core set plus every switch the spec's toggle rules name (those
  *  are known only once the spec is fetched). */
 const FIXED_SWITCHES = [
-    "segmenter", "matter", "pipeline", "backend", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam",
+    "segmenter", "matter", "pipeline", "backend", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam", "interface_band_px",
     "enable_luma_key", "enable_advanced_trimap", "enable_diagnose",
     "robust_propagation", "auto_quality", "post_refine", "despill",
     "lightwrap_strength", "edge_mode",

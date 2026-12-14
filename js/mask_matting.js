@@ -96,6 +96,8 @@ const PREDICATES = {
     pre_gamma:            (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
     pre_gain:             (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
     pre_saturation:       (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
+    // CONTRACT Z (L9.536): interface/hairline band
+    interface_feather_px: (s, m, mode, sup, v) => Number(v.interface_band_px || 0) > 0,
 
     // post_refine dependents
     refine_radius:        (s, m, mode, sup, v) => v.post_refine && v.post_refine !== "none",
@@ -167,7 +169,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam", "interface_band_px"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -905,6 +907,7 @@ function openMaskOpsWindow(node) {
         mkSelect("Direction", "tracking_direction"),
         mkSlider("Anchor Frame", "frame_annotation", 0, 10000, 1),
         mkSelect("Auto Anchor", "anchor_frame_auto"),
+        mkSelect("Paint-Once Propagate", "propagate_mode"),
         mkSelect("Offload VRAM", "offload"),
     ));
     const preGradeControls = [
@@ -993,6 +996,21 @@ function openMaskOpsWindow(node) {
         note.style.cssText = "font-size:11.5px; color:var(--cu-ink-soft); line-height:1.45; padding:8px; border-radius:6px; border:1px dashed var(--cu-edge); background:var(--cu-ground);";
         note.textContent = "Target − Protect pass (subtract ornaments / jewelry / face / hands directly inside MaskOpsMEC) is queued in backend — controls will appear here automatically once the backend inputs land.";
         pProtect.appendChild(section("Protect / Subtract Pass", note));
+    }
+    const ibBandRow = mkSlider("Hairline Band (px)", "interface_band_px", 0, 128, 1);
+    const ibFeatherRow = mkSlider("Band Feather (px)", "interface_feather_px", 0, 64, 0.5);
+    const syncIbVis = () => {
+        const px = Number(getW("interface_band_px")?.value || 0);
+        if (ibFeatherRow) ibFeatherRow.hidden = px <= 0;
+    };
+    if (ibBandRow) {
+        const inp = ibBandRow.querySelector("input");
+        if (inp) inp.addEventListener("input", syncIbVis);
+    }
+    syncIbVis();
+    const ibControls = [ibBandRow, ibFeatherRow].filter(Boolean);
+    if (ibControls.length) {
+        pProtect.appendChild(section("Hairline / Interface Band (EXP)", ...ibControls));
     }
 
     // Step 3: Edge Matting & Temporal (includes L9.530 a temporal-guided refine)
