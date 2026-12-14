@@ -391,6 +391,24 @@ def _body_auto_wanted(kw: dict) -> bool:
     return state.get("_subject") is not None and state.get("_find", {}).get("use", "own") != "wired"
 
 
+# L9.538: element_mode. The creature parts (limbs, wings, spine, cage, keys) stay in the editor window (edit_json,
+# _body_resize); without a window edit the mode only picks how the subject is found and where it is pinned.
+ELEMENT_MODES = ("auto", "human", "quadruped", "bird", "snake", "rigid_prop")
+MASK_MODES = ("quadruped", "bird", "snake", "rigid_prop")      # moved by target_mask, the pose is ignored
+CENTRE_MODES = ("bird", "snake")                               # pinned at the middle of the mask
+
+
+def reveal_of(hole, occluder_mask) -> torch.Tensor:
+    """Revealed background to inpaint: hole_mask minus the occluder in front (the holdout)."""
+    hole = torch.as_tensor(hole).float()
+    if occluder_mask is None or hole.ndim != 3 or not hole.any():
+        return hole.clone()
+    o = _mask_frames(occluder_mask, hole.shape[0])
+    if o.shape[1:] != tuple(hole.shape[1:]):
+        o = np.stack([cv2.resize(x, (hole.shape[2], hole.shape[1]), interpolation=cv2.INTER_LINEAR) for x in o])
+    return (hole * (1.0 - torch.from_numpy(np.clip(o, 0, 1).astype(np.float32)))).clamp(0, 1)
+
+
 class FootAnchoredPoseAndMaskScaleMEC:
     DESCRIPTION = ("Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet "
                    "stay planted, other people keep their size, the skeleton is re-drawn crisp, and the "
@@ -463,12 +481,19 @@ class FootAnchoredPoseAndMaskScaleMEC:
                                     "SAM 2.1 cuts and tracks it. Off: never. A subject picked in the window wins."}),
                 "find_words": ("STRING", {"default": "", "multiline": False, "c2c_show_if": {"find": ["Words"]},
                                "tooltip": "What to find, for example: vulture, snake. Comma between several."}),
+                # L9.538, appended last so saved graphs keep every value in place. auto = exactly as before.
+                "element_mode": (list(ELEMENT_MODES), {"default": "auto",
+                                 "tooltip": "What the subject is. auto: as before (a person by pose, a found animal "
+                                            "pinned on its body). human: always the standing foot. quadruped / "
+                                            "rigid_prop: the mask's lowest point stays on the ground, the pose is "
+                                            "not used. bird / snake: pinned at the middle of the mask. The editor "
+                                            "window (parts, limbs, wings, spine, cage, keys) still wins when used."}),
             },
         }
 
-    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING", "IMAGE", "MASK", "MASK", "MASK")
+    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING", "IMAGE", "MASK", "MASK", "MASK", "MASK")
     RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report", "guide_image",
-                    "hole_mask", "unfilmed_mask", "subject_mask")
+                    "hole_mask", "unfilmed_mask", "subject_mask", "reveal_mask")
     OUTPUT_TOOLTIPS = ("The pose with the chosen person scaled (other people unchanged) - wire to a pose-driven model.",
                        "The scaled pose re-drawn as a crisp OpenPose skeleton (native line width).",
                        "Where the model may regenerate: original + scaled body, grown, minus the occluder.",
@@ -480,7 +505,9 @@ class FootAnchoredPoseAndMaskScaleMEC:
                        "What no frame ever filmed: background behind the old body, and body that someone in "
                        "front was hiding (soft stand-in colours). Let H3 or Wan paint this.",
                        "The subject's clean mask before the resize: the found one, or the wired target_mask. "
-                       "Empty when there is no mask.")
+                       "Empty when there is no mask.",
+                       "Revealed background to inpaint: where the old body was and the new one is not, minus "
+                       "occluder_mask (the holdout in front). Empty when there is no mask.")
     FUNCTION = "run"
     CATEGORY = "MEC/Pose"
 
@@ -520,12 +547,15 @@ class FootAnchoredPoseAndMaskScaleMEC:
         one = torch.zeros((1, 64, 64))
         return {"ui": {"body_job": [json.dumps(ans)]},
                 "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"job": body["do"], "ok": ans["ok"]}),
-                           torch.zeros((1, 64, 64, 3)), one, one, one)}
+                           torch.zeros((1, 64, 64, 3)), one, one, one, one)}
 
     def execute(self, pose_keypoint=None, scale=1.15, person="largest", person_index=0, anchor="auto", smoothing=5,
                 mask_dilate=8, line_width=4, target_mask=None, occluder_mask=None, coord_space="auto", image=None,
                 edit_json="", auto_detect="auto (when missing)", target_prompt="", occluder_prompt="",
-                auto_occluder=False, find="Auto", find_words="", _ui=None):
+                auto_occluder=False, find="Auto", find_words="", element_mode="auto", _ui=None):
+        mode = str(element_mode or "auto")
+        if mode not in ELEMENT_MODES:
+            raise ValueError(f"element_mode must be one of {', '.join(ELEMENT_MODES)}; got {element_mode!r}.")
         state = BR.parse_state(edit_json)
         found = None
         saved = (state or {}).get("_subject") if (state or {}).get("_find", {}).get("use", "own") != "wired" else None
@@ -543,17 +573,24 @@ class FootAnchoredPoseAndMaskScaleMEC:
         res = self._execute(pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
                             target_mask, occluder_mask, coord_space, image, state, found,
                             dict(auto_detect=auto_detect, target_prompt=target_prompt,
-                                 occluder_prompt=occluder_prompt, auto_occluder=auto_occluder))
-        if found is not None:
+                                 occluder_prompt=occluder_prompt, auto_occluder=auto_occluder), mode)
+        if found is not None or mode != "auto":
             rep = json.loads(res[4])
-            rep["auto"] = found.report
+            if found is not None:
+                rep["auto"] = found.report
+            if mode != "auto":
+                rep["element_mode"] = mode
             res = (*res[:4], json.dumps(rep), *res[5:])
-        return res
+        return (*res, reveal_of(res[6], occluder_mask))
 
     def _execute(self, pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
-                 target_mask, occluder_mask, coord_space, image, state, found, builtin):
+                 target_mask, occluder_mask, coord_space, image, state, found, builtin, mode="auto"):
         frames, n, tm, om, img, has_pose, auto_info = self._inputs(
             pose_keypoint, target_mask, occluder_mask, image, person, person_index=person_index, **builtin)
+        if mode in MASK_MODES:                          # L9.538: an animal or a prop is moved by its mask, not a pose
+            if tm is None:
+                raise ValueError(f"element_mode = {mode} needs target_mask (wired, or found from `image`).")
+            has_pose = False
         fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
         if tm is None and img is not None:
             fallback = (img.shape[2], img.shape[1])
@@ -563,8 +600,11 @@ class FootAnchoredPoseAndMaskScaleMEC:
                         else torch.zeros((n, h, w), dtype=torch.float32))
         if state is not None:
             return (*self._edited(state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how,
-                                  int(mask_dilate), int(line_width), int(smoothing), auto_info=auto_info), subject_mask)
-        if found is not None and found.pin != "feet" and anchor == "auto":
+                                  int(mask_dilate), int(line_width), int(smoothing), auto_info=auto_info,
+                                  move_pose=has_pose), subject_mask)
+        centre_pin = (mode in CENTRE_MODES) or (
+            mode == "auto" and found is not None and found.pin != "feet" and anchor == "auto")
+        if centre_pin and tm is not None:
             track = smooth_track([_centre(tm[t]) for t in range(n)], smoothing)     # a bird hangs on its body
 
         out_frames, images = [], []
@@ -775,7 +815,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
             one = torch.zeros((1, 64, 64))
             return {"ui": {"body_resize": [entry]},
                     "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
-                               torch.zeros((1, 64, 64, 3)), one, one, one)}
+                               torch.zeros((1, 64, 64, 3)), one, one, one, one)}
         frames, n, tm, om, img, has_pose, auto_info = self._inputs(
             pose_keypoint, target_mask, occluder_mask, image, person,
             person_index=person_index, auto_detect=auto_detect,
@@ -804,10 +844,10 @@ class FootAnchoredPoseAndMaskScaleMEC:
         one = torch.zeros((1, 64, 64))
         return {"ui": {"body_resize": [entry]},
                 "result": (frames[:1], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
-                           torch.zeros((1, 64, 64, 3)), one, one, one)}
+                           torch.zeros((1, 64, 64, 3)), one, one, one, one)}
 
     def _edited(self, state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how, mask_dilate,
-                line_width, smoothing, auto_info=None):
+                line_width, smoothing, auto_info=None, move_pose=True):
         ref = img if img is not None else tm
         W, H = (ref.shape[2], ref.shape[1]) if ref is not None else (w, h)
         if abs((W / H) / (float(state["w"]) / float(state["h"])) - 1) > 0.02:
@@ -823,7 +863,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
         for t, f in enumerate(frames):
             nf = copy.deepcopy(f) if isinstance(f, dict) else {}
             people = nf.get("people") or []
-            if not skip[t] and people:
+            if not skip[t] and people and move_pose:
                 person = people[picks[t]]
                 for key in KEYS:
                     a = _arr(person.get(key))
