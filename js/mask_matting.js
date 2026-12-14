@@ -88,8 +88,9 @@ const PREDICATES = {
     subject_preset:       (s, m) => m && m !== "none",
     matter_model:         (s, m) => m && m !== "none",
 
-    // L9.530 a: temporal-guided trimap band refine (hide band px when refine_mode == "off")
+    // L9.530 a/b: temporal-guided trimap band refine + flow-warped EMA alpha smoothing
     trimap_band_px:       (s, m, mode, sup, v) => !!v.refine_mode && v.refine_mode !== "off",
+    smooth_strength:      (s, m, mode, sup, v) => !!v.temporal_smooth && v.temporal_smooth !== "off",
 
     // post_refine dependents
     refine_radius:        (s, m, mode, sup, v) => v.post_refine && v.post_refine !== "none",
@@ -161,7 +162,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -1004,6 +1005,8 @@ function openMaskOpsWindow(node) {
         refineRow,
         bandRow,
         trInfo.textContent ? trInfo : null,
+        mkSelect("Temporal Smooth", "temporal_smooth"),
+        mkSlider("Smooth Strength", "smooth_strength", 0, 1, 0.05),
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
