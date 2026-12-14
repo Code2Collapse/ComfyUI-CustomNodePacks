@@ -40,6 +40,9 @@ log = logging.getLogger("MEC.propainter_temporal")
 # =====================================================================
 # RAFT bidirectional flow with consistency check
 # =====================================================================
+_RAFT_MIN_SIDE = 128  # L9.466: smallest padded side for which RAFT's 4th pyramid level is >= 2 px
+
+
 @torch.no_grad()
 def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
                                 iters: int = 20,
@@ -66,6 +69,13 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
     rgb = ((video_bchw.float() + 1.0) * 127.5).clamp(0.0, 255.0)
     padder = InputPadder(rgb.shape)
     rgb_p = padder.pad(rgb)[0]
+    # L9.466: RAFT's 4-level correlation pyramid works at 1/8 then /2 per level; below 128 px the last level is
+    # 1 px wide and RAFT/utils/utils.py bilinear_sampler divides by (W-1) = 0 -> NaN flow, which reached
+    # torchvision's deform_conv2d as NaN offsets (SIGSEGV on CPU). Replicate-pad up to 128 and crop the flow back.
+    ph_, pw_ = rgb_p.shape[-2:]
+    grow_h, grow_w = max(0, _RAFT_MIN_SIDE - ph_), max(0, _RAFT_MIN_SIDE - pw_)
+    if grow_h or grow_w:
+        rgb_p = F.pad(rgb_p, (0, grow_w, 0, grow_h), mode="replicate")
     a_all = rgb_p[:-1]
     b_all = rgb_p[1:]
 
@@ -77,13 +87,15 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
         e = min(s + chunk, n_pairs)
         _, fwd_c = raft(a_all[s:e], b_all[s:e], iters=iters, test_mode=True)
         _, bwd_c = raft(b_all[s:e], a_all[s:e], iters=iters, test_mode=True)
+        fwd_c, bwd_c = fwd_c[..., :ph_, :pw_], bwd_c[..., :ph_, :pw_]
         fwd_chunks.append(fwd_c)
         bwd_chunks.append(bwd_c)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    fwd = padder.unpad(torch.cat(fwd_chunks, dim=0))
-    bwd = padder.unpad(torch.cat(bwd_chunks, dim=0))
+    # never let a non-finite vector through: deform_conv2d's native CPU kernel indexes memory with it
+    fwd = torch.nan_to_num(padder.unpad(torch.cat(fwd_chunks, dim=0)), nan=0.0, posinf=0.0, neginf=0.0)
+    bwd = torch.nan_to_num(padder.unpad(torch.cat(bwd_chunks, dim=0)), nan=0.0, posinf=0.0, neginf=0.0)
 
     # Consistency: warp bwd by fwd; |fwd + bwd_warped| should be ~0 if vectors agree.
     H, W = video_bchw.shape[-2:]
@@ -103,6 +115,23 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
     diff = (fwd + bwd_warped).pow(2).sum(dim=1, keepdim=True).sqrt()
     valid = (diff < consistency_thr).to(fwd.dtype)
     return fwd, bwd, valid
+
+
+_PP_MULTIPLE = 8  # L9.469: RFC/InpaintGenerator view feature maps at 1/8 of the frame
+
+
+def _pad_for_propainter(images: torch.Tensor, masks: torch.Tensor):
+    """Pad IMAGE (B,H,W,C) by edge replication and MASK (B,H,W) by zeros, at bottom/right, so H/W are multiples
+    of 8 and at least _RAFT_MIN_SIDE. Returns (images, masks, (pad_h, pad_w)); crop outputs to [:H, :W]."""
+    H, W = images.shape[1:3]
+    th = max(_RAFT_MIN_SIDE, -(-H // _PP_MULTIPLE) * _PP_MULTIPLE)
+    tw = max(_RAFT_MIN_SIDE, -(-W // _PP_MULTIPLE) * _PP_MULTIPLE)
+    ph, pw = th - H, tw - W
+    if ph == 0 and pw == 0:
+        return images, masks, (0, 0)
+    img = F.pad(images.permute(0, 3, 1, 2).float(), (0, pw, 0, ph), mode="replicate").permute(0, 2, 3, 1)
+    msk = F.pad(masks.float(), (0, pw, 0, ph), mode="constant", value=0.0)
+    return img.to(images.dtype).contiguous(), msk.to(masks.dtype).contiguous(), (ph, pw)
 
 
 # =====================================================================
@@ -126,7 +155,8 @@ def _complete_flow(flow_complete_net, fwd: torch.Tensor, bwd: torch.Tensor,
     pred_bi, _ = flow_complete_net.forward_bidirect_flow(
         flows_bi, masks.to(target_dtype).unsqueeze(0)
     )
-    return pred_bi[0], pred_bi[1]
+    return (torch.nan_to_num(pred_bi[0], nan=0.0, posinf=0.0, neginf=0.0),
+            torch.nan_to_num(pred_bi[1], nan=0.0, posinf=0.0, neginf=0.0))
 
 
 # =====================================================================
@@ -450,6 +480,12 @@ class ProPainterTemporalMEC:
                                use_half: bool,
                                blend_boundary: bool, color_match_mode: str,
                                raft_chunk: int = 16):
+        if images.shape[0] < 2:
+            raise ValueError(
+                f"ProPainterTemporalMEC needs at least 2 frames (got {images.shape[0]}): temporal inpainting "
+                "propagates pixels between frames with optical flow. For a single image use a still-image "
+                "inpaint node, or feed a clip of 2 frames or more."
+            )
         if not HAS_PROPAINTER:
             require_propainter()  # raises ProPainterMissingError with install hint
         # Free any other models (SD checkpoint, VAE, encoders) sitting in VRAM
@@ -477,6 +513,12 @@ class ProPainterTemporalMEC:
             # Single-mask broadcast across video.
             masks = masks[:1].expand(B, -1, -1).contiguous()
         info_lines.append(f"frames={B} HxW={H}x{W} subvideo={subvideo_length}")
+        # L9.469: RFC / InpaintGenerator reshape on /8 feature maps and RAFT needs >= 128 px, so replicate-pad the
+        # frames (zero-pad the mask: padding is known content, never a hole) and crop every output back below.
+        orig_images, orig_masks = images, masks
+        images, masks, pad_hw = _pad_for_propainter(images, masks)
+        if pad_hw != (0, 0):
+            info_lines.append(f"padded_to={H + pad_hw[0]}x{W + pad_hw[1]}")
 
         models = load_models(half=use_half)
         dev = models.device
@@ -513,7 +555,8 @@ class ProPainterTemporalMEC:
                 subvideo_length=subvideo_length,
             )
 
-            filled_bhwc = from_propainter_video(filled_pp)  # (B, H, W, C) cpu
+            filled_bhwc = from_propainter_video(filled_pp)[:, :H, :W, :]  # (B, H, W, C) cpu, padding cropped
+            images, masks = orig_images, orig_masks
 
             # ---- Color match (Reinhard / LAB) ----
             filled_bhwc = _color_match(filled_bhwc, images.cpu(),

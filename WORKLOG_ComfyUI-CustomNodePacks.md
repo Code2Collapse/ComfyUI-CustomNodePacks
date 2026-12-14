@@ -80,7 +80,7 @@ head -3 LICENSE
 # Anything less can report healthy for a pack that registers nothing.
 python <scratch>/regsmoke.py ComfyUI-CustomNodePacks
 
-D:/PROJECT/ComfyUI_windows_portable/comfy_env/python.exe -m pytest tests/ -q
+python -m pytest tests/ -q
 ```
 
 Shell python has no torch — always use the comfy_env interpreter.

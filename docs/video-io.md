@@ -266,7 +266,10 @@ VAE ──────────────► Save Video (C2C).vae
 - "DNxHR needs frames of at least ...": pick ProRes or FFV1 for small frames.
 - BT.2020 primaries through PyAV are refused ("no BT.2020 matrix"): install FFmpeg 5.1 or newer, or use BT.709.
 - "Format ... is not available on this machine": the message names the fix; pick another format.
-- "Folder Version: ... already exists — will not overwrite."
+- Folder Version never overwrites: when `<stem>.<ext>` (or a sequence folder `<stem>/`) already exists in the version
+  folder, for example two Save Video nodes in one run, the next free name `<stem>_2` ... `<stem>_99` is used. The name
+  is reserved atomically; a refused or failed encode removes its reservation, so it leaves no empty file. Only when
+  all 99 names are taken does it stop with "Folder Version: ... siblings already exist — will not overwrite."
 - A stream save keeps no source copy, so the player's A/B shows the saved file only, and `review_copy` is skipped.
   Stream save with tiles works for Wan 2.1 / 2.2 VAEs only; other VAEs decode untiled (a warning says so), and a VAE
   without a streaming decode is decoded whole (not bounded in RAM, also a warning).

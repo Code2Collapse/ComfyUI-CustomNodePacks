@@ -150,8 +150,10 @@ CURATED: dict[str, dict[str, Any]] = {
 
 #: Folder names of the C2C packs: "internal" mode batches their nodes (and the CURATED core list) only.
 C2C_PACKS = (
-    "ComfyUI-CustomNodePacks", "ComfyUI-NukeMaxNodes", "ComfyUI-WanNodeExperiments", "ComfyUI-MiniMaxSuite",
-    "ComfyUI-WanAnimatePreprocessV2", "ComfyUI-OmniScale", "ComfyUI-GLM_Image", "ComfyUI-WanAnimalPreprocessor",
+    "ComfyUI-CustomNodePacks", "ComfyUI-NukeMaxNodes", "ComfyUI-NukeNodePack",
+    "ComfyUI-WanNodeExperiments", "ComfyUI-MiniMax-H3-Suite", "ComfyUI-MiniMaxSuite",
+    "ComfyUI-LTX-Enhanced", "ComfyUI-WanAnimatePreprocessV2", "ComfyUI-OmniScale",
+    "ComfyUI-GLM_Image", "ComfyUI-WanAnimalPreprocessor",
 )
 
 MODES = ("off", "internal", "universal", "curated")

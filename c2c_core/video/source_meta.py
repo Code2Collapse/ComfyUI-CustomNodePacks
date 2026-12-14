@@ -88,7 +88,7 @@ _CACHE: dict = {}
 
 
 def _file_meta(path: str, stream_index: int) -> dict[str, Any]:
-    import av
+    from .probe import av_open_lenient
     try:
         st = os.stat(path)
         key = (path, st.st_size, st.st_mtime_ns, stream_index)
@@ -97,7 +97,7 @@ def _file_meta(path: str, stream_index: int) -> dict[str, Any]:
     if key in _CACHE:
         return dict(_CACHE[key])
     out: dict[str, Any] = {"timecode": None, "pixel_aspect": None, "reel": None}
-    with av.open(path) as c:
+    with av_open_lenient(path) as c:
         vs = c.streams.video[stream_index]
         data = [s for s in c.streams if s.type == "data"]
         metas = [dict(vs.metadata or {})] + [dict(s.metadata or {}) for s in data] + [dict(c.metadata or {})]
@@ -105,7 +105,7 @@ def _file_meta(path: str, stream_index: int) -> dict[str, Any]:
             if out["timecode"] is None and parse_tc(m.get("timecode")):
                 out["timecode"] = str(m["timecode"])
             if out["reel"] is None and str(m.get("reel_name") or "").strip():
-                out["reel"] = str(m["reel_name"]).strip()
+                out["reel"] = str(m["reel_name"]).encode("utf-8", "ignore").decode("utf-8").strip()
         sar = getattr(vs, "sample_aspect_ratio", None) or getattr(vs.codec_context, "sample_aspect_ratio", None)
         if sar and Fraction(sar) not in (0, 1):
             out["pixel_aspect"] = [Fraction(sar).numerator, Fraction(sar).denominator]

@@ -685,6 +685,8 @@ _NUKEMAX_DISPLAY = {
 # Model analysis stays here:
 _MA_MAPPINGS, _MA_DISPLAY = (m or {} for m in _c2c_try_import(
     ".nodes.model_analysis", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"))
+_LORAI_MAPPINGS, _LORAI_DISPLAY = (m or {} for m in _c2c_try_import(   # L9.467 LoRA Inspect, own guard
+    ".nodes.lora_inspector", "NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"))
 # Legacy mask refinement suite (DenseCRF / Guided / Thin / QualityScore / Trimap)
 # is fully replaced by the single ``MaskRefineMEC`` node registered via
 # ``mask_matting`` package — no separate registration here.
@@ -848,6 +850,14 @@ except Exception as _dist_exc:  # pragma: no cover
         group="nodes",
     )
 
+# L9.82 s5: read-only worker health route, loopback-only (GET /c2c/distributed/health; built on request, no polling).
+try:
+    import server as _dist_server
+    from .c2c_distributed.health import register_routes as _dist_health_routes
+    _dist_health_routes(_dist_server.PromptServer.instance)
+except Exception:  # noqa: BLE001 - no server (import-only tests) or no aiohttp
+    pass
+
 # ── Legacy nodes (deprecated — kept so old workflows load) ────────────
 try:
     from .nodes.legacy_compat import (
@@ -872,6 +882,7 @@ _C2C_FAMILIES = [
     ("MaskEditControl", _MEC_MAPPINGS, _MEC_DISPLAY),
     ("Image Mask Editor", _IMEMASK_MAPPINGS, _IMEMASK_DISPLAY),
     ("Model analysis", _MA_MAPPINGS, _MA_DISPLAY),
+    ("LoRA Inspect", _LORAI_MAPPINGS, _LORAI_DISPLAY),
     ("Face Fixer", _FACE_FIXER_MAPPINGS, _FACE_FIXER_DISPLAY),
     ("Face/Pose Delta", _FPDELTA_MAPPINGS, _FPDELTA_DISPLAY),
     ("Mask + Matting", _MASKMATTE_MAPPINGS, _MASKMATTE_DISPLAY),

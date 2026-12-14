@@ -29,6 +29,8 @@ log = logging.getLogger("C2C.Segment")
 
 TARGETS = ["objects", "face parts", "clothes"]   # appended to in later slices (semantic classes, everything)
 # slice 4: the parsing targets run the Semantic Segment parsers (SegFormer face / clothes, nodes/semantic_segment.py)
+# D0.48 slice 5: how the parsing targets combine their classes (index 1 = Semantic Segment's own code, bit-exact)
+PARSE_MODES = ["each class", "classes together"]
 _PARSERS = {"face parts": ("segformer_face", "skin,hair"), "clothes": ("segformer_clothes", "upper_clothes")}
 
 
@@ -216,13 +218,19 @@ class SegmentC2C:
                    "vanish. face parts / clothes accept groups such as '@lips' or '@head, -hair'.")
     CATEGORY = "C2C/Segmentation"
     FUNCTION = "execute"
-    RETURN_TYPES = ("MASK", "MASK", "BBOX", "STRING")
-    RETURN_NAMES = ("mask", "masks", "bboxes", "info")
+    # D0.48 slice 4 (L7.66): outputs 4-8 appended; slots 0-3 never move (tests pin them)
+    RETURN_TYPES = ("MASK", "MASK", "BBOX", "STRING", "IMAGE", "STRING", "FLOAT", "INT", "BBOX_LIST")
+    RETURN_NAMES = ("mask", "masks", "bboxes", "info", "preview", "scores", "score", "selected_index", "bboxes_list")
     OUTPUT_TOOLTIPS = (
         "Union of every object found, one mask per frame (B,H,W).",
         "One mask per object found on the first frame (N,H,W), strongest first.",
         "One [x0, y0, x1, y1] box per object of the first frame, in pixels.",
         "JSON: model, what was asked, objects with scores and boxes per frame, time, and notes.",
+        "The image with the final mask tinted red, for a quick look (Locate Anything's annotated image).",
+        "JSON list of the first frame's object scores, strongest first (same order as masks).",
+        "The strongest first-frame score (0.0 when nothing was found).",
+        "Index into masks of the strongest object (0), or -1 when nothing was found.",
+        "The first frame's boxes as a Locate Anything BBOX_LIST ({x1, y1, x2, y2, label, frame}).",
     )
 
     @classmethod
@@ -298,11 +306,61 @@ class SegmentC2C:
                                                       "in prompt: {\"my_face\": [\"@eyes\", \"nose\", \"@lips\"]}. "
                                                       "They win over the built-in groups of the same name. Empty = "
                                                       "built-ins only. Not used for objects."}),
+                # D0.48 slice 4 (L7.66): appended for the SAM Generator / Picker / Locate Anything merge; the
+                # defaults (and an unlinked bboxes_list / existing_mask) run exactly the old code
+                "bboxes_list": ("BBOX_LIST", {"tooltip": "objects: boxes from Locate Anything (or Segment's own "
+                                                         "bboxes_list), added to the boxes in picks; one object per "
+                                                         "box. Ignored with words in prompt."}),
+                "expand_ratio": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                           "tooltip": "Grow each bboxes_list box by this share of its width / "
+                                                      "height on every side before SAM 3 sees it (0 = as given)."}),
+                "score_threshold": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                              "tooltip": "objects: drop detections scoring below this (0 = keep "
+                                                         "all)."}),
+                "existing_mask": ("MASK", {"tooltip": "Added (max) to the output mask, e.g. a mask made earlier."}),
+                "invert": ("BOOLEAN", {"default": False, "tooltip": "Invert the output mask (after existing_mask)."}),
+                # D0.48 slice 5 (L7.66): appended for the Semantic Segment merge; the defaults run exactly the old code
+                "parse_mode": (PARSE_MODES, {"default": PARSE_MODES[0],
+                                             "tooltip": "face parts / clothes: 'each class' finds every class on its "
+                                                        "own (one mask each, union = output mask). 'classes "
+                                                        "together' is Semantic Segment's way: the probabilities of "
+                                                        "the named classes are added and cut at threshold, so the "
+                                                        "seam between two named classes does not crack; masks is "
+                                                        "then that one combined mask."}),
+                "threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
+                                        "tooltip": "face parts / clothes with parse_mode = classes together: the "
+                                                   "probability cut (each class uses 0.5)."}),
+                "keep_model_loaded": ("BOOLEAN", {"default": True,
+                                                  "tooltip": "face parts / clothes: keep the parsing model loaded "
+                                                             "between runs."}),
+                "temporal_smooth": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.95, "step": 0.05,
+                                              "tooltip": "face parts / clothes with classes together, a clip: "
+                                                         "smooth the class probability over time before the cut "
+                                                         "(0 = off)."}),
+                "class_report": ("BOOLEAN", {"default": False,
+                                             "tooltip": "face parts / clothes with classes together: add each "
+                                                        "class's share of every frame (and where it appears or "
+                                                        "jumps) to info."}),
             },
         }
 
     def execute(self, image, model, target, prompt, picks, max_objects, video="track whole clip", seed_frame=0,
-                refine=False, allow_download=False, recover_lost=False, groups_json=""):
+                refine=False, allow_download=False, recover_lost=False, groups_json="", bboxes_list=None,
+                expand_ratio=0.0, score_threshold=0.0, existing_mask=None, invert=False, parse_mode=None,
+                threshold=0.5, keep_model_loaded=True, temporal_smooth=0.0, class_report=False):
+        if target in _PARSERS and (parse_mode or PARSE_MODES[0]) == PARSE_MODES[1]:
+            union, masks, boxes, info = _parse_together(image, target, prompt, bool(allow_download), groups_json or "",
+                                                        threshold, keep_model_loaded, temporal_smooth, class_report,
+                                                        bool(invert))
+            return _finish(image, union, masks, boxes, info, existing_mask, bool(invert))
+        union, masks, boxes, info = self._core(image, model, target, prompt, picks, max_objects, video, seed_frame,
+                                               refine, allow_download, recover_lost, groups_json,
+                                               _extra_boxes(bboxes_list, expand_ratio), float(score_threshold))
+        return _finish(image, union, masks, boxes, info, existing_mask, bool(invert))
+
+    def _core(self, image, model, target, prompt, picks, max_objects, video="track whole clip", seed_frame=0,
+              refine=False, allow_download=False, recover_lost=False, groups_json="", extra_boxes=(),
+              score_threshold=0.0):
         from .c2c_viewer.detect import get_detector, resolve_model
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("Segment (C2C) expects an IMAGE tensor [B,H,W,C].")
@@ -313,6 +371,8 @@ class SegmentC2C:
         B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         text = str(prompt or "").strip()
         pos, neg, boxes = _parse_picks(picks, W, H)
+        if extra_boxes:                                         # D0.48 s4: bboxes_list joins the picks' boxes
+            boxes = list(boxes) + [tuple(b) for b in extra_boxes]
         fpicks = _parse_frame_picks(picks, W, H, B)            # L9.172: {} for every older picks string
         if not text and not pos and not boxes and not fpicks:
             raise ValueError("Segment (C2C): say what to segment - type words in 'prompt' (e.g. 'person') or give "
@@ -341,6 +401,8 @@ class SegmentC2C:
                 return []
             else:
                 objs = [{**o, "label": "picked"} for o in det.detect(frames[b], "", pos, neg, boxes)]
+            if score_threshold > 0:                             # D0.48 s4: 0 = keep all (old behaviour)
+                objs = [o for o in objs if float(o.get("score", 0.0)) >= score_threshold]
             objs = sorted(objs, key=lambda o: -float(o.get("score", 0.0)))[: int(max_objects)]
             for o in objs:
                 o["mask"] = _to_hw(o["mask"], H, W)
@@ -507,6 +569,56 @@ class SegmentC2C:
         return report
 
 
+def _extra_boxes(bboxes_list, expand_ratio=0.0) -> List[Tuple[float, float, float, float]]:
+    """D0.48 s4: a Locate Anything BBOX_LIST ([{x1, y1, x2, y2, ...}]) -> pixel boxes, grown by expand_ratio as
+    LocateAnythingToSAMMEC does. None / empty -> []."""
+    out = []
+    r = max(float(expand_ratio or 0.0), 0.0)
+    for b in bboxes_list or []:
+        try:
+            x1, y1, x2, y2 = (float(b[k]) for k in ("x1", "y1", "x2", "y2"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if r > 0:
+            bw, bh = x2 - x1, y2 - y1
+            x1, y1, x2, y2 = x1 - bw * r, y1 - bh * r, x2 + bw * r, y2 + bh * r
+        out.append((x1, y1, x2, y2))
+    return out
+
+
+def _finish(image, union, masks, boxes, info, existing_mask=None, invert=False):
+    """D0.48 s4: the appended outputs, computed from the four old ones (which pass through unchanged by default)."""
+    union = union if isinstance(union, torch.Tensor) else torch.from_numpy(np.asarray(union))
+    if existing_mask is not None:
+        em = existing_mask.float().to(union.device)
+        if em.dim() == 2:
+            em = em.unsqueeze(0)
+        if tuple(em.shape[-2:]) != tuple(union.shape[-2:]):
+            em = torch.nn.functional.interpolate(em.unsqueeze(1), size=tuple(union.shape[-2:]),
+                                                 mode="bilinear", align_corners=False).squeeze(1)
+        if em.shape[0] != union.shape[0]:
+            em = em[:1].expand(union.shape[0], -1, -1) if em.shape[0] == 1 else em[: union.shape[0]]
+        union = torch.maximum(union, em.clamp(0, 1))
+    if invert:
+        union = 1.0 - union
+    try:
+        rows = (json.loads(info).get("per_frame") or [[]])[0] or []
+    except (TypeError, ValueError, IndexError, AttributeError):
+        rows = []
+    scores = [float(r.get("score", 0.0)) for r in rows]
+    rgb = image[..., :3].detach().float().cpu()
+    m = union.detach().float().cpu()[..., None]
+    if m.shape[0] != rgb.shape[0]:
+        m = m[:1].expand(rgb.shape[0], -1, -1, -1)
+    red = torch.tensor([1.0, 0.0, 0.0])
+    preview = (rgb * (1 - 0.5 * m) + red * 0.5 * m).clamp(0, 1)
+    labels = [str(r.get("label", "")) for r in rows]
+    blist = [{"x1": float(b[0]), "y1": float(b[1]), "x2": float(b[2]), "y2": float(b[3]),
+              "label": labels[i] if i < len(labels) else "", "frame": 0} for i, b in enumerate(boxes)]
+    return (union, masks, boxes, info, preview, json.dumps(scores), max(scores) if scores else 0.0,
+            0 if boxes else -1, blist)
+
+
 def _parse_target(self, image, target, prompt, allow_download, groups_json=""):
     """face parts / clothes: one mask per named class (the prompt, comma separated; empty = a default set) from the
     Semantic Segment parser, their union, boxes from the first frame. Unknown class names are refused in words.
@@ -533,15 +645,26 @@ def _parse_target(self, image, target, prompt, allow_download, groups_json=""):
     t0 = time.time()
     parser = SemanticSegmentMEC()
     B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
-    per_class, parser_info = [], None
+    per_class, parser_info, model_free_skipped = [], None, []
     with torch.no_grad():
         for c in classes:
-            m, info_c = parser.parse(image, model_name, c, 0.5, False, True, allow_download)
+            try:
+                m, info_c = parser.parse(image, model_name, c, 0.5, False, True, allow_download)
+            except ValueError as exc:
+                # D0.48 s5: with the model missing and model-free fallbacks on, the parser can stand in for 'skin'
+                # only and refuses any other class. Semantic Segment then still returns skin and lists the rest as
+                # needing the model; per class the default 'skin, hair' failed outright on 'hair'. Do the same here.
+                if _MODEL_FREE_REFUSAL not in str(exc):
+                    raise
+                model_free_skipped.append((c, exc))
+                continue
             m = m.float()
             if m.dim() == 2:
                 m = m.unsqueeze(0)
             per_class.append((c, (m > 0.5).float()))
             parser_info = parser_info or info_c
+    if not per_class:
+        raise model_free_skipped[0][1]
     union = torch.stack([m for _c, m in per_class]).amax(0)
     first = [(c, m[0].numpy()) for c, m in per_class]
     per_frame = [[{"label": c, "score": 1.0, "box": _bbox_of(m[b].numpy()), "area": int(m[b].sum())}
@@ -554,6 +677,10 @@ def _parse_target(self, image, target, prompt, allow_download, groups_json=""):
     if isinstance(pi, dict) and any("model-free" in str(v) or "needs_the_model" in str(k) for k, v in pi.items()):
         notes.append("The parsing model is not installed, so a model-free stand-in ran (approximate); turn on "
                      "allow_download or install it.")
+    if model_free_skipped:
+        notes.append(f"Without the parsing model only 'skin' can be found (by colour); left out: "
+                     f"{', '.join(c for c, _e in model_free_skipped)}. Turn on allow_download or install "
+                     f"{model_name}.")
     info = {"target": target, "parser": model_name, "classes": classes, "frames": B, "tracked": False,
             "objects_first_frame": len(first), "per_frame": per_frame, "parser_info": pi,
             "seconds": round(time.time() - t0, 3), "notes": notes}
@@ -565,8 +692,74 @@ def _parse_target(self, image, target, prompt, allow_download, groups_json=""):
 
 SegmentC2C._parse = _parse_target
 
+# the parser's own words when the model is missing and only skin can be made model-free (semantic_segment._model_free)
+_MODEL_FREE_REFUSAL = "Without the model only 'skin' can be found"
+
+
+def _parse_together(image, target, prompt, allow_download, groups_json, threshold, keep_model_loaded,
+                    temporal_smooth, class_report, invert=False):
+    """D0.48 slice 5: parse_mode = classes together runs Semantic Segment's own parse once on the whole prompt, so a
+    migrated SemanticSegmentMEC gives the same mask bit for bit (invert is applied after, by _finish, as 1 - mask
+    exactly as the old node did). masks = that one mask, cut at 0.5; boxes from it; info carries the parser's info."""
+    from .semantic_segment import SemanticSegmentMEC
+    if not isinstance(image, torch.Tensor) or image.ndim != 4:
+        raise ValueError("Segment (C2C) expects an IMAGE tensor [B,H,W,C].")
+    model_name, default = _PARSERS[target]
+    classes_csv = str(prompt or "").strip() or default
+    t0 = time.time()
+    mask, parser_info = SemanticSegmentMEC().parse(image, model_name, classes_csv, threshold, False,
+                                                   keep_model_loaded, allow_download, groups_json,
+                                                   temporal_smooth, class_report)
+    try:
+        pi = json.loads(parser_info)
+    except (TypeError, ValueError):
+        pi = {"raw": str(parser_info)[:300]}
+    if isinstance(pi, dict) and "invert" in pi:
+        pi["invert"] = invert                              # _finish inverts the mask, as the old node did after parse
+    first = (mask[0] > 0.5).float().numpy()
+    B = int(image.shape[0])
+    label = classes_csv
+    per_frame = [[{"label": label, "score": 1.0, "box": _bbox_of((mask[b] > 0.5).float().numpy()),
+                   "area": int((mask[b] > 0.5).sum())}] for b in range(B)]
+    notes = []
+    if isinstance(pi, dict) and pi.get("approximate"):
+        notes.append("The parsing model is not installed, so a model-free stand-in ran (approximate); turn on "
+                     "allow_download or install it.")
+    info = {"target": target, "parser": model_name, "parse_mode": PARSE_MODES[1], "classes": classes_csv,
+            "frames": B, "tracked": False, "objects_first_frame": 1, "per_frame": per_frame, "parser_info": pi,
+            "seconds": round(time.time() - t0, 3), "notes": notes}
+    return (mask, torch.from_numpy(first)[None], [_bbox_of(first)], json.dumps(info))
+
 # L9.172 (A25 spec items 49/52): inputs appended after the A28 audit, in order
 APPENDED_AFTER_A28 = ("recover_lost", "groups_json")
+# D0.48 slice 4 (L7.66): appended after those, in order
+APPENDED_D048_S4 = ("bboxes_list", "expand_ratio", "score_threshold", "existing_mask", "invert")
+# D0.48 slice 5 (L7.66): appended after those, in order (Semantic Segment's inputs)
+APPENDED_D048_S5 = ("parse_mode", "threshold", "keep_model_loaded", "temporal_smooth", "class_report")
+
+# A28 (owner rule: only the controls the current target uses), read by js/_c2c_node_layout.js in classic, Nodes 2.0
+# and subgraphs. Display only: every input keeps its name, order, type and default, is saved and reaches execute().
+# Decided from execute(): the parsing targets never read model / picks / max_objects / video / seed_frame / refine /
+# recover_lost / bboxes_list / expand_ratio / score_threshold; objects never reads allow_download / groups_json /
+# parse_mode / threshold / keep_model_loaded / temporal_smooth / class_report; keep_model_loaded, threshold,
+# temporal_smooth and class_report are read only by parse_mode = classes together (_parse_together).
+try:
+    from ._layout_decl import declare_layout
+except ImportError:  # pragma: no cover - loaded outside the pack
+    declare_layout = None
+if declare_layout is not None:
+    _OBJ = {"target": ["objects"]}
+    _PARSE = {"target": list(_PARSERS)}
+    _TOGETHER = {**_PARSE, "parse_mode": [PARSE_MODES[1]]}
+    _TRACK = {**_OBJ, "video": ["track whole clip"]}
+    declare_layout(SegmentC2C, {
+        **{n: {"c2c_show_if": _OBJ} for n in ("model", "picks", "max_objects", "video", "refine", "score_threshold")},
+        **{n: {"c2c_show_if": _TRACK} for n in ("seed_frame", "recover_lost")},
+        "expand_ratio": {"c2c_show_if": _OBJ, "c2c_show_if_linked": ["bboxes_list"]},
+        **{n: {"c2c_show_if": _PARSE} for n in ("allow_download", "groups_json", "parse_mode")},
+        **{n: {"c2c_show_if": _TOGETHER} for n in ("threshold", "keep_model_loaded", "temporal_smooth",
+                                                     "class_report")},
+    })
 
 
 NODE_CLASS_MAPPINGS = {"SegmentC2C": SegmentC2C}

@@ -1312,83 +1312,14 @@ class FolderIncrementer:
 
 # A28 (docs/audit/A28/PARAM_CNP_B.md, the folder helpers): the folder-location controls sit in a section. Display only.
 _FOLDER_SECTION = {"c2c_section": "Folder"}
-_FI_RESET_LAYOUT = {"date_format": _FOLDER_SECTION, "base_path": _FOLDER_SECTION}
-_FI_SET_LAYOUT = {k: _FOLDER_SECTION for k in ("prefix", "padding", "base_path", "date_format")}
 _FV_VARIANT_LAYOUT = {"prefix": {"c2c_section": "Naming"}, "extension": {"c2c_section": "Naming"}}
 _FV_CONTROL_LAYOUT = {"value": {"c2c_show_if": {"action": ["set"]}},       # read only by the set branch
                       **{k: _FOLDER_SECTION for k in ("prefix", "padding", "base_path", "date_format")}}
 
 
-class FolderIncrementerReset:
-    """
-    Report the current version state for a folder (today's date).
-
-    Scans ``<output>/<label>/<MM-DD-YYYY>/`` for version folders and
-    reports how many exist.  To truly "reset", delete the version
-    directories from disk.
-    """
-    # (docstring first so it is the class's __doc__ - it came after DEPRECATED and was lost, audit P4)
-    # DEPRECATED: merged into FolderVersionControl, which does both jobs
-    # behind one `action` combo. Kept registered so saved workflows still
-    # load - deleting it would break a graph silently, which is worse than
-    # one hidden class - but hidden from the menu.
-    DEPRECATED = True
-
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return with_layout({
-            "required": {
-                "label": ("STRING", {"default": "default",
-                    "tooltip": "Folder name to inspect"}),
-                "date_format": (DATE_FORMAT_CHOICES, {
-                    "default": "MM-DD-YYYY",
-                    "tooltip": "Date format (must match what FolderIncrementer uses)",
-                }),
-            },
-            "optional": {
-                "trigger": ("*", {"tooltip": "Optional any-type trigger input. Connect any upstream output here to force this node to re-run after that node finishes (e.g. wire it to a SaveImage filename to recheck the version state after a save)."}),
-                "base_path": ("STRING", {"default": "",
-                    "tooltip": "Override base directory.  Leave empty → ComfyUI output dir."}),
-            },
-        }, _FI_RESET_LAYOUT)
-
-    DESCRIPTION = "Report the current version state for a label/date folder. Scans <base>/<label>/<MM-DD-YYYY>/ and returns how many vNNN folders already exist plus the highest version number. To truly 'reset' a label, delete its date subfolder from disk."
-    RETURN_TYPES  = ("STRING", "INT")
-    RETURN_NAMES  = ("status", "current_version")
-    OUTPUT_TOOLTIPS = (
-        "Human-readable status describing how many versions exist for this label/date.",
-        "Highest existing version number (0 if none yet).",
-    )
-    FUNCTION = "check"
-    CATEGORY = "utils"
-    OUTPUT_NODE = True
-
-    @classmethod
-    def IS_CHANGED(cls, **kwargs):
-        h = hashlib.md5(hash_kwargs(**kwargs).encode())
-        label = kwargs.get("label", "default")
-        date_format = kwargs.get("date_format", "MM-DD-YYYY")
-        base_path = (kwargs.get("base_path") or "").strip()
-        base_dir = Path(base_path) if base_path else Path(_get_output_dir())
-        fmt = DATE_FORMAT_MAP.get(date_format, "%m-%d-%Y")
-        today_date = datetime.now().strftime(fmt)
-        safe_label = _sanitize_folder_name(label, fallback="default")
-        h.update(dir_version_fingerprint(base_dir / safe_label / today_date, "v", 3).encode())
-        return h.hexdigest()
-
-    def check(self, label="default", date_format="MM-DD-YYYY",
-               trigger=None, base_path=""):
-        base_dir = Path(base_path.strip()) if base_path and base_path.strip() else Path(_get_output_dir())
-        fmt = DATE_FORMAT_MAP.get(date_format, "%m-%d-%Y")
-        today_date = datetime.now().strftime(fmt)
-        safe_label = _sanitize_folder_name(label, fallback="default")
-        scan_dir = base_dir / safe_label / today_date
-        next_ver = _scan_next_version(scan_dir, "v", 3)
-        current  = next_ver - 1
-        if current < 1:
-            return (f"'{safe_label}/{today_date}': no versions yet – next will be v001", 0)
-        return (f"'{safe_label}/{today_date}': {current} version(s) exist – next will be v{str(next_ver).zfill(3)}", current)
+# D0.48 slice 1 (L7.66): FolderIncrementerReset ("check") and FolderIncrementerSet ("set") were absorbed into
+# FolderVersionControl and are no longer registered. Saved workflows and API prompts migrate on load
+# (nodes/_legacy_replacements.json: Reset -> action=check, outputs 0->0 1->1; Set -> action=set, outputs 0->0 1->2).
 
 
 _MAX_SET_FOLDERS = 999
@@ -1400,91 +1331,6 @@ def _versions_to_create(value) -> range:
     is the highest + 1 either way)."""
     v = int(value)
     return range(1, v + 1) if v <= _MAX_SET_FOLDERS else range(v, v + 1)
-
-
-class FolderIncrementerSet:
-    """
-    Reserve version slots by creating empty directories (inside today's
-    date folder).
-
-    Creates ``<output>/<label>/<MM-DD-YYYY>/v001`` … ``v{value}`` so that
-    the next FolderIncrementer run will output v{value+1}. Above 999 only
-    ``v{value}`` itself is created (L9.135).
-    """
-    # DEPRECATED: merged into FolderVersionControl, which does both jobs
-    # behind one `action` combo. Kept registered so saved workflows still
-    # load - deleting it would break a graph silently, which is worse than
-    # one hidden class - but hidden from the menu.
-    DEPRECATED = True
-
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return with_layout({
-            "required": {
-                "label": ("STRING", {"default": "default",
-                    "tooltip": "Folder name under the output directory"}),
-                "value": ("INT", {"default": 1, "min": 1, "max": 999999,
-                    "tooltip": "Create placeholder dirs up to this version number"}),
-            },
-            "optional": {
-                "trigger": ("*", {"tooltip": "Optional any-type trigger input. Wire any upstream output here to control when this node runs in the graph."}),
-                "prefix": ("STRING", {"default": "v", "tooltip": "Version-folder prefix. Default 'v' produces v001, v002, ... Must match what FolderIncrementer is using."}),
-                "padding": ("INT", {"default": 3, "min": 1, "max": 10, "tooltip": "Zero-pad width for the version number (3 → v001, 4 → v0001). Must match what FolderIncrementer is using."}),
-                "base_path": ("STRING", {"default": "", "tooltip": "Override base directory. Leave empty → ComfyUI output dir."}),
-                "date_format": (DATE_FORMAT_CHOICES, {
-                    "default": "MM-DD-YYYY",
-                    "tooltip": "Date format (must match what FolderIncrementer uses)",
-                }),
-            },
-        }, _FI_SET_LAYOUT)
-
-    DESCRIPTION = "Reserve version slots by creating empty placeholder directories under <base>/<label>/<MM-DD-YYYY>/. Creates v001 ... v{value} so the next FolderIncrementer run will produce v{value+1}. Useful for skipping ahead or reserving a known version range."
-    RETURN_TYPES  = ("STRING", "INT")
-    RETURN_NAMES  = ("status", "next_version")
-    OUTPUT_TOOLTIPS = (
-        "Status message confirming how many placeholder version dirs were created.",
-        "The version number the *next* FolderIncrementer run will produce (value+1).",
-    )
-    FUNCTION = "set_version"
-    CATEGORY = "utils"
-    OUTPUT_NODE = True
-
-    @classmethod
-    def IS_CHANGED(cls, **kwargs):
-        h = hashlib.md5(hash_kwargs(**kwargs).encode())
-        label = kwargs.get("label", "default")
-        prefix = kwargs.get("prefix", "v")
-        padding = int(kwargs.get("padding", 3))
-        date_format = kwargs.get("date_format", "MM-DD-YYYY")
-        base_path = (kwargs.get("base_path") or "").strip()
-        base_dir = Path(base_path) if base_path else Path(_get_output_dir())
-        fmt = DATE_FORMAT_MAP.get(date_format, "%m-%d-%Y")
-        today_date = datetime.now().strftime(fmt)
-        safe_label = _sanitize_folder_name(label, fallback="default")
-        h.update(dir_version_fingerprint(base_dir / safe_label / today_date, prefix, padding).encode())
-        return h.hexdigest()
-
-    def set_version(self, label="default", value=1, trigger=None,
-                    prefix="v", padding=3, base_path="",
-                    date_format="MM-DD-YYYY"):
-        base_dir = Path(base_path.strip()) if base_path and base_path.strip() else Path(_get_output_dir())
-        fmt = DATE_FORMAT_MAP.get(date_format, "%m-%d-%Y")
-        today_date = datetime.now().strftime(fmt)
-        safe_label = _sanitize_folder_name(label, fallback="default")
-        folder = base_dir / safe_label / today_date
-        for i in _versions_to_create(value):
-            ver_dir = folder / f"{prefix}{str(i).zfill(padding)}"
-            ver_dir.mkdir(parents=True, exist_ok=True)
-        next_ver = value + 1
-        top = f"{prefix}{str(value).zfill(padding)}"
-        # audit P4: above _MAX_SET_FOLDERS only the highest folder is made - the status says so instead of claiming all
-        made = (f"Reserved {prefix}{'1'.zfill(padding)}–{top}" if int(value) <= _MAX_SET_FOLDERS
-                else f"Created {top} only (more than {_MAX_SET_FOLDERS} folders are not made one by one)")
-        return (f"{made} for '{safe_label}/{today_date}'. Next = {prefix}{str(next_ver).zfill(padding)}",
-                next_ver)
-
-
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -1677,8 +1523,11 @@ class FolderVersionControl:
             # L9.264 (CNP-NODES-2 audit): with higher versions already on disk the next run is the scanned max + 1,
             # not value + 1 - report what will really happen
             nxt = max(int(value) + 1, _scan_next_version(scan_dir, prefix, padding))
-            status = (f"Reserved {prefix}001-{prefix}{str(value).zfill(padding)} "
-                      f"for {where}. Next = {prefix}{str(nxt).zfill(padding)}.")
+            top = f"{prefix}{str(value).zfill(padding)}"
+            # audit P4 (kept from the absorbed Set node): above _MAX_SET_FOLDERS only the highest folder is made
+            made = (f"Reserved {prefix}001-{top}" if int(value) <= _MAX_SET_FOLDERS
+                    else f"Created {top} only (more than {_MAX_SET_FOLDERS} folders are not made one by one)")
+            status = f"{made} for {where}. Next = {prefix}{str(nxt).zfill(padding)}."
             if nxt > int(value) + 1:
                 status += (f" (higher versions already exist, up to {prefix}{str(nxt - 1).zfill(padding)}; they were "
                            "left as they are)")
@@ -1698,16 +1547,12 @@ NODE_CLASS_MAPPINGS = {
     "FolderIncrementer": FolderIncrementer,
     "FolderVersionVariant": FolderVersionVariant,
     "FolderVersionControl": FolderVersionControl,
-    # Deprecated: superseded by FolderVersionControl. Still registered so
-    # existing workflows load; DEPRECATED hides them from the menu.
-    "FolderIncrementerReset": FolderIncrementerReset,
-    "FolderIncrementerSet": FolderIncrementerSet,
+    # FolderIncrementerReset / FolderIncrementerSet: absorbed into FolderVersionControl (D0.48 slice 1); old ids
+    # migrate on load and in API prompts (nodes/_legacy_replacements.json).
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "FolderIncrementer": "Folder Version Incrementer",
     "FolderVersionVariant": "Folder Version Variant (per output)",
     "FolderVersionControl": "Folder Version Control (check / set)",
-    "FolderIncrementerReset": "Folder Version Check (deprecated)",
-    "FolderIncrementerSet": "Folder Version Set (deprecated)",
 }

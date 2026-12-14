@@ -182,6 +182,40 @@ export function canvasBackingScale(cssW, cssH) {
     return Math.max(dpr, s);
 }
 
+const _heightQueue = new Map();                              // node -> checks left
+let _heightTimer = 0;
+
+function _heightPass() {
+    _heightTimer = 0;
+    const app = getApp();
+    const title = window.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+    const grow = [];
+    for (const [node, left] of [..._heightQueue]) {
+        if (left <= 1) _heightQueue.delete(node); else _heightQueue.set(node, left - 1);
+        // only the graph on screen has elements, and ids repeat between graphs
+        if (!isVueNodes() || !node.graph || node.graph !== app?.canvas?.graph || node.flags?.collapsed) continue;
+        if (node.__mecVueFitPending) { _heightQueue.set(node, left); continue; }
+        const shown = document.querySelector(`.lg-node[data-node-id="${node.id}"]`)?.offsetHeight || 0;
+        if (shown - title > node.size[1] + 2) grow.push([node, shown - title]);
+    }
+    for (const [node, h] of grow) {
+        try { node.setSize([node.size[0], h]); } catch (_e) { /* node may be mid-removal */ }
+    }
+    if (_heightQueue.size) _heightTimer = setTimeout(_heightPass, 400);
+}
+
+/**
+ * Nodes 2.0: a new node is drawn as tall as its content, but node.size (what is saved, and what selection frames and
+ * auto placement use) keeps the classic estimate until the workflow is loaded again. Stores the shown height during
+ * the first seconds after the node is made; it only ever grows. Loaded nodes are left to core.
+ */
+export function keepShownHeight(node) {
+    const app = getApp();
+    if (!node || app?.configuringGraph || _heightQueue.has(node)) return;
+    _heightQueue.set(node, 6);
+    if (!_heightTimer) _heightTimer = setTimeout(_heightPass, 250);
+}
+
 const ZOOM_EPS = 0.005;
 const ZOOM_EVENTS = ["wheel", "pointerup", "keyup", "resize"];
 

@@ -11,13 +11,14 @@
  * card never fights c2c_mode_widgets / _c2c_node_layout / mask_visibility over a widget.
  *
  * Help: classic renderer = a "?" in the title bar (click opens the card); both renderers = node context menu
- * "About this node" and the "?" in the card corner. Content: the node's DESCRIPTION + tooltips (buildHelp).
+ * "About this node"; Nodes 2.0 has the "?" in the header of the nodes with a card. Content: the node's DESCRIPTION + tooltips (buildHelp).
  *
  * Setting: C2C › Appearance › Widget cards (c2c.ui.widgetCards, default on). Off = classic widgets back (live on the
  * open graph; any node created later follows the setting). The "?" badge follows c2c.ui.helpBadge.
  * Nothing here is saved: the card widget is serialize=false, open "More" folds live in node.properties.c2c_card_open.
  */
 import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
 import { mountWidgetCard, autoRows, openHelpCard, closeHelpCard, drawHelpBadge, hitsBadge, showBadge } from "./c2c_ui/index.js";
 import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { stripeFor } from "./_c2c_brand.js";
@@ -74,7 +75,128 @@ export const CARDS = {
         }),
     ],
     MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" } }),  // a share of the box, not px
+    LoadVideoC2C: (d) => autoRows(d, {
+        units: { force_rate: "fps", custom_width: "px", custom_height: "px", frame_load_cap: "f",
+            skip_first_frames: "f", seconds_cap: "s", handle_frames: "f", handle_target: "f", sequence_fps: "fps" },
+        more: ["crop_x", "crop_y", "crop_w", "crop_h", "decoder", "seconds_cap", "divisible_by",
+            "audio_when_missing", "handles", "handle_frames", "handle_target", "handle_side", "handle_grid",
+            "handle_custom_step", "handle_custom_plus", "colorspace_in", "working_space", "name_prefix",
+            "name_suffix", "extra_handles", "location", "path", "source_mode", "sequence_fps", "frame_range",
+            "reverse", "frame_offset", "missing_frames", "edge_policy", "exr_layer", "par_mode"],
+        moreLabel: "Advanced & Sequence",
+    }),
+    // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
+    MiniMaxH3_SwapControl: (d) => autoRows(d, {
+        units: { width: "px", height: "px", line_width: "px", face_line_width: "px", mask_feather: "px" },
+        more: ["line_width", "face_line_width", "drive_jaw", "drive_mouth", "mask_pad", "mask_feather",
+            "person_index", "jaw_drop_margin"],
+        moreLabel: "Drawing & Mask",
+    }),
+    MiniMaxH3_MaskAwareControlNet: (d) => autoRows(d, {
+        more: ["affect_text_rows"],
+        moreLabel: "Advanced",
+    }),
+    MiniMaxH3_LegalScheduler: (d) => autoRows(d, {
+        more: ["denoise_ladder", "trained_steps", "video_only"],
+        moreLabel: "Turbo & Audio",
+    }),
+    MiniMaxH3_MaskToLatentSpace: (d) => autoRows(d, {
+        units: { grow_spatial: "tok", grow_temporal: "tok" },
+    }),
+    MiniMaxH3_PlateRestore: (d) => autoRows(d, {
+        units: { feather_px: "px", erode_px: "px", dilate_px: "px" },
+    }),
+    MiniMaxH3_DetailMatch: (d) => autoRows(d, {}),
+    MiniMaxH3_LatentColorAnchor: (d) => autoRows(d, {}),
+    MiniMaxH3_IdentityFusion: (d) => autoRows(d, {}),
+    MiniMaxH3_ImageAndReferenceToVideo: (d) => autoRows(d, {
+        units: { width: "px", height: "px", length: "f" },
+    }),
+    // Hero high-input VFX nodes across CNP, H3-Suite, NukeNodePack, WanAnimatePreprocessV2
+    SaveVideoC2C: (d) => autoRows(d, {
+        units: { frame_rate: "fps", crf: "", quality: "%" },
+        more: listSecondaryInputs(d, ["filename_prefix", "format", "frame_rate", "save_output", "pingpong", "loop_count"]),
+        moreLabel: "Codec, Color & Metadata",
+    }),
+    InpaintCropProMEC: (d) => autoRows(d, {
+        units: { context_expand_pixels: "px", mask_expand_pixels: "px", mask_blend_pixels: "px",
+            output_target_width: "px", output_target_height: "px", force_width: "px", force_height: "px" },
+        more: listSecondaryInputs(d, ["mode", "context_expand_factor", "context_expand_pixels", "mask_expand_pixels",
+            "mask_blend_pixels", "output_resize_to_target_size", "output_target_width", "output_target_height"]),
+        moreLabel: "Advanced Crop & Mask",
+    }),
+    PoseAndFaceDetectionV2: (d) => autoRows(d, {
+        more: listSecondaryInputs(d, ["width", "height", "detect_body", "detect_hand", "detect_face",
+            "include_face", "face_crop_scale", "confidence_threshold"]),
+        moreLabel: "Detector & Refinement",
+    }),
+    ReLight: (d) => autoRows(d, {
+        more: listSecondaryInputs(d, ["light_type", "intensity", "color", "elevation", "azimuth", "softness", "ambient"]),
+        moreLabel: "Light Rig & Shading",
+    }),
+    Transform: (d) => autoRows(d, {
+        units: { rotate: "°", translate_x: "px", translate_y: "px", center_x: "px", center_y: "px" },
+    }),
+    CornerPin: (d) => autoRows(d, {
+        more: listSecondaryInputs(d, ["to1_x", "to1_y", "to2_x", "to2_y", "to3_x", "to3_y", "to4_x", "to4_y"]),
+        moreLabel: "From Pins & Filter",
+    }),
+    MiniMaxH3_H3PromptWriter: (d) => autoRows(d, {
+        more: listSecondaryInputs(d, ["subject", "action", "camera", "lighting", "style", "mood"]),
+        moreLabel: "Cinematic & Audio Details",
+    }),
+    MiniMaxH3_OpenRegen: (d) => autoRows(d, {
+        more: listSecondaryInputs(d, ["mode", "steps", "cfg", "denoise", "seed", "strength"]),
+        moreLabel: "Regen Controls",
+    }),
+    MiniMaxH3_V2VWindows: (d) => autoRows(d, {
+        units: { window_frames: "f", overlap_frames: "f" },
+        more: listSecondaryInputs(d, ["window_frames", "overlap_frames", "blend_mode", "seed"]),
+        moreLabel: "Window Schedule",
+    }),
 };
+
+const WIDGET_TYPES = new Set(["INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"]);
+
+function inputSpecEntries(nodeData) {
+    const inp = nodeData?.input || {};
+    const out = [];
+    for (const part of ["required", "optional"]) {
+        for (const [name, spec] of Object.entries(inp[part] || {})) {
+            if (!Array.isArray(spec)) continue;
+            const t = spec[0];
+            const opts = (spec[1] && typeof spec[1] === "object") ? spec[1] : {};
+            if (opts.forceInput) continue;
+            const isWidget = Array.isArray(t) || WIDGET_TYPES.has(String(t || "").toUpperCase());
+            if (isWidget) out.push([name, opts, part]);
+        }
+    }
+    return out;
+}
+
+function listSecondaryInputs(nodeData, primaryNames) {
+    const keep = new Set(primaryNames);
+    return inputSpecEntries(nodeData).map(([n]) => n).filter((n) => !keep.has(n));
+}
+
+/** Universal auto-card builder for ANY C2C/H3/Nuke/Wan/LTX/GLM node without a bespoke CARDS entry.
+ *  Honours c2c_section metadata to fold secondary controls, and caps visible primary rows at 6 when a node
+ *  has > 8 widgets so no node ever renders an ugly 40-row LiteGraph widget wall. */
+export function buildUniversalRows(nodeData) {
+    const entries = inputSpecEntries(nodeData);
+    if (!entries.length) return null;
+    const sectioned = entries.filter(([, o]) => !!o.c2c_section).map(([n]) => n);
+    let more = [];
+    let moreLabel = "More";
+    if (sectioned.length > 0 && sectioned.length < entries.length) {
+        more = sectioned;
+        moreLabel = "Advanced";
+    } else if (entries.length > 8) {
+        more = entries.slice(6).map(([n]) => n);
+        moreLabel = "More";
+    }
+    return autoRows(nodeData, { more, moreLabel });
+}
 
 const getSetting = (id, dflt) => {
     try { const v = app.ui?.settings?.getSettingValue?.(id); return v === undefined || v === null ? dflt : v; }
@@ -102,13 +224,32 @@ function helpButton(node) {
     b.title = "About this node (help)";
     b.setAttribute("aria-label", "About this node");
     Object.assign(b.style, {
+        position: "absolute", right: "38px", top: "50%", transform: "translateY(-50%)",
         width: "18px", height: "18px", borderRadius: "9px", padding: "0", cursor: "pointer",
-        border: "1px solid var(--cw-accent, var(--cu-accent))", background: "var(--cu-ground)",
-        color: "var(--cu-ink)", font: "600 10px/1 var(--cu-font-ui)",
+        border: "1px solid var(--c2c-node-stripe, currentColor)", background: "transparent",
+        color: "inherit", fontSize: "11px", fontWeight: "600", lineHeight: "1",
     });
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
     b.addEventListener("click", (e) => { e.stopPropagation(); helpFor(node); });
     return b;
+}
+
+/** Nodes 2.0: the "?" sits in the node's header, left of the wolf badge, as the classic title bar has it. In the card
+ *  it covered the first row's control. The frontend builds a new header each time it mounts the node (subgraph, undo),
+ *  and the card gets its size again at that moment. */
+function keepHelpInHeader(node, state) {
+    const root = state.element;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const button = helpButton(node);
+    const place = () => {
+        const header = node.__c2cCard === state && badgeOn() ? root.closest(".lg-node")?.querySelector(".lg-node-header") : null;
+        if (!header) { button.remove(); return; }
+        if (button.parentElement === header) return;
+        for (const old of header.querySelectorAll(".c2c-card__help")) old.remove();
+        header.append(button);
+    };
+    state.placeHelp = place;
+    new ResizeObserver(place).observe(root);
 }
 
 function fitNode(node) {
@@ -121,18 +262,143 @@ function fitNode(node) {
  *  node.type (measured live L9.423: every pilot showed card null), so the definition's name is the reliable key. */
 export const typeOf = (node) => node?.type || node?.constructor?.nodeData?.name || node?.constructor?.comfyClass || "";
 
+function ensureLiveBar(node, state) {
+    const root = state?.element;
+    if (!root) return null;
+    let bar = root.querySelector(".c2c-card__live");
+    if (!bar) {
+        bar = document.createElement("div");
+        bar.className = "c2c-card__live";
+        bar.hidden = true;
+        bar.innerHTML = `<span class="c2c-card__live-dot"></span><span class="c2c-card__live-text"></span><span class="c2c-card__live-bar"><span class="c2c-card__live-fill"></span></span>`;
+        root.appendChild(bar);
+    }
+    return bar;
+}
+
+function setNodeLiveStatus(node, mode, text, pct = null) {
+    const st = node?.__c2cCard;
+    if (!st) return;
+    const bar = ensureLiveBar(node, st);
+    if (!bar) return;
+    bar.hidden = false;
+    bar.classList.remove("is-run", "is-ok", "is-err");
+    if (mode) bar.classList.add(mode);
+    const label = bar.querySelector(".c2c-card__live-text");
+    if (label) label.textContent = text;
+    const fill = bar.querySelector(".c2c-card__live-fill");
+    const track = bar.querySelector(".c2c-card__live-bar");
+    if (track && fill) {
+        if (pct === null || pct === undefined) {
+            track.style.display = "none";
+        } else {
+            track.style.display = "";
+            fill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+        }
+    }
+}
+
+const NODE_RUN_START = new Map();
+let LIVE_WIRED = false;
+function wireLiveExecutionEvents() {
+    if (LIVE_WIRED || !api?.addEventListener) return;
+    LIVE_WIRED = true;
+    const findNode = (id) => {
+        if (id == null) return null;
+        const s = String(id).split(":").pop();
+        return allNodes().find((n) => String(n.id) === s) || null;
+    };
+    api.addEventListener("executing", (ev) => {
+        const id = ev?.detail;
+        const now = performance.now();
+        for (const [prevId, t0] of [...NODE_RUN_START.entries()]) {
+            if (String(prevId) !== String(id)) {
+                const prevNode = findNode(prevId);
+                if (prevNode) {
+                    const ms = now - t0;
+                    const txt = ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+                    setNodeLiveStatus(prevNode, "is-ok", `Done · ${txt}`, null);
+                }
+                NODE_RUN_START.delete(prevId);
+            }
+        }
+        if (id != null) {
+            NODE_RUN_START.set(String(id), now);
+            const node = findNode(id);
+            if (node) setNodeLiveStatus(node, "is-run", "Running…", 5);
+        }
+    });
+    api.addEventListener("progress", (ev) => {
+        const d = ev?.detail;
+        if (!d || !d.max) return;
+        const node = findNode(d.node);
+        if (node) {
+            const pct = (Number(d.value || 0) / Number(d.max)) * 100;
+            setNodeLiveStatus(node, "is-run", `${d.value}/${d.max} (${Math.round(pct)}%)`, pct);
+        }
+    });
+    api.addEventListener("execution_error", (ev) => {
+        const d = ev?.detail;
+        const node = findNode(d?.node_id);
+        if (node) {
+            NODE_RUN_START.delete(String(d?.node_id));
+            setNodeLiveStatus(node, "is-err", "Error — check console", null);
+        }
+    });
+}
+
+/** Pre-flight graph check for common VFX / H3 footguns (right-click any C2C node -> Pre-flight check). */
+export function runPreflightCheck() {
+    const issues = [];
+    const nodes = allNodes();
+    for (const n of nodes) {
+        if (n.mode === 2 || n.mode === 4) continue; // muted or bypassed
+        const t = typeOf(n);
+        if (t === "MiniMaxH3_SwapControl") {
+            const style = n.widgets?.find((w) => w.name === "render_style")?.value;
+            const jaw = n.widgets?.find((w) => w.name === "drive_jaw")?.value;
+            if (style === "swap_lines" && jaw !== false) {
+                issues.push(`[#${n.id} ${n.title}] render_style='swap_lines' with drive_jaw=True can paint a white wire on the jawline. Switch to 'openpose_dots'.`);
+            }
+        }
+        if (t === "NKDSigmasCurve") {
+            const hasH3 = nodes.some((m) => String(typeOf(m)).startsWith("MiniMaxH3"));
+            if (hasH3) {
+                issues.push(`[#${n.id} ${n.title}] NKDSigmasCurve outputs an unshifted linear curve — H3 requires shift=12 (use BasicScheduler 'simple').`);
+            }
+        }
+        if (t === "SetLatentNoiseMask") {
+            const maskIn = n.inputs?.find((i) => i.name === "mask");
+            const link = maskIn?.link != null ? app.graph?.links?.[maskIn.link] : null;
+            const src = link ? nodes.find((m) => m.id === link.origin_id) : null;
+            if (src && /Feather|Blur/i.test(typeOf(src))) {
+                issues.push(`[#${n.id} SetLatentNoiseMask] wired from feathered mask (#${src.id} ${typeOf(src)}). MiniMax H3 requires a hard binary 0/1 latent mask.`);
+            }
+        }
+    }
+    const msg = issues.length
+        ? `C2C Pre-Flight Check found ${issues.length} issue(s):\n\n• ` + issues.join("\n• ")
+        : "C2C Pre-Flight Check: all clear (no H3/VFX wiring issues found).";
+    try { app.extensionManager?.toast?.add?.({ severity: issues.length ? "warn" : "success", summary: "C2C Pre-Flight", detail: msg, life: 7000 }); }
+    catch (_e) { /* toast unavailable */ }
+    if (!app.extensionManager?.toast?.add && typeof console !== "undefined") console.info(msg);
+    return issues;
+}
+
 export function mountCard(node) {
     if (!cardsOn() || !node || node.__c2cCard || node.__c2cCardGone) return null;
-    const make = CARDS[typeOf(node)];
     const d = node.constructor?.nodeData;
-    if (!make || !d) return null;
+    if (!d || !c2cFolder(d)) return null;
+    const make = CARDS[typeOf(node)];
+    const rows = make ? make(d) : buildUniversalRows(d);
+    if (!rows || !rows.length) return null;
     try {
+        wireLiveExecutionEvents();
         const state = mountWidgetCard(node, {
-            rows: make(d), nodeData: d, accent: stripeFor(c2cFolder(d) || ""), fit: fitNode,
+            rows, nodeData: d, accent: stripeFor(c2cFolder(d) || ""), fit: fitNode,
             minWidth: typeOf(node) === "NumberLerpMEC" ? 260 : 300,
-            // classic draws the "?" in the title bar; Nodes 2.0 has no canvas title, so the card carries it
-            corner: vueNodesActive() ? helpButton(node) : null,
         });
+        if (state) keepHelpInHeader(node, state);
         if (state && vueNodesActive()) fitNode(node);
         return state;
     } catch (err) {
@@ -173,7 +439,8 @@ function allNodes() {
 function onCardsSetting(v) {
     try {
         for (const n of allNodes()) {
-            if (!CARDS[typeOf(n)]) continue;
+            const d = n?.constructor?.nodeData;
+            if (!d || !c2cFolder(d)) continue;
             if (v === false) unmountCard(n); else mountCard(n);
         }
     } catch (err) { __c2cReport("c2c_widget_cards", err); }
@@ -211,7 +478,10 @@ function installHelpBadge(nodeType) {
         const r = ownMenu?.apply(this, arguments);
         try {
             const node = this;
-            options?.push?.({ content: "About this node (C2C help)", callback: () => helpFor(node) });
+            options?.push?.(
+                { content: "About this node (C2C help)", callback: () => helpFor(node) },
+                { content: "C2C Pre-Flight Check (graph guard)", callback: () => runPreflightCheck() },
+            );
         } catch (_e) { /* ignore */ }
         return r;
     };
@@ -239,13 +509,20 @@ app.registerExtension({
                 + "description and tooltips. The node menu always has 'About this node'.",
             type: "boolean",
             defaultValue: true,
-            onChange: () => { try { app.graph?.setDirtyCanvas?.(true, true); } catch (_e) { /* ignore */ } },
+            onChange: () => {
+                try {
+                    app.graph?.setDirtyCanvas?.(true, true);
+                    for (const n of allNodes()) n.__c2cCard?.placeHelp?.();
+                } catch (_e) { /* ignore */ }
+            },
         },
     ],
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!c2cFolder(nodeData)) return;
         try { installHelpBadge(nodeType); } catch (err) { __c2cReport("c2c_widget_cards", err); }
-        if (CARDS[nodeData?.name]) installCardLifecycle(nodeType);
+        if (CARDS[nodeData?.name] || inputSpecEntries(nodeData).length > 0) {
+            installCardLifecycle(nodeType);
+        }
     },
 });
 

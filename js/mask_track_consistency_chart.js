@@ -45,7 +45,18 @@ function showForMode(node) {
 function build(node) {
     if (node[ST]) return node[ST];
     const root = document.createElement("div");
-    Object.assign(root.style, { display: "flex", flexDirection: "column", gap: "4px", width: "100%", height: "100%" });
+    Object.assign(root.style, { display: "flex", flexDirection: "column", gap: "4px", width: "100%", height: "100%",
+        minHeight: `${PANEL_MIN}px` });   // L9.456: Nodes 2.0 ignores getMinHeight; same panel height in both renderers
+    // L9.456: the classic DOM-widget layer swallows the wheel (Nodes 2.0 forwards it itself): hand it to the graph
+    // canvas so the chart is not a dead zoom zone. Nothing in this panel scrolls or zooms on the wheel.
+    root.addEventListener("wheel", (e) => {
+        if (e.defaultPrevented || vueNodesActive()) return;
+        const canvas = app.canvas;
+        if (typeof canvas?.processMouseWheel !== "function") return;
+        e.preventDefault();
+        e.stopPropagation();
+        canvas.processMouseWheel(e);
+    }, { passive: false });
     const header = document.createElement("div");
     header.className = "c2c-ui-chart__header";
     const pill = document.createElement("span");
@@ -66,7 +77,8 @@ function build(node) {
     });
     chart.setState("empty");
     root.appendChild(chart.el);
-    const widget = mountPanel(node, "mt_consistency_chart", root, { minHeight: PANEL_MIN });
+    const widget = mountPanel(node, "mt_consistency_chart", root, { minHeight: PANEL_MIN, margin: 12 });
+    // margin 12 (L9.456): classic insets the panel like the widget rows above it and like Nodes 2.0 (same width)
     widget.serialize = false;                      // display only: never in widgets_values (L9.102 / L9.237)
     widget.onPanelResize = () => chart.redraw();
     const st = { widget, chart, pill, summary, visible: true };

@@ -171,6 +171,8 @@ export function popoverMenu(clientX, clientY, { head, items } = {}) {
     }
     enabled()[0]?.focus();
     setTimeout(() => {
+        // L9.462 (audit defect 8): dismissed within the first tick -> never attach (they would leak forever)
+        if (closed) return;
         onDoc = (ev) => { if (!menu.contains(ev.target)) dismiss(); };
         document.addEventListener("pointerdown", onDoc, true);
         document.addEventListener("wheel", onDoc, true);

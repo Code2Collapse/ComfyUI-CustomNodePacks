@@ -4,10 +4,11 @@
     "Admins can pause/cancel anyone's jobs and see all jobs in the dashboard.",
     "projects: tags this user may submit under ('*' = any).",
     "max_concurrent_jobs: how many of this user's jobs may run at once;",
-    "extra jobs wait in the local spool queue."
+    "extra jobs wait in the local spool queue.",
+    "Your own users go into users.local.json next to this file (same layout, not in git); they win over these."
   ],
   "users": {
-    "varig": {
+    "farm_admin": {
       "role": "admin",
       "projects": ["*"],
       "max_concurrent_jobs": 4

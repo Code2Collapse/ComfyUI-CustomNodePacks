@@ -648,9 +648,24 @@ const refreshNodeDefs = async () => {
 
 let polling = false;
 
-const waitForApproval = async () => {
+// L9.462 (audit defect 8): the poll used to loop forever (e.g. the user closed the approval tab). It now stops at
+// the device code's expires_at (sent by POST /magnific/signin) plus a short grace, capped, with a toast.
+const SIGNIN_DEFAULT_MS = 10 * 60 * 1000; // backend default device-code life (auth.py: expires_in 600)
+const SIGNIN_GRACE_MS = 30 * 1000;
+const SIGNIN_MAX_MS = 30 * 60 * 1000;
+const signInTimeoutMs = (expiresAt, now = Date.now()) => {
+  const left = typeof expiresAt === "number" && Number.isFinite(expiresAt) ? expiresAt * 1000 - now : SIGNIN_DEFAULT_MS;
+  return Math.min(SIGNIN_MAX_MS, Math.max(0, left) + SIGNIN_GRACE_MS);
+};
+
+const waitForApproval = async (timeoutMs = SIGNIN_DEFAULT_MS + SIGNIN_GRACE_MS) => {
+  const deadline = Date.now() + timeoutMs;
   try {
     for (;;) {
+      if (Date.now() >= deadline) {
+        toast("warn", "Magnific sign-in timed out", "The approval was not completed in time. Click Sign in to try again.");
+        return "timeout";
+      }
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
       const status = await fetchJson("/magnific/signin/status");
       if (status.state === "ok") {
@@ -697,13 +712,16 @@ const signIn = async () => {
     // Must be a user-gesture-adjacent open; the approval happens on magnific.com.
     window.open(start.verification_uri_complete, "_blank", "noopener");
     toast("info", "Approve the sign-in in the new tab", `Code: ${start.user_code}`);
-    await waitForApproval();
+    await waitForApproval(signInTimeoutMs(start.expires_at));
   } catch (error) {
     toast("error", "Magnific sign-in failed", String(error));
   } finally {
     polling = false;
   }
 };
+
+// Test-only handles (node tests, never used by the UI).
+export const __test__ = { waitForApproval, signInTimeoutMs };
 
 const signOut = async () => {
   await fetchJson("/magnific/signout", { method: "POST" });

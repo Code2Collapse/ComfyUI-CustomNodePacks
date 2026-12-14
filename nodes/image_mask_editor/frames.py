@@ -59,15 +59,29 @@ def _quick_key(image: torch.Tensor) -> tuple:
     in-place version counter and the shape. While that object is alive no other tensor can be it, so an unchanged
     re-run (ComfyUI hands the cached upstream output again) skips hashing every pixel (measured 2.0 s for 120 frames
     of 1344x768); a new tensor or an in-place edit falls back to the full hash."""
+    ver = _tensor_version(image)
+    if ver is None:                                           # no version counter: always hash
+        return ()
     try:
         ref = weakref.ref(image)
     except TypeError:                                         # not weak-referenceable: always hash
         return ()
-    return (ref, int(getattr(image, "_version", 0)), tuple(image.shape))
+    return (ref, ver, tuple(image.shape))
+
+
+def _tensor_version(image) -> Optional[int]:
+    """L7.151: torch's in-place version counter, or None. Inference tensors (core runs every node under
+    torch.inference_mode) RAISE RuntimeError on ``_version`` rather than lacking it, so getattr's default never applied
+    and every recording failed with "Inference tensors do not track version counter"."""
+    try:
+        return int(image._version)
+    except Exception:                                         # noqa: BLE001 - inference tensor / not a tensor
+        return None
 
 
 def _same_batch(qk: tuple, image: torch.Tensor) -> bool:
-    return (len(qk) == 3 and qk[0]() is image and qk[1] == int(getattr(image, "_version", 0))
+    ver = _tensor_version(image)
+    return (len(qk) == 3 and ver is not None and qk[0]() is image and qk[1] == ver
             and qk[2] == tuple(image.shape))
 
 

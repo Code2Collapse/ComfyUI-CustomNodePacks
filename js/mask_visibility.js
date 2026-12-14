@@ -133,6 +133,13 @@ function relevant(node, spec) {
     return keep;
 }
 
+/** True when no model on this node reads the seed (spec.seed_readers): every queue would re-run it for nothing. */
+function seedUnused(node, spec) {
+    const r = spec.seed_readers;
+    return !!r && !r.segmenters.includes(stripBadge(String(valueOf(node, "segmenter") ?? "")))
+        && !node.inputs?.some((i) => i.link != null && r.sockets.includes(i.name));
+}
+
 /** Backend names can carry a status badge. The node builds it as "sam3  [missing-deps]" (two spaces + bracket,
  *  node.py _segmenter_choices / _strip_badge); the older " (missing deps)" form is still accepted. Splitting
  *  on " (" alone left the bracket form unmatched, so every missing-deps backend fell back to showing all. */
@@ -172,6 +179,7 @@ function apply(node) {
         // stayed on screen, so it sat on top of the next parameter row.
         if (w.options?.serialize === false || w.serialize === false) continue;
         const isSocket = sockets.has(w.name);
+        if (w.name === "seed") w.__c2cUnused = () => seedUnused(node, spec);   // read by _c2c_hidden_seed.js
         let ruled;
         if (inert.has(w.name)) ruled = false;
         else if (viewerNames.has(w.name)) ruled = !viewerFold;

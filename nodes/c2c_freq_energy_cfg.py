@@ -140,6 +140,21 @@ def energy_preserve(guided, cond, mode: str, robust: bool = False, strength: flo
     return rescaled if strength >= 1 else strength * rescaled + (1.0 - strength) * guided
 
 
+def drift_clamp(guided, ref, k: float):
+    """EXPERIMENTAL latent drift clamp (L9.430, owner Q2): per sample and channel, shift ``guided`` so its mean
+    stays within ``k`` standard deviations of the cond prediction's mean. k <= 0 = off (returned unchanged)."""
+    if k <= 0 or guided.ndim < 3:
+        return guided
+    g = guided.float()
+    c = ref.float()
+    dims = list(range(2, g.ndim))
+    mg = g.mean(dim=dims, keepdim=True)
+    mc = c.mean(dim=dims, keepdim=True)
+    lim = k * c.std(dim=dims, keepdim=True)
+    shift = torch.maximum(torch.minimum(mg - mc, lim), -lim) - (mg - mc)
+    return (g + shift).to(guided.dtype)
+
+
 def _change_mask(cur: torch.Tensor, prev: torch.Tensor) -> torch.Tensor:
     """LF-CFG eq. 4-6: 1 where the low band changed little since the previous step (r < mean + std)."""
     r = torch.linalg.vector_norm((cur - prev).float(), dim=1, keepdim=True)  # over channels
@@ -167,7 +182,7 @@ class _LFState:
 
 def guide_video(cond, uncond, scale, *, w_low=1.0, w_high=1.0, sigma=2.0, band_split="gaussian",
                 temporal_sigma=0.0, lf_rho=1.0, energy_mode="off", energy_robust=False, energy_strength=1.0,
-                state: _LFState | None = None):
+                state: _LFState | None = None, drift_k=0.0):
     """The guided x0 for one plain (non-nested) latent. Pure function apart from ``state``."""
     delta = smooth_temporal(cond - uncond, temporal_sigma)
     low, high = split_bands(delta, sigma, band_split)
@@ -181,11 +196,12 @@ def guide_video(cond, uncond, scale, *, w_low=1.0, w_high=1.0, sigma=2.0, band_s
             low = lf_rho * (m_c * low_c - m_u * low_u) + (1 - m_c) * low_c - (1 - m_u) * low_u
         state.prev = (low_c.detach(), low_u.detach())
     guided = uncond + scale * (w_low * low + w_high * high)
-    return energy_preserve(guided, cond, energy_mode, energy_robust, energy_strength)
+    guided = energy_preserve(guided, cond, energy_mode, energy_robust, energy_strength)
+    return drift_clamp(guided, cond, drift_k)
 
 
-def is_identity(w_low, w_high, temporal_sigma, lf_rho, energy_mode, energy_strength) -> bool:
-    return (w_low == 1.0 and w_high == 1.0 and temporal_sigma == 0.0 and lf_rho == 1.0
+def is_identity(w_low, w_high, temporal_sigma, lf_rho, energy_mode, energy_strength, drift_k=0.0) -> bool:
+    return (drift_k <= 0.0 and w_low == 1.0 and w_high == 1.0 and temporal_sigma == 0.0 and lf_rho == 1.0
             and (energy_mode == "off" or energy_strength == 0.0))
 
 
@@ -193,7 +209,7 @@ def make_post_cfg(**cfg):
     """Build the sampler_post_cfg_function; exposed for tests."""
     state = _LFState()
     identity = is_identity(cfg["w_low"], cfg["w_high"], cfg["temporal_sigma"], cfg["lf_rho"],
-                           cfg["energy_mode"], cfg["energy_strength"])
+                           cfg["energy_mode"], cfg["energy_strength"], cfg.get("drift_k", 0.0))
 
     def post_cfg(args):
         denoised = args["denoised"]
@@ -267,11 +283,19 @@ class C2C_FreqEnergyCFG:
                                                          "paper's fix for speckles in flat areas."}),
                 "energy_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
                                               "tooltip": "How much of the energy match to apply. 1 = the paper's form."}),
-            }
+            },
+            "optional": {
+                "drift_clamp": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 8.0, "step": 0.05,
+                                          "tooltip": "EXPERIMENTAL latent drift clamp: keep each latent channel's "
+                                                     "average within this many standard deviations of the prompt "
+                                                     "prediction's average, to curb colour/brightness drift at high "
+                                                     "CFG. 0 = off (exactly the previous behaviour). Benefit not "
+                                                     "proven; A/B it first."}),
+            },
         }
 
     def patch(self, model, w_low, w_high, band_sigma, band_split, temporal_sigma, lf_rho, energy_mode,
-              energy_robust, energy_strength):
+              energy_robust, energy_strength, drift_clamp=0.0):
         if band_split not in BAND_SPLITS:
             raise ValueError(f"C2C Frequency-Energy CFG: band_split must be one of {BAND_SPLITS}, got {band_split!r}.")
         if energy_mode not in ENERGY_MODES:
@@ -283,7 +307,7 @@ class C2C_FreqEnergyCFG:
         m.set_model_sampler_post_cfg_function(make_post_cfg(
             w_low=float(w_low), w_high=float(w_high), sigma=float(band_sigma), band_split=band_split,
             temporal_sigma=float(temporal_sigma), lf_rho=float(lf_rho), energy_mode=energy_mode,
-            energy_robust=bool(energy_robust), energy_strength=float(energy_strength)))
+            energy_robust=bool(energy_robust), energy_strength=float(energy_strength), drift_k=float(drift_clamp)))
         return (m,)
 
 

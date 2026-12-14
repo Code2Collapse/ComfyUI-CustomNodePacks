@@ -1,15 +1,15 @@
 # AI_RESEARCH — CNP (ComfyUI-CustomNodePacks, Apache-2.0): segmentation, matting, tracking, inpainting, depth/flow
 
-Date: 2026-11-27. Scope: brief `D:\PROJECT\Custom_Nodes\new_tas.md` Phase 4 plus the matting / roto / tracking
+Date: 2026-11-27. Scope: brief `<workspace>\new_tas.md` Phase 4 plus the matting / roto / tracking
 questions of Phase 5. Output only; no repo file was edited, no weights were downloaded.
 
 **Skills applied**
-- `deep-dive` (C:\Users\varig\.claude\skills\deep-dive\SKILL.md): the plan was split into sub-questions with an order:
+- `deep-dive` (~\.claude\skills\deep-dive\SKILL.md): the plan was split into sub-questions with an order:
   baseline, then licences, then published numbers, then synthesis, followed by one round of gap filling. Two parts of
   the skill were not used. The research ran inline, with no parallel subagents, because this run was already the
   delegated agent and the global policy says "don't spawn unless asked". The report was saved here rather than in a
   project `docs/deep-dive/`, because the owner's brief fixed the output path and forbade repo edits.
-- `karpathy-guidelines` (C:\Users\varig\.claude\skills\karpathy-guidelines\SKILL.md): assumptions are stated, each
+- `karpathy-guidelines` (~\.claude\skills\karpathy-guidelines\SKILL.md): assumptions are stated, each
   recommendation is the smallest change that solves the problem, every item carries a verifiable success criterion,
   and no code was changed.
 
@@ -73,7 +73,7 @@ questions of Phase 5. Output only; no repo file was edited, no weights were down
 
 ## 1. Baseline: what CNP and core already do (read-only inspection)
 
-### 1.1 CNP (`D:\PROJECT\Custom_Nodes\ComfyUI-CustomNodePacks\nodes`)
+### 1.1 CNP (`<workspace>\ComfyUI-CustomNodePacks\nodes`)
 
 | Area | Implementation (file) | Notes |
 |---|---|---|
@@ -94,7 +94,7 @@ questions of Phase 5. Output only; no repo file was edited, no weights were down
 | Depth / normals | `_control_backends.py` + `control_forge.py`: DA V1/V2 (transformers), DA3 (pip package), Depth Pro (HF `apple/DepthPro-hf`), DepthCrafter (**vendored** `nodes/depthcrafter/`), NormalCrafter (vendored `nodes/normalcrafter/`, MIT code), "DVD" | The file header says the repo-based runners are "pending a live GPU verification". |
 | Metrics | none found in `nodes/` (grep for dtSSD, MESSDdt, boundary F, IoU helpers) | There is no quality harness, so no matting choice is measured. |
 
-### 1.2 Core ComfyUI 0.46.3 (`D:\PROJECT\ComfyUI_windows_portable\ComfyUI`, `comfyui_version.py` = 0.46.3)
+### 1.2 Core ComfyUI 0.46.3 (`<ComfyUI>`, `comfyui_version.py` = 0.46.3)
 
 | Core node(s) | File | What CNP should do |
 |---|---|---|

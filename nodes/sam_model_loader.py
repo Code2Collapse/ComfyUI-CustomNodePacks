@@ -316,6 +316,15 @@ class SAMModelLoaderMEC:
                 device = "cuda" if torch.cuda.is_available() else "cpu"
 
         clean_name = model_name.replace("[download] ", "")
+        _base = os.path.basename(clean_name).lower()
+        if _base.startswith("sec-") or _base.startswith("sec_"):
+            # L9.493: SeC checkpoints sit in the same model folders, so they appear in this list, but SeC is a
+            # 4B vision-language tracker, not a SAM 2.1 / SAM 3 model. Loading one here fell through to the
+            # SAM 2.1 path and failed with an unrelated "needs the sam2 package" message.
+            raise ValueError(
+                f"SAM Model Loader (MEC): '{clean_name}' is a SeC tracking checkpoint, not a SAM 2.1 or SAM 3 "
+                "model, so this loader cannot build it. Fix: pick a sam2.1_* or sam3 file in model_name here, or "
+                "use the Mask + Matting node with engine 'SeC + MatAnyone2', which loads SeC models itself.")
         detected_type = self._detect_type(clean_name) if model_type == "auto" else model_type
 
         sam_model = None

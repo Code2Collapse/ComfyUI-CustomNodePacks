@@ -32,7 +32,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
-import { asOneUndoAsync } from "./_c2c_undo.js";
+import { openFixFlow, doctorRequestBody } from "./_c2c_doctor_fix_flow.js";
 import { api } from "../../scripts/api.js";
 import { attachWindowChrome } from "./_c2c_window.js";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
@@ -225,15 +225,16 @@ let _lastLint = null;
 
 function _doctorStatus() {
     const f = (_lastLint && _lastLint.report && _lastLint.report.findings) || [];
-    let err = 0, warn = 0, info = 0;
+    let err = 0, warn = 0, info = 0, opt = 0;
     for (const x of f) {
         const s = (x.severity || "info").toLowerCase();
         if (s === "error" || s === "critical") err++;
         else if (s === "warning" || s === "warn") warn++;
+        else if (s === "optimization") opt++;
         else info++;
     }
     const sev = err > 0 ? "err" : warn > 0 ? "warn" : "ok";
-    return { sev, error: err, warning: warn, info, total: f.length };
+    return { sev, error: err, warning: warn, info, optimization: opt, total: f.length };
 }
 
 function _broadcastStatus() {
@@ -514,7 +515,7 @@ async function runLint() {
     const j = await fetchJSON("/c2c/doctor/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow: wf }),
+        body: doctorRequestBody(wf),
     });
     // L9.164: the route answers {success, data: {summary, findings, stats}} (workflow_doctor.py routes); V3 read
     // `findings` at the top level, so every graph showed "All clear" and the status stayed green. Unwrap once here so
@@ -535,7 +536,8 @@ function updateCounts() {
     _panelRefs.counts.innerHTML =
         `<span class="c2c-doc-pill pill-err">err ${s.error}</span> ` +
         `<span class="c2c-doc-pill pill-warn">warn ${s.warning}</span> ` +
-        `<span class="c2c-doc-pill pill-info">info ${s.info}</span>`;
+        `<span class="c2c-doc-pill pill-info">info ${s.info}</span>` +
+        (s.optimization ? ` <span class="c2c-doc-pill pill-ok">opt ${s.optimization}</span>` : "");
     // Toolbar button colour
     const btn = document.getElementById(BTN_ID);
     if (btn) {
@@ -548,36 +550,6 @@ function updateCounts() {
 function _focusNode(nid) {
     // the node may live inside a subgraph: open it first (L2.47)
     revealNode(nid);
-}
-
-async function _applyFix(fix) {
-    if (!fix || fix.node_id == null) return;
-    const n = findNodeAnywhere(fix.node_id)?.node;
-    if (!n) return;
-    const set = (w, v) => {
-        w.value = v;
-        try { w.callback?.(v, app.canvas, n); } catch (exc) { console.error("[c2c-doctor] widget callback", exc); }
-    };
-    try {
-        // L9.164: one undo step, like the v2 Doctor (an applied fix could not be undone)
-        await asOneUndoAsync(`doctor: ${fix.label || fix.kind}`, () => {
-            if (fix.kind === "set_widget" && fix.widget) {
-                const w = (n.widgets || []).find((w) => w.name === fix.widget);
-                if (w) set(w, fix.value);
-            } else if (fix.kind === "set_widget_many" && Array.isArray(fix.changes)) {
-                for (const ch of fix.changes) {
-                    const w = (n.widgets || []).find((w) => w.name === ch.widget);
-                    if (w) set(w, ch.value);
-                }
-            } else if (fix.kind === "set_mode") {
-                n.mode = fix.value;
-            }
-        });
-        app.graph.setDirtyCanvas(true, true);
-    } catch (exc) {
-        // eslint-disable-next-line no-console
-        console.error("[c2c-doctor] autofix failed", exc);
-    }
 }
 
 async function renderLint(body) {
@@ -598,15 +570,16 @@ async function renderLint(body) {
             `</div>`;
         return;
     }
-    const bySev = { error: [], warning: [], info: [] };
+    const bySev = { error: [], warning: [], info: [], optimization: [] };
     for (const f of findings) {
         const k = (f.severity || "info").toLowerCase();
         (bySev[k === "critical" ? "error" : k === "warn" ? "warning" : k] || bySev.info).push(f);
     }
-    const sevName = { error: "Errors", warning: "Warnings", info: "Info" };
-    const sevPill = { error: "err", warning: "warn", info: "info" };
+    // L9.83 S1: optimization = simplification hints, listed after info
+    const sevName = { error: "Errors", warning: "Warnings", info: "Info", optimization: "Optimizations" };
+    const sevPill = { error: "err", warning: "warn", info: "info", optimization: "ok" };
     let html = `<div class="c2c-doc-section"><h3>Workflow Lint</h3>`;
-    for (const sev of ["error", "warning", "info"]) {
+    for (const sev of ["error", "warning", "info", "optimization"]) {
         const arr = bySev[sev];
         if (!arr.length) continue;
         html += `<div style="margin: 6px 0 8px;"><b>${esc(sevName[sev])}</b> <span class="c2c-doc-pill pill-${sevPill[sev]}">${arr.length}</span></div>`;
@@ -622,6 +595,7 @@ async function renderLint(body) {
                 <span class="ftitle">${esc(f.message || f.title || "")}</span>
                 ${nid != null ? `<button class="c2c-doc-iconbtn" data-jump="${esc(nid)}" title="Focus node">Node #${esc(nid)}</button>` : ""}
               </div>
+              ${f.subgraph_name ? `<div class="fbody" style="opacity:.75">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
               ${f.detail ? `<div class="fbody">${esc(f.detail)}</div>` : ""}
               ${fixes.length ? `<div class="ffix">${
                   fixes.map((fx, i) =>
@@ -646,14 +620,14 @@ async function renderLint(body) {
             // find this finding by index in flat order
             const allCards = Array.from(body.querySelectorAll(".c2c-doc-finding"));
             const idx = allCards.indexOf(card);
-            const flat = [...bySev.error, ...bySev.warning, ...bySev.info];
+            const flat = [...bySev.error, ...bySev.warning, ...bySev.info, ...bySev.optimization];
             const f = flat[idx];
             const fix = f && f._fixes && f._fixes[Number(b.dataset.fix)];
             if (!fix) return;
-            b.disabled = true; b.textContent = "applying...";
-            await _applyFix(fix);
-            b.textContent = "applied";
-            setTimeout(runLint, 300);
+            // L9.83 S2: preview -> dry run -> confirm -> one native undo step (never silent)
+            b.disabled = true;
+            const state = await openFixFlow(fix, card, { onApplied: () => setTimeout(runLint, 300) });
+            if (state !== "applied") b.disabled = false;
         });
     });
 }

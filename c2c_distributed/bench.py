@@ -231,3 +231,133 @@ def expert_pipeline_workload(model_high, model_low, positive, negative, latent: 
                                       scheduler, switch, pipelined=bool(cfg.get("pipelined", True)))
         return out["samples"]
     return wl
+
+
+# ── L9.82 slice 8: the A20 Part 16 benchmark schema (design section 9) ──────────────────────────────────────────────
+# Every field is present. A value that was not measured is {"value": null, "reason": ...}, never 0.
+
+PART16_FIELDS = ("label", "e2e_s", "segment_s", "startup_s", "peak_vram_bytes", "peak_ram_bytes", "cpu_util_pct",
+                 "gpu_util_pct", "inter_gpu_bytes", "worker_idle_s", "quality", "retry_overhead_s")
+
+
+def not_measured(reason: str) -> dict:
+    if not reason:
+        raise ValueError("a field that was not measured needs a reason")
+    return {"value": None, "reason": reason}
+
+
+def part16_record(**measured) -> dict:
+    unknown = sorted(set(measured) - set(PART16_FIELDS))
+    if unknown:
+        raise ValueError(f"unknown Part 16 field(s) {unknown}")
+    return {f: measured[f] if f in measured else not_measured("not reported by this workload")
+            for f in PART16_FIELDS}
+
+
+def validate_part16(rec: dict) -> dict:
+    missing = [f for f in PART16_FIELDS if f not in rec]
+    if missing:
+        raise ValueError(f"Part 16 record misses {missing}")
+    for f in PART16_FIELDS:
+        v = rec[f]
+        if v is None:
+            raise ValueError(f"{f}: null without a reason (write not_measured(reason))")
+        if isinstance(v, dict) and "value" in v and v["value"] is None and not v.get("reason"):
+            raise ValueError(f"{f}: null without a reason")
+    return rec
+
+
+class _CpuSampler:
+    """Process CPU % (psutil, 4 Hz) - mean over the run; None when psutil is missing."""
+
+    def __init__(self, every: float = 0.25):
+        self.every, self.samples, self._stop = every, [], threading.Event()
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self.ok = True
+
+    def _loop(self):
+        try:
+            import psutil
+            proc = psutil.Process()
+            proc.cpu_percent(None)
+        except Exception:  # noqa: BLE001
+            self.ok = False
+            return
+        while not self._stop.wait(self.every):
+            self.samples.append(proc.cpu_percent(None))
+
+    def __enter__(self):
+        self._t.start()
+        return self
+
+    def __exit__(self, *a):
+        self._stop.set()
+        self._t.join(timeout=2)
+
+    def value(self):
+        if not self.ok:
+            return not_measured("psutil not installed")
+        if not self.samples:
+            return not_measured("run shorter than one 0.25 s sample")
+        return round(sum(self.samples) / len(self.samples), 2)
+
+
+def _flat(results: dict):
+    parts = []
+    for k in sorted(results):
+        v = results[k]
+        for t in (v if isinstance(v, (tuple, list)) else (v,)):
+            if isinstance(t, torch.Tensor):
+                parts.append(t.detach().cpu().double().flatten())
+    return torch.cat(parts) if parts else None
+
+
+def run_part16(graph_factory: Callable, configs: list, *, name: str, out: Optional[str] = None) -> dict:
+    """Run a job graph (``graph_factory() -> JobGraph``) with workers.run_graph for each config
+    ({"devices": [...], "simulated": bool}); the first config is the quality baseline."""
+    from . import workers as W
+    rows, base = [], None
+    for cfg in configs:
+        devices = list(cfg.get("devices") or ["cpu"])
+        g = graph_factory()
+        with _RamSampler() as ram, _CpuSampler() as cpu:
+            t0 = time.perf_counter()
+            rep = W.run_graph(g, devices=devices)
+            e2e = time.perf_counter() - t0
+        wk = rep["workers"]
+        seg: dict = {}
+        for a in wk.get("attempts", []):
+            seg[a["unit"]] = round(seg.get(a["unit"], 0.0) + a["s"], 6)
+        snap = wk.get("service_snapshot") or {"workers": {}}
+        idle = {wid: round(max(0.0, e2e * w.get("slots", 1) - w.get("busy_s", 0.0)), 6)
+                for wid, w in snap["workers"].items()}
+        cuda = [d for d in devices if torch.device(d).type == "cuda"]
+        flat = _flat(g.results())
+        if base is None:
+            base = flat
+            quality = {"baseline": True, "max_abs_diff": 0.0, "psnr_db": None}
+        elif flat is None or base is None or flat.shape != base.shape:
+            quality = not_measured("results are not tensors of the baseline's shape")
+        else:
+            quality = {"baseline": False, "max_abs_diff": float((flat - base).abs().max()), "psnr_db": psnr(flat, base)}
+        rec = part16_record(
+            label=label(devices, bool(cfg.get("simulated"))),
+            e2e_s=round(e2e, 6), segment_s=seg, startup_s=wk.get("startup_s", not_measured("serial fallback")),
+            peak_vram_bytes={d: int(torch.cuda.max_memory_allocated(torch.device(d))) for d in cuda}
+            if cuda else not_measured("no CUDA device in this config"),
+            peak_ram_bytes=ram.peak or not_measured("psutil not installed"),
+            cpu_util_pct=cpu.value(),
+            gpu_util_pct=not_measured("no CUDA device in this config") if not cuda
+            else not_measured("pynvml sampling not wired into run_part16 yet"),
+            inter_gpu_bytes=not_measured("independent workers exchange no tensors between devices; comm.py has no "
+                                         "byte counter"),
+            worker_idle_s=idle, quality=quality, retry_overhead_s=wk.get("retry_overhead_s", not_measured("serial fallback")))
+        rows.append({"config": {k: v for k, v in cfg.items() if k != "devices"}, "devices": devices,
+                     "graph_done": rep["done"], "order": rep["order"], "part16": validate_part16(rec)})
+    result = {"benchmark": name, "schema": "c2c.part16/1", "host": platform.platform(), "torch": torch.__version__,
+              "rows": rows, "verdict": "NOT VERIFIED (no multi-GPU measurement)"
+              if not any(r["part16"]["label"].startswith("MEASURED_ON_") for r in rows) else "MEASURED"}
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
+    return result

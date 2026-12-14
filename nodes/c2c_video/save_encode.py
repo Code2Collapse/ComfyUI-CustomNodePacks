@@ -342,6 +342,24 @@ def write_wav_sidecar(path: str, pcm: np.ndarray, sr: int) -> None:
 
 
 _MAX_SIBLINGS = 99  # L9.449: same-run Save Video siblings in one version folder
+# L9.449: names resolve_output_path reserved (empty O_EXCL file / fresh mkdir). encode_video removes the reservation
+# when the encode raises (a refusal check or a failed write), so a refused run leaves no 0-byte file and the next run
+# still gets the base name.
+_RESERVED: set[str] = set()
+
+
+def _release_reservation(path: str) -> None:
+    if path not in _RESERVED:
+        return
+    _RESERVED.discard(path)
+    try:
+        if os.path.isdir(path):
+            import shutil
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def resolve_output_path(
@@ -398,6 +416,7 @@ def resolve_output_path(
                     os.mkdir(full_dir)
                 except FileExistsError:
                     continue
+                _RESERVED.add(full_dir)
                 return full_dir, name, rel_dir, folder_type
             raise SaveVideoError(
                 f"Folder Version: {rel_sub}/{stem} and {_MAX_SIBLINGS - 1} siblings already exist — will not overwrite."
@@ -411,6 +430,7 @@ def resolve_output_path(
                 os.close(os.open(full, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             except FileExistsError:
                 continue
+            _RESERVED.add(full)
             return full, fname, rel_path, folder_type
         raise SaveVideoError(
             f"Folder Version: {rel_sub}/{stem}.{spec.ext} and {_MAX_SIBLINGS - 1} siblings already exist — "
@@ -933,7 +953,19 @@ def _encode_sequence_oiio(
     return paths
 
 
-def encode_video(
+def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
+                 **kwargs: Any) -> dict[str, Any]:
+    """Encode; on any exception remove the name resolve_output_path reserved (L9.449), then re-raise."""
+    try:
+        return _encode_video(images, spec, path_info=path_info, **kwargs)
+    except BaseException:
+        _release_reservation(path_info[0])
+        raise
+    finally:
+        _RESERVED.discard(path_info[0])
+
+
+def _encode_video(
     images: torch.Tensor,
     spec: FormatSpec,
     *,

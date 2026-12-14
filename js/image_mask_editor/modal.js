@@ -287,7 +287,15 @@ export function openModal(node, editorId, onSaved) {
         frameMenu.style.display = frameMenu.style.display === "none" ? "flex" : "none";
         ev.stopPropagation();
     };
+    // L7.143: if the overlay was detached without closeModal (graph swap, foreign DOM cleanup), the first window
+    // event tears down every window listener instead of leaking them onto the canvas.
+    function orphaned() {
+        if (closed || overlay.isConnected) return false;
+        closeModal();
+        return true;
+    }
     function hideFrameMenu() {
+        if (orphaned()) return;
         frameMenu.style.display = "none";
     }
     function onImportChange() {
@@ -319,6 +327,7 @@ export function openModal(node, editorId, onSaved) {
     layersPanel.addEventListener("click", (ev) => ev.stopPropagation());
 
     function hideLayersPanel() {
+        if (orphaned()) return;
         layersPanel.style.display = "none";
     }
 
@@ -555,10 +564,11 @@ export function openModal(node, editorId, onSaved) {
     function closeModal() {
         if (closed) return;
         closed = true;
-        window.removeEventListener("keydown", onKeyCapture, true);
-        window.removeEventListener("keyup", onKeyUp);
-        window.removeEventListener("click", hideFrameMenu);
-        window.removeEventListener("click", hideLayersPanel);
+        // L7.143: window listeners go first, each on its own, so no later teardown step can strand them.
+        for (const [t, f, c] of [["keydown", onKeyCapture, true], ["keyup", onKeyUp, false],
+            ["click", hideFrameMenu, false], ["click", hideLayersPanel, false]]) {
+            try { window.removeEventListener(t, f, c); } catch (_) { /* ignore */ }
+        }
         importInp.removeEventListener("change", onImportChange);
         btnFrameMenu.onclick = null;
         btnLayersMenu.onclick = null;
@@ -566,8 +576,8 @@ export function openModal(node, editorId, onSaved) {
         try { layersPanel.remove(); } catch (_) { /* ignore */ }
         try { canvasRo.disconnect(); } catch (_) { /* ignore */ }
         if (node.onRemoved === onRemovedWrapper) node.onRemoved = origRemoved;
-        strip.dispose();
-        ed.dispose();
+        try { strip.dispose(); } catch (_) { /* ignore */ }
+        try { ed.dispose(); } catch (_) { /* ignore */ }
         try { overlay.remove(); } catch (_) { /* node may be gone */ }
         try { if (prevFocus?.isConnected && typeof prevFocus.focus === "function") prevFocus.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
     }
@@ -723,12 +733,13 @@ export function openModal(node, editorId, onSaved) {
         if (t) { e.preventDefault(); ed.setTool(t); highlightTool(); syncToolbarVisibility(); }
     }
     function onKeyUp(e) {
+        if (orphaned()) return;
         if (e.key === " ") ed.spacePan = false;
     }
     // Capture phase on window, so the editor sees keys before ComfyUI's window-level keybindings; a key it handled
     // goes no further. As a bubble listener added after the core one, Ctrl+Z undid the stroke AND reloaded the
     // whole graph behind the modal (ORDERS A9, L2.15).
-    function onKeyCapture(e) { onKey(e); if (e.defaultPrevented) e.stopPropagation(); }
+    function onKeyCapture(e) { if (orphaned()) return; onKey(e); if (e.defaultPrevented) e.stopPropagation(); }
     window.addEventListener("keydown", onKeyCapture, true);
     window.addEventListener("keyup", onKeyUp);
 

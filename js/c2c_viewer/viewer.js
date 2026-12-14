@@ -67,6 +67,8 @@ const STYLE_ID = "c2c-viewer-v1";
 const CSS = `
 .c2cv { display:flex; flex-direction:column; gap:${GAP}px; padding:${PAD}px; height:100%; box-sizing:border-box;
   min-width:0; user-select:none; }
+.c2cv-host { display:flex; flex-direction:column; height:100%; min-width:0; box-sizing:border-box; }
+.c2cv-host > .c2cv { flex:1 1 auto; min-height:0; }
 .c2cv-head { display:flex; align-items:center; gap:6px; height:${ROWS[0]}px; min-width:0; flex:none; }
 .c2cv-steps { display:flex; gap:4px; flex:none; }
 .c2cv-step { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 8px; border-radius:10px;
@@ -291,6 +293,10 @@ export function createViewer(node, opts) {
     // ── DOM ─────────────────────────────────────────────────────────────────────────────────────────────────────
     const root = el("div", "c2c-ui c2cv");          // c2c-ui: the --cu tokens and the primitives' styles live there
     keepEvents(root);
+    // What the frontend mounts. Nodes 2.0 puts the widget element back into the node on every update, which pulled the
+    // viewer out of the fullscreen overlay and left a blank page; the host stays in the node and only `root` moves.
+    const host = el("div", "c2cv-host");
+    host.append(root);
 
     const head = el("div", "c2cv-head");
     const steps = el("div", "c2cv-steps");
@@ -430,13 +436,14 @@ export function createViewer(node, opts) {
             root.parentNode?.insertBefore(fsMark, root);
             fsOverlay = el("div", "c2c-ui c2cv-fs");
             Object.assign(fsOverlay.style, { position: "fixed", inset: "0", zIndex: "10000", display: "flex",
-                flexDirection: "column", padding: "8px", boxSizing: "border-box", background: "var(--cu-bg, #0b0d18)" });
+                flexDirection: "column", padding: "8px", boxSizing: "border-box", background: "var(--cu-ground)" });
             keepEvents(fsOverlay);
             root.classList.add("c2cv--fs");
             Object.assign(root.style, { flex: "1 1 auto", height: "100%", minHeight: "0" });
             view.style.flex = "1 1 auto";
             fsOverlay.append(root);
             document.body.append(fsOverlay);
+            syncViewHeight();
             fsKey = (e) => {
                 if (e.key !== "Escape") return;
                 e.preventDefault(); e.stopPropagation();
@@ -452,6 +459,7 @@ export function createViewer(node, opts) {
             if (fsMark?.parentNode) fsMark.parentNode.replaceChild(root, fsMark);
             fsOverlay.remove();
             fsOverlay = fsMark = null;
+            syncViewHeight();
             opts.onLayout?.();
         }
         fsBtn.textContent = on ? "Close ✕" : "⛶";
@@ -1717,6 +1725,7 @@ export function createViewer(node, opts) {
     /** The view's minimum height follows the panel's own width: Nodes 2.0 fits the node to its content, so a view
      *  that only flexed into the space shrank to VIEW_MIN there (live check 2026-10-29). */
     function syncViewHeight() {
+        if (fsOverlay) { view.style.minHeight = `${VIEW_MIN}px`; return; }   // fullscreen: shrink, keep the rows on screen
         const inner = root.clientWidth - PAD * 2 - 2;
         if (inner <= 0) return;
         const h = `${viewHeight(inner)}px`;
@@ -1818,6 +1827,6 @@ export function createViewer(node, opts) {
     setStatus("");
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
-    return { root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
+    return { root: host, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
         get live() { return !!st.live; }, get busy() { return st.busy; } };
 }

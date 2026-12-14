@@ -213,10 +213,12 @@ class MaskTrackerMEC:
                     "tooltip": "[propagate sam2_video mode] point prompts",
                 }),
                 # [stabilize] - appended after the existing inputs so saved Mask Tracker values keep their positions
-                "stabilize_temporal_mode": (["none", "gaussian", "raft_flow"], {
+                "stabilize_temporal_mode": (["none", "gaussian", "raft_flow", "dis_flow"], {
                     "default": "none",
                     "tooltip": "[stabilize] none = integrity report only; gaussian = smooth across frames; "
-                               "raft_flow = blend each frame with the flow-warped previous one."}),
+                               "raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent "
+                               "or not downloadable it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, "
+                               "NO weights, approximate, CPU (about 2 s per 1080p frame)."}),
                 "stabilize_blend": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "[stabilize] mix factor: 1.0 = pure warped-previous, 0.0 = current only."}),
@@ -260,8 +262,9 @@ class MaskTrackerMEC:
                 # L9.262: appended LAST so saved values keep their positions; the pack's download consent (L7.97)
                 "allow_download": ("BOOLEAN", {"default": False,
                     "tooltip": "[stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about "
-                               "4 MB) if they are not on this machine yet. Off: an existing copy is used; none = a "
-                               "plain message."}),
+                               "4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, "
+                               "classical DIS flow (approximate, no weights) runs instead and the warning says so "
+                               "(C2C setting 'Model-free fallbacks' off: the mask passes through unchanged)."}),
             },
         }
 
@@ -436,8 +439,12 @@ class MaskTrackerMEC:
                 a.get("stabilize_sigma", 1.0), a.get("stabilize_device", "cuda"),
                 a.get("stabilize_drop_threshold", 0.40), a.get("stabilize_jump_threshold", 0.15))
         label = f"stabilize:{a.get('stabilize_temporal_mode', 'none')}"
-        if "[raft_flow] not applied" in (warning or ""):     # audit 2026-11-27: never label a passthrough as raft_flow
+        if "] not applied" in (warning or ""):     # audit 2026-11-27: never label a passthrough as raft_flow
             label += " (NOT applied - mask passed through, see warning)"
+        elif "[raft_flow -> dis_flow]" in (warning or ""):   # L7.89: say which flow really ran
+            label += " (ran as dis_flow: RAFT weights not available, classical approximate - see warning)"
+        elif a.get("stabilize_temporal_mode") == "dis_flow" and '"flow_engine"' in (integrity or ""):
+            label += " (classical OpenCV DIS, no weights, approximate)"
         return (out, video, 0.0, integrity, label, warning)
 
     def _execute_impl(self, mode,
@@ -480,9 +487,10 @@ class MaskTrackerMEC:
             return self._mode_consistency(
                 metric, video, mask, binarize_threshold,
             )
-        # Fallback
-        return (_empty_mask_like(video, mask), _empty_image_like(video),
-                0.0, "{}", mode)
+        # L7.55: an unknown (stale / hand-edited) mode used to return an all-black mask; stop instead.
+        raise ValueError(
+            f"Mask Track (MEC): unknown mode {mode!r}. Valid modes: {', '.join(map(str, self.MODES))}."
+        )
 
     # ── motion ───────────────────────────────────────────────────────
     def _mode_motion(self, video, *args):
@@ -557,7 +565,7 @@ class MaskTrackerMEC:
 
 NODE_CLASS_MAPPINGS = {"MaskTrackerMEC": MaskTrackerMEC}
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MaskTrackerMEC": "Mask Tracker — Motion/Propagate/Anchor/Consistency",
+    "MaskTrackerMEC": "Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize",
 }
 
 

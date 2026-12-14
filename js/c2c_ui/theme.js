@@ -787,7 +787,7 @@ const CSS = `
   background: var(--cu-raised);
   color: var(--cu-ink-soft);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -814,7 +814,7 @@ const CSS = `
 .c2c-ui-editor .c2c-ui-chart__copy {
   flex-shrink: 0;
   padding: 2px 8px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .c2c-ui .c2c-ui-chart__header,
@@ -832,7 +832,7 @@ const CSS = `
   padding: 2px 8px;
   border-radius: 4px;
   border: 1px solid var(--cu-edge);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--cu-ink-dim);

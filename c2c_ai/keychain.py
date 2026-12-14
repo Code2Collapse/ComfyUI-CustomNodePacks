@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import Iterable
 
 log = logging.getLogger("c2c_ai.keychain")
@@ -35,6 +36,36 @@ def _kr():
             "The 'keyring' package is required for secure API key storage. "
             "Install it with:  pip install keyring   (or: pip install \"c2c[ai]\")"
         ) from exc
+
+
+# L9.492: Linux Secret Service (D-Bus) can block forever in a headless session; the periodic AI probe reached
+# get() during startup and hung ComfyUI. Every keyring call is bounded; after one timeout the keyring is skipped
+# for the rest of the process and get() falls back to env / secrets_store.
+_KR_TIMEOUT_S = float(os.environ.get("C2C_KEYRING_TIMEOUT", "2.0") or 2.0)
+_KR_STUCK = False
+
+
+def _kr_call(fn, *args):
+    global _KR_STUCK
+    if _KR_STUCK:
+        raise RuntimeError("keyring disabled after an earlier timeout")
+    box: dict = {}
+
+    def _run():
+        try:
+            box["v"] = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            box["e"] = exc
+
+    t = threading.Thread(target=_run, name="c2c-keychain", daemon=True)
+    t.start()
+    t.join(_KR_TIMEOUT_S)
+    if t.is_alive():
+        _KR_STUCK = True
+        raise RuntimeError(f"keyring did not answer within {_KR_TIMEOUT_S:.1f}s; skipped for this session")
+    if "e" in box:
+        raise box["e"]
+    return box.get("v")
 
 
 # Known canonical key names — features should reference these constants
@@ -95,7 +126,7 @@ def get(name: str) -> str | None:
          actually authenticate after bootstrap.
     """
     try:
-        v = _kr().get_password(SERVICE, name)
+        v = _kr_call(_kr().get_password, SERVICE, name)
         if v:
             return v
     except Exception as exc:
@@ -131,14 +162,14 @@ def set_(name: str, value: str) -> None:
     """Store / overwrite a secret. Raises on backend failure."""
     if not value:
         raise ValueError("refusing to store empty secret")
-    _kr().set_password(SERVICE, name, value)
+    _kr_call(_kr().set_password, SERVICE, name, value)
     log.info("keychain: stored %s (%d chars)", name, len(value))
 
 
 def delete(name: str) -> bool:
     """Remove a secret. Returns True if it existed, False if not."""
     try:
-        _kr().delete_password(SERVICE, name)
+        _kr_call(_kr().delete_password, SERVICE, name)
         return True
     except Exception:
         return False

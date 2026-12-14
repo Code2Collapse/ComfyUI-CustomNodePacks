@@ -71,7 +71,7 @@ CustomNodePacks checks its neighbours in `custom_nodes` when it loads (`_c2c_omn
 When such a folder exists, CustomNodePacks does **not** register its 15 Magnific nodes. The console says "[C2C]
 ComfyUI-OmniScale is installed: its API-key nodes provide Magnific*; CustomNodePacks' sign-in copy is not
 registered". OmniScale registers the same 15 node ids, so saved workflows still load. Those nodes take an API key
-(Settings → C2C → OmniScale → API key), not a sign-in. The pack then registers 86 nodes instead of 101 (README).
+(Settings → C2C → OmniScale → API key), not a sign-in. The pack then registers 92 nodes instead of 107 (README).
 
 - Set the environment variable `C2C_MAGNIFIC_KEEP_CNP=1` before starting ComfyUI to keep this copy registered
   anyway. Both packs then register the same ids, and ComfyUI keeps whichever loads last.

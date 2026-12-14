@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from .handle import C2CVideo
-from .probe import get_index_table
+from .probe import av_open_lenient, get_index_table
 
 
 class LazyAudio(Mapping[str, Any]):
@@ -46,7 +46,7 @@ class LazyAudio(Mapping[str, Any]):
         import av
         import numpy as np
 
-        container = av.open(self._path)
+        container = av_open_lenient(self._path)
         try:
             streams = [s for s in container.streams.audio if s.index == self._stream_index]
             if not streams:

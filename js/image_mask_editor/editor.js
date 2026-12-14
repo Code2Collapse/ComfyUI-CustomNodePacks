@@ -764,7 +764,7 @@ export class IMEEditor {
         if (src.kind === "plan" && native) {
             const tok = src.url(0).match(/token=([^&]+)/);
             if (tok) {
-                return `/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${idx | 0}&max=0&fmt=png`;
+                return api.apiUrl(`/c2c/frames/thumb?token=${encodeURIComponent(tok[1])}&i=${idx | 0}&max=0&fmt=png`);
             }
         }
         return src.url(idx);
@@ -866,6 +866,7 @@ export class IMEEditor {
         const needStore = this.storedFrames.has(idx) && !this.frameLayers.has(idx);
         if (needStore) {
             await this._loadFrameFromStore(idx);
+            if (!this._tileCache) return;   // L7.143: disposed while loading
         } else if (!this.frameLayers.has(idx)) {
             const m = new Map();
             for (const layer of this.layerManifest.layers) {
@@ -883,6 +884,7 @@ export class IMEEditor {
             this.masks.set(idx, this.merged);
         }
         await this._loadImageFrame(idx);
+        if (!this._tileCache) { this._releaseBitmap(); return; }   // L7.143: the modal closed while the frame loaded
         this._tileCache.markAllStale();
         this._outlineBufStale = true;
         this._outlineDirty = null;
@@ -902,7 +904,9 @@ export class IMEEditor {
         this._releaseBitmap();
         const url = this.frameUrl(idx, true);
         try {
+            if (!url) return;
             const r = await fetch(url);
+            if (!r.ok) throw new Error(`frame ${idx | 0} HTTP ${r.status}`);   // L7.151: no bitmap from an error page
             const blob = await r.blob();
             this.imageBitmap = await createImageBitmap(blob);
             const c = document.createElement("canvas");

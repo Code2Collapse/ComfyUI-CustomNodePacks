@@ -1242,6 +1242,47 @@ function fxArcadeChomp(ctx, info, t) {
     return n;
 }
 
+// ── the five riders (L9.510): one small figure runs along every wire, output to input. Our own drawings. ──
+const _BUG = [["X.....X", ".X.X.X.", ".XXXXX.", "XX.X.XX", "..X.X.."], ["..X.X..", ".XXXXX.", "XX.X.XX", ".XXXXX.", "X.....X"]];
+const RIDERS = {
+    pacman(c, s) {                                                // a round robot with a hinged jaw
+        const jaw = 0.12 + 0.5 * Math.abs(Math.sin(s * 11));
+        c.fillStyle = "#188f96"; c.beginPath(); c.arc(0, 0, 11, jaw, Math.PI + jaw * 0.4); c.closePath(); c.fill();
+        c.fillStyle = "#35d6c8"; c.beginPath(); c.arc(0, 0, 12, Math.PI - jaw * 0.4, TAU - jaw); c.closePath(); c.fill();
+        c.strokeStyle = "#d8fffb"; c.lineWidth = 1.6; c.beginPath(); c.moveTo(-3, -11); c.lineTo(-6, -18); c.stroke();
+        c.fillStyle = "#ff7a4d"; c.beginPath(); c.arc(-6, -19, 2.2, 0, TAU); c.fill(); c.fillStyle = "#07081a"; c.fillRect(0, -8, 6, 4);
+    },
+    coin(c, s) {
+        c.scale(Math.abs(Math.cos(s * 6)) * 0.82 + 0.18, 1); c.fillStyle = "#ffcf33"; c.strokeStyle = "#b07a12"; c.lineWidth = 2.4;
+        c.beginPath(); c.arc(0, 0, 11, 0, TAU); c.fill(); c.stroke(); c.beginPath(); c.moveTo(-4.5, 0.5); c.lineTo(-1, 4); c.lineTo(5, -4); c.stroke();
+    },
+    ring(c, s) {
+        c.scale(Math.abs(Math.cos(s * 6)) * 0.9 + 0.1, 1); c.strokeStyle = "#ffd54a"; c.lineWidth = 4; c.beginPath(); c.arc(0, 0, 11, 0, TAU); c.stroke();
+        c.strokeStyle = "#fff3b0"; c.lineWidth = 1.3; c.beginPath(); c.arc(0, 0, 8, 0, TAU); c.stroke();
+    },
+    star(c, s) {
+        c.rotate(s * 3); c.fillStyle = "#ffe34a"; c.strokeStyle = "#e0a815"; c.lineWidth = 1.6; c.beginPath();
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 6 : 13; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+        c.closePath(); c.fill(); c.stroke();
+    },
+    invader(c, s) {
+        c.fillStyle = "#a6e3a1"; _BUG[Math.sin(s * 9) > 0 ? 0 : 1].forEach((row, y) => { for (let x = 0; x < 7; x++) if (row[x] === "X") c.fillRect((x - 3.5) * 3, (y - 2.5) * 3, 2.7, 2.7); });
+    },
+};
+const _rider = (id) => ({ dur: () => 1400, draw(ctx, i, t) {
+    if (t < 0 || t >= 1400) return 0;
+    const u = t / 1400;
+    for (const l of i.links) {
+        const L = l.g.lut();
+        ctx.save(); ctx.fillStyle = "#fff3b0";
+        for (let k = 1; k <= 3; k++) { if (u - k * 0.035 < 0) break; pointAtArc(L.lut, u - k * 0.035, _P); ctx.globalAlpha = 0.3 * (1 - k / 4); ctx.beginPath(); ctx.arc(_P[0], _P[1], 4, 0, TAU); ctx.fill(); }
+        ctx.globalAlpha = 1; pointAtArc(L.lut, u, _P); tangentAtArc(L.lut, u, _T);
+        ctx.translate(_P[0], _P[1]); if (_T[0] < 0 && id === "pacman") ctx.scale(-1, 1);
+        RIDERS[id](ctx, t / 1000); ctx.restore();
+    }
+    return i.links.length;
+} });
+
 /** Registry: dur(info) -> ms ; draw(ctx, info, tMs, scale) -> items drawn (0 = nothing this frame). */
 export const FX = Object.freeze({
     "signal-sweep": { dur: (i) => sweepDuration(i.maxLevel),
@@ -1255,6 +1296,7 @@ export const FX = Object.freeze({
     "cyber-cascade": { dur: (i) => 1100 + _lvStagger(i, 70), draw: fxCyberCascade },
     "ember-flare": { dur: (i) => 1000 + _lvStagger(i, 60), draw: fxEmberFlare },
     "arcade-chomp": { dur: () => 1200, draw: fxArcadeChomp },
+    ...Object.fromEntries(Object.keys(RIDERS).map((id) => [id, _rider(id)])),
 });
 /** Back-compat: the wave-1 direct draw functions. */
 export const FX_DRAW = Object.freeze({ "signal-sweep": drawSignalSweep, "web-swing": drawWebSwing });

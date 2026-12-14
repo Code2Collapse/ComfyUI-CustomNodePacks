@@ -356,6 +356,17 @@ _SEV_W_EDGE_IOU       = 14.0
 _SEV_W_TRUNCATION     =  6.0
 
 
+def _components_count_is_exact() -> bool:
+    """L7.55: False when neither cv2 nor scipy is importable; the count then falls back to 1/0 (a guess)."""
+    if HAS_CV2:
+        return True
+    try:
+        import scipy.ndimage  # type: ignore  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _connected_components_count(binary_np) -> int:
     """Count 4-connected components in a HxW uint8 binary mask."""
     if HAS_CV2:
@@ -735,7 +746,8 @@ def _build_explanation(
     if mq is not None:
         lines.append("--- Mask quality (batch mean) ---")
         lines.append(f"  Coverage:           {mq['coverage'].mean().item()*100:.2f}%")
-        lines.append(f"  Components:         {mq['fragmentation'].mean().item():.0f}")
+        _cc_note = "" if _components_count_is_exact() else " (approximate: cv2 and scipy unavailable, 1 = any mask)"
+        lines.append(f"  Components:         {mq['fragmentation'].mean().item():.0f}{_cc_note}")
         lines.append(f"  Interior holes:     {mq['holes_frac'].mean().item()*100:.2f}% of mask area")
         lines.append(f"  Boundary jagged:    {mq['jaggedness'].mean().item():.2f} (round=1.00)")
         lines.append(f"  Soft-alpha pixels:  {mq['bimodality'].mean().item()*100:.2f}%")

@@ -17,6 +17,7 @@ imported lazily and ``STATUS`` reflects whether the import succeeds.
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 from typing import Any, Dict, Optional, Tuple
@@ -44,9 +45,10 @@ def _have_transformers() -> bool:
 
 
 def _have_ultralytics() -> bool:
+    """Installed? Not imported here: this runs while ComfyUI starts, and importing ultralytics makes it look up
+    an internet address, which can stall when DNS is slow (L9.488). load() imports it when the backend is used."""
     try:
-        import ultralytics  # noqa: F401
-        return True
+        return importlib.util.find_spec("ultralytics") is not None
     except Exception:
         return False
 

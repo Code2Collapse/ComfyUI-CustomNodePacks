@@ -71,9 +71,11 @@ export function migrateStyle(raw) {
 /** Completion FX (round-5 plan section B): ONE completion system, setting mec.noodle.completion_fx. */
 export const FX_BUILT = Object.freeze(["signal-sweep", "web-swing", "plasma-clash", "warp-jump", "comic-burst",
     "cyber-cascade", "ember-flare", "arcade-chomp"]);
-export const FX_IDS = Object.freeze(["off", ...FX_BUILT, "random"]);
-/** Old mec.noodle.completion_fx values (arcade sprites) and the retired full-screen celebration
- *  styles (c2c.completion_fx.style) -> generic FX. */
+/** The five small riders of before L9.424 (one runs along every wire), back under their old names. Not in "random". */
+export const FX_RIDERS = Object.freeze(["pacman", "coin", "ring", "star", "invader"]);
+export const FX_IDS = Object.freeze(["off", ...FX_BUILT, "random", ...FX_RIDERS]);
+/** Names of the full-screen effects (c2c.completion_fx.style) -> the nearest wire effect, for callers that ask the
+ *  wires for one. The five rider names are real wire effects again (L9.510), so FX_IDS answers them first. */
 export const LEGACY_FX_ALIAS = Object.freeze({
     "pacman": "arcade-chomp", "coin": "signal-sweep", "ring": "signal-sweep",
     "star": "signal-sweep", "invader": "arcade-chomp",
@@ -83,6 +85,8 @@ export const LEGACY_FX_ALIAS = Object.freeze({
     "dragonball": "comic-burst", "street-fighter": "comic-burst", "mortal-kombat": "comic-burst",
     "doom": "ember-flare", "elden-ring": "ember-flare", "halo": "warp-jump", "sonic": "warp-jump",
     "space-invaders": "arcade-chomp", "tetris": "arcade-chomp", "mario": "arcade-chomp",
+    "stranger": "ember-flare", "trophy": "signal-sweep", "level-up": "signal-sweep", "pokemon": "plasma-clash",
+    "minecraft": "arcade-chomp", "zelda": "signal-sweep", "gta": "cyber-cascade", "metroid": "comic-burst", "among-us": "warp-jump",
 });
 export function migrateFx(raw) {
     if (raw === undefined || raw === null || raw === "") return null;

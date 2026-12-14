@@ -114,7 +114,11 @@ def low_pass(x: torch.Tensor, radius: float) -> torch.Tensor:
         return x
     cache = _LP_CACHE
     if cache is not None:
-        key = (x.data_ptr(), x._version, tuple(x.shape), tuple(x.stride()), str(x.dtype), str(x.device),
+        # L9.493: inference tensors (every IMAGE core hands over under inference_mode) have no version
+        # counter - reading x._version raised "Inference tensors do not track version counter". They are
+        # never mutated inside this block, so identity plus storage is the key for them.
+        version = -1 if x.is_inference() else x._version
+        key = (x.data_ptr(), version, tuple(x.shape), tuple(x.stride()), str(x.dtype), str(x.device),
                float(radius))
         hit = cache.get(key)
         if hit is not None and hit[0] is x:

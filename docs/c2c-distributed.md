@@ -242,7 +242,7 @@ model memory; never use it for speed.
 
 | Failure | Behaviour |
 |---|---|
-| Model class without a sequence adapter (VACE, Wan Animate, S2V, Flux, SDXL, ...) | batch split only (cond / uncond, image batches, tiles); the node's report says so. ControlNet residuals are cut with the batch |
+| Model class without a sequence adapter (Wan Animate, S2V, Flux, SDXL, ...) | batch split only (cond / uncond, image batches, tiles); the node's report says so. ControlNet residuals are cut with the batch |
 | Another node patches the transformer blocks or sets an attention override after this one | refused at run time, naming the patch ("put C2C Multi-GPU Split last") - never a silently wrong picture |
 | A node patched the transformer blocks BEFORE this one (core's MiniMax H3 Fun ControlNet, a block cache) | refused when the node runs (A27 GPU-002). Until 2026-11-13 the token split silently REPLACED those patches, so the ControlNet stopped working without a word |
 | ControlNet / control conditioning | refused at run time (not supported yet) |
@@ -289,7 +289,7 @@ model memory; never use it for speed.
 | 2b | Multi-process ranks over NCCL / gloo (`procrun.ProcessRanks`, A27 GPU-008) | runtime + self-test done: exact USP across processes, failure detection < 0.5 s, no orphans (gloo CPU ranks in WSL = SIMULATED); NCCL on GPUs CODE_COMPLETE_HARDWARE_UNVERIFIED |
 | 2b' | ComfyUI model in worker processes (raylight's actor model, GPU-009); FSDP2 weight sharding (L9.216 M2 / M3) | design / >= 2-GPU Linux box needed |
 | 2c | Batch (CFG) split x sequence parallel | done (Wan) |
-| 2d | ControlNet; more adapters (VACE, Animate, Flux, LTX); H3 cond / uncond on separate GPU groups (H3 calls run batch 1) | to do |
+| 2d | ControlNet; more adapters (VACE, Animate, Flux, LTX); H3 cond / uncond on separate GPU groups (H3 calls run batch 1) | VACE adapter done (`VaceWanAdapter`, L9.43, 4ae2e55); ControlNet, Animate, Flux, LTX and H3 GPU groups to do |
 | 3 | Data-parallel fan-out to Farm backends, collector | to do |
 | 4 | Tile work-stealing upscale / refine | tile-task service and dispatch code built (`tasks.py`, `tiles.py`, `tile_dispatch.py`; L9.214 / L9.215), tested with CPU workers; the multi-GPU replica provider is not built and multi-GPU speed is NOT VERIFIED |
 

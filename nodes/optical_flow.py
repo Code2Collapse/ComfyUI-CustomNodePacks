@@ -42,6 +42,14 @@ def _grid_from_flow(flow_bchw: torch.Tensor) -> torch.Tensor:
     return torch.stack((nx, ny), dim=-1)
 
 
+# L7.89: display label -> compute_flow backend id. Order matters: the first one is the default.
+_BACKENDS = {
+    "auto (RAFT, else Lucas-Kanade)": "auto",
+    "classical DIS (OpenCV, no weights, approximate)": "opencv_dis",
+    "classical Farneback (OpenCV, no weights, approximate)": "opencv_farneback",
+}
+
+
 class OpticalFlowMEC:
     DESCRIPTION = ("Dense optical flow re-vector. RAFT primary, LK pyramid fallback. "
                    "Re-vectoring is restricted to the mask region; rest is untouched.")
@@ -75,13 +83,20 @@ class OpticalFlowMEC:
                                      "step": 0.05,
                                      "tooltip": "Multiply the motion: 1 = all the way to frame_b, 0.5 = half way, "
                                                 "-1 = the opposite way."}),
+                # L7.89: appended last, default = the old behaviour (saved workflows load unchanged).
+                "flow_backend": (list(_BACKENDS), {"default": next(iter(_BACKENDS)),
+                                 "tooltip": "auto = RAFT when its weights are installed, else Lucas-Kanade (as "
+                                            "before). The 'classical' choices use OpenCV only and need NO model "
+                                            "weights; they are approximate (weak on flat areas, big motion, "
+                                            "occlusions) - not RAFT inference."}),
             },
         }
 
     def revector(self, frame_a, frame_b, iters, consistency_thr,
-                 mask=None, scale=1.0):
+                 mask=None, scale=1.0, flow_backend=None):
+        backend = _BACKENDS.get(flow_backend, "auto") if flow_backend else "auto"
         flow_bhw2, warped, consistency, bwd_bhw2 = compute_flow(
-            frame_a, frame_b, iters=iters, consistency_thr=consistency_thr, return_bwd=True,
+            frame_a, frame_b, iters=iters, consistency_thr=consistency_thr, return_bwd=True, backend=backend,
         )
         # L9.196: re-vectoring a TOWARD b samples a at x + flow(b -> a); it used the forward flow (a -> b), which
         # moved a's content against the motion (measured: the result was further from b than a itself). The flow
@@ -131,4 +146,4 @@ try:
 except ImportError:  # pragma: no cover - loaded outside the pack
     declare_layout = None
 if declare_layout is not None:
-    declare_layout(OpticalFlowMEC, sections(Flow=["iters", "consistency_thr"]))
+    declare_layout(OpticalFlowMEC, sections(Flow=["iters", "consistency_thr", "flow_backend"]))

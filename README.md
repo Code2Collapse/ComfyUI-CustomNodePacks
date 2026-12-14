@@ -47,6 +47,10 @@
 
 ## Overview
 
+> **Recent changes (2026-12-11).** **24 new movie scenes for the end of a run**, 34 film scenes in all: John Wick, Joker, The Lord of the Rings, Batman, Superman, The Flash, Avengers, Doctor Strange, Spider-Verse, Jurassic Park, Dune, Godzilla, Akira, Mad Max: Fury Road, Terminator 2, Interstellar, Inception, Back to the Future, Pirates of the Caribbean, Kill Bill, Everything Everywhere All at Once, Alien, Oppenheimer and Blade Runner 2049. The web swing is now Spider-Man, in one of two suits. The saber duel and the light grid race were redrawn. Every scene is drawn in code; no film pictures, music or logo files are included, and this pack is not connected with the films or their owners. A scene is loaded only when it plays; the first play of some scenes can start a moment later while the graphics card gets ready. Choose one in **Settings > C2C > Celebrations** or right-click the canvas > *Finish scene* > *Film scenes*. The default is still the effect on the wires. Guide: [docs/finish-effects.md](docs/finish-effects.md). **C2C Align** has an on/off switch and an options card (snap distance, snap mode, equal spacing, colour, thickness, pause key, shortcuts, groups, minimum gap): **C2C button > Align**, right-click the canvas > *C2C Align*, or **Settings > C2C > Align & guides**. While ComfyUI's own smart guides are on, C2C draws no lines and does not snap during a drag; one button in the card switches to the C2C guides. Guide: [docs/align-and-guides.md](docs/align-and-guides.md). In Nodes 2.0, resizing a node from a top corner with the guide lines on no longer moves it sideways.
+>
+> **Recent changes (2026-12-10).** **Finish effects are back, and there are new ones.** Ten **film scenes** play full screen after a run: saber duel, light grid race, web swing with the COMPLETED board, code rain, neon noir corridor, night drive, golden blade, beam trap, ring world and voxel night. All are our own drawings, made in code. The **32 earlier effects** (confetti, tron, saber-duel, matrix, portal, ...) are selectable again under their old names, so an old saved choice plays its own effect; a few figures, emblems and phrases in them are now our own. The five small wire riders (pacman, coin, ring, star, invader) are back too. Choose in **Settings > C2C > Celebrations** (*Choose and preview...* shows a picture of each one) or right-click the canvas > *Finish scene*. You can set the title text, length, intensity, picture size, a random set and "only when the queue is done". The default stays the effect on the wires, with sound off. A click or Esc skips a scene and still reaches what is under it; reduced motion and Lite mode play nothing.
+>
 > **Recent changes (2026-12-05).** **Anamorphic / pixel aspect in Load Video (C2C) and Save Video (C2C)**: Load reads the clip's pixel aspect (SAR) and shows a PAR chip; the new `par_mode` option can resample to square pixels in float. Save keeps a squeezed master's SAR by default, or can re-squeeze to the source or tag a custom PAR. Previews draw at the true display aspect. Defaults give the same output as before.
 >
 > **Recent changes (2026-12-03).** **Widget cards** on C2C nodes: drag a number to scrub it, double-click to type, long choice lists become a dropdown, and a **?** badge opens a help card (Settings > Appearance; both can be switched off). **Wire styles**: 45 noodle styles and 8 completion effects drawn above the nodes, which switch to one plain line while you pan or drag so the canvas stays fast. **Mask + Matting (MaskOpsMEC)**: several objects that add or cut, keep/take-away points and boxes, brush, erase and lasso, per-frame keyframes, undo/redo (W P R B E L keys), plus a new `output_mode` (soft / hard / both) and a `binary_mask` output appended last, so saved workflows keep their links. New experimental **Frequency-Energy CFG (C2C)** guidance node. Tested with unit tests and live in both renderers; not yet A/B-tested on real models.
@@ -56,12 +60,12 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **108** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **107** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
 | Vault | 6 |
-| Folder Incrementer | 5 |
+| Folder Incrementer | 3 |
 | Render farm | 3 |
 | C2C Distributed | 4 |
 | Fluid Shots/Audio | 3 |
@@ -69,6 +73,7 @@
 | MaskEditControl | 9 |
 | Image Mask Editor | 1 |
 | Model analysis | 1 |
+| LoRA Inspect | 1 |
 | Face Fixer | 1 |
 | Mask + Matting | 5 |
 | Layer Effects | 1 |
@@ -103,7 +108,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 108 nodes loaded (Vault 6, Folder Incrementer 5, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 107 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -248,7 +253,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[MEC] Loaded 44 MaskEditControl nodes.` in the console to confirm.
+Look for `[C2C] CustomNodePacks: 107 nodes loaded (...)` in the console to confirm (the number changes between versions).
 
 ---
 
@@ -287,7 +292,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 
@@ -331,7 +336,7 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Face Landmarks (Facepoints, 620 + 68/98) | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
+| Face Landmarks | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
 
 ### 🐺 C2C/🧰 Core/Frequency
 
@@ -406,13 +411,15 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | Image Mask Editor (C2C) | [`ImageMaskEditorC2C`](NODE_REFERENCE.md#imagemaskeditorc2c) | Paint a mask over the image that actually reaches this node. |
 | Mask Placement — Prompt/Ref → Place → Track | [`MaskPlacementMEC`](NODE_REFERENCE.md#maskplacementmec) | Universal mask placement: source an alpha (wire a mask, or give a text prompt + SAM model and it segments the object for you), place it with a draggable 4-corner perspective quad, and propagate across the video. |
-| Mask Combine (C2C) | `MaskCombineMEC` | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
+| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
 | Mask Tools (C2C) | [`MaskToolsMEC`](NODE_REFERENCE.md#masktoolsmec) | Keyers and matte operations in one node: colour, luma and difference keys; grade (gain, gamma, clamp, invert, black / white point, lift, offset - as Nuke Grade); grow or shrink each side (left / right / up / down) with a feather; combine two mattes; gradient; grain; motion blur; edge spread; channel |
+| Sectional Split Mask (Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, the other actor at full resolution). |
 
 ### 🐺 C2C/🧰 Core/Model Analysis
 
 | Node | id | What it does |
 |---|---|---|
+| LoRA Inspect | `LoRAInspectorMEC` | Reads a LoRA file (nothing is applied) and reports which keys the connected `model` / `clip` would really apply (same key map as Load LoRA), unmatched keys and the size of each change; `base_weights` also compares each change with the base weight. Outputs `report`, `report_json`, `verdict`. |
 | VAE Inspect | [`VAEBlockInspectorMEC`](NODE_REFERENCE.md#vaeblockinspectormec) | Inspect a VAE's per-block weight statistics and outlier tensors, or compare two VAEs block by block (cosine similarity) - for checking merges and broken checkpoints. |
 
 ### 🐺 C2C/🧰 Core/Paint
@@ -434,6 +441,12 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | PAR Desqueeze (C2C, anamorphic → square px) | [`PARDesqueezeMEC`](NODE_REFERENCE.md#pardesqueezemec) | Convert an anamorphic plate to SQUARE pixels before AI processing (Nuke: 4448x3840 @ PAR 1.7266 → 7680x3840 at 2:1). |
 | PAR Resqueeze (C2C, back to plate) | [`PARResqueezeMEC`](NODE_REFERENCE.md#parresqueezemec) | Return an AI-processed square-pixel frame to the plate's original pixel dimensions (PAR metadata is reapplied in Nuke). |
+
+### 🐺 C2C/🧰 Core/Pose
+
+| Node | id | What it does |
+|---|---|---|
+| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. **Open editor** resizes a person, snake, bird or anything else part by part (length, width, turn, anchor pin, keyframes, free cage, mask paint) and gives the resized plate with the hole filled from other frames. |
 
 ### 🐺 C2C/🧰 Core/Preview
 
@@ -507,10 +520,8 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Folder Version Check (deprecated) | [`FolderIncrementerReset`](NODE_REFERENCE.md#folderincrementerreset) | Report the current version state for a label/date folder. |
 | Folder Version Control (check / set) | [`FolderVersionControl`](NODE_REFERENCE.md#folderversioncontrol) | Check or set the version counter for a label/date folder. |
 | Folder Version Incrementer | [`FolderIncrementer`](NODE_REFERENCE.md#folderincrementer) | Auto-incrementing per-label / per-date version counter. |
-| Folder Version Set (deprecated) | [`FolderIncrementerSet`](NODE_REFERENCE.md#folderincrementerset) | Reserve version slots by creating empty placeholder directories under <base>/<label>/<MM-DD-YYYY>/. |
 | Folder Version Variant (per output) | [`FolderVersionVariant`](NODE_REFERENCE.md#folderversionvariant) | Give one output its own prefix or suffix while keeping the version the Folder Version Incrementer decided. |
 | Parameter History | [`ParameterHistoryMEC`](NODE_REFERENCE.md#parameterhistorymec) | Query the parameter history database. |
 
@@ -555,6 +566,66 @@ CustomNodePacks registers **101 nodes** (86 when ComfyUI-OmniScale is installed:
 | Viewer helper: Detect | [`C2CViewerDetect`](NODE_REFERENCE.md#c2cviewerdetect) | Viewer helper (hidden): finds objects on one frame (text, points or boxes) for the Mask + Matting viewer and writes one mask per object. |
 | Viewer helper: Plate Proxy | [`C2CViewerPlateProxy`](NODE_REFERENCE.md#c2cviewerplateproxy) | Viewer helper (hidden): writes the plate as proxy frames (at most 960 px, at most 240 frames) for the Mask + Matting viewer. |
 | Viewer helper: Result | [`C2CViewerResult`](NODE_REFERENCE.md#c2cviewerresult) | Viewer helper (hidden): writes the rendered alpha and the plate as proxy frames and measures QC for the Mask + Matting viewer. |
+
+## Fix 2026-12-08: no startup hang on Linux keyrings
+
+On Linux, ComfyUI could hang forever at startup when the Python `keyring` package was installed but the system keyring could not answer, for example over SSH or while it was locked. The pack no longer reads the keyring while it loads. Every keyring call now gives up after 2 seconds (change with `C2C_KEYRING_TIMEOUT`) and falls back to the environment variable or the encrypted secrets file. Measured on Ubuntu 24.04 over SSH: before, startup stopped for 39 minutes; after, ComfyUI was up in 23 seconds.
+
+## Fixes 2026-12-09: Mask + Matting ONYX controls, Image Mask Editor frames
+
+- **Mask + Matting**: `bidirectional_merge` and `object_order` can now be reached. With `pipeline` = onyx they show in All settings, under Video. They were folded away in every mode before.
+- **Image Mask Editor**: the editor gets the frames from the last run again. Recording them failed on every run ("Inference tensors do not track version counter"), so the editor had no frames to show. Frame and thumbnail URLs now go through ComfyUI's API base, so they also work when ComfyUI is served under a sub-path. A frame request that fails is reported as an error instead of being drawn as an image. A change in image or mask size always re-runs the node.
+
+## Editor window pilot 2026-12-10: Mask Placement
+
+- **Open editor (Mask Placement)**: a new "Open editor" button, and the command "C2C: Open editor window for the selected node" (Alt+Shift+J), open the quad editor in a large window. Save writes the placement once (one undo step); Cancel or Esc puts back exactly what the node had. If the node was deleted while the window was open, nothing is written and the window says so. The button is not saved, so existing workflows load unchanged.
+- **Mask Placement in Nodes 2.0**: the on-node editor stays inside its own slot. It used to grow past the node's bottom edge, with the Open editor button and the "More:" row drawn on top of it.
+- **Mask + Matting viewer, fullscreen**: works in Nodes 2.0. Before, the button covered the page with an empty screen. On screens shorter than about 950 px the bottom controls now stay visible. The fullscreen background now follows the C2C palette.
+
+## Fixes 2026-12-09: Identity Lock, SAM Model Loader, Vault buttons, Video Frame Player height
+
+- **Identity Lock (IdentityLockMEC)**: runs again on the images ComfyUI passes between nodes. Its blur cache read a version counter those images do not have, so every run stopped with "Inference tensors do not track version counter". Results are unchanged.
+- **SAM Model Loader (MEC)**: a SeC checkpoint picked from the list now stops with a plain message (pick a sam2.1 or sam3 file, or use Mask + Matting with the SeC engine) instead of an unrelated "needs the sam2 package" error.
+- **C2C Vault, Locked and Sealed**: the buttons on the node are real buttons in the Vault style (they were bare text), a press on them no longer reaches the canvas behind, and Edit is hidden on an empty vault.
+- **Video Frame Player**: the frame area is capped at half the node's width (the clip is letterboxed into it), so a new node is about 910 px tall instead of about 1250 px and fits a 1000 px window at 100 % zoom. Widening the node still makes the player bigger. Outputs and saved values are unchanged.
+
+## Fixes 2026-12-10: PyAV 19 and OpenCV 5, settings read fresh
+
+- **Load Video (C2C) info and the video reports**: work with PyAV 19, which dropped an option the pack used to read file tags; stream, tag and packet details failed before. Tag bytes that cannot be decoded are dropped, as before.
+- **Load Video, ProRes on PyAV 19**: the file's colour tags (for example bt709) are kept; the new decoder clears them after the first frame.
+- **Video Comparer**: the labels on the change report work with OpenCV 5, which draws text on 8-bit images only, and the dark outline lines up with the white text. Output with OpenCV 4 is unchanged.
+- **C2C settings**: two quick saves of the settings file that carry the same file time are both picked up, instead of the first one sticking.
+
+## Added 2026-12-10: Mask Track and Face Fixer without model weights
+
+- **Mask Track**: `stabilize_temporal_mode` has a new choice, `dis_flow`. It smooths the mask along OpenCV's classical optical flow, so it needs no weights. It is approximate, unreliable on very fast motion and motion blur, and takes about 2 s per 1080p frame on the CPU. `raft_flow` uses it when the RAFT weights are missing or cannot be downloaded, and says so in `warning`, `metric` and `info_json`.
+- **Face Fixer**: new detector choice `classical_haar` (OpenCV Haar cascades, no weights). It is approximate: in local picture tests it missed about one face in ten, mostly sunglasses, closed eyes, hard light and profiles, and it sometimes takes another object for a face.
+- **Load Video (C2C)**: a file whose title or other tags are not UTF-8 now loads instead of failing.
+- **Faster start on slow or broken DNS**: the pack no longer imports `ultralytics` while ComfyUI starts; that import looked up an internet address. With a simulated 10 s DNS timeout the pack loads in 12-13 s instead of 32 s.
+- **C2C settings**: more nodes now pick up two quick saves of the settings file that carry the same file time.
+
+Defaults and saved workflows are unchanged.
+
+## Fixes 2026-12-11: copied mask editors, VAE crash, page load, re-runs
+
+- **VAE Merge (MEC)** and the multi-GPU VAE copy no longer share memory with the original VAE. This could end the whole
+  ComfyUI process when memory was freed after a merge.
+- **Image Mask Editor**: a copied or pasted node gets its own masks and video keyframes, also when it is pasted into a
+  subgraph. Painting in the copy no longer changes the original. An older workflow in which two editors share one set
+  of masks gets a separate copy for one of them when it loads.
+- **Video Mask Editor**: opens behind a resize node and inside a subgraph whose video loader is outside. When a run is
+  needed first, *Run once* does it and says why if it stops. The "Running" message closes by itself.
+- **No re-run without a change**: a hidden seed (Image Mask Editor, MaskOps, Mask Tools, Nano Banana, Magnific) stays as it is while
+  nothing reads it, so the node and everything after it stay cached and a paid request is not repeated by accident.
+  This also works for MaskOps inside a subgraph.
+- **Opening the page** no longer makes an older ComfyUI-Manager run an update check in every installed pack (issue #5).
+- **Nodes 2.0**: new nodes are saved with the height they are shown with, the points editor stays in its own row in a
+  subgraph, and the **?** button sits in the node header.
+- The missing-input mark is a ring on the socket, only on required inputs. An empty Video Frame Player shows only its
+  empty state. A model download says *done* only when the model is listed. Five example workflows have no overlapping
+  nodes any more.
+- **Render farm**: your own users go into `renderfarm/config/users.local.json` (not in git). The shipped `users.json`
+  holds only the example user `farm_admin`. If you used a name from the shipped file, add it to your local file.
 
 ## Merged and removed nodes
 
@@ -695,6 +766,12 @@ Runs SAM 2.1 / SAM 3 inference with point + bbox prompts, iterative refinement, 
 | `allow_download` | `false` | Allow its text-grounding model to download if missing |
 
 **Outputs:** `masks`, `best_score`, `info`
+
+**Editor window (2026-12-07, L9.462 slice 1):** the **⤢ Open editor window** button in the node's points toolbar opens
+the points and boxes full size. It writes only `points_json`, `bbox_json` and `bboxes_json` (same formats as the
+in-node editor). Keys: **W / P / R** pick / points / boxes (**B / E** brush / erase are not used by this node yet),
+**F / 1** fit / 100%, **X** flip the selected prompt between positive and negative, **Del** delete, **Ctrl+Z**
+undo, **Space** + drag pan, **Enter** apply, **Esc** cancel. Cancel (or a click outside) leaves the workflow unchanged.
 
 ---
 
@@ -1510,6 +1587,11 @@ follows the plate's motion (optical flow) to the frames around it, fading out ov
 controls show only while `input_mask` is wired. Checked on synthetic motion only - real footage (blur, occlusion)
 is not verified yet.
 
+**Layer order lane (2026-12-07, L9.463 P3, video mode):** under the timeline, set per object number at a frame
+whether the placement or the object is in front (or `auto`); a key holds until that object's next key. Stored in
+the hidden widget `video_z_keys`; sent out on the new 13th output `z_keys_json` - wire it to Mask Placement's
+`z_keys_json`. Empty in other modes or without keys; the mask is never changed.
+
 - **What you edit:**
   - a directly wired LoadImage or C2C/VHS loader shows its frames without a run;
   - any other source (a crop, an upscale, a generated image) shows the exact frames the node received in its last run;
@@ -1647,6 +1729,16 @@ read any file path. Through an SSH tunnel the page still counts as local.
   GGUF model if one is installed, else the built-in text; your cloud key is used only when you pick `api`.
 - **Image Mask Editor**: pressing Enter on a focused button (for example Cancel) no longer saves and overwrites the mask;
   Ctrl+Shift+Z redo and Caps Lock undo work in every C2C editor (2026-11-07).
+- **Old nodes keep their settings and links when a saved workflow updates them** (2026-12-08). A migrated node no
+  longer gets its old widget values put back after load (a renamed choice such as `union` -> `union (max)` stayed
+  on the old name and failed to queue), and links now land on inputs that grow as you connect them (for example
+  `masks.mask_0`, `masks.mask_1`).
+- **Workflow Doctor finds missing pieces** (2026-12-08): node types this server lacks (with the saved pack name), model
+  files missing from their folder (if the same file sits elsewhere in that folder, a reversible fix points to it), and
+  missing ffmpeg. Checked at every subgraph level; bypassed and muted nodes are skipped.
+- **Workflow Doctor fixes show a preview first** (2026-12-08). Both Doctor panels now show each change before and after
+  (with the full subgraph path, e.g. `#7:8:5`), dry-run it on a copy and report "fixes N, introduces M", then apply it
+  as one undo step (Ctrl+Z restores it). Fixes inside subgraphs now hit the right node; Vault subgraphs are never changed.
 - **Workflow Doctor (panel)** shows its findings again - it showed "All clear" for every graph - with working Apply-fix
   buttons that can be undone; the workflow wizard no longer keeps the canvas repainting after you close it (2026-11-07).
 - **Control AOV (C2C)** has a new last input, `allow_download` (off by default; saved workflows keep their values).
@@ -2080,15 +2172,30 @@ Install SeC: `cd ComfyUI/custom_nodes && git clone https://github.com/9nate-drak
 
 ## Face Landmarks: look, strength, size, screening, mask and smoothing
 
-**Face Landmarks (Facepoints, 620 + 68/98)** has 57 optional controls in six groups, in collapsible sections on the node (open a
-section with its chip; both renderers). With every control at its default, the images are exactly what they were
-before (tested bit for bit). The name prefix gives the group:
+**Face Landmarks** shows three controls: **Mask padding** (`mask_grow`), **Stabilise** (`temporal_smoothing`) and **Mask
+region** (`mask_part`). Everything else is behind one button, **Advanced (n)**, which also says how many values you
+changed. Inputs, order and defaults are the old ones, so saved graphs keep their values; at the defaults the images are
+exactly what they were before (tested bit for bit).
+
+**The card on the node** answers three questions after a run: was the face found (and in how many frames), how good are
+the points (Good / Usable / Weak), and how does the mouth move. It shows the face with the lines another node would
+draw. While it runs it counts the frames. With no face, or a face missing in some frames, it offers one-click fixes.
+Hover an output to read where it goes.
+
+**For MiniMax H3:** connect `pose_keypoint` to **H3 Swap Control** (MiniMax H3 Suite). H3 cannot read landmarks itself;
+that node draws them as lines for the H3 ControlNet. Press **Use detector style** on the card, or it skips every point. Lines carry **shape only** (head turn, chin, mouth opening). They do
+**not** carry skin folds or the small textures that move when a person talks: those must come from the filmed picture.
+`landmark_image` is dots for viewing, not an H3 control picture. Details: [docs/face-landmarks.md](docs/face-landmarks.md).
+
+The name prefix gives the group:
 
 - **appearance_**: landmark-image dot and background colours; overlay colours per 620-point kind (`lmk`, `skin`, `lid`,
   `teeth_u`, `teeth_l`, `iris`) and for the 68 and 98 sets; one colour for the whole overlay. Colours are `#RRGGBB`
   and take effect with `appearance_scheme = custom`. They never change the pose numbers.
 - **strength_**: overlay opacity (real alpha), landmark-image dot intensity, how strongly unsure points are drawn,
   the confidence below which a point counts as unsure, and a multiplier for the confidence values in pose_keypoint.
+  `strength_pose_confidence_mode` = `detector style` gives good faces about 0.8 instead of about 0.2, for nodes that
+  skip points under 0.3 (default: as before).
   The coordinates are never touched. `strength_connection_lines` (0 = off) draws the face contours (jaw, brows,
   nose, eyes, lips) as lines between the points, on the landmark image and the overlay; `appearance_line_width`
   sets their width. Lines follow the published 68 and 98 point orders; the 620 dense points have none, so no lines
@@ -2327,6 +2434,18 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
     NO_GPU or FAILED.
   - On Windows, torch has no NCCL and its gloo cannot connect processes, so the multi-process part runs on Linux
     (or WSL).
+- **LoRA Inspect** (2026-12-07, `LoRAInspectorMEC`, 🐺 C2C/🧰 Core/Model Analysis): model-level report on whether a
+  LoRA reaches the model and how large its change is. Inputs `lora_name`, optional `model`, `clip`, `base_weights`.
+  It does not judge image quality. A separate with/without A/B scorecard (`nodes/_lora_ab.py`, no node; workspace
+  CLI `tools/c2c_lora_ab.py --with <dir> --without <dir> [--refs] [--prompts] [--embedders dino,clip,lpips,arcface]`)
+  scores saved paired outputs of the same graph (same prompt, seed, sampler) and returns EFFECTIVE /
+  EFFECTIVE_WITH_COSTS / NO_MEASURABLE_EFFECT / INSUFFICIENT_SAMPLES with prompt-level bootstrap CIs and
+  Holm-adjusted guards. A missing embedder is reported NOT RUN, never 0. The ArcFace identity metric is NOT RUN
+  here until the onnx/protobuf install is fixed. No quality claim is made from it yet.
+- **Control AOV weight-free modes** (2026-12-07): `id_matte_model = classical_regions` (k-means colour regions; IDs
+  follow colour, not objects) and `normal_model = classical_from_image` (Sobel normals of the classical depth
+  heuristic), plus `depth_model = classical_approx` (vertical position + sharpness + haze). All three need no
+  weights, are APPROXIMATE, not model inference, and say so in `info`.
 - **C2C Multi-GPU Split** splits each model call over the GPUs of one machine, on Windows and Linux (no NCCL
   needed). Each GPU holds a full copy of the model, made by ComfyUI's own multi-GPU loader. Put it last in the model
   chain. With one GPU the model passes through unchanged.
@@ -2335,6 +2454,10 @@ Two nodes under **🐺 C2C › 🧰 Core › Distributed** (design and measureme
   - **Wan 2.1 / 2.2 and MiniMax H3 (text-to-video verified):** the tokens of one item are split too, and attention is
     exchanged between the GPUs (Ulysses all-to-all, Ring, or both). The result is the same as on one GPU:
     bit-identical for Ulysses at 2 and 4 GPUs, and within the precision's own rounding otherwise.
+  - **Wan 2.2 S2V** (2026-12-07): token-split adapter for video + reference + motion tokens and the audio injector. CPU exactness vs one device: max error <= 4.8e-07. Not verified on GPUs.
+  - **Flux / Flux.2 / Kontext** (2026-12-07): token-split adapter (image tokens split, text stream kept whole; Ulysses and Ring). CPU exactness vs one device: max error <= 3.8e-05. Flux ControlNet and `index_timestep_zero` references fall back to one GPU with a warning. Not verified on GPUs.
+  - **LTX / LTX-2 and LTX audio-video** (2026-12-07): token-split adapter (video tokens incl. keyframe/guide tokens split; text and audio kept whole). CPU exactness vs one device: max error <= 1.2e-05. A guide strength other than 1 (attention bias mask) falls back to full compute on every GPU with a warning. Not verified on GPUs.
+  - **Flux ControlNet under the token split** (2026-12-07): each GPU adds the ControlNet residual rows of its own token shard. CPU exactness vs one device: max error <= 1.9e-05. Other model families run a ControlNet call on one GPU with a warning (they take control through their inputs instead). Not verified on GPUs.
   - **Speed-up has not been measured yet** (that needs a machine with two or more GPUs).
   - **Limits:**
     - every GPU holds the whole model, so this does not pool memory: a model too big for one GPU does not fit here
@@ -2371,6 +2494,14 @@ behaviour and speed are still not measured on real hardware.
   - the four multi-GPU modes, listed separately (jobs, pieces of one job, sequence parallel, weight sharding: only
     the last one lowers memory per GPU, and no node does it yet).
 - **qualify** also runs fp16 / bf16 kernels on every GPU.
+- `c2c_distributed/jobgraph.py` (2026-12-08, groundwork, no node yet): a job graph where a step runs only after every
+  step it depends on is **accepted** (by an automatic check or a manual approve / reject), with retries on a new seed
+  and a JSON report. Verified on CPU with unit tests only; which nodes use it is still open.
+- `c2c_distributed/workers.py`, `raylight.py`, `bench.py` (2026-12-08, groundwork, no node yet): job-graph steps run
+  on one worker per GPU (results identical to a single worker; a lost worker's step reruns elsewhere); Raylight is
+  detected without importing it; benchmark reports write "null + reason" for anything not measured. CPU-simulated only.
+- `GET /c2c/distributed/health` (2026-12-08): read-only worker health (GPU memory / use / queue, each live worker,
+  which multi-process ranks are alive). Answers only the ComfyUI page on this machine; paths and secrets are redacted.
 - The multi-process (Linux / NCCL) rank runtime has a self-test: `python -m c2c_distributed.procrun --world 2`. It
   is verified on CPU ranks only; GPUs are not verified yet.
 - **C2C Multi-GPU Split** has a new optional input, **rank_backend**, at the end. The default, `threads`, matches every
@@ -2424,7 +2555,7 @@ python -m pytest tests/test_sam_multi_mask_picker.py -v
 | `Model '...' is not installed and downloading is off` | Put the named file in the folder the message gives, or tick the node's `allow_download` (MaskOps: `auto_download`) |
 | Result says `approximate` / `model-free` | The model is missing; the node used its model-free method. Its `model_status` says why |
 | CUDA out of memory | Enable `offload_to_cpu` in SAM Model Loader, use `float16` dtype, reduce image resolution |
-| Nodes not showing in menu | Check console for `[MEC] Loaded 44` message. If missing, check for import errors in the console output |
+| Nodes not showing in menu | Check the console for the `[C2C] CustomNodePacks: ... nodes loaded` line. If it is missing, check for import errors in the console output |
 | The browser hangs on the loading screen or the canvas stops responding | Start ComfyUI with `C2C_NO_FRONTEND=1`. This pack then serves no browser code, and its nodes still run. If the problem goes away, it comes from this pack's front end: please send the browser console (F12) output. |
 | Runs feel slow on big image batches | Image batching (Settings > C2C > Image batching) only splits a batch when it would not fit in memory. The tensor inspector computes nothing during a run. `C2C_TENSOR_INSPECTOR=0` turns it off completely. The Insight node timer no longer waits for the GPU after each node; `C2C_INSIGHT=0` turns that hook off, `C2C_INSIGHT_SYNC=1` brings back exact per-node GPU times for profiling. |
 | A core mask / image node is slow on long batches | Set Image batching to **Universal**. For operations C2C has a proven faster version of (today: core **Grow Mask**, **Feather Mask** and **Quantize Image**), Universal runs that version instead: it is checked against the original node on this machine before first use (results must be identical to the bit) and timed once per frame size, and the original runs wherever it is faster (e.g. tiny masks). Measured on the CPU testbed, on 97 frames of 720p, for the whole graph: Grow Mask 1.6-2.9x faster; Feather Mask 1.3x faster at a 64 px feather and 2.6x at 256 px (no measurable change at 16 px). Quantize Image runs core's own per-frame code on several frames at once (8 threads): 3.0-4.4x faster on 24 frames of 2048x1080. `C2C_AUTOBATCH_ADAPTERS=0` turns these replacements off; the timings are kept in `user/default/c2c/autobatch_profiles.json`. |
@@ -2557,3 +2688,25 @@ A drop-down with a long option no longer runs past the node edge.
 Node panels from this pack were checked in both renderers, light and dark themes, two display scales and three zoom
 levels. Dim text, badges and chips now reach the WCAG contrast of 4.5:1, and the C2C colours apply wherever a panel is
 shown. Saved workflows are unchanged.
+
+## Stable object numbers, Segment (C2C) outputs, Multi-GPU for MiniMax H3 (2026-12-07)
+
+- **Object numbers stay put.** SAM Mask Generator and Mask + Matting (ONYX) have a new last input, `object_order`.
+  The default keeps the old order. `by name` (SAM) or `by object id` (ONYX) keeps each object on the same number
+  after you reorder, rename or disable objects, so Mask Placement `z_keys_json` keeps pointing at the right object.
+  With ONYX, a disabled or missing id gives empty frames.
+- **Segment (C2C)** has new outputs: `preview`, `scores`, `score`, `selected_index` and `bboxes_list`. It also has new
+  optional inputs: `bboxes_list`, `expand_ratio`, `score_threshold`, `existing_mask` and `invert`. The old inputs and
+  outputs keep their places, and at the defaults the old four outputs are identical to before.
+- **C2C Multi-GPU Split with MiniMax H3** now runs the positive and negative prompt (cond / uncond) on separate GPU
+  groups at the same time, each group splitting its own call. With one prompt (turbo / CFG 1), an odd GPU count or
+  ControlNet, it falls back to the old path. Results match a single GPU (checked on CPU). The speed-up has not been
+  measured on real GPUs yet.
+
+## Node alignment: on/off switch and options (2026-12-10)
+
+C2C Align has one on/off switch, plus separate switches for the guide lines, the snapping and the shortcuts. You can also
+set the snap distance, equal-spacing guides, grid snapping, a key that pauses the guides, groups, and the colour and
+thickness of the lines. Open it from the C2C button in the top bar > Align, right-click the canvas > C2C Align, or go to
+Settings > C2C > Align & guides. Guide lines are still off until you turn them on (Alt+Shift+G). With lines and snapping
+off, the feature does no work while you drag. Saved settings keep working. Details: [docs/align-and-guides.md](docs/align-and-guides.md).

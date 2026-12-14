@@ -5,7 +5,7 @@ import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { resolveEditorSource } from "./image_mask_editor/source.js";
 import { thumbMax } from "./image_mask_editor/thumb.js";
-import { fetchState } from "./image_mask_editor/api.js";
+import { fetchState, apiUrl } from "./image_mask_editor/api.js";
 import { ensureEditorId, dedupeOnConfigure } from "./image_mask_editor/id.js";
 import { openModal } from "./image_mask_editor/modal.js";
 import { C, hexToRgb } from "./image_mask_editor/palette.js";
@@ -56,6 +56,9 @@ class ThumbController {
 
     async refresh() {
         if (!this.node?.graph) return;
+        // L7.143: newest refresh wins; a late response from an older one is dropped.
+        const seq = (this._refreshSeq = (this._refreshSeq | 0) + 1);
+        const stale = () => seq !== this._refreshSeq || this._disposed;
         const eid = ensureEditorId(this.node);
         try {
             const src = await resolveEditorSource(this.node);
@@ -68,10 +71,12 @@ class ThumbController {
                     const m = url.match(/token=([^&]+)/);
                     // L9.282 P3.3: sized to the node as drawn (was a fixed 384)
                     const max = thumbMax(this.node.size?.[0], app.canvas?.ds?.scale, window.devicePixelRatio);
-                    if (m) url = `/c2c/frames/thumb?token=${encodeURIComponent(m[1])}&i=${this.frame | 0}&max=${max}&fmt=jpeg`;
+                    if (m) url = apiUrl(`/c2c/frames/thumb?token=${encodeURIComponent(m[1])}&i=${this.frame | 0}&max=${max}&fmt=jpeg`);
                 }
+                const plate = await _loadImg(url);
+                if (stale()) return;
                 this._plateUrl = url;
-                this.plate = await _loadImg(url);
+                this.plate = plate;
                 if (!this.nativeW) {
                     this.nativeW = this.plate.naturalWidth;
                     this.nativeH = this.plate.naturalHeight;
@@ -79,19 +84,22 @@ class ThumbController {
             }
             if (eid) {
                 const st = await fetchState(eid);
+                if (stale()) return;
                 this.digest = st.digest || "";
                 const frames = st.frames || [];
                 if (frames.length) {
                     const f = frames.includes(this.frame) ? this.frame : frames[0];
                     this.frame = f;
-                    await this._loadMaskThumb(eid, f);
+                    await this._loadMaskThumb(eid, f, stale);
                 } else {
                     this._clearMaskTint();
                 }
             }
         } catch (e) {
+            if (stale()) return;
             console.warn("[IME] thumb refresh:", e);
         }
+        if (stale()) return;
         this._updateStatus();
         this._scheduleDraw();
     }
@@ -103,11 +111,31 @@ class ThumbController {
         this._tintKey = "";
     }
 
-    async _loadMaskThumb(eid, frame) {
-        const r = await fetch(`/c2c/image_mask_editor/frame?id=${encodeURIComponent(eid)}&frame=${frame | 0}`);
-        if (!r.ok) { this._clearMaskTint(); return; }
+    async _loadMaskThumb(eid, frame, stale = () => this._disposed) {
+        // L7.143: abort the previous in-flight thumb; never let a late one overwrite a newer frame.
+        try { this._maskAbort?.abort(); } catch (_) { /* ignore */ }
+        const ctl = typeof AbortController === "function" ? new AbortController() : null;
+        this._maskAbort = ctl;
+        let bm = null;
+        try {
+            const r = await fetch(apiUrl(`/c2c/image_mask_editor/frame?id=${encodeURIComponent(eid)}&frame=${frame | 0}`),
+                ctl ? { signal: ctl.signal } : undefined);
+            if (stale()) return;
+            if (!r.ok) { this._clearMaskTint(); return; }
+            const blob = await r.blob();
+            if (stale()) return;
+            bm = await createImageBitmap(blob);
+        } catch (e) {
+            if (e?.name === "AbortError" || stale()) return;
+            console.warn("[IME] mask thumb:", e);
+            this._clearMaskTint();
+            return;
+        } finally {
+            if (this._maskAbort === ctl) this._maskAbort = null;
+        }
+        if (stale()) { try { bm.close?.(); } catch (_) { /* ignore */ } return; }
         try { this._maskBm?.close?.(); } catch (_) { /* ignore */ }
-        this._maskBm = await createImageBitmap(await r.blob());
+        this._maskBm = bm;
         this._tintCanvas = null;
         this._tintKey = "";
     }
@@ -198,6 +226,9 @@ class ThumbController {
     }
 
     dispose() {
+        this._disposed = true;
+        try { this._maskAbort?.abort(); } catch (_) { /* ignore */ }
+        this._maskAbort = null;
         try { this._ro?.disconnect(); } catch (_) { /* ignore */ }
         this._clearMaskTint();
         this.plate = null;

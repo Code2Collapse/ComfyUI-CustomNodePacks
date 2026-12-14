@@ -38,7 +38,9 @@ For each face the node:
 1. Put Face Fixer after VAE Decode and connect `model`, `positive`, `negative` and `vae`.
 2. Pick a face detector in `face_model`. The list shows the `.pt` / `.onnx` / `.safetensors` files in
    `models/ultralytics/bbox/` (also `models/ultralytics/` and `models/yolo/`) and needs the `ultralytics` Python
-   package. No detector? Leave `none` and connect a `mask` that covers the face.
+   package. `classical_haar (OpenCV, no weights, approximate)` is always in the list: it needs no file, but misses
+   tilted, small or covered faces (sunglasses) and can take something else for a face, so check `face_mask`. Its finds are
+   double-checked; unconfirmed ones score below 0.3, so keep `confidence` at 0.3 or higher. No detector? Leave `none` and connect a `mask` that covers the face.
 3. Start at `denoise` 0.3–0.4 (the default is 0.4): higher values reshape the face more. `denoise` 0 skips sampling
    and keeps each face as it was.
 4. Run. To see where faces were found and changed, preview `face_mask`. `info_json` lists every face.
@@ -121,6 +123,8 @@ and `info_json` carries a `warning`.
 - `frames`: one entry per frame with `frame` (its index), `faces`, and `source` - where the faces came from
   (`detector`, `mask` or `none`);
 - `detection`: why the detector did not run, when it did not (for example "ultralytics is not installed");
+- `detector`: present when `classical_haar` ran, also when it found nothing: its boxes are approximate;
+- `unconfirmed_boxes`: how many `classical_haar` finds were left out because no second check agreed;
 - `face_prompts`: whether the face prompts were encoded (present only when you wrote face prompts);
 - `warning`: present when no face was fixed in any frame, with the reason.
 
@@ -148,9 +152,11 @@ These are settings to try, not measured results:
 
 | What you see | Why | What to do |
 |---|---|---|
-| `face_model` offers only `none` | No detector file found | Put a YOLO face model (`.pt` / `.onnx`) in `models/ultralytics/bbox/` and restart |
+| `face_model` offers only `none` and `classical_haar` | No detector file found | Use `classical_haar` (no weights, approximate), or put a YOLO face model (`.pt` / `.onnx`) in `models/ultralytics/bbox/` and restart |
 | Nothing changes; `info_json` has `warning: no face was fixed ...` | No face found and no mask | Lower `confidence` in Detection, pick a detector, or connect a face mask |
 | `info_json` has `detection: ultralytics is not installed ...` | The detector package is missing | `pip install ultralytics`, or use a mask |
 | `info_json` has `detection: ... was not found in models/ultralytics/bbox` or `could not load ...` | The model file is missing or not a YOLO model | Check the file in `models/ultralytics/bbox/` |
+| `info_json` has `detection: OpenCV's face cascade ... was not found` | This OpenCV build has no cascade files | Reinstall `opencv-python`, or pick another `face_model` |
+| `classical_haar` fixes something that is not a face | It is approximate | Raise `confidence`, use a YOLO face model, or connect a mask |
 | Face prompts have no effect | `clip` is not connected | Connect the same CLIP as your prompt |
 | "required input(s) missing" | `model`, `vae`, `positive` or `negative` is not connected | Connect it |

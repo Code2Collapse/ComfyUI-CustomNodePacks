@@ -1091,11 +1091,11 @@ def _movie_metadata(path: str) -> dict[str, Any]:
     try:
         import av
 
-        with av.open(path, metadata_errors="ignore") as c:
-            return {"format": c.format.name, "tags": dict(c.metadata or {}),
+        with MREP._av_open_lenient(av, path) as c:
+            return {"format": c.format.name, "tags": MREP._clean_tags(c.metadata),
                     "streams": [{"index": st.index, "type": st.type,
                                  "codec": getattr(getattr(st, "codec_context", None), "name", None),
-                                 "tags": dict(st.metadata or {})} for st in c.streams]}
+                                 "tags": MREP._clean_tags(st.metadata)} for st in c.streams]}
     except Exception as exc:  # noqa: BLE001 - metadata is a bonus, never a reason not to load
         return {"error": str(exc)}
 

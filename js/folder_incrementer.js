@@ -64,10 +64,10 @@ app.registerExtension({
     name: "Comfy.FolderIncrementer",
 
     beforeRegisterNodeDef(nodeType, nodeData, app) {
+        // D0.48 slice 1: FolderIncrementerReset / FolderIncrementerSet were absorbed into FolderVersionControl
+        // (old ids migrate on load, nodes/_legacy_replacements.json)
         const targetNodes = [
             "FolderIncrementer",
-            "FolderIncrementerReset",
-            "FolderIncrementerSet",
         ];
         if (!targetNodes.includes(nodeData.name)) return;
 

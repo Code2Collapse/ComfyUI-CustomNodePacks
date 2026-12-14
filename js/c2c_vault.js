@@ -6,7 +6,7 @@ import { asOneUndoStep } from "./_c2c_undo_scope.js";
 import { setHidden } from "./_widget_visibility.js";
 import { flattenSelection, isSubgraphNode, isVirtualNode, linkById } from "./_vault_flatten.js";
 // V1 (owner 2026-11-20): every Vault dialog is drawn by the shared Vault design system
-import { codeField, copyRow, el as vel, noticeEl, passwordField, vaultDialog } from "./_vault_ui.js";
+import { codeField, copyRow, el as vel, ensureVaultStyles, noticeEl, passwordField, vaultDialog } from "./_vault_ui.js";
 
 /**
  * C2C Vault — password-locked subgraph.
@@ -2124,7 +2124,12 @@ function _mergeVaultCanvasMenuItems(opts) {
  *  that?"). Locked: status + password field + Unlock, then "Lock again". Sealed: status + password field + "Open for
  *  editing". The session state comes from the server (/c2c_vault/status), so it is right after a restart or expiry. */
 function buildAccessWidget(node, isSealed) {
+  ensureVaultStyles();
   const host = document.createElement("div");
+  // L9.493: the Vault design system styles these controls (ComfyUI's CSS reset left bare text buttons), and a
+  // press on them stays here instead of reaching the canvas (which selected/dragged the node under the button).
+  host.classList.add("c2c-ui", "c2c-vault", "c2c-vault-access");
+  for (const ev of ["pointerdown", "mousedown"]) host.addEventListener(ev, (e) => e.stopPropagation());
   css(host, { display: "flex", flexDirection: "column", gap: "4px", padding: "2px 2px 4px",
     fontSize: "11px", color: "var(--c2c-fg)", boxSizing: "border-box", width: "100%" });
   const status = document.createElement("div");
@@ -2151,7 +2156,13 @@ function buildAccessWidget(node, isSealed) {
   edit.textContent = "Edit…";
   edit.title = "Open the vault's real graph for editing: needs the password and your authenticator code.";
   edit.addEventListener("click", () => beginEdit(node, false));
-  for (const b of [go, relock, edit]) css(b, { padding: "3px 8px", cursor: "pointer", font: "inherit", whiteSpace: "nowrap" });
+  const btnLook = (b, primary) => {
+    b.className = `c2c-vault-btn c2c-vault-btn--small${primary ? " c2c-vault-btn--primary" : ""}`;
+    css(b, { height: "22px", padding: "0 8px", fontSize: "11px", cursor: "pointer", whiteSpace: "nowrap" });
+  };
+  btnLook(go, true);
+  btnLook(relock, false);
+  btnLook(edit, false);
   const err = document.createElement("div");
   css(err, { color: "var(--c2c-dangerStrong)", minHeight: "0", whiteSpace: "normal" });
   row.append(pw, go, relock, edit);
@@ -2167,7 +2178,7 @@ function buildAccessWidget(node, isSealed) {
   lockCap.type = "button";
   lockCap.textContent = `${verb} what's connected`;
   lockCap.title = "Wire the output you want to protect into 'capture': that node and everything upstream that feeds only it move into this vault.";
-  for (const b of [lockSel, lockCap]) css(b, { flex: "1", padding: "3px 6px", cursor: "pointer", font: "inherit", whiteSpace: "nowrap" });
+  for (const b of [lockSel, lockCap]) { btnLook(b, false); css(b, { flex: "1", minWidth: "0", padding: "0 6px" }); }
   emptyRow.append(lockSel, lockCap);
   lockSel.addEventListener("click", () => lockNodes(
     selectedLockableNodes().filter((n) => n !== node && !NODES.includes(n.type)), isSealed, node));
@@ -2197,7 +2208,7 @@ function buildAccessWidget(node, isSealed) {
     retitle();
     if (!hasPayload()) {
       status.textContent = "Empty vault: wire what to protect into 'capture', or select nodes, then:";
-      pw.style.display = go.style.display = relock.style.display = "none";
+      pw.style.display = go.style.display = relock.style.display = edit.style.display = "none";
       emptyRow.style.display = "";
       return;
     }

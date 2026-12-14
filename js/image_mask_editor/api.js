@@ -1,9 +1,16 @@
 /** HTTP client for /c2c/image_mask_editor/* routes. */
 
-const BASE = "/c2c/image_mask_editor";
+import { api as comfyApi } from "../../../scripts/api.js";
+
+/** L7.143: route through the frontend's api base (sub-path / proxied installs). */
+export function apiUrl(path) {
+    try { return comfyApi.apiURL(path); } catch (_) { return path; }
+}
+
+const BASE_PATH = "/c2c/image_mask_editor";
 
 export async function fetchState(editorId) {
-    const r = await fetch(`${BASE}/state?id=${encodeURIComponent(editorId)}`);
+    const r = await fetch(`${apiUrl(BASE_PATH)}/state?id=${encodeURIComponent(editorId)}`);
     if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         throw new Error(j.error || `state failed (${r.status})`);
@@ -13,7 +20,7 @@ export async function fetchState(editorId) {
 
 export async function fetchFramePng(editorId, frame) {
     const r = await fetch(
-        `${BASE}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
+        `${apiUrl(BASE_PATH)}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
     );
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(`frame GET failed (${r.status})`);
@@ -22,7 +29,7 @@ export async function fetchFramePng(editorId, frame) {
 
 export async function putFramePng(editorId, frame, pngBlob) {
     const r = await fetch(
-        `${BASE}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
+        `${apiUrl(BASE_PATH)}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
         { method: "POST", body: pngBlob },
     );
     const j = await r.json().catch(() => ({}));
@@ -32,7 +39,7 @@ export async function putFramePng(editorId, frame, pngBlob) {
 
 export async function deleteFrame(editorId, frame) {
     const r = await fetch(
-        `${BASE}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
+        `${apiUrl(BASE_PATH)}/frame?id=${encodeURIComponent(editorId)}&frame=${frame | 0}`,
         { method: "DELETE" },
     );
     const j = await r.json().catch(() => ({}));
@@ -41,7 +48,7 @@ export async function deleteFrame(editorId, frame) {
 }
 
 export async function clearStore(editorId) {
-    const r = await fetch(`${BASE}/clear?id=${encodeURIComponent(editorId)}`, { method: "POST" });
+    const r = await fetch(`${apiUrl(BASE_PATH)}/clear?id=${encodeURIComponent(editorId)}`, { method: "POST" });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `clear failed (${r.status})`);
     return j;
@@ -49,7 +56,7 @@ export async function clearStore(editorId) {
 
 export async function copyStore(fromId, toId) {
     const r = await fetch(
-        `${BASE}/copy?from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(toId)}`,
+        `${apiUrl(BASE_PATH)}/copy?from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(toId)}`,
         { method: "POST" },
     );
     const j = await r.json().catch(() => ({}));
@@ -76,7 +83,7 @@ async function _readJsonOrThrow(r) {
 
 export async function samPredict(meta, imageBlobOrNull = null) {
     const doPost = async (body, headers) => {
-        const r = await fetch(`${BASE}/sam`, { method: "POST", body, headers });
+        const r = await fetch(`${apiUrl(BASE_PATH)}/sam`, { method: "POST", body, headers });
         if (r.status === 409) {
             const j = await r.json().catch(() => ({}));
             if (j.superseded) {
@@ -125,7 +132,7 @@ export async function refine(meta, imageBlob, maskBlob, bandBlob) {
     fd.append("image", imageBlob, "image.png");
     fd.append("mask", maskBlob, "mask.png");
     fd.append("band", bandBlob, "band.png");
-    const r = await fetch(`${BASE}/refine`, { method: "POST", body: fd });
+    const r = await fetch(`${apiUrl(BASE_PATH)}/refine`, { method: "POST", body: fd });
     if (!r.ok) {
         const j = await r.json().catch(() => ({}));   // a body can be read once: one read for every error
         if (r.status === 409 && j.superseded) {
@@ -142,7 +149,7 @@ export async function refine(meta, imageBlob, maskBlob, bandBlob) {
 }
 
 export function release(editorId) {
-    fetch(`${BASE}/release`, {
+    fetch(`${apiUrl(BASE_PATH)}/release`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ editor_id: editorId }),
@@ -150,12 +157,12 @@ export function release(editorId) {
 }
 
 export async function samModels() {
-    const r = await fetch(`${BASE}/sam/models`);
+    const r = await fetch(`${apiUrl(BASE_PATH)}/sam/models`);
     return _readJsonOrThrow(r);
 }
 
 export async function fetchLayersManifest(editorId) {
-    const r = await fetch(`${BASE}/layers?id=${encodeURIComponent(editorId)}`);
+    const r = await fetch(`${apiUrl(BASE_PATH)}/layers?id=${encodeURIComponent(editorId)}`);
     if (r.status === 404) return null;
     if (!r.ok) {
         const j = await r.json().catch(() => ({}));
@@ -165,7 +172,7 @@ export async function fetchLayersManifest(editorId) {
 }
 
 export async function putLayersManifest(editorId, manifest) {
-    const r = await fetch(`${BASE}/layers?id=${encodeURIComponent(editorId)}`, {
+    const r = await fetch(`${apiUrl(BASE_PATH)}/layers?id=${encodeURIComponent(editorId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(manifest),
@@ -177,7 +184,7 @@ export async function putLayersManifest(editorId, manifest) {
 
 export async function fetchLayerFramePng(editorId, layerId, frame) {
     const r = await fetch(
-        `${BASE}/layer_frame?id=${encodeURIComponent(editorId)}`
+        `${apiUrl(BASE_PATH)}/layer_frame?id=${encodeURIComponent(editorId)}`
         + `&layer_id=${encodeURIComponent(layerId)}&frame=${frame | 0}`,
     );
     if (r.status === 404) return null;
@@ -187,7 +194,7 @@ export async function fetchLayerFramePng(editorId, layerId, frame) {
 
 export async function putLayerFramePng(editorId, layerId, frame, pngBlob) {
     const r = await fetch(
-        `${BASE}/layer_frame?id=${encodeURIComponent(editorId)}`
+        `${apiUrl(BASE_PATH)}/layer_frame?id=${encodeURIComponent(editorId)}`
         + `&layer_id=${encodeURIComponent(layerId)}&frame=${frame | 0}`,
         { method: "POST", body: pngBlob },
     );
@@ -198,7 +205,7 @@ export async function putLayerFramePng(editorId, layerId, frame, pngBlob) {
 
 export async function deleteLayerFrame(editorId, layerId, frame) {
     const r = await fetch(
-        `${BASE}/layer_frame?id=${encodeURIComponent(editorId)}`
+        `${apiUrl(BASE_PATH)}/layer_frame?id=${encodeURIComponent(editorId)}`
         + `&layer_id=${encodeURIComponent(layerId)}&frame=${frame | 0}`,
         { method: "DELETE" },
     );

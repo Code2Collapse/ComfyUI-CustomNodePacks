@@ -126,6 +126,25 @@ def _load_layer_batch(editor_id: str, batch: int, target_hw: Tuple[int, int], fr
     return out, [f"layer_output: {what}; stack (bottom to top): {desc}"]
 
 
+def _as_bhw(mask: torch.Tensor, b: int) -> torch.Tensor:
+    """A MASK as [B,H,W]: [H,W] gains a batch, a [B,1,H,W] channel axis is dropped, one frame repeats to b frames.
+    L7.55 follow-up: a [B,1,H,W] mask used to broadcast into a 5-D preview, and a batch that is neither 1 nor b
+    failed with a bare torch size error."""
+    m = mask
+    if m.ndim == 4 and m.shape[1] == 1:
+        m = m[:, 0]
+    if m.ndim == 2:
+        m = m.unsqueeze(0)
+    if m.ndim != 3:
+        raise ValueError(f"Image Mask Editor: input_mask must be a MASK [B,H,W]; got shape {list(mask.shape)}.")
+    if m.shape[0] == 1 and b > 1:
+        m = m.expand(b, -1, -1)
+    if m.shape[0] != b:
+        raise ValueError(f"Image Mask Editor: input_mask has {m.shape[0]} frames but the image has {b} - give one "
+                         f"mask frame (used for every frame) or exactly {b}.")
+    return m
+
+
 def _combine_masks(
     painted: torch.Tensor,
     input_mask: Optional[torch.Tensor],
@@ -138,11 +157,7 @@ def _combine_masks(
     base = painted.float() / 255.0
     if input_mask is None or input_mask.numel() == 0:
         return base
-    im = input_mask
-    if im.ndim == 2:
-        im = im.unsqueeze(0)
-    if im.shape[0] == 1 and batch > 1:
-        im = im.expand(batch, -1, -1)
+    im = _as_bhw(input_mask, batch)
     im = im.detach().to(base.device).float().clamp(0.0, 1.0)   # masks may arrive on the GPU
     if im.shape[-2:] != (h, w):
         im = torch.nn.functional.interpolate(
@@ -175,11 +190,7 @@ def _MODE_DEFAULTS() -> dict:
 
 def _fit(mask: torch.Tensor, b: int, h: int, w: int) -> torch.Tensor:
     """A mask [B,H,W] (or [H,W]) brought to b frames of h x w; unchanged when it already fits."""
-    m = mask.float()
-    if m.ndim == 2:
-        m = m.unsqueeze(0)
-    if m.shape[0] == 1 and b > 1:
-        m = m.expand(b, -1, -1)
+    m = _as_bhw(mask, b).float()
     if tuple(m.shape[-2:]) != (h, w):
         m = torch.nn.functional.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear",
                                             align_corners=False).squeeze(1)
@@ -202,7 +213,8 @@ def _combine_float(base: torch.Tensor, input_mask: Optional[torch.Tensor], combi
 
 
 def _preview_overlay(image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """IMAGE [B,H,W,3] with fixed-colour mask overlay."""
+    """IMAGE [B,H,W,3] with fixed-colour mask overlay (an RGBA image previews its RGB; L7.55 follow-up)."""
+    image = image[..., :3]
     m = mask.to(image.device, image.dtype).unsqueeze(-1)
     r, g, b = _PREVIEW_RGB
     overlay = torch.tensor([r, g, b], device=image.device, dtype=image.dtype).view(1, 1, 1, 3)
@@ -304,14 +316,20 @@ class ImageMaskEditorC2C:
                 "video_propagate_frames": ("INT", {
                     "default": 8, "min": 1, "max": 240, "step": 1,
                     "tooltip": "[video] How many frames before and after a painted frame its correction reaches."}),
+                # L9.463 P3 (appended LAST): the editor's Layer order lane, written by its UI (never shown)
+                "video_z_keys": ("STRING", {
+                    "default": "",
+                    "tooltip": "[video] Layer order keys from the editor's Layer order lane: {frame: [[front, back]]}, "
+                               "the placement against an object number. Sent out on z_keys_json for Mask Placement. "
+                               "Empty = none (as before)."}),
             },
             "hidden": {"node_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE", "STRING", "STRING", "STRING", "BBOX", "BBOX", "STRING", "STRING", "BBOX",
-                    "SPLINE_DATA", "IMAGE")
+                    "SPLINE_DATA", "IMAGE", "STRING")
     RETURN_NAMES = ("mask", "preview", "info", "positive_coords", "negative_coords", "bboxes", "neg_bboxes",
-                    "points_json", "bbox_json", "primary_bbox", "spline_data_out", "painted_image")
+                    "points_json", "bbox_json", "primary_bbox", "spline_data_out", "painted_image", "z_keys_json")
     OUTPUT_TOOLTIPS = (
         "The final mask [B,H,W] in 0-1: the active mode's mask, combined with input_mask, then grow, feather, "
         "threshold and invert.",
@@ -326,6 +344,8 @@ class ImageMaskEditorC2C:
         "points + box: the first positive box [x,y,w,h]; spline: the spline's box. [0,0,0,0] otherwise.",
         "spline: the spline data, for a tracker or another spline node.",
         "paint: the colour layer composited over the image (the image itself without colour strokes).",
+        "video: the Layer order lane as z_keys_json (front / behind keys per frame) - wire it to Mask Placement's "
+        "z_keys_json. Empty in other modes or without keys.",
     )
     FUNCTION = "execute"
 
@@ -350,6 +370,10 @@ class ImageMaskEditorC2C:
         if mode == "video":                      # keyframe edits live in the session store, not in the prompt
             from ..video_mask_editor import session_digest
             extra = extra + (session_digest(str(kwargs.get("video_session_id") or "").strip()),)
+        # L7.151: the tensor hash is SAMPLED (and bytes only), so a same-data reshape or a resize that samples
+        # alike could collide; the shapes make any size / frame-count change re-run the node.
+        shapes = tuple(tuple(getattr(t, "shape", ())) for t in (image, input_mask))
+        extra = extra + (repr(shapes),)
         return hash_args_and_kwargs(
             image, editor_id, frame_mode, grow, feather, threshold, invert,
             input_mask, combine, mode,
@@ -374,8 +398,31 @@ class ImageMaskEditorC2C:
         layer_output: str = "",
         spline_keyframes: str = "",
         spline_keyframe_easing: str = "linear",
+        video_z_keys: Optional[str] = "",
         **mode_kw,
     ):
+        r = self._execute_modes(image, editor_id, frame_mode, grow, feather, threshold, invert, input_mask, combine,
+                                mode, node_id, layer_output, spline_keyframes, spline_keyframe_easing, **mode_kw)
+        return self._append_z_keys(r, mode, video_z_keys)
+
+    @staticmethod
+    def _append_z_keys(r, mode, video_z_keys):
+        """L9.463 P3: the appended z_keys_json output (the video lane; "" otherwise). Never changes the mask."""
+        res = list(r["result"] if isinstance(r, dict) else r)
+        z = ""
+        if (mode or "paint") == "video":
+            from ..video_mask_editor import normalize_z_lane
+            z, notes = normalize_z_lane(video_z_keys, int(res[0].shape[0]))
+            if notes:
+                res[2] = f"{res[2]}; {'; '.join(notes)}"
+        res.append(z)
+        if isinstance(r, dict):
+            r["result"] = tuple(res)
+            return r
+        return tuple(res)
+
+    def _execute_modes(self, image, editor_id, frame_mode, grow, feather, threshold, invert, input_mask, combine,
+                       mode, node_id, layer_output, spline_keyframes, spline_keyframe_easing, **mode_kw):
         if image is not None and (not isinstance(image, torch.Tensor) or image.ndim != 4):
             raise ValueError("ImageMaskEditorC2C: image must be IMAGE tensor [B,H,W,C]")
         mode = mode or "paint"                 # a node saved before the modes existed (or a prompt without it)

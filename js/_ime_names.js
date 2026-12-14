@@ -27,7 +27,7 @@ const MAP = {
     },
     video: {
         session_id: "video_session_id", tween_mode: "video_tween_mode", feather: "video_feather",
-        threshold: "video_threshold", outside_keys: "video_outside_keys",
+        threshold: "video_threshold", outside_keys: "video_outside_keys", z_keys: "video_z_keys",
     },
     paint: {
         brush_type: "canvas_brush_type", brush_color: "canvas_brush_color", brush_opacity: "canvas_brush_opacity",

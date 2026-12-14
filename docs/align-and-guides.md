@@ -1,5 +1,43 @@
 # C2C Align: smart guides and align shortcuts
 
+## Switch it on or off, and the options
+
+Three places change the same settings:
+
+- **C2C button in the top bar > Align.** The pill shows the state: `Off`, `Keys` (shortcuts only, the default),
+  `Guides`, `Snap`, or `Menu` (only the right-click menu). Click it for the options card.
+- **Right-click the canvas > C2C Align.** Turn the feature, the guide lines or the snapping on or off, or open Options.
+  It is there with nothing selected too.
+- **Settings > C2C > Align & guides.**
+
+Guide lines are **off by default**: snapping moves nodes, so it is your choice. Turn them on with Alt+Shift+G, the card or
+the menu. A short message says what is on now.
+
+| Option | Default | What it does |
+|---|---|---|
+| Align: on | on | The whole feature. Off: no guides, no snapping, the shortcuts do nothing, and only "C2C Align (off)" stays in the canvas menu |
+| Smart guide lines | off | Show a line when the dragged node or group lines up with another one |
+| Snap to the guides | With the guide lines | `With the guide lines`, `Always` (also with the lines off), or `Never` (lines only: faint when near, full when exact) |
+| Equal-spacing guides | on | Also show and snap to equal gaps between neighbours |
+| Snap distance | 8 px | How close an edge or centre must be, in screen pixels |
+| Snap to grid when no guide is near | off | Needs snapping on. Uses ComfyUI's own grid size. A guide wins over the grid |
+| Hold to pause | Shift | `Shift`, `Shift or Ctrl`, `Shift or Alt`. Press Ctrl or Alt after the drag has started: at the start they mean select and duplicate. Shift always pauses, because ComfyUI uses it for its own grid snap |
+| Guide colour | Theme accent | Seven colours from the C2C theme. They follow the theme |
+| Guide thickness | 1.5 px | Line width on screen |
+| Align shortcuts | on | Off: the keys do nothing; the menu and the command palette still work |
+| Include groups | on | Off: groups are not lined up and are not snap targets. A drag that carries a group is left alone |
+| Minimum gap | 30 | Smallest space that Smart align and Distribute leave |
+
+**Together with ComfyUI's own smart guides.** Newer frontends (seen in 1.61.13) have guides of their own, on by default:
+Settings > Lite Graph > Smart Guides. Two snaps would pull one node to two places, so while those are on C2C draws no
+lines and does not snap during a drag; the card says so. Press **Use the C2C guides instead** in the card to turn the
+ComfyUI ones off. Your C2C choices are kept, and they work again as soon as the other guides are off. The align shortcuts
+and menus always work. Older frontends are unchanged.
+
+The card shows only the options that do something in the current state. With the guide lines and snapping both off there
+are no pointer listeners and no canvas drawing. Settings saved before 2026-12-10 keep their meaning.
+The options are data in `js/c2c_align_config.js`; the card is `js/c2c_align_card.js`.
+
 User request (2026-09-28): while dragging, show proper alignment; select nodes,
 press a shortcut, and they auto-align vertically or horizontally, groups
 included.
@@ -51,6 +89,7 @@ Settings > Keybinding. Also in the right-click menu and the selection toolbox.
 | Distribute horizontally / vertically | Alt+Shift+H / Alt+Shift+V |
 | Toggle smart guides | Alt+Shift+G |
 | Equal width / height | none (menu + keybinding panel) |
+| Align on / off, toggle snapping, options | none (command palette + keybinding panel) |
 
 Checked against core defaults (Alt+C, Alt+M, Alt+=, Alt+-, Ctrl+B/M/G...),
 Pixaroma (Alt+H, Alt+W) and ours (Alt+B, Ctrl+Shift+F/K/D, Ctrl+Alt+M).
@@ -64,8 +103,8 @@ existing neighbours). Guide lines are drawn in the canvas foreground. Snapping
 is a correction applied after LiteGraph moves the selection (`processMouseMove`
 wrapper): the offset currently applied is remembered, so the raw pointer
 position is always recovered and a snap releases smoothly. Shift stays core's
-snap-to-grid (guides step aside). Guides are switched off/on with the setting or
-Alt+Shift+G - not with Ctrl, because a Ctrl-drag does not move nodes in ComfyUI.
+snap-to-grid (guides step aside). Ctrl or Alt can pause the guides too (option "Hold to pause"), once the drag is running: a
+drag that starts with Ctrl does not move nodes in ComfyUI, and one that starts with Alt duplicates.
 
 **Undo.** Each command is one undo step (`graph.beforeChange()` /
 `afterChange()`); a drag stays one step, as today.
@@ -74,4 +113,9 @@ Alt+Shift+G - not with Ctrl, because a Ctrl-drag does not move nodes in ComfyUI.
 Drag guides use a window-level `pointermove` listener (captured pointer events
 still bubble). Classic drags: `app.canvas.state.draggingItems`. Vue node drags:
 `app.extensionManager.layoutStore.isDraggingVueNodes` (Vue ref; read `.value`),
-with a `.lg-node` header + 3 px movement fallback.
+with a `.lg-node` header + 3 px movement fallback. A press on the node body can also be a slider, a text box or a resize
+corner, so there the guides start only after the node itself has moved at the same size. Dragging by the title or by the
+body then snaps the same way.
+
+**Draw hook.** The lines are drawn from `canvas.onDrawForeground`, which core and the noodle effects use too. Each one
+calls the hook it found. Nobody puts itself back on top while it is still being called, or the hooks below are lost.

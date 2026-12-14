@@ -828,7 +828,11 @@ app.registerExtension({
             cvs.addEventListener("pointerup", up);
             cvs.addEventListener("pointercancel", up);
 
+            // L9.462 (audit defect 7): the listener is on the focused player canvas, so keys typed into inputs never
+            // reach it. A handled key is consumed (stopPropagation) so ComfyUI's window keybindings (R refresh,
+            // Space, ...) do not fire too; modified keys (Ctrl+R, Ctrl+O, Alt+...) pass through untouched.
             cvs.addEventListener("keydown", (e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey) return;
                 let handled = true;
                 const step = e.shiftKey ? 10 : 1;
                 if (e.key === "ArrowLeft")       setIdx(S.idx - step);
@@ -842,7 +846,7 @@ app.registerExtension({
                 else if (e.key === "i" || e.key === "I") setTrim(S.idx, getTrim()[1]);  // mark IN
                 else if (e.key === "o" || e.key === "O") setTrim(getTrim()[0], S.idx);  // mark OUT
                 else handled = false;
-                if (handled) { e.preventDefault(); node._render(); }
+                if (handled) { e.preventDefault(); e.stopPropagation(); node._render(); }
             });
 
             const tlRect = () => {
@@ -898,20 +902,24 @@ app.registerExtension({
             // nodes/video_frame_player.py and applied by js/_c2c_node_layout.js (sections Range / Player / Crop /
             // Resize / Preview under a "More" bar; the toolbar owns loop_mode and crop_locked), so the node grows
             // only by the rows a user opens, and shrinks back.
+            // L9.493: the 21 output rows already take ~470 px above the player, so an uncapped frame area (720 px
+            // at the default width, more for portrait clips) made the node ~1250 px tall - taller than a 1000 px
+            // window at 100 % zoom. The frame area is capped at half the node's width (the canvas letterboxes the
+            // clip into it); widening the node still grows the player.
+            const frameCap = (width) => Math.max(240, Math.round((width - 32) * 0.5));
             const playerHeight = (w) => {
                 const width = Math.max(200, w || node.size?.[0] || 520);
-                if (S.width > 0 && S.height > 0) {
-                    // +48 = breathing room; +36 = HTML toolbar bar (as before, now per width)
-                    return Math.round((width - 32) * (S.height / S.width) + TL_H + STATUS_H + 48 + 36);
-                }
-                return Math.round(width * 720 / 520);
+                const aspect = (S.width > 0 && S.height > 0) ? S.height / S.width : 9 / 16;
+                const frameH = Math.min((width - 32) * aspect, frameCap(width));
+                // +48 = breathing room; +36 = HTML toolbar bar (as before, now per width)
+                return Math.round(frameH + TL_H + STATUS_H + 48 + 36);
             };
             const pw = node.addDOMWidget("video_player_view", "VFPLAYER", el, { serialize: false });
             pw.serialize = false;
             // LiteGraph's computeSize asks at the node's MINIMUM content width, core's arrange at the real one: a
             // width-derived height must use the node's width, or the two disagree and core grows the node (A28)
             pw.computeSize = (w) => [w, playerHeight(Math.max(w || 0, node.size?.[0] || 0))];
-            node.setSize([Math.max(node.size?.[0] || 0, 520), node.size?.[1] || 720]);
+            node.setSize([Math.max(node.size?.[0] || 0, 520), node.size?.[1] || 480]);
             node._fitPlayer = () => {
                 if (vueNodesActive()) { vueSyncNodeWidgets(node); vueFitNodeHeight(node); return; }
                 const min = node.computeSize();
@@ -1094,6 +1102,8 @@ app.registerExtension({
             const px = (cw - pw) / 2;
             const py = statusBarH + 6;
             S.preview = { x: px, y: py, w: pw, h: ph };
+            // nothing loaded: only the empty state, without a "0:00 / -1:59" line, an empty picture box and a dead timeline
+            if (this._emptyEl && !(S.frameCount > 0)) return;
 
             // Preview frame (rounded inset backdrop)
             const roundRect = (x, y, w, h, r) => {
@@ -1140,7 +1150,9 @@ app.registerExtension({
                 }
                 ctx.drawImage(S.previewAlpha ? channelView(S, cur, mode) : cur, px, py, pw, ph);
             } else if (!S.images || !S.images.length) {
-                // Nothing connected/queued yet → a helpful empty state (matches the
+                if (this._emptyEl) { /* the HTML empty state is showing */ } else {
+                // L9.493: the HTML empty state (emptyEl) already says this; drawing both overlapped once the frame
+                // area was capped. Nothing connected/queued yet → a helpful empty state (matches the
                 // spline tracker) instead of a permanent "loading..." on a black
                 // void, which read as broken. Literal hex — canvas-safe.
                 ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -1148,6 +1160,7 @@ app.registerExtension({
                 ctx.fillText("Connect a video or image batch, then Queue once", px + pw / 2, py + ph / 2 - 9);
                 ctx.fillStyle = C.dim; ctx.font = "11px sans-serif";
                 ctx.fillText("frames appear here to scrub, trim & crop", px + pw / 2, py + ph / 2 + 11);
+                }
             } else {
                 ctx.fillStyle = C.overlay1;
                 ctx.font = "12px sans-serif";

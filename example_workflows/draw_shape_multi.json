@@ -108,7 +108,7 @@
       "id": 2,
       "type": "ImageMaskEditorC2C",
       "pos": [
-        430,
+        453,
         110
       ],
       "size": [
@@ -2286,7 +2286,7 @@
       "id": 3,
       "type": "MaskPreviewOverlay",
       "pos": [
-        850,
+        993,
         110
       ],
       "size": [
@@ -2567,7 +2567,7 @@
       "id": 4,
       "type": "MaskCompositeAdvanced",
       "pos": [
-        850,
+        993,
         569
       ],
       "size": [
@@ -2738,8 +2738,8 @@
       "id": 5,
       "type": "ImageMaskEditorC2C",
       "pos": [
-        430,
-        856
+        453,
+        1040
       ],
       "size": [
         420,
@@ -4962,8 +4962,8 @@
       "bounding": [
         25,
         10,
-        1240.09375,
-        1386
+        1383,
+        1905
       ],
       "color": "#3f789e",
       "flags": {}

@@ -258,13 +258,15 @@ class DownloadManager:
             job.status, job.error, job.finished = "error", f"could not move the finished file into place: {exc}", \
                 time.time()
             return
-        job.status, job.finished, job.speed = "done", time.time(), 0.0
+        job.speed = 0.0
         log.info("Model downloaded: %s%s", job.dest, " (SHA-256 verified)" if job.verified else "")
         if self.on_done:
             try:
                 await asyncio.to_thread(self.on_done, job)
             except Exception as exc:  # noqa: BLE001 - the file is in place; only the index / sidecar failed
                 log.warning("download %s: could not record it in the model index: %s", job.id, exc)
+        # last: whoever sees "done" must also find the file in the model index
+        job.status, job.finished, job._want = "done", time.time(), ""
 
 
 _MANAGER: Optional[DownloadManager] = None

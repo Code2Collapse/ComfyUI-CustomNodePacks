@@ -228,7 +228,7 @@ export function drawHelpBadge(ctx, node, { accent = "#b494ff", ink = "#eceaf8", 
     ctx.strokeStyle = accent;
     ctx.stroke();
     ctx.fillStyle = hover ? "#07081a" : ink;
-    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("?", cx, cy + 0.5);

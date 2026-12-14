@@ -165,9 +165,9 @@ const OVERLAYS = [
     {
         id: "completionFx",
         selector: "#mec-confetti-canvas",
-        label: "Completion FX celebration (14 styles)",
+        label: "Full-screen finish effect",
         category: ["C2C Overlays", "Canvas decorations"],
-        tip: "🎉 themed celebration when a queue finishes (confetti, saber-clash, tron, matrix…).",
+        tip: "The full-screen effect after a run (film scenes and classics). Choose it in Settings > Celebrations.",
         // defaultOn was FALSE — that display:none !important silently hid the
         // completion-FX canvas for everyone ("celebration never showed"). The
         // FX module has its own enable setting; this layer must not

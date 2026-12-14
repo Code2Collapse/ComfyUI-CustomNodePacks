@@ -15,15 +15,17 @@ import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
 import { streamAI } from "./_c2c_ai_client.js";
 import { buildPanel, esc, C } from "./_c2c_window.js";
 import { getPrompt } from "./_c2c_prompts.js";
-import { asOneUndoAsync } from "./_c2c_undo.js";
+import { openFixFlow, applyPlanned, doctorRequestBody } from "./_c2c_doctor_fix_flow.js";
+import { planFix } from "./_c2c_doctor_fix.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 const BTN_ID = "c2c-doctor-btn";
 const PANEL_ID = "c2c-doctor-panel";
 const SETTING_SHOW_BTN = "c2c.doctor.showButton";
 
-const SEV_COLOR = { error: C.red, warning: C.yellow, info: C.blue };
-const SEV_ICON  = { error: "✖", warning: "⚠", info: "ℹ" };
+// L9.83 S1: "optimization" = a simplification hint, ranked after info
+const SEV_COLOR = { error: C.red, warning: C.yellow, info: C.blue, optimization: C.green };
+const SEV_ICON  = { error: "✖", warning: "⚠", info: "ℹ", optimization: "⚙" };
 
 function focusNode(nid) {
     // Subgraph-aware: nid may be inside a nested subgraph the root
@@ -46,7 +48,7 @@ function focusNode(nid) {
 }
 
 function severityChip(sev, count) {
-    const cls = sev === "error" ? "error" : sev === "warning" ? "warn" : "info";
+    const cls = sev === "error" ? "error" : sev === "warning" ? "warn" : sev === "optimization" ? "ok" : "info";
     return `<span class="c2c-win-chip ${cls}" style="margin-right:6px">${SEV_ICON[sev]} ${count} ${sev}</span>`;
 }
 
@@ -57,7 +59,7 @@ async function analyze() {
         const r = await fetch("/c2c/doctor/analyze", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ workflow: wf }),
+            body: doctorRequestBody(wf),
         });
         return await r.json();
     } catch (exc) {
@@ -126,7 +128,7 @@ function _renderFindings(refs) {
              </div>`;
         return;
     }
-    const order = { error: 0, warning: 1, info: 2 };
+    const order = { error: 0, warning: 1, info: 2, optimization: 3 };
     const sorted = [...findings].sort((a, b) => (order[a.severity] - order[b.severity]) || a.id.localeCompare(b.id));
     body.innerHTML = "";
     sorted.forEach((f, idx) => {
@@ -146,72 +148,39 @@ function _renderFindings(refs) {
                <span style="flex:1"></span>
                ${nodeLink}
              </div>
+             ${f.subgraph_name ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
              <div style="margin-top:3px;color:${C.fg};font-size:11px">${esc(f.detail || "")}</div>
              ${f.fix_hint ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">💡 ${esc(f.fix_hint)}</div>` : ""}
              ${fixBtn}`;
         body.appendChild(row);
     });
     body.querySelectorAll(".nodelink").forEach(a => {
-        a.onclick = () => focusNode(parseInt(a.dataset.id, 10));
+        // subgraph findings carry a composite id ("7:5"): keep it a string (L9.83 S1)
+        a.onclick = () => focusNode(a.dataset.id);
     });
     body.querySelectorAll(".c2c-apply-fix").forEach(btn => {
+        // L9.83 S2: preview -> dry run -> confirm -> one native undo step (never silent)
         btn.onclick = async () => {
-            const i = parseInt(btn.dataset.idx, 10);
-            const f = sorted[i];
+            const f = sorted[parseInt(btn.dataset.idx, 10)];
             if (!f || !f.fix) return;
             btn.disabled = true;
-            btn.textContent = "Applying…";
-            try {
-                const ok = await _applyDoctorFix(f.fix);
-                if (ok) {
-                    refs.setStatus("fix applied");
-                    setTimeout(() => refresh(refs), 100);
-                } else {
-                    btn.disabled = false;
-                    btn.textContent = "Apply fix failed — retry";
-                    refs.setStatus("fix failed");
-                }
-            } catch (e) {
-                btn.disabled = false;
-                btn.textContent = "Apply fix error — retry";
-                refs.setStatus("fix error: " + (e?.message || e));
-            }
+            const state = await openFixFlow(f.fix, btn.parentElement, {
+                onApplied: () => { refs.setStatus("fix applied (Ctrl+Z reverts)"); setTimeout(() => refresh(refs), 100); },
+            });
+            if (state !== "applied") btn.disabled = false;
+            if (state === "cancelled") refs.setStatus("fix cancelled, nothing changed");
         };
     });
 }
 
 /**
- * Apply a server-emitted `fix` payload to the live LiteGraph, wrapped in a
- * single undo step. Supported kinds: set_widget, set_widget_many, set_mode.
- * Returns true on success, false on no-op / target missing.
+ * Programmatic apply (kept for window.__C2C_DOCTOR__ callers): plan from the live node and apply
+ * as one native undo step, without the panel preview. Returns true on success, false otherwise.
  */
 async function _applyDoctorFix(fix) {
-    if (!fix || typeof fix !== "object") return false;
-    const node = findNodeAnywhere(fix.node_id)?.node;
-    if (!node) return false;
-    let mutated = false;
-    await asOneUndoAsync(`doctor: ${fix.label || fix.kind}`, () => {
-        if (fix.kind === "set_widget") {
-            const w = node.widgets?.find(w => w.name === fix.widget);
-            if (!w) return;
-            w.value = fix.value;
-            try { w.callback?.(fix.value, app.canvas, node); } catch (__c2cErr) { __c2cReport("c2c_workflow_doctor", __c2cErr); }
-            mutated = true;
-        } else if (fix.kind === "set_widget_many") {
-            for (const change of (fix.changes || [])) {
-                const w = node.widgets?.find(w => w.name === change.widget);
-                if (!w) continue;
-                w.value = change.value;
-                try { w.callback?.(change.value, app.canvas, node); } catch (__c2cErr) { __c2cReport("c2c_workflow_doctor", __c2cErr); }
-                mutated = true;
-            }
-        } else if (fix.kind === "set_mode") {
-            node.mode = fix.value;
-            mutated = true;
-        }
-        node.setDirtyCanvas?.(true, true);
-    });
-    return mutated;
+    const plan = planFix(fix, findNodeAnywhere(fix?.node_id)?.node);
+    if (!plan.ok) return false;
+    return (await applyPlanned(fix, plan.ops)) === true;
 }
 
 function _renderAITab(refs) {
@@ -251,7 +220,8 @@ async function refresh(refs) {
     refs.setSubtitle(
         severityChip("error", summary.errors) +
         severityChip("warning", summary.warnings) +
-        severityChip("info", summary.infos));
+        severityChip("info", summary.infos) +
+        (summary.optimizations ? severityChip("optimization", summary.optimizations) : ""));
     refs.setMeta(`${stats.nodes}n · ${stats.links}l · ${stats.samplers}s`);
     refs.setStatus("");
     _renderActiveTab(refs);
