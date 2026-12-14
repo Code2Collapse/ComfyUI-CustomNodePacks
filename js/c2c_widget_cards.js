@@ -149,6 +149,15 @@ export const CARDS = {
         more: listSecondaryInputs(d, ["window_frames", "overlap_frames", "blend_mode", "seed"]),
         moreLabel: "Window Schedule",
     }),
+    MiniMaxH3_RemakeConditioning: (d) => autoRows(d, {
+        units: { width: "px", height: "px", length: "f", keyframe_index: "f" },
+        more: ["stage2_method"],
+        moreLabel: "2-stage upscale (experimental)",
+    }),
+    MiniMaxH3_RemakeReplace: (d) => autoRows(d, {
+        units: { width: "px", height: "px", length: "f", keyframe_index: "f" },
+    }),
+    MiniMaxH3_BidirectionalJoin: (d) => autoRows(d, {}),
 };
 
 const WIDGET_TYPES = new Set(["INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"]);
