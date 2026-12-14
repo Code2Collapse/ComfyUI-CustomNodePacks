@@ -36,6 +36,14 @@ from ._is_changed_util import hash_args_and_kwargs, hash_kwargs
 from . import smart_crop as _sc
 from .smart_crop import SmartImageCropMEC, SmartImageStitcherMEC, plan_crop
 from . import _inpaint_pro_extras as _px
+from ._interrupt_check import check as _ic_check   # L9.111: Stop reaches the per-frame loops
+
+
+def _check_stitch_batch(who: str, B: int, n: int) -> None:
+    """L9.111: the inpainted batch must match the stitcher: B == n, B == 1 or n == 1 (one crop for every frame)."""
+    if not (B == n or B == 1 or n == 1):
+        raise ValueError(f"{who}: the stitcher holds {n} crops but {B} images came back - send {n} images "
+                         f"(one per crop, in order), 1 image, or crop a single frame.")
 
 try:
     import cv2
@@ -1722,6 +1730,7 @@ class InpaintCropProMEC:
         }
 
         for i in range(B):
+            _ic_check()
             sub_img = image[i:i+1]
             sub_msk = mask[i:i+1]
             bx, by, bw, bh = bx_list[i], by_list[i], bw_list[i], bh_list[i]
@@ -2417,10 +2426,12 @@ def _paste_back_alpha(stitcher: dict, B: int, feather_edges, feather_radius) -> 
     """The alpha Inpaint Paste Back's engine applied, per output frame, in original-image pixels (the same window,
     the same feather; blend_mask_used of stitch_mode "paste back")."""
     n = len(stitcher["cropped_to_canvas_x"])
+    _check_stitch_batch("Inpaint Stitch Pro (paste back)", B, n)
     override = (n == 1 and B != 1)
     feather_active = bool(feather_edges) and int(feather_radius) > 0
     outs = []
     for i in range(B):
+        _ic_check()
         j = 0 if override else i
         cto_x, cto_y = stitcher["canvas_to_orig_x"][j], stitcher["canvas_to_orig_y"][j]
         cto_w, cto_h = stitcher["canvas_to_orig_w"][j], stitcher["canvas_to_orig_h"][j]
@@ -2761,6 +2772,8 @@ class InpaintStitchProMEC:
         override_idx = (n == 1 and B != 1)
         # L9.172: a per-region stitcher (region-major crops); every region of a frame lands on the same output frame
         region_frame = stitcher.get("region_frame") if stitcher.get("region_count") else None
+        if region_frame is None:
+            _check_stitch_batch("Inpaint Stitch Pro", B, n)
         if region_frame is not None and B != n:
             raise ValueError(f"Inpaint Stitch Pro: the stitcher holds {n} region crops "
                              f"({stitcher['region_count']} regions x {stitcher['region_frames']} frames) but "
@@ -2822,6 +2835,7 @@ class InpaintStitchProMEC:
                 stabilized_masks = None
 
         for i in range(B):
+            _ic_check()
             j = 0 if override_idx else i
             cto_x = stitcher["canvas_to_orig_x"][j]
             cto_y = stitcher["canvas_to_orig_y"][j]
@@ -3237,11 +3251,13 @@ class InpaintPasteBackMEC:
 
         B = inpainted_image.shape[0]
         n = len(stitcher["cropped_to_canvas_x"])
+        _check_stitch_batch("InpaintPasteBackMEC", B, n)
         override = (n == 1 and B != 1)
         results = []
         feather_active = bool(feather_edges) and int(feather_radius) > 0
 
         for i in range(B):
+            _ic_check()
             j = 0 if override else i
             cto_x = stitcher["canvas_to_orig_x"][j]
             cto_y = stitcher["canvas_to_orig_y"][j]

@@ -21,6 +21,7 @@ import torch.nn.functional as F
 import numpy as np
 
 from ._is_changed_util import hash_args_and_kwargs
+from ._interrupt_check import check as _ic_check   # L9.111
 from .utils import (
     HAS_CV2,
     refine_with_vitmatte,
@@ -150,12 +151,34 @@ class ViTMatteRefinerMEC:
                      erode_amount, detail_level, iterations=1,
                      edge_contrast_boost=1.0, trimap_mask=None):
 
-        img = image[0]  # (H, W, C)
-        H, W = img.shape[:2]
-
+        # L9.111: every frame of the batch is refined (it used to return frame 0 only). A 1-frame image or mask
+        # is reused for every frame; frame i of the result is exactly what a 1-frame call on frame i returns.
         if mask.dim() == 2:
             mask = mask.unsqueeze(0)
-        m = mask[0].clone()  # (H, W)
+        B = max(int(image.shape[0]), int(mask.shape[0]))
+        if B == 1:
+            return self._refine_frame(image[0], mask[0], method, edge_radius, edge_softness, erode_amount,
+                                      detail_level, iterations, edge_contrast_boost, trimap_mask)
+        for name, t in (("image", image), ("mask", mask)):
+            if int(t.shape[0]) not in (1, B):
+                raise ValueError(f"ViTMatteRefinerMEC: {name} batch {int(t.shape[0])} does not match batch {B} "
+                                 f"(use 1 or {B} frames)")
+        tri_b = trimap_mask is not None and trimap_mask.dim() == 3 and int(trimap_mask.shape[0]) > 1
+        if tri_b and int(trimap_mask.shape[0]) != B:
+            raise ValueError(f"ViTMatteRefinerMEC: trimap batch {int(trimap_mask.shape[0])} does not match batch {B}")
+        outs = []
+        for i in range(B):
+            _ic_check()
+            outs.append(self._refine_frame(
+                image[i if image.shape[0] > 1 else 0], mask[i if mask.shape[0] > 1 else 0], method, edge_radius,
+                edge_softness, erode_amount, detail_level, iterations, edge_contrast_boost,
+                trimap_mask[i:i + 1] if tri_b else trimap_mask))
+        return tuple(torch.cat([o[k] for o in outs], dim=0) for k in range(3))
+
+    def _refine_frame(self, img, m, method, edge_radius, edge_softness, erode_amount, detail_level,
+                      iterations, edge_contrast_boost, trimap_mask):
+        H, W = img.shape[:2]
+        m = m.clone()  # (H, W)
 
         # Resize mask to match image
         if m.shape[0] != H or m.shape[1] != W:
@@ -177,6 +200,7 @@ class ViTMatteRefinerMEC:
         # Iterative refinement
         refined = m
         for _ in range(iterations):
+            _ic_check()
             refined = self._dispatch_refine(
                 method, img, refined, trimap_mask,
                 edge_radius, edge_softness, detail_level,
