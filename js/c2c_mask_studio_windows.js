@@ -15,7 +15,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
-import { section, row, select, slider, toggle } from "./c2c_ui/components.js";
+import { section, selectRow, sliderRow, toggleRow } from "./c2c_ui/components.js";
 
 const EXT_NAME = "C2C.MaskStudioWindows";
 
@@ -74,7 +74,7 @@ function buildQuickSidebar(node, controlNames, getEditor) {
         getEditor()?.setDirty(true);
     };
 
-    const sec = section("Node Controls");
+    const children = [];
     let added = 0;
     const names = controlNames.length ? controlNames : [];
     const seen = new Set();
@@ -95,32 +95,32 @@ function buildQuickSidebar(node, controlNames, getEditor) {
         const t = String(w.type || "").toLowerCase();
         const label = w.label || w.name.replace(/_/g, " ");
         if (t === "combo" && Array.isArray(w.options?.values)) {
-            sec.body.appendChild(row(label, select({
+            children.push(selectRow(label, {
                 options: w.options.values.map((v) => ({ value: String(v), label: String(v) })),
                 value: String(w.value ?? w.options.values[0] ?? ""),
                 onChange: (v) => setW(w.name, v),
-            })));
+            }));
             added += 1;
         } else if (t === "toggle") {
-            sec.body.appendChild(row(label, toggle({
+            children.push(toggleRow(label, {
                 value: !!w.value,
                 onChange: (v) => setW(w.name, !!v),
-            })));
+            }));
             added += 1;
         } else if (t === "number" || t === "slider") {
             const min = Number.isFinite(w.options?.min) ? w.options.min : 0;
             const max = Number.isFinite(w.options?.max) ? w.options.max : 100;
             const rawStep = w.options?.step ? Number(w.options.step) : 1;
             const step = rawStep > 0 ? (rawStep >= 10 ? rawStep / 10 : rawStep) : 1;
-            sec.body.appendChild(row(label, slider({
+            children.push(sliderRow(label, {
                 min, max, step, value: Number(w.value ?? min),
                 onChange: (v) => setW(w.name, Number.isInteger(step) ? Math.round(v) : v),
-            })));
+            }));
             added += 1;
         }
     }
     if (!added) return null;
-    right.appendChild(sec.el);
+    right.appendChild(section("Node Controls", ...children));
     return right;
 }
 

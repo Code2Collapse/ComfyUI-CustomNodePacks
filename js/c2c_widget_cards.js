@@ -147,10 +147,26 @@ export const CARDS = {
 const WIDGET_TYPES = new Set(["INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"]);
 const SECTION_WIDGETS = new Set(["_c2c_sections", "_c2c_layout_sections"]);
 
-/** True when a node type already owns a collapsible section layout (_c2c_sections / _c2c_layout_sections). */
+// Nodes that already own a full custom DOM UI (video players, loaders, comparers, interactive mask/roto editors).
+// Mounting the generic widget card on top of them hides their widgets or fights their DOM layout.
+const CUSTOM_UI_NODES = new Set([
+    "LoadVideoC2C", "SaveVideoC2C", "VideoFramePlayerMEC", "VideoComparerC2C",
+    "MaskOpsMEC", "MaskRefineMEC", "MaskTemporalMEC", "MaskPlacementMEC",
+    "FootAnchoredPoseAndMaskScaleMEC", "PointsMaskEditor", "SplineMaskEditorMEC",
+    "SplineMaskTrackerMEC", "VideoMaskEditorMEC", "ImageMaskEditor",
+    "SamMultiMaskPickerMEC", "MECAdvancedPaintCanvas", "FacepointsLandmarksC2C",
+    "DrawShapeMEC", "MaskToolsMEC", "InpaintCropProMEC",
+    "MiniMaxH3_MaskPrep", "MiniMaxH3_SwapControl", "MiniMaxH3_PosePuppeteer",
+    "MiniMaxH3_SubjectCrop", "MiniMaxH3_MaskAwareControlNet",
+    "NukeMax_RotoSplineEditor",
+]);
+
+/** True when a node type already owns a collapsible section layout or a full custom DOM UI (player/editor). */
 export function hasSectionLayout(nodeData, node = null) {
-    if (node?.widgets?.some((w) => SECTION_WIDGETS.has(w?.name))) return true;
     const name = nodeData?.name || (node ? typeOf(node) : "");
+    if (name && CUSTOM_UI_NODES.has(name)) return true;
+    if (node?.widgets?.some((w) => SECTION_WIDGETS.has(w?.name))) return true;
+    if (node?.widgets?.some((w) => w?.element && w?.name !== "__c2c_widget_card" && w?.serialize === false)) return true;
     if (name && globalThis.__c2cVisibilityOwners?.has?.(name)) return true;
     const inp = nodeData?.input || {};
     for (const part of ["required", "optional"]) {

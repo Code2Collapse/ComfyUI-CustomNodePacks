@@ -15,7 +15,7 @@ import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
 import { executionIdOf } from "./c2c_viewer/transport.js";
 import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
-import { button, section, row, select, slider, toggle } from "./c2c_ui/components.js";
+import { button, section, selectRow, sliderRow, toggleRow } from "./c2c_ui/components.js";
 
 // L7.73: the live matte while the node runs (nodes/mask_matting/_live_preview.py). The server names the executing
 // node by its execution id ("12" or "7:12" inside a subgraph); the viewer of the node with that id draws it, and the
@@ -679,68 +679,64 @@ function openMaskOpsWindow(node) {
     const right = document.createElement("div");
     right.style.cssText = "display:flex; flex-direction:column; gap:14px;";
 
-    const addSelectRow = (container, label, wName) => {
+    const mkSelect = (label, wName) => {
         const w = getW(wName);
-        if (!w) return;
+        if (!w) return null;
         const vals = Array.isArray(w.options?.values) ? w.options.values : [String(w.value ?? "")];
-        const ctrl = select({
+        return selectRow(label, {
             options: vals.map((v) => ({ value: String(v), label: String(v) })),
             value: String(w.value ?? vals[0] ?? ""),
             onChange: (v) => { setW(wName, v); ed?.setDirty(true); },
         });
-        container.appendChild(row(label, ctrl));
     };
 
-    const addSliderRow = (container, label, wName, fallbackMin, fallbackMax, fallbackStep) => {
+    const mkSlider = (label, wName, fallbackMin, fallbackMax, fallbackStep) => {
         const w = getW(wName);
-        if (!w) return;
+        if (!w) return null;
         const min = w.options?.min ?? fallbackMin;
         const max = w.options?.max ?? fallbackMax;
         const step = w.options?.step ?? fallbackStep;
-        const ctrl = slider({
+        return sliderRow(label, {
             min, max, step, value: Number(w.value ?? min),
             onChange: (v) => { setW(wName, step >= 1 ? Math.round(v) : v); ed?.setDirty(true); },
         });
-        container.appendChild(row(label, ctrl));
     };
 
-    const addToggleRow = (container, label, wName) => {
+    const mkToggle = (label, wName) => {
         const w = getW(wName);
-        if (!w) return;
-        const ctrl = toggle({
+        if (!w) return null;
+        return toggleRow(label, {
             value: !!w.value,
             onChange: (v) => { setW(wName, !!v); ed?.setDirty(true); },
         });
-        container.appendChild(row(label, ctrl));
     };
 
-    const engineSec = section("Pipeline & Models");
-    addSelectRow(engineSec.body, "Pipeline", "pipeline");
-    addSelectRow(engineSec.body, "Segmenter", "segmenter");
-    addSelectRow(engineSec.body, "Matter", "matter");
-    addSelectRow(engineSec.body, "Offload VRAM", "offload");
-    addToggleRow(engineSec.body, "Auto Download", "auto_download");
-    right.appendChild(engineSec.el);
+    right.appendChild(section("Pipeline & Models",
+        mkSelect("Pipeline", "pipeline"),
+        mkSelect("Segmenter", "segmenter"),
+        mkSelect("Matter", "matter"),
+        mkSelect("Offload VRAM", "offload"),
+        mkToggle("Auto Download", "auto_download"),
+    ));
 
-    const edgeSec = section("Edge & Output");
-    addSelectRow(edgeSec.body, "Output Mode", "output_mode");
-    addSelectRow(edgeSec.body, "Edge Mode", "edge_mode");
-    addSliderRow(edgeSec.body, "Threshold", "edge_threshold", 0, 1, 0.01);
-    addSliderRow(edgeSec.body, "Feather (px)", "edge_feather", 0, 64, 0.5);
-    addSelectRow(edgeSec.body, "Despill", "despill");
-    addToggleRow(edgeSec.body, "Auto Quality", "auto_quality");
-    right.appendChild(edgeSec.el);
+    right.appendChild(section("Edge & Output",
+        mkSelect("Output Mode", "output_mode"),
+        mkSelect("Edge Mode", "edge_mode"),
+        mkSlider("Threshold", "edge_threshold", 0, 1, 0.01),
+        mkSlider("Feather (px)", "edge_feather", 0, 64, 0.5),
+        mkSelect("Despill", "despill"),
+        mkToggle("Auto Quality", "auto_quality"),
+    ));
 
-    const trackSec = section("Video Tracking");
-    addSelectRow(trackSec.body, "Direction", "tracking_direction");
-    addSliderRow(trackSec.body, "Anchor Frame", "frame_annotation", 0, 10000, 1);
-    addSelectRow(trackSec.body, "Auto Anchor", "anchor_frame_auto");
-    addToggleRow(trackSec.body, "Temporal Stabilise", "temporal_stabilise");
-    right.appendChild(trackSec.el);
+    right.appendChild(section("Video Tracking",
+        mkSelect("Direction", "tracking_direction"),
+        mkSlider("Anchor Frame", "frame_annotation", 0, 10000, 1),
+        mkSelect("Auto Anchor", "anchor_frame_auto"),
+        mkToggle("Temporal Stabilise", "temporal_stabilise"),
+    ));
 
     const picksW = getW("picks");
     if (picksW) {
-        const pSec = section("Prompt Source");
         const info = document.createElement("div");
         info.style.cssText = "font-size:11px; color:var(--cu-ink-soft); line-height:1.4;";
         const updatePicksInfo = () => {
@@ -759,8 +755,7 @@ function openMaskOpsWindow(node) {
                 ed?.setDirty(true);
             },
         });
-        pSec.body.append(info, clearBtn);
-        right.appendChild(pSec.el);
+        right.appendChild(section("Prompt Source", info, clearBtn));
     }
 
     const redock = () => {
