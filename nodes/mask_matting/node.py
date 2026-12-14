@@ -37,6 +37,7 @@ from .segmenters import all_segmenters, get_segmenter_cls
 from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
+from . import _temporal_smooth         # L9.530 b: flow-warped EMA of alpha in the unknown band
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
 from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
 
@@ -760,7 +761,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                      "bidirectional_merge",                                                        # + L9.462
                       "object_order",                                                               # + L9.463 P4
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
-                      "anchors") + _FOUR_STEP_NAMES                                                                  # + L9.530 d
+                      "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength")   # + L9.530 d, 4-step, L9.530 b
 
 
 class MaskOpsMEC:
@@ -1219,6 +1220,19 @@ class MaskOpsMEC:
                 }),
                 # 2026-12-14 (Neon 4-step spec): pass 2 protect + pass 4 finish, APPENDED last; defaults = as before
                 **_four_step.appended_inputs(),
+                # L9.530 b (2026-12-14): appended last; "off" = exactly as before
+                "temporal_smooth": (list(_temporal_smooth.SMOOTH_MODES), {
+                    "default": "off",
+                    "tooltip": "Flow-warped temporal alpha smoothing (experimental, video): the previous frame's "
+                               "smoothed alpha is warped onto each frame with OpenCV DIS optical flow and EMA-blended "
+                               "in, only inside the unknown trimap band and only where the warp matches the image "
+                               "(occlusions keep their own alpha). Reduces edge shimmer. off = as before.",
+                }),
+                "smooth_strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "temporal_smooth: weight of the warped previous alpha (0 = none, 1 = carry it fully "
+                               "where trusted). Higher = steadier edges, more lag on fast motion.",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1330,13 +1344,14 @@ class MaskOpsMEC:
                 exclude_text="", exclude_mode="subtract", exclude_indices="", exclude_threshold=0.5,
                 exclude_expand=0, exclude_fill_holes=True, exclude_mask=None,
                 finish_mode="auto", extend_left=0, extend_right=0, extend_up=0, extend_down=0,
-                comp_mask_expand=0, comp_mask_feather=0.0):
+                comp_mask_expand=0, comp_mask_feather=0.0,
+                temporal_smooth="off", smooth_strength=0.5):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
-                    "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES
+                    "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength")
         four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
@@ -1367,6 +1382,10 @@ class MaskOpsMEC:
                 matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
                                                     getattr(fac, "device", "cpu"))
                               if str(refine_mode) == "trimap_vitmatte" else None))
+        if str(temporal_smooth or "off") != "off":      # L9.530 b: "off" never enters (bit-identical outputs)
+            out = _temporal_smooth.apply_to_outputs(
+                out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
+                split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
         out = self._protect_pass(out, kw, four)                                  # pass 2 (skipped at defaults)
         out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
         out = _finish_outputs(out, output_mode, edge_threshold)

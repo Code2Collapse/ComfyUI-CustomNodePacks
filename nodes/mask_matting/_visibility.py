@@ -103,6 +103,7 @@ FEATURE = (
     # always shown until the front end watches refine_mode as a switch)
     "refine_mode", "trimap_band_px",
     "anchors",   # L9.530 d: multi-keyframe re-anchor JSON (every tracker)
+    "temporal_smooth", "smooth_strength",   # L9.530 b: flow-warped alpha EMA (every pipeline)
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
@@ -218,6 +219,7 @@ TOGGLES: Dict[str, Any] = {
                     ("exclude_text", "")),
     # the directional extend shows once a finish_mode is picked (it also runs on auto when set, e.g. from the Studio)
     **dict.fromkeys(("extend_left", "extend_right", "extend_up", "extend_down"), ("finish_mode", "auto")),
+    "smooth_strength": ("temporal_smooth", "off"),        # L9.530 b: the EMA weight matters once smoothing is on
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }
