@@ -366,6 +366,31 @@ def _mask_frames(mask, n: int) -> Optional[np.ndarray]:
     return m
 
 
+def BA():
+    """_body_auto, imported on first use: opening a graph or importing the pack loads no model code."""
+    from . import _body_auto
+    return _body_auto
+
+
+def _centre(mask: np.ndarray) -> Optional[Tuple[float, float]]:
+    """Middle of the mask's weight in mask pixels (the pin of a found bird, animal or snake), None when empty."""
+    m = np.clip(np.asarray(mask, np.float64), 0, 1)
+    tot = m.sum()
+    if tot <= 1e-6:
+        return None
+    ys, xs = np.indices(m.shape)
+    return (float((xs * m).sum() / tot), float((ys * m).sum() / tot))
+
+
+def _body_auto_wanted(kw: dict) -> bool:
+    """The SAM 2.1 finder/tracker runs at Run only for find = Words or a subject saved by the window. find = Auto (the
+    default) leaves an unwired mask to auto_detect, exactly as before L9.519, so old graphs give the same pixels."""
+    if str(kw.get("find") or "Auto") == "Words":
+        return True
+    state = BR.parse_state(kw.get("edit_json") or "") or {}
+    return state.get("_subject") is not None and state.get("_find", {}).get("use", "own") != "wired"
+
+
 class FootAnchoredPoseAndMaskScaleMEC:
     DESCRIPTION = ("Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet "
                    "stay planted, other people keep their size, the skeleton is re-drawn crisp, and the "
@@ -431,12 +456,19 @@ class FootAnchoredPoseAndMaskScaleMEC:
                                               "tooltip": "When built-in segmentation runs and multiple people are in "
                                                          "frame, automatically mask people standing closer to camera "
                                                          "(lower feet) as occluders."}),
+                # L9.519 S1, appended after the built-in detection inputs so saved graphs keep their values in place
+                "find": (["Auto", "Words", "Off"], {"default": "Auto",
+                         "tooltip": "Only when image is wired and target_mask and pose_keypoint are not. Auto: "
+                                    "auto_detect above finds the subject (as before). Words: SAM finds what you type, "
+                                    "SAM 2.1 cuts and tracks it. Off: never. A subject picked in the window wins."}),
+                "find_words": ("STRING", {"default": "", "multiline": False, "c2c_show_if": {"find": ["Words"]},
+                               "tooltip": "What to find, for example: vulture, snake. Comma between several."}),
             },
         }
 
-    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING", "IMAGE", "MASK", "MASK")
+    RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "MASK", "MASK", "STRING", "IMAGE", "MASK", "MASK", "MASK")
     RETURN_NAMES = ("pose_keypoint", "pose_image", "regen_mask", "scaled_mask", "report", "guide_image",
-                    "hole_mask", "unfilmed_mask")
+                    "hole_mask", "unfilmed_mask", "subject_mask")
     OUTPUT_TOOLTIPS = ("The pose with the chosen person scaled (other people unchanged) - wire to a pose-driven model.",
                        "The scaled pose re-drawn as a crisp OpenPose skeleton (native line width).",
                        "Where the model may regenerate: original + scaled body, grown, minus the occluder.",
@@ -446,35 +478,88 @@ class FootAnchoredPoseAndMaskScaleMEC:
                        "front kept in front. One small black frame when image or target_mask is not connected.",
                        "Where the old body was and the new one is not (background that had to be filled).",
                        "What no frame ever filmed: background behind the old body, and body that someone in "
-                       "front was hiding (soft stand-in colours). Let H3 or Wan paint this.")
+                       "front was hiding (soft stand-in colours). Let H3 or Wan paint this.",
+                       "The subject's clean mask before the resize: the found one, or the wired target_mask. "
+                       "Empty when there is no mask.")
     FUNCTION = "run"
     CATEGORY = "MEC/Pose"
 
+    @classmethod
+    def IS_CHANGED(cls, **kw):
+        """The installed finder and tracker, only while automatic work is really on (another PC can pick other
+        models); one constant otherwise, so every old graph caches as before."""
+        if "image" not in kw or "target_mask" in kw or "pose_keypoint" in kw or not _body_auto_wanted(kw):
+            return ""
+        return BA().fingerprint(kw)
+
     def run(self, **kw):
-        """The graph's entry: execute(), or only the window's preview files when the window asks for them."""
+        """The graph's entry: execute(), a job of the open window, or only the window's preview files."""
         if BR.parse_state(kw.get("edit_json") or "") == {"probe": 1}:
-            return self._probe(**kw)
-        return {"ui": {}, "result": self.execute(**kw)}
+            body = json.loads(kw["edit_json"])
+            if body.get("do"):
+                return self._job(body, kw.get("image"))
+            return self._probe(**kw, _probe_body=body)
+        ui = {}
+        out = self.execute(**kw, _ui=ui)
+        return {"ui": ui, "result": out}
+
+    @staticmethod
+    def _job(body, image):
+        auto = BA()
+        if body["do"] == "plate":
+            ans = auto.store(image) if image is not None else {
+                "ok": False, "code": "bad_request", "error": "Connect image to the body node: the editor needs the video."}
+        else:
+            ans = auto.job(body)
+        one = torch.zeros((1, 64, 64))
+        return {"ui": {"body_job": [json.dumps(ans)]},
+                "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"job": body["do"], "ok": ans["ok"]}),
+                           torch.zeros((1, 64, 64, 3)), one, one, one)}
 
     def execute(self, pose_keypoint=None, scale=1.15, person="largest", person_index=0, anchor="auto", smoothing=5,
                 mask_dilate=8, line_width=4, target_mask=None, occluder_mask=None, coord_space="auto", image=None,
                 edit_json="", auto_detect="auto (when missing)", target_prompt="", occluder_prompt="",
-                auto_occluder=False):
+                auto_occluder=False, find="Auto", find_words="", _ui=None):
         state = BR.parse_state(edit_json)
+        found = None
+        saved = (state or {}).get("_subject") if (state or {}).get("_find", {}).get("use", "own") != "wired" else None
+        if image is not None and (saved is not None or (     # a saved own subject wins over a wired mask
+                target_mask is None and pose_keypoint is None and str(find or "Auto") == "Words"
+                and BA().auto_on(image, None, None, "Words"))):
+            found = BA().auto_run(image, find or "Auto", find_words or "", obj=saved)
+            target_mask = torch.from_numpy(found.masks)
+            if _ui is not None:
+                _ui["body_auto"] = [json.dumps({"status": found.status, "used": found.subject,
+                                                "chips": [{k: o.get(k) for k in ("id", "label", "is", "keys")}
+                                                          for o in found.objects]})]
+        if state is not None and state.get("mask_only"):
+            state = None                                # only the mask was fixed: the plain path with scale
+        res = self._execute(pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
+                            target_mask, occluder_mask, coord_space, image, state, found,
+                            dict(auto_detect=auto_detect, target_prompt=target_prompt,
+                                 occluder_prompt=occluder_prompt, auto_occluder=auto_occluder))
+        if found is not None:
+            rep = json.loads(res[4])
+            rep["auto"] = found.report
+            res = (*res[:4], json.dumps(rep), *res[5:])
+        return res
+
+    def _execute(self, pose_keypoint, scale, person, person_index, anchor, smoothing, mask_dilate, line_width,
+                 target_mask, occluder_mask, coord_space, image, state, found, builtin):
         frames, n, tm, om, img, has_pose, auto_info = self._inputs(
-            pose_keypoint, target_mask, occluder_mask, image, person,
-            person_index=person_index, auto_detect=auto_detect,
-            target_prompt=target_prompt, occluder_prompt=occluder_prompt,
-            auto_occluder=auto_occluder,
-        )
+            pose_keypoint, target_mask, occluder_mask, image, person, person_index=person_index, **builtin)
         fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
         if tm is None and img is not None:
             fallback = (img.shape[2], img.shape[1])
         w, h, norm, pose_w, pose_h, picks, track, how = self._track(
             frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, not has_pose)
+        subject_mask = (torch.from_numpy(np.clip(tm, 0, 1).astype(np.float32)) if tm is not None
+                        else torch.zeros((n, h, w), dtype=torch.float32))
         if state is not None:
-            return self._edited(state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how,
-                                int(mask_dilate), int(line_width), int(smoothing), auto_info=auto_info)
+            return (*self._edited(state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how,
+                                  int(mask_dilate), int(line_width), int(smoothing), auto_info=auto_info), subject_mask)
+        if found is not None and found.pin != "feet" and anchor == "auto":
+            track = smooth_track([_centre(tm[t]) for t in range(n)], smoothing)     # a bird hangs on its body
 
         out_frames, images = [], []
         for t, f in enumerate(frames):
@@ -525,7 +610,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
                              BRR.fit(om, W, H), img, int(mask_dilate), [p is None for p in picks])
             guide = torch.from_numpy(res["guide"])
             hole, unfilmed = (torch.from_numpy(BRR.fit(res[k2], tm.shape[2], tm.shape[1])) for k2 in ("hole", "unfilmed"))
-        return (out_frames, pose_image, regen_mask, scaled_mask, report, guide, hole, unfilmed)
+        return (out_frames, pose_image, regen_mask, scaled_mask, report, guide, hole, unfilmed, subject_mask)
 
     @staticmethod
     def _inputs(pose_keypoint, target_mask, occluder_mask, image, person, *,
@@ -665,7 +750,26 @@ class FootAnchoredPoseAndMaskScaleMEC:
 
     def _probe(self, pose_keypoint=None, person="largest", person_index=0, anchor="auto", smoothing=5,
                target_mask=None, occluder_mask=None, coord_space="auto", image=None,
-               auto_detect="auto (when missing)", target_prompt="", occluder_prompt="", auto_occluder=False, **_kw):
+               auto_detect="auto (when missing)", target_prompt="", occluder_prompt="", auto_occluder=False,
+               _probe_body=None, **_kw):
+        subject = (_probe_body or {}).get("subject")
+        used = None
+        if isinstance(subject, dict) and image is not None and target_mask is None and pose_keypoint is None:
+            # L9.519: the subject found in the Mask tab stands in for a wired target_mask (its track is in the store
+            # when the tab tracked it, so no model loads then)
+            found = BA().auto_run(image, "Auto", "", model=str((_probe_body or {}).get("model") or "auto"), obj=subject)
+            target_mask, used = torch.from_numpy(found.masks), found.subject.get("label") or "the subject"
+        elif (_probe_body or {}).get("plate_only") and image is not None and target_mask is None and pose_keypoint is None:
+            # L9.519: video only and no subject yet: the Mask tab still needs the picture to click on. Plate only, no
+            # mask, no model, nothing to resize yet.
+            img = image.detach().cpu().numpy() if hasattr(image, "detach") else np.asarray(image)
+            n, H, W = int(img.shape[0]), int(img.shape[1]), int(img.shape[2])
+            entry = BRR.write_preview({"w": W, "h": H, "smoothing": int(smoothing)}, None, None, img, n,
+                                      ["No subject yet: find or click it in the Mask tab, then press Refresh frames."])
+            one = torch.zeros((1, 64, 64))
+            return {"ui": {"body_resize": [entry]},
+                    "result": ([{}], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
+                               torch.zeros((1, 64, 64, 3)), one, one, one)}
         frames, n, tm, om, img, has_pose, auto_info = self._inputs(
             pose_keypoint, target_mask, occluder_mask, image, person,
             person_index=person_index, auto_detect=auto_detect,
@@ -686,13 +790,15 @@ class FootAnchoredPoseAndMaskScaleMEC:
         if gone:
             notes.append(f"The person was not found on {len(gone)} of {n} frames (first: {gone[0]}); those frames stay "
                          "as they are.")
-        if tm is None:
+        if used:
+            notes.append(f"Resizing {used}, the subject of the Mask tab.")
+        elif tm is None:
             notes.append("No target_mask connected: only the pose can be edited.")
         entry = BRR.write_preview(autos, small, BRR.fit(om, *BRR.proxy_size(*size)), img, n, notes)
         one = torch.zeros((1, 64, 64))
         return {"ui": {"body_resize": [entry]},
                 "result": (frames[:1], torch.zeros((1, 64, 64, 3)), one, one, json.dumps({"preview": entry}),
-                           torch.zeros((1, 64, 64, 3)), one, one)}
+                           torch.zeros((1, 64, 64, 3)), one, one, one)}
 
     def _edited(self, state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how, mask_dilate,
                 line_width, smoothing, auto_info=None):

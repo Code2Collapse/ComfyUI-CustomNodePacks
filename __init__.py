@@ -1156,6 +1156,12 @@ try:
         print("[MEC] model_browser routes registered.")
     except Exception as _mb:
         print(f"[MEC] model_browser deferred: {_mb}")
+    try:                                                # body node window (L9.519): model list, clip and mask files
+        from .nodes import _body_auto as _body_auto_routes, _body_models as _body_model_routes
+        _body_model_routes.register_routes(_ps)
+        _body_auto_routes.register_routes(_ps)
+    except Exception as _ba:
+        print(f"[MEC] body node routes deferred: {_ba}")
     try:
         from .nodes.flamegraph import register_routes as _register_flamegraph_routes
         _register_flamegraph_routes(_ps)

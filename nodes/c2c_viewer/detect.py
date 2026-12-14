@@ -165,9 +165,16 @@ def _default_factory(tag: str, path: str):
 DETECTOR_FACTORY: Callable[[str, str], Any] = _default_factory
 _lock = threading.Lock()
 _loaded: Dict[str, Any] = {}
+_runs = 0                                  # runs of the node at work: the memory guard must leave their detector alone
+
+
+def _busy() -> bool:
+    return _runs > 0 or any(getattr(d, "busy", False) for d in list(_loaded.values()))
 
 
 def _release() -> None:
+    if _busy():
+        return
     with _lock:
         for d in _loaded.values():
             try:
@@ -193,7 +200,7 @@ def get_detector(tag: str, path: str):
         _loaded[path] = det
     try:
         from .._c2c_memguard import register
-        register("c2c_viewer_detect", _release, lambda: bool(_loaded))
+        register("c2c_viewer_detect", _release, lambda: bool(_loaded) and not _busy())
     except Exception:  # noqa: BLE001
         pass
     return det
@@ -242,16 +249,23 @@ class C2CViewerDetect:
         terms = C.split_terms(text)
         if not terms and not (pos or neg or bxs):
             raise ValueError("Type what to find (for example: person) or click the subject, then try again.")
-        det = get_detector(tag, path)
         frame_np = image[f].detach().float().cpu().numpy()
         objects: List[Dict[str, Any]] = []
-        with torch.no_grad():
-            for term in terms:
-                for o in det.detect(frame_np, term, [], [], []):
-                    objects.append({**o, "label": term})
-            if pos or neg or bxs:
-                for o in det.detect(frame_np, "", pos, neg, bxs):
-                    objects.append({**o, "label": o.get("label") or "clicked"})
+        global _runs
+        with _lock:
+            _runs += 1
+        try:
+            det = get_detector(tag, path)
+            with torch.no_grad():
+                for term in terms:
+                    for o in det.detect(frame_np, term, [], [], []):
+                        objects.append({**o, "label": term})
+                if pos or neg or bxs:
+                    for o in det.detect(frame_np, "", pos, neg, bxs):
+                        objects.append({**o, "label": o.get("label") or "clicked"})
+        finally:
+            with _lock:
+                _runs -= 1
         objects = [o for o in objects if np.asarray(o["mask"]).max() > 0.5]
         objects.sort(key=lambda o: -float(o.get("score", 0.0)))
         objects = objects[:MAX_OBJECTS]

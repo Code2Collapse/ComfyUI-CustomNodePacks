@@ -18,6 +18,8 @@ does not read it (L7.114 asked for core SAM 3 there).
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import logging
 import os
 import threading
@@ -84,6 +86,50 @@ class TrackResult:
         return m
 
 
+class FrameView:
+    """Frames [N, H, W, C] of a clip in any order, without copying the clip: 100 frames of 1080p are 2.5 GB.
+
+    As core's tracker wants them with channels_first=True ([n, 3, H, W] float, one frame at a time). Anything else asked
+    of it (another ComfyUI version) is answered by the real tensor."""
+
+    def __init__(self, frames: torch.Tensor, order: Optional[Sequence[int]] = None, channels_first: bool = False):
+        if isinstance(frames, FrameView):
+            order = frames.order if order is None else [frames.order[i] for i in order]
+            frames = frames.frames
+        self.frames, self.channels_first = frames, channels_first
+        self.order = list(range(int(frames.shape[0]))) if order is None else [int(i) for i in order]
+        h, w, c = (int(v) for v in frames.shape[1:])
+        self.shape = torch.Size((len(self.order), 3, h, w) if channels_first else (len(self.order), h, w, c))
+        self.dtype = torch.float32 if channels_first else frames.dtype
+        self.device = torch.device("cpu") if channels_first else frames.device
+
+    def __len__(self) -> int:
+        return len(self.order)
+
+    def __getitem__(self, i) -> torch.Tensor:
+        if isinstance(i, int):
+            return self[[i]][0]
+        x = self.frames[self.order[i] if isinstance(i, slice) else [self.order[k] for k in i]]
+        return x[..., :3].detach().to("cpu", torch.float32).movedim(-1, 1) if self.channels_first else x
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name in ("frames", "order", "channels_first"):
+            raise AttributeError(name)
+        return getattr(self[:], name)
+
+
+_busy_lock = threading.Lock()
+
+
+def _at_work(fn):
+    """The handle is busy while this method runs (see CoreSAM3.busy)."""
+    @functools.wraps(fn)
+    def run(self, *args, **kwargs):
+        with self.at_work():
+            return fn(self, *args, **kwargs)
+    return run
+
+
 class CoreSAM3:
     """One SAM 3 / 3.1 checkpoint loaded through core.
 
@@ -96,12 +142,29 @@ class CoreSAM3:
     SIDE = SIDE
     THRESHOLD = THRESHOLD
     REFINE = REFINE
+    _busy = 0
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
         self.model = self.clip = None
         self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
         self._load()
+
+    @property
+    def busy(self) -> bool:
+        """At work. ComfyUI frees memory before it loads a model; our memory guard hooks that and used to release
+        this very handle while its model was on the way to the GPU (L9.519: 'NoneType' has no attribute 'model')."""
+        return self._busy > 0
+
+    @contextlib.contextmanager
+    def at_work(self):
+        with _busy_lock:
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with _busy_lock:
+                self._busy -= 1
 
     def _load(self):
         import comfy.sd as comfy_sd
@@ -127,6 +190,7 @@ class CoreSAM3:
             self._load()
 
     # ── helpers ──
+    @_at_work
     def _encode(self, text: str):
         self._ensure()
         if text not in self._words:
@@ -134,18 +198,21 @@ class CoreSAM3:
             self._words[text] = (out["cond"], out.get("attention_mask"))
         return self._words[text]
 
+    @_at_work
     def _prepare(self, frame_hwc: np.ndarray):
         import comfy.model_management as mm
         import comfy.utils as comfy_utils
         img = torch.from_numpy(np.ascontiguousarray(frame_hwc[..., :3], dtype=np.float32))[None]   # [1, H, W, 3]
         self._ensure()
-        mm.load_model_gpu(self.model)
-        device, dtype = mm.get_torch_device(), self.model.model.get_dtype()
+        model = self.model                                           # held here: unload() only clears the handle
+        mm.load_model_gpu(model)
+        device, dtype = mm.get_torch_device(), model.model.get_dtype()
         frame = comfy_utils.common_upscale(img.movedim(-1, 1), self.SIDE, self.SIDE, "bilinear",
                                            crop="disabled").to(device=device, dtype=dtype)
-        return self.model.model.diffusion_model, frame, img[0], device, dtype
+        return model.model.diffusion_model, frame, img[0], device, dtype
 
     # ── one frame ──
+    @_at_work
     def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
         [{"mask": HxW float, "box": [x0, y0, x1, y1] px or None, "score": float}]."""
@@ -231,6 +298,7 @@ class CoreSAM3:
             m[int(min(H - 1, max(0, y))), int(min(W - 1, max(0, x)))] = 0.0
         return {**o, "mask": m, "carved": len(neg)}
 
+    @_at_work
     def segment_union(self, frame_hwc: np.ndarray, pos, neg, bbox, neg_bbox, text) -> Tuple[np.ndarray, float]:
         """The cascade segmenter's per-frame contract (sam31_backend._seg_one): one HxW mask + a score.
         Words: every match; clicks / a box, when given with words, choose among the matches (a match holding a
@@ -280,7 +348,8 @@ class CoreSAM3:
         return m, max(float(o.get("score", 0.0)) for o in objs)
 
     # ── video ──
-    def track(self, frames_bhwc: torch.Tensor, init_masks: torch.Tensor) -> TrackResult:
+    @_at_work
+    def track(self, frames_bhwc: "torch.Tensor | FrameView", init_masks: torch.Tensor) -> TrackResult:
         """Track objects forward through ``frames_bhwc`` [N, H, W, 3] from their masks on its FIRST frame
         (``init_masks`` [O, H, W]). Core keeps the frames on the CPU and moves one at a time."""
         import comfy.model_management as mm
@@ -288,10 +357,11 @@ class CoreSAM3:
         N, H, W = int(frames_bhwc.shape[0]), int(frames_bhwc.shape[1]), int(frames_bhwc.shape[2])
         O = int(init_masks.shape[0])
         self._ensure()
-        mm.load_model_gpu(self.model)
-        device, dtype = mm.get_torch_device(), self.model.model.get_dtype()
-        net = self.model.model.diffusion_model
-        frames_in = frames_bhwc[..., :3].detach().to("cpu", torch.float32).movedim(-1, 1).contiguous()
+        model = self.model
+        mm.load_model_gpu(model)
+        device, dtype = mm.get_torch_device(), model.model.get_dtype()
+        net = model.model.diffusion_model
+        frames_in = FrameView(frames_bhwc, channels_first=True)
         init = (init_masks > 0.5).float().unsqueeze(1).to(device=device, dtype=dtype)
         res = net.forward_video(images=frames_in, initial_masks=init, pbar=comfy_utils.ProgressBar(N),
                                 text_prompts=None, new_det_thresh=self.THRESHOLD, max_objects=O, detect_interval=1,
@@ -327,7 +397,7 @@ def track_clip(core, frames_bhwc: torch.Tensor, seed_hw: torch.Tensor, seed_fram
         for j in range(1, B - k):
             out[k + j] = fwd.frame(j)[0]
     if k > 0:
-        bwd = core.track(frames_bhwc[:k + 1].flip(0), init)
+        bwd = core.track(FrameView(frames_bhwc, range(k, -1, -1)), init)
         for j in range(1, k + 1):
             out[k - j] = bwd.frame(j)[0]
     return out
@@ -344,6 +414,19 @@ def release() -> None:
             pass
 
 
+def _guard_loaded() -> bool:
+    h = _current.get("handle")
+    return h is not None and h.model is not None and not h.busy
+
+
+def _guard_release() -> None:
+    """For the memory guard: empty the handle unless it is at work. It stays the current one, so a user that loads it
+    again is seen by the guard again."""
+    h = _current.get("handle")
+    if h is not None and not h.busy:
+        h.unload()
+
+
 def get(tag: str, path: str) -> CoreSAM3:
     """The loaded checkpoint at ``path`` (loading it, and releasing another one, when needed)."""
     real = os.path.normcase(os.path.realpath(path))
@@ -357,7 +440,7 @@ def get(tag: str, path: str) -> CoreSAM3:
         _current.update(handle=h, path=real)
     try:
         from ..._c2c_memguard import register
-        register("c2c_core_sam3", release, lambda: bool(_current))
+        register("c2c_core_sam3", _guard_release, _guard_loaded)
     except Exception:  # noqa: BLE001
         pass
     return h
@@ -443,7 +526,7 @@ class CoreVideoTracker:
         for (p0, p1), oids in sorted(groups.items()):
             idx = order[p0:p1]
             seeds = torch.from_numpy(np.stack([self._seed(state, oid, order[p0]) for oid in oids]))
-            sub = frames[idx]                             # the frames in tracking order (reversed for backward)
+            sub = FrameView(frames, idx)                  # the frames in tracking order (reversed for backward)
             res = self.core.track(sub, seeds)
             runs.append((p0, p1, oids, res))
             state["calls"].append({"frames": [idx[0], idx[-1]], "objects": list(oids), "reverse": bool(reverse)})

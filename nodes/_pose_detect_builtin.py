@@ -23,6 +23,15 @@ _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
+def _check_interrupt() -> None:
+    """Let ComfyUI's Cancel through between frames (L9.519); a no-op outside ComfyUI. Changes no pixel."""
+    try:
+        import comfy.model_management as mm
+    except Exception:  # noqa: BLE001 - tests and tools run without ComfyUI
+        return
+    mm.throw_exception_if_processing_interrupted()
+
+
 def _models_dir() -> str:
     try:
         import folder_paths
@@ -183,6 +192,7 @@ def detect_pose_builtin(img_bhwc: np.ndarray, device: str = "cuda") -> Tuple[lis
         frames = []
         try:
             for t in range(n):
+                _check_interrupt()
                 u8 = np.clip(img_bhwc[t, :, :, :3] * 255.0, 0, 255).astype(np.uint8)
                 boxes = _detect_people_yolo_onnx(yolo_sess, u8)
                 people = _vitpose_crop_and_run(vit_sess, u8, boxes)
@@ -332,6 +342,7 @@ def segment_subject_builtin(
         ym = YOLO(seg_path)
         masks_out = np.zeros((n, h, w), dtype=np.float32)
         for t in range(n):
+            _check_interrupt()
             u8 = np.clip(img_bhwc[t, :, :, :3] * 255.0, 0, 255).astype(np.uint8)
             bgr = cv2.cvtColor(u8, cv2.COLOR_RGB2BGR)
             res = ym.predict(bgr, verbose=False, conf=0.25)[0]
@@ -372,11 +383,13 @@ def _track_core_bidir(core, img_t: torch.Tensor, seed_t: int, seed_mask: torch.T
     # Forward [seed_t .. n-1]
     fwd_tr = core.track(img_t[seed_t:], seed_ohw)
     for i in range(n - seed_t):
+        _check_interrupt()
         out[seed_t + i] = fwd_tr.frame(i)[0].detach().cpu().numpy()
     # Backward [seed_t .. 0]
     if seed_t > 0:
         back_clip = torch.flip(img_t[:seed_t + 1], dims=[0])
         back_tr = core.track(back_clip, seed_ohw)
         for i in range(1, seed_t + 1):
+            _check_interrupt()
             out[seed_t - i] = back_tr.frame(i)[0].detach().cpu().numpy()
     return np.clip(out, 0.0, 1.0)
