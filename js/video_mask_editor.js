@@ -23,6 +23,8 @@ import { setHidden } from "./_widget_visibility.js";
 import { installModeGated } from "./_mode_gate.js";
 import { findWidget, IME } from "./_ime_names.js";
 import { mountZLane } from "./_vme_zlane.js";
+import { attachWindowControls, registerWindowEditor } from "./c2c_ui/editor.js";
+import { ensureStyles } from "./c2c_ui/theme.js";
 // NOTE: do NOT import { C } from './_c2c_theme.js': this module defines its own `C` (a duplicate declaration once
 // made the browser drop the whole extension).
 
@@ -1135,10 +1137,15 @@ async function runAndOpen(node) {
 
 function openEditor(node, given = null) {
     if (document.querySelector("[data-vme-modal]")) return;
+    ensureStyles();
     const ed = new VideoMaskEditor(node, given);
     const font = "font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;";
+    const backdrop = document.createElement("div");
+    backdrop.className = "c2c-ui-editor-backdrop";
+    document.body.appendChild(backdrop);
     const overlay = _el("div", `position:fixed;inset:0;z-index:var(--c2c-z-modal,10000);display:flex;flex-direction:column;
         background:${C.bg};color:${C.text};${font}font-size:13px;`);
+    overlay.className = "c2c-ui-editor c2c-ui-editor-overlay";
     overlay.dataset.vmeModal = "1";
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
@@ -1205,7 +1212,12 @@ function openEditor(node, given = null) {
     const btnRevert = mkBtn("Revert", { title: "Undo every change made since the editor opened, and close" });
     const btnDone = mkBtn("Done", { bg: C.accent2, fg: "#0c1020", border: C.accent2, hover: C.accent2, title: "Close (changes are already saved)" });
     btnDone.style.fontWeight = "600";
-    header.append(title, saveChip, spacer, viewSeg, swatches, opacityCtl, btnRevert, btnDone);
+    header.classList.add("c2c-ui-editor__header");
+    const winCtrls = attachWindowControls(overlay, header, {
+        backdrop,
+        onResize: () => { try { ed.requestDraw?.(); } catch (_e) { /* ignore */ } },
+    });
+    header.append(title, saveChip, spacer, viewSeg, swatches, opacityCtl, winCtrls.bar, btnRevert, btnDone);
 
     // tool options bar
     const optsBar = _el("div", `display:flex;align-items:center;gap:16px;padding:8px 16px;border-bottom:1px solid ${C.border};
@@ -1599,6 +1611,8 @@ function openEditor(node, given = null) {
             }
         } catch (e) { __c2cReport("video_mask_editor.close", e); }
         try { ed.zlane?.destroy(); ed.zlane = null; } catch (e) { __c2cReport("video_mask_editor.zlane_close", e); }
+        try { winCtrls.destroy(); } catch (_e) { /* ignore */ }
+        backdrop.remove();
         overlay.remove();
         node.setDirtyCanvas?.(true, true);
         node.__vmeRefresh?.();
@@ -1703,3 +1717,5 @@ app.registerExtension({
         };
     },
 });
+
+registerWindowEditor(NODE_NAME, (node) => openEditor(node));

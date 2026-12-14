@@ -8,6 +8,7 @@ import { thumbMax } from "./image_mask_editor/thumb.js";
 import { fetchState, apiUrl } from "./image_mask_editor/api.js";
 import { ensureEditorId, dedupeOnConfigure } from "./image_mask_editor/id.js";
 import { openModal } from "./image_mask_editor/modal.js";
+import { registerWindowEditor } from "./c2c_ui/editor.js";
 import { C, hexToRgb } from "./image_mask_editor/palette.js";
 import { setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
 
@@ -408,5 +409,15 @@ if (!(app.extensions || []).some((e) => e?.name === EXT_NAME)) {
             ensureEditorId(node);
             installNodeUI(node);
         },
+    });
+    registerWindowEditor(NODE_NAME, (node) => {
+        if (!node?.graph) return;
+        const eid = ensureEditorId(node);
+        openModal(node, eid, (digest) => {
+            if (node._imeThumb) {
+                node._imeThumb.digest = digest || "";
+                node._imeThumb.refresh();
+            }
+        });
     });
 }

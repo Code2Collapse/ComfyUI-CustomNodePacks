@@ -35,6 +35,7 @@ import torch
 
 from . import _body_resize as BR
 from . import _body_resize_run as BRR
+from . import _pose_detect_builtin as PDB
 
 # OpenPose COCO-18 body indices
 NECK, R_HIP, L_HIP, R_ANKLE, L_ANKLE = 1, 8, 11, 10, 13
@@ -412,6 +413,24 @@ class FootAnchoredPoseAndMaskScaleMEC:
                 "edit_json": ("STRING", {"default": "", "multiline": False, "c2c_hidden": True,
                                          "tooltip": "Written by the editor window (Open editor): parts, sizes, keys "
                                                     "and paint. While it is filled, its Size replaces scale."}),
+                "auto_detect": (["auto (when missing)", "off (wired only)", "pose + mask", "pose only", "mask only"],
+                                {"default": "auto (when missing)",
+                                 "tooltip": "All-in-one mode: when `image` is connected without upstream pose_keypoint "
+                                            "or target_mask, run built-in ViTPose-WholeBody + SAM 3 / YOLO-seg inside "
+                                            "this single node. Wired pose_keypoint / masks always take priority unless "
+                                            "explicitly forced."}),
+                "target_prompt": ("STRING", {"default": "", "multiline": False,
+                                             "tooltip": "Optional text prompt for built-in subject segmentation "
+                                                        "(e.g. 'man in plaid shirt' or 'peacock'). Empty = auto-prompt "
+                                                        "from the chosen person's detected pose."}),
+                "occluder_prompt": ("STRING", {"default": "", "multiline": False,
+                                               "tooltip": "Optional text prompt for built-in foreground occluder "
+                                                          "segmentation (subtracted from regen_mask so nothing bleeds "
+                                                          "onto people/objects in front)."}),
+                "auto_occluder": ("BOOLEAN", {"default": False,
+                                              "tooltip": "When built-in segmentation runs and multiple people are in "
+                                                         "frame, automatically mask people standing closer to camera "
+                                                         "(lower feet) as occluders."}),
             },
         }
 
@@ -439,22 +458,28 @@ class FootAnchoredPoseAndMaskScaleMEC:
 
     def execute(self, pose_keypoint=None, scale=1.15, person="largest", person_index=0, anchor="auto", smoothing=5,
                 mask_dilate=8, line_width=4, target_mask=None, occluder_mask=None, coord_space="auto", image=None,
-                edit_json=""):
+                edit_json="", auto_detect="auto (when missing)", target_prompt="", occluder_prompt="",
+                auto_occluder=False):
         state = BR.parse_state(edit_json)
-        frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
+        frames, n, tm, om, img, has_pose, auto_info = self._inputs(
+            pose_keypoint, target_mask, occluder_mask, image, person,
+            person_index=person_index, auto_detect=auto_detect,
+            target_prompt=target_prompt, occluder_prompt=occluder_prompt,
+            auto_occluder=auto_occluder,
+        )
         fallback = (tm.shape[2], tm.shape[1]) if tm is not None else (512, 512)
         if tm is None and img is not None:
             fallback = (img.shape[2], img.shape[1])
         w, h, norm, pose_w, pose_h, picks, track, how = self._track(
-            frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, pose_keypoint is None)
+            frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, not has_pose)
         if state is not None:
             return self._edited(state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how,
-                                int(mask_dilate), int(line_width), int(smoothing))
+                                int(mask_dilate), int(line_width), int(smoothing), auto_info=auto_info)
 
         out_frames, images = [], []
         for t, f in enumerate(frames):
             nf = copy.deepcopy(f) if isinstance(f, dict) else {}
-            if picks[t] is not None and pose_keypoint is not None:
+            if picks[t] is not None and has_pose:
                 nf["people"][picks[t]] = scale_person(nf["people"][picks[t]], track[t], float(scale))
             out_frames.append(nf)
             images.append(draw_pose(nf, w, h, norm, int(line_width)))
@@ -485,7 +510,8 @@ class FootAnchoredPoseAndMaskScaleMEC:
         counts = {k2: how.count(k2) for k2 in ("feet", "feet+mask", "mask", "floor", "none", "person not found")}
         report = json.dumps({"frames": n, "scale": float(scale), "person_found": sum(p is not None for p in picks),
                              "anchor_from": counts, "coord_space": "normalized" if norm else "pixel",
-                             "canvas": [w, h], "mask": "yes" if tm is not None else "no target_mask: regen_mask is empty"})
+                             "canvas": [w, h], "mask": "yes" if tm is not None else "no target_mask: regen_mask is empty",
+                             **({"builtin": auto_info} if auto_info else {})})
         if tm is None:
             guide, hole, unfilmed = torch.zeros((1, 64, 64, 3)), torch.zeros_like(regen_mask), torch.zeros_like(regen_mask)
         elif img is None:
@@ -502,30 +528,95 @@ class FootAnchoredPoseAndMaskScaleMEC:
         return (out_frames, pose_image, regen_mask, scaled_mask, report, guide, hole, unfilmed)
 
     @staticmethod
-    def _inputs(pose_keypoint, target_mask, occluder_mask, image, person):
-        if pose_keypoint is None and target_mask is None:
-            raise ValueError("Connect target_mask (a snake, a bird, any object) or pose_keypoint (a person).")
-        if person == "mask" and target_mask is None:
-            raise ValueError("person = mask needs target_mask wired (the chosen actor's mask).")
+    def _inputs(pose_keypoint, target_mask, occluder_mask, image, person, *,
+                person_index=0, auto_detect="auto (when missing)", target_prompt="",
+                occluder_prompt="", auto_occluder=False):
         img = None
         if image is not None:
             img = image.detach().float().cpu().numpy()
             if img.ndim != 4 or img.shape[3] < 3:
                 raise ValueError(f"image must be [frames, height, width, 3]; this one has shape {tuple(image.shape)}.")
-        if pose_keypoint is not None:
+
+        mode_ad = str(auto_detect or "auto (when missing)")
+        want_pose = (img is not None) and (
+            mode_ad == "pose + mask" or mode_ad == "pose only"
+            or (mode_ad == "auto (when missing)" and pose_keypoint is None and not str(target_prompt or "").strip())
+        )
+        want_mask = (img is not None) and (
+            mode_ad == "pose + mask" or mode_ad == "mask only"
+            or (mode_ad == "auto (when missing)" and target_mask is None)
+        )
+        if pose_keypoint is None and target_mask is None and img is None:
+            raise ValueError("Connect `image` (for automatic single-node pose + mask detection), or connect "
+                             "`target_mask` / `pose_keypoint`.")
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        try:
+            import comfy.model_management as _mm
+            device = str(_mm.get_torch_device())
+        except Exception:
+            pass
+
+        auto_info: dict = {}
+        has_pose = pose_keypoint is not None
+        frames = None
+        if pose_keypoint is not None and mode_ad not in ("pose + mask", "pose only"):
             frames = _frames(pose_keypoint)
             n = len(frames)
             if n == 0:
                 raise ValueError("The pose has no frames.")
+        elif want_pose:
+            try:
+                frames, pose_backend = PDB.detect_pose_builtin(img, device=device)
+                n = len(frames)
+                has_pose = any(bool((f or {}).get("people")) for f in frames)
+                auto_info["pose"] = pose_backend
+            except Exception as exc:
+                if target_mask is None and not want_mask:
+                    raise
+                frames = [{"canvas_width": int(img.shape[2]), "canvas_height": int(img.shape[1]), "people": []}
+                          for _ in range(int(img.shape[0]))]
+                n = len(frames)
+                has_pose = False
+                auto_info["pose_note"] = f"skipped ({exc})"
         else:
-            n = max(target_mask.shape[0] if target_mask.ndim > 2 else 1, img.shape[0] if img is not None else 1)
+            n = max(target_mask.shape[0] if (target_mask is not None and target_mask.ndim > 2) else 1,
+                    img.shape[0] if img is not None else 1)
             frames = [{} for _ in range(n)]
+
         if img is not None and img.shape[0] != n:
             if img.shape[0] != 1:
                 raise ValueError(f"The image has {img.shape[0]} frames but the pose or mask has {n}; give them the same "
                                  "frame count.")
             img = np.repeat(img, n, 0)
-        return frames, n, _mask_frames(target_mask, n), _mask_frames(occluder_mask, n), img
+
+        tm = _mask_frames(target_mask, n) if (target_mask is not None and mode_ad not in ("pose + mask", "mask only")) else None
+        om = _mask_frames(occluder_mask, n)
+
+        if tm is None and want_mask:
+            H, W = int(img.shape[1]), int(img.shape[2])
+            if has_pose:
+                pick_mode = "largest" if person == "mask" else person
+                picks_pre = pick_people(frames, pick_mode, int(person_index), float(max(W, H)))
+            else:
+                picks_pre = [None] * n
+            tm, occ_auto, seg_backend = PDB.segment_subject_builtin(
+                img, frames, picks_pre,
+                prompt_text=target_prompt,
+                occluder_text=occluder_prompt,
+                auto_occluder=bool(auto_occluder),
+                device=device,
+            )
+            auto_info["mask"] = seg_backend
+            if om is None and occ_auto is not None:
+                om = occ_auto
+                auto_info["occluder"] = "auto"
+
+        if not has_pose and tm is None:
+            raise ValueError("Connect `image` (for built-in pose + mask), or connect `target_mask` / `pose_keypoint`.")
+        if person == "mask" and tm is None:
+            raise ValueError("person = mask needs target_mask (wired or built-in via `image`).")
+        return frames, n, tm, om, img, has_pose, auto_info
 
     @staticmethod
     def _track(frames, n, tm, fallback, person, person_index, anchor, smoothing, coord_space, no_pose):
@@ -573,16 +664,24 @@ class FootAnchoredPoseAndMaskScaleMEC:
         return autos, small
 
     def _probe(self, pose_keypoint=None, person="largest", person_index=0, anchor="auto", smoothing=5,
-               target_mask=None, occluder_mask=None, coord_space="auto", image=None, **_kw):
-        frames, n, tm, om, img = self._inputs(pose_keypoint, target_mask, occluder_mask, image, person)
+               target_mask=None, occluder_mask=None, coord_space="auto", image=None,
+               auto_detect="auto (when missing)", target_prompt="", occluder_prompt="", auto_occluder=False, **_kw):
+        frames, n, tm, om, img, has_pose, auto_info = self._inputs(
+            pose_keypoint, target_mask, occluder_mask, image, person,
+            person_index=person_index, auto_detect=auto_detect,
+            target_prompt=target_prompt, occluder_prompt=occluder_prompt,
+            auto_occluder=auto_occluder,
+        )
         ref = img if img is not None else tm
         fallback = (ref.shape[2], ref.shape[1]) if ref is not None else (512, 512)
         w, h, norm, pw, ph, picks, track, how = self._track(frames, n, tm, fallback, person, person_index, anchor,
-                                                            smoothing, coord_space, pose_keypoint is None)
+                                                            smoothing, coord_space, not has_pose)
         size = (ref.shape[2], ref.shape[1]) if ref is not None else (w, h)
         autos, small = self._autos(frames, n, tm, w, h, norm, pw, ph, picks, track, int(smoothing), True, size,
                                    BRR.progress(n))
         notes = []
+        if auto_info:
+            notes.append("Built-in detection: " + ", ".join(f"{k}={v}" for k, v in auto_info.items()))
         gone = [t for t, p in enumerate(picks) if p is None]
         if gone:
             notes.append(f"The person was not found on {len(gone)} of {n} frames (first: {gone[0]}); those frames stay "
@@ -596,7 +695,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
                            torch.zeros((1, 64, 64, 3)), one, one)}
 
     def _edited(self, state, frames, n, tm, om, img, w, h, norm, pose_w, pose_h, picks, track, how, mask_dilate,
-                line_width, smoothing):
+                line_width, smoothing, auto_info=None):
         ref = img if img is not None else tm
         W, H = (ref.shape[2], ref.shape[1]) if ref is not None else (w, h)
         if abs((W / H) / (float(state["w"]) / float(state["h"])) - 1) > 0.02:
@@ -641,7 +740,8 @@ class FootAnchoredPoseAndMaskScaleMEC:
                              "parts": [p.get("name") or p["id"] for p in state.get("parts") or [] if p.get("on", True)],
                              "person_found": sum(not s for s in skip), "anchor_from": counts,
                              "coord_space": "normalized" if norm else "pixel", "canvas": [w, h],
-                             "mask": "yes" if tm is not None else "no target_mask: the masks are empty", **info})
+                             "mask": "yes" if tm is not None else "no target_mask: the masks are empty",
+                             **({"builtin": auto_info} if auto_info else {}), **info})
         return (out_frames, pose_image, regen, scaled, report, guide, hole, unfilmed)
 
 

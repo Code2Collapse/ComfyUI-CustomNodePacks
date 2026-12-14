@@ -1180,6 +1180,18 @@ def run_onyx_pipeline(
             model.reset_state(state)
         except Exception as exc:
             logger.warning("[ONYX] reset_state failed: %s", exc)
+        # Honor offload != "none": release tracker weights BEFORE tiled ViTMatte loads so long video clips don't OOM.
+        if str(offload or "none").lower() != "none":
+            try:
+                from .segmenters import _core_sam3
+                _core_sam3.release()
+            except Exception:
+                pass
+            if seg_inst is not None and hasattr(seg_inst, "unload"):
+                try:
+                    seg_inst.unload()
+                except Exception:
+                    pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
                                                 "core_tracking", "bidirectional_merge")

@@ -9,10 +9,230 @@ import { wolfMark } from "./wolf.js";
 import { button } from "./components.js";
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+const WIN_STORAGE_KEY = "c2c.editor.windowState.v1";
+const MIN_WIN_W = 640;
+const MIN_WIN_H = 440;
+
+function loadWindowPrefs() {
+    try {
+        const raw = localStorage.getItem(WIN_STORAGE_KEY);
+        if (!raw) return null;
+        const d = JSON.parse(raw);
+        if (d && typeof d === "object") return d;
+    } catch (_e) { /* private mode / disabled storage */ }
+    return null;
+}
+
+function saveWindowPrefs(state) {
+    try { localStorage.setItem(WIN_STORAGE_KEY, JSON.stringify(state)); } catch (_e) { /* ignore */ }
+}
+
+function defaultFloatingRect() {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const w = Math.max(MIN_WIN_W, Math.min(vw - 40, Math.round(vw * 0.88)));
+    const h = Math.max(MIN_WIN_H, Math.min(vh - 40, Math.round(vh * 0.86)));
+    return { x: Math.max(12, Math.round((vw - w) / 2)), y: Math.max(12, Math.round((vh - h) / 2)), w, h };
+}
+
+function clampRect(r) {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const w = Math.max(Math.min(MIN_WIN_W, vw - 16), Math.min(vw - 16, Math.round(r.w)));
+    const h = Math.max(Math.min(MIN_WIN_H, vh - 16), Math.min(vh - 16, Math.round(r.h)));
+    const x = Math.max(8, Math.min(vw - w - 8, Math.round(r.x)));
+    const y = Math.max(8, Math.min(vh - Math.min(h, 52) - 8, Math.round(r.y)));
+    return { x, y, w, h };
+}
 
 /**
- * @param {{title: string, left?: HTMLElement, right?: HTMLElement, centre?: HTMLElement, onSave?: () => void|boolean|Promise<void|boolean>, onClose?: () => void, onUndo?: () => void, onRedo?: () => void, help?: () => void, hints?: string|string[]}} opts
- * @returns {{close: () => void, setDirty: (d: boolean) => void, setStatus: (t: string) => void, el: HTMLElement}}
+ * Attach Floating / Fullscreen / Peek-Shade + drag + 8-way resize controls to any modal panel.
+ * Returns { setMode, getMode, destroy, bar }.
+ */
+export function attachWindowControls(panel, header, opts = {}) {
+    const saved = loadWindowPrefs();
+    let mode = opts.initialMode || saved?.mode || "floating";
+    if (!["floating", "fullscreen", "shaded"].includes(mode)) mode = "floating";
+    if (mode === "shaded") mode = "floating";
+    let prevMode = mode;
+    let rect = clampRect(saved?.rect || defaultFloatingRect());
+
+    const backdrop = opts.backdrop || null;
+    const notifyResize = () => {
+        try { opts.onResize?.(); } catch (_e) { /* ignore */ }
+        try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }
+    };
+
+    const bar = document.createElement("div");
+    bar.className = "c2c-ui-editor__win-ctrls";
+
+    const mkBtn = (text, title, next) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "c2c-ui-editor__win-btn";
+        b.textContent = text;
+        b.title = title;
+        b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (next === "shaded") {
+                setMode(mode === "shaded" ? prevMode : "shaded");
+            } else {
+                setMode(next);
+            }
+        });
+        return b;
+    };
+
+    const floatBtn = mkBtn("Window", "Floating draggable & resizable window", "floating");
+    const fullBtn  = mkBtn("Full",   "Fullscreen studio view (double-click titlebar)", "fullscreen");
+    const peekBtn  = mkBtn("Peek",   "Collapse to titlebar to inspect the node graph underneath", "shaded");
+    bar.appendChild(floatBtn);
+    bar.appendChild(fullBtn);
+    bar.appendChild(peekBtn);
+
+    const handles = [];
+    for (const dir of ["n", "s", "e", "w", "nw", "ne", "sw", "se"]) {
+        const h = document.createElement("div");
+        h.className = `c2c-ui-editor__resize c2c-ui-editor__resize--${dir}`;
+        h.dataset.dir = dir;
+        h.addEventListener("pointerdown", (e) => {
+            if (mode !== "floating" || e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const start = { ...rect };
+            const onMove = (ev) => {
+                const dx = ev.clientX - startX;
+                const dy = ev.clientY - startY;
+                const next = { ...start };
+                if (dir.includes("e")) next.w = start.w + dx;
+                if (dir.includes("s")) next.h = start.h + dy;
+                if (dir.includes("w")) {
+                    const nw = Math.max(MIN_WIN_W, start.w - dx);
+                    next.x = start.x + (start.w - nw);
+                    next.w = nw;
+                }
+                if (dir.includes("n")) {
+                    const nh = Math.max(MIN_WIN_H, start.h - dy);
+                    next.y = start.y + (start.h - nh);
+                    next.h = nh;
+                }
+                rect = clampRect(next);
+                applyGeometry();
+                notifyResize();
+            };
+            const onUp = () => {
+                window.removeEventListener("pointermove", onMove, true);
+                window.removeEventListener("pointerup", onUp, true);
+                saveWindowPrefs({ mode, rect });
+                notifyResize();
+            };
+            window.addEventListener("pointermove", onMove, true);
+            window.addEventListener("pointerup", onUp, true);
+        });
+        panel.appendChild(h);
+        handles.push(h);
+    }
+
+    const applyGeometry = () => {
+        panel.classList.toggle("c2c-ui-editor--floating", mode === "floating");
+        panel.classList.toggle("c2c-ui-editor--fullscreen", mode === "fullscreen");
+        panel.classList.toggle("c2c-ui-editor--shaded", mode === "shaded");
+        if (backdrop) backdrop.hidden = mode !== "floating";
+        if (mode === "fullscreen") {
+            panel.style.left = "0px";
+            panel.style.top = "0px";
+            panel.style.right = "0px";
+            panel.style.bottom = "0px";
+            panel.style.width = "";
+            panel.style.height = "";
+        } else if (mode === "shaded") {
+            rect = clampRect(rect);
+            panel.style.left = `${rect.x}px`;
+            panel.style.top = `${rect.y}px`;
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+            panel.style.width = `${Math.min(rect.w, 680)}px`;
+            panel.style.height = "";
+        } else {
+            rect = clampRect(rect);
+            panel.style.left = `${rect.x}px`;
+            panel.style.top = `${rect.y}px`;
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+            panel.style.width = `${rect.w}px`;
+            panel.style.height = `${rect.h}px`;
+        }
+        floatBtn.setAttribute("aria-pressed", mode === "floating" ? "true" : "false");
+        fullBtn.setAttribute("aria-pressed", mode === "fullscreen" ? "true" : "false");
+        peekBtn.setAttribute("aria-pressed", mode === "shaded" ? "true" : "false");
+    };
+
+    const setMode = (next) => {
+        if (next === "shaded" && mode !== "shaded") prevMode = mode;
+        mode = next;
+        applyGeometry();
+        if (mode !== "shaded") saveWindowPrefs({ mode, rect });
+        requestAnimationFrame(notifyResize);
+    };
+
+    // Drag by header bar in floating or shaded mode
+    const onHeaderDown = (e) => {
+        if (e.button !== 0 || mode === "fullscreen") return;
+        if (e.target.closest("button,input,select,textarea,a")) return;
+        e.preventDefault();
+        panel.classList.add("c2c-ui-editor--dragging");
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const start = { ...rect };
+        const onMove = (ev) => {
+            rect = clampRect({ ...start, x: start.x + (ev.clientX - startX), y: start.y + (ev.clientY - startY) });
+            applyGeometry();
+        };
+        const onUp = () => {
+            panel.classList.remove("c2c-ui-editor--dragging");
+            window.removeEventListener("pointermove", onMove, true);
+            window.removeEventListener("pointerup", onUp, true);
+            if (mode !== "shaded") saveWindowPrefs({ mode, rect });
+        };
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onUp, true);
+    };
+
+    const onHeaderDblClick = (e) => {
+        if (e.target.closest("button,input,select,textarea,a")) return;
+        setMode(mode === "fullscreen" ? "floating" : "fullscreen");
+    };
+
+    const onWinResize = () => {
+        if (mode !== "fullscreen") {
+            rect = clampRect(rect);
+            applyGeometry();
+        }
+    };
+
+    header.addEventListener("pointerdown", onHeaderDown);
+    header.addEventListener("dblclick", onHeaderDblClick);
+    window.addEventListener("resize", onWinResize);
+    applyGeometry();
+
+    return {
+        bar,
+        setMode,
+        getMode: () => mode,
+        destroy() {
+            header.removeEventListener("pointerdown", onHeaderDown);
+            header.removeEventListener("dblclick", onHeaderDblClick);
+            window.removeEventListener("resize", onWinResize);
+            for (const h of handles) h.remove();
+        },
+    };
+}
+
+/**
+ * @param {{title: string, left?: HTMLElement, right?: HTMLElement, centre?: HTMLElement, onSave?: () => void|boolean|Promise<void|boolean>, onClose?: () => void, onUndo?: () => void, onRedo?: () => void, onResize?: () => void, windowMode?: "floating"|"fullscreen", help?: () => void, hints?: string|string[]}} opts
+ * @returns {{close: () => void, setDirty: (d: boolean) => void, setStatus: (t: string) => void, setWindowMode: (m: string) => void, el: HTMLElement}}
  */
 export function openEditor(opts) {
     ensureStyles();
@@ -27,6 +247,10 @@ export function openEditor(opts) {
     let dirty = false;
     let closed = false;
     const prevFocus = document.activeElement;
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "c2c-ui-editor-backdrop";
+    document.body.appendChild(backdrop);
 
     const overlay = document.createElement("div");
     overlay.className = "c2c-ui-editor c2c-ui-editor-overlay";
@@ -64,9 +288,16 @@ export function openEditor(opts) {
     const headerActions = document.createElement("div");
     headerActions.className = "c2c-ui-editor__header-actions";
 
+    const winCtrls = attachWindowControls(overlay, header, {
+        backdrop,
+        initialMode: opts.windowMode,
+        onResize: opts.onResize,
+    });
+
     const undoBtn = button("Undo", { disabled: !opts.onUndo, onClick: () => opts.onUndo?.() });
     const redoBtn = button("Redo", { disabled: !opts.onRedo, onClick: () => opts.onRedo?.() });
     const helpBtn = button("Help", { disabled: !opts.help, onClick: () => opts.help?.() });
+    headerActions.appendChild(winCtrls.bar);
     headerActions.appendChild(undoBtn);
     headerActions.appendChild(redoBtn);
     headerActions.appendChild(helpBtn);
@@ -157,7 +388,9 @@ export function openEditor(opts) {
         closed = true;
         document.removeEventListener("keydown", onKey, true);
         overlay.removeEventListener("keydown", trapFocus, true);
+        try { winCtrls.destroy(); } catch (_e) { /* ignore */ }
         try { opts.onClose?.(); } catch (_e) { /* ignore */ }
+        backdrop.remove();
         overlay.remove();
         try {
             if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
@@ -260,6 +493,7 @@ export function openEditor(opts) {
         close: doClose,
         setDirty(d) { dirty = !!d; },
         setStatus(text, kind) { setHint(text, kind); },
+        setWindowMode(m) { winCtrls.setMode(m); },
         /** The live node (re-found by graph + id + type), or null when it was deleted or replaced. */
         resolveNode() { return ref ? resolveNode(ref) : null; },
     };
