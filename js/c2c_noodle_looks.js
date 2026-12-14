@@ -95,6 +95,47 @@ function _traceSine(ctx, L, amp, wavelength, phase, n = 40) {
 
 // ── the looks ──────────────────────────────────────────────────────────────────────────────
 export const LOOKS = {
+    "lone-wolf"(ctx, g, st) {
+        const w = st.hover ? 1.32 : st.selected ? 1.2 : 1;
+        // Obsidian dark outer sheath + deep lone-wolf violet rim + razor silver-violet core (zero rainbow)
+        strokeBeam(ctx, g.trace, [
+            [6.4, "#040208", 0.88],
+            [3.8, "#6d28d9", 0.32],
+            [2.0, "#a855f7", 0.92],
+            [0.85, "#ede9fe", 0.42],
+        ], g.scale, g.lod, w);
+        if (!g.lod) {
+            _collar(ctx, g, false, 10, 4.0 * w, "#120c20", "#a855f7");
+            _collar(ctx, g, true, 10, 4.0 * w, "#120c20", "#ff2a4b");
+        }
+        if (st.anim) {
+            // Blood-crimson energy pulse travels ONLY during active execution (0% idle repaints)
+            _hotSlice(ctx, g, (st.t / 950) % 1, 30, "#ff2a4b", 2.4, g.scale);
+            const L = g.lut();
+            pointAtArc(L.lut, (st.t / 950) % 1, _P);
+            glowDot(ctx, _P[0], _P[1], 2.5, "#ff2a4b", "#f3e8ff");
+        }
+    },
+    "lone-wolf-crimson"(ctx, g, st) {
+        const w = st.hover ? 1.32 : st.selected ? 1.2 : 1;
+        // Obsidian casing + deep violet outer aura + blood-crimson inner filament
+        strokeBeam(ctx, g.trace, [
+            [6.8, "#040208", 0.9],
+            [4.2, "#7c3aed", 0.28],
+            [2.1, "#e11d48", 0.95],
+            [0.85, "#ffd6df", 0.48],
+        ], g.scale, g.lod, w);
+        if (!g.lod) {
+            _collar(ctx, g, false, 10, 4.0 * w, "#140914", "#e11d48");
+            _collar(ctx, g, true, 10, 4.0 * w, "#140914", "#a855f7");
+        }
+        if (st.anim) {
+            _hotSlice(ctx, g, (st.t / 880) % 1, 32, "#a855f7", 2.5, g.scale);
+            const L = g.lut();
+            pointAtArc(L.lut, (st.t / 880) % 1, _P);
+            glowDot(ctx, _P[0], _P[1], 2.6, "#ff2a4b", "#ffffff");
+        }
+    },
     "nightcall-clean"(ctx, g, st) {
         const w = st.hover ? 1.3 : 1;
         strokeBeam(ctx, g.trace, [[5.5, "#050710", 0.75], [2.4, st.color, 1], [1.0, "#ffffff", 0.18]], g.scale, g.lod, w);

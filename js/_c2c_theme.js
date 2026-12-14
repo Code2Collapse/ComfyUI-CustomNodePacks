@@ -85,6 +85,30 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 // from 23 to 2. Adding a palette is now 75 considered colours, not 183.
 
 const CORE = {
+    // LONE WOLF OBSIDIAN (owner decision 2026-12-14): the default house identity.
+    // Pure obsidian black void (#030206 / #05040a / #09070f), dark violet-slate surfaces (#120e1e / #211936),
+    // deep lone-wolf violet accent (#a855f7 / #8b5cf6), blood crimson signal (#ff2a4b / #e11d48), zero rainbow.
+    lone_wolf: {
+        bg: "#09070f", bg2: "#05040a", bg3: "#030206", surface0: "#120e1e",
+        surface1: "#211936", surface2: "#2f244a", overlay0: "#433466", overlay1: "#5b4886",
+        overlay2: "#7964a8", fg: "#ece9f6", sub: "#b4acc9", subtext1: "#cfc9e2",
+        dim: "#8e86a8", border: "#241b3b", highlightBase: "#ffffff", shadowBase: "#000000",
+        mauve: "#a855f7", blue: "#7c6cf0", sky: "#8e7cc3", sapphire: "#6d5bd0",
+        teal: "#6e7f91", green: "#6ec99b", yellow: "#c9a86a", peach: "#c77d73",
+        red: "#ff2a4b", pink: "#d9468f", lavender: "#c4b5fd", rosewater: "#e6d8e4",
+        flamingo: "#d8a8be", maroon: "#be123c", panelBg: "#0e0b18", panelBgAlt: "#140f24",
+        panelTint: "#0b0813", panelHi: "#120e1e", panelHi2: "#0a0812", scrimDark: "#05040a",
+        scrimDark2: "#030206", accentSoft: "#8b5cf6", accentSoft2: "#7c3aed", accentLink: "#c084fc",
+        accentLight: "#ddd6fe", accentLight2: "#c8bfe0", accentBright: "#f3e8ff", accentText: "#e9d5ff",
+        accentNeutral: "#e4e0ef", accentMuted: "#7d7496", accentMuted2: "#6f6688", ok: "#6ec99b",
+        okBright: "#4ade80", okSoft: "#86d9ae", okSoft2: "#5bbf8d", okMute: "#367d5b",
+        warn: "#d9a962", warnSoft: "#e5be82", warnBright: "#e8b04a", warnTint: "#edd8b4",
+        danger: "#ff2a4b", dangerSoft: "#ff5c75", dangerTint: "#ff99a8", dangerStrong: "#e11d48",
+        violet: "#9333ea", violetSoft: "#c084fc", violetTint: "#d8b4fe", white: "#ffffff",
+        black: "#000000", gray100: "#e2dfec", gray200: "#cbc6da", gray300: "#a7a0bc",
+        gray400: "#847c9b", gray500: "#635c79", gray600: "#514a66", gray700: "#3e3852",
+        gray800: "#2c273c", gray900: "#1e1a2b", gray950: "#120f1c",
+    },
     // NIGHTCALL CRIMSON (owner decision 2026-12-03, L9.422/L9.423; docs/research/agy_neon_round2_sheet_2026-12-03.md
     // section 3, direction A): the default. Ground #07081a, node body #131433, panel #1e1f47, sunken field #0a0b20,
     // header #1b1642 (panelBgAlt), idle rim #2e2c61; violet #b494ff is the house accent, Kavinsky crimson the one
@@ -476,14 +500,14 @@ function buildPalette(core, dark) {
 }
 
 /** Which variants read as dark. Drives every sign flip above. */
-const IS_DARK = { crimson: true, nightcall: true, night: true, mocha: true, oled: true, latte: false };
+const IS_DARK = { lone_wolf: true, crimson: true, nightcall: true, night: true, mocha: true, oled: true, latte: false };
 
 const PALETTES = Object.fromEntries(
     Object.entries(CORE).map(([name, core]) => [name, buildPalette(core, IS_DARK[name])]),
 );
 
-let _variant = "crimson";
-export let C = { ...PALETTES.crimson };
+let _variant = "lone_wolf";
+export let C = { ...PALETTES.lone_wolf };
 
 // Convenience flat-exports: a subset of palette keys imported by name in
 // spline_mask_editor.js, spline_mask_tracker.js, and c2c_maskops_health.js.
@@ -904,14 +928,15 @@ if (!_C2C_THEME_SATELLITE && !window.__C2C_THEME_REG__) { window.__C2C_THEME_REG
                 tooltip: "Palette used across every C2C panel, HUD and widget.",
                 type: "combo",
                 options: [
-                    { value: "crimson", text: "Nightcall Crimson (default) — indigo night, violet, one crimson signal" },
+                    { value: "lone_wolf", text: "Lone Wolf Obsidian (default) — obsidian black, deep violet, blood crimson" },
+                    { value: "crimson", text: "Nightcall Crimson — indigo night, violet, crimson signal" },
                     { value: "nightcall", text: "Nightcall (2026-11 blue) — midnight navy, icy wolf-eye blue" },
                     { value: "night", text: "Night (legacy indigo)" },
                     { value: "mocha", text: "Mocha (Catppuccin dark)" },
                     { value: "oled",  text: "OLED (true black)" },
                     { value: "latte", text: "Latte (light)" },
                 ],
-                defaultValue: "crimson",
+                defaultValue: "lone_wolf",
                 onChange: (v) => setVariant(v),
             },
             {

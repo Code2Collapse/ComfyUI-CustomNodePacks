@@ -13,7 +13,7 @@
 //   * colours are literal hex (a CSS var() in a canvas fillStyle paints black).
 
 // ── names: ids, legacy aliases, migration ──────────────────────────────────────────────────
-export const NEW_DEFAULT_STYLE = "nightcall-clean";
+export const NEW_DEFAULT_STYLE = "lone-wolf";
 export const DEFAULT_FX = "signal-sweep";
 
 /** Old setting value -> new generic id (round 5 plan, section A). Every id ever shipped. */
@@ -38,6 +38,7 @@ export const LEGACY_STYLE_ALIAS = Object.freeze({
 
 /** Style families (round-5 plan): the right-click menu is grouped by these, in this order. */
 export const STYLE_FAMILIES = Object.freeze({
+    "Lone Wolf": ["lone-wolf", "lone-wolf-crimson"],
     "Nightcall": ["nightcall-clean", "nightcall-pack"],
     "Energy beams": ["plasma-blade", "crimson-neon", "arc-discharge", "chi-beam", "proton-stream",
         "hardlight-bridge", "hadou-surge", "buster-charge", "hellfire-argent"],

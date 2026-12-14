@@ -16,28 +16,28 @@ const CSS = `
 :root,
 .c2c-ui,
 .c2c-ui-editor {
-  --cu-ground: var(--c2c-bg3, #07081a);
-  --cu-sunken: var(--c2c-bg2, #0a0b20);
-  --cu-panel: var(--c2c-panelBg, #1e1f47);
-  --cu-raised: var(--c2c-surface0, #1e1f47);
-  --cu-edge: var(--c2c-surface1, #2e2c61);
-  --cu-edge-strong: var(--c2c-surface2, #3b3a68);
-  --cu-ink: var(--c2c-fg, #eceaf8);
-  --cu-ink-soft: var(--c2c-sub, #bab7db);
-  --cu-ink-dim: var(--c2c-dim, #9c99cc);   /* >= 4.5:1 on every night surface up to --cu-edge (L9.321 R3) */
-  --cu-accent: var(--c2c-mauve, #b494ff);
-  --cu-accent-hover: var(--c2c-accentLink, #c0aaff);
-  --cu-on-accent: var(--c2c-bg3, #07081a);
-  --cu-ok: var(--c2c-ok, #7fe0ab);
-  --cu-warn: var(--c2c-yellow, #f3d288);
-  --cu-danger: var(--c2c-red, #ff4d6a);
-  --cu-series-1: var(--c2c-mauve, #b494ff);
-  --cu-series-2: #76dccb;
-  --cu-series-3: var(--c2c-yellow, #f3d288);
-  --cu-series-4: var(--c2c-red, #f27a92);
-  --cu-series-5: #7fd4f2;
-  --cu-series-6: var(--c2c-ok, #8ee09d);
-  /* Nightcall Crimson (2026-12-03): system font stacks only - no web-font downloads */
+  --cu-ground: var(--c2c-bg3, #030206);
+  --cu-sunken: var(--c2c-bg2, #05040a);
+  --cu-panel: var(--c2c-panelBg, #0e0b18);
+  --cu-raised: var(--c2c-surface0, #120e1e);
+  --cu-edge: var(--c2c-surface1, #211936);
+  --cu-edge-strong: var(--c2c-surface2, #2f244a);
+  --cu-ink: var(--c2c-fg, #ece9f6);
+  --cu-ink-soft: var(--c2c-sub, #b4acc9);
+  --cu-ink-dim: var(--c2c-dim, #8e86a8);
+  --cu-accent: var(--c2c-mauve, #a855f7);
+  --cu-accent-hover: var(--c2c-accentLink, #c084fc);
+  --cu-on-accent: var(--c2c-bg3, #030206);
+  --cu-ok: var(--c2c-ok, #6ec99b);
+  --cu-warn: var(--c2c-yellow, #c9a86a);
+  --cu-danger: var(--c2c-red, #ff2a4b);
+  --cu-series-1: var(--c2c-mauve, #a855f7);
+  --cu-series-2: #7c3aed;
+  --cu-series-3: var(--c2c-red, #ff2a4b);
+  --cu-series-4: #c084fc;
+  --cu-series-5: #8e7cc3;
+  --cu-series-6: var(--c2c-ok, #6ec99b);
+  /* Lone Wolf Obsidian (2026-12-14): system font stacks only - no web-font downloads */
   --cu-font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
   --cu-font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, ui-monospace, monospace;
 }
@@ -134,14 +134,14 @@ const CSS = `
    a solid violet block - filled violet across every node read as "all purple".
    The full-screen editor keeps the filled Save: one strong action per screen. */
 .c2c-ui:not(.c2c-ui-editor) .c2c-ui-btn--primary {
-  background: linear-gradient(180deg, #1c1d47, #121332);
-  border-color: color-mix(in srgb, var(--cu-accent) 75%, transparent);
-  color: #e6ddff;
+  background: linear-gradient(180deg, #171128, #0c0816);
+  border-color: color-mix(in srgb, var(--cu-accent) 72%, transparent);
+  color: #ede4ff;
   box-shadow: 0 0 14px -6px var(--cu-accent), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .c2c-ui:not(.c2c-ui-editor) .c2c-ui-btn--primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #26275c, #17183f);
-  border-color: var(--cu-accent);
+  background: linear-gradient(180deg, #24193d, #130d24);
+  border-color: var(--cu-danger, #ff2a4b);
   color: #ffffff;
 }
 

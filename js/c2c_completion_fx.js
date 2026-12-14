@@ -22,12 +22,21 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { migrateFx, FX_IDS } from "./c2c_noodle_engine.js";
 
 const NOODLE_FX_SETTING = "mec.noodle.completion_fx";
-const CHIME_STYLES = ["arpeggio", "square-arp", "low-saw", "hum-clash"];
+const CHIME_STYLES = ["obsidian-pulse", "arpeggio", "square-arp", "low-saw", "hum-clash"];
 const CHIME_ALIAS = { mario: "square-arp", tron: "low-saw", saber: "hum-clash" };
 
 const WIRES = "wires-only";
-/** Film scenes: new ids, so an old saved value never changes its look. */
+const DEFAULT_SCENE = "film-lw-obsidian-shockwave";
+/** Lone Wolf cinema scenes (Obsidian Black + Deep Violet + Blood Crimson, zero rainbow). */
+export const LONE_WOLF_SCENES = [
+    ["film-lw-obsidian-shockwave", "Lone Wolf: Obsidian Shockwave (default)"],
+    ["film-lw-crimson-eclipse", "Lone Wolf: Crimson Eclipse"],
+    ["film-lw-void-fracture", "Lone Wolf: Void Fracture"],
+    ["film-lw-hud-lock", "Lone Wolf: Tactical HUD Lock"],
+];
+/** Legacy film scenes: kept selectable as optional presets. */
 export const FILMS = [
+    ...LONE_WOLF_SCENES,
     ["film-saber-duel", "Saber duel (Star Wars style)"], ["film-light-grid", "Light grid race (Tron style)"], ["film-web-swing", "Spider-Man: web swing"],
     ["film-code-rain", "Code rain (Matrix style)"], ["film-neon-noir", "Neon noir corridor"], ["film-night-drive", "Night drive"],
     ["film-golden-blade", "Golden blade"], ["film-beam-trap", "Beam trap (Ghostbusters style)"], ["film-ring-world", "Ring world"],
@@ -73,9 +82,13 @@ function _chime() {
     try {
         _audioCtx = _audioCtx || new (window.AudioContext || window.webkitAudioContext)();
         const now = _audioCtx.currentTime;
-        const raw = _setting("chime_style", "arpeggio");
+        const raw = _setting("chime_style", "obsidian-pulse");
         const style = CHIME_ALIAS[raw] || raw;
-        if (style === "square-arp") {
+        if (style === "obsidian-pulse") {
+            _tone("sine", 55, now, 0.55, 0.14);
+            _tone("triangle", 110, now + 0.02, 0.42, 0.08);
+            _tone("sine", 164.81, now + 0.14, 0.36, 0.07);
+        } else if (style === "square-arp") {
             [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => _tone("square", f, now + i * 0.09, 0.18, 0.08));
         } else if (style === "low-saw") {
             [82.4, 110, 164.8].forEach((f, i) => _tone("sawtooth", f, now + i * 0.12, 0.4, 0.10));
@@ -92,7 +105,7 @@ function _chime() {
 /** The chosen full-screen effect, or null when only the wires play. */
 function _scene() {
     if (!_setting("confetti", true) || !_get("c2c.celebrations.enabled", true) || !_get("c2c.celebrations.confetti", true)) return null;
-    const id = _setting("style", WIRES);
+    const id = _setting("style", DEFAULT_SCENE);
     return _isScene(id) ? id : null;
 }
 /** Why nothing may move now, in words for the user; "" = fine. */
@@ -166,8 +179,13 @@ function _onStatus(evt) {
 
 /* ── chooser, menu ── */
 const _label = (id) => (id === WIRES ? "On the wires only" : id === "random" ? "Random" : FILMS.find(([f]) => f === id)?.[1] ?? id);
-const OPTIONS = [{ text: "On the wires only (no full-screen effect)", value: WIRES }, { text: "Random (from the chosen set)", value: "random" },
-    ...FILMS.map(([id, n]) => ({ text: `Film: ${n}`, value: id })), ...CLASSICS.map((id) => ({ text: `Classic: ${id}`, value: id }))];
+const OPTIONS = [
+    ...LONE_WOLF_SCENES.map(([id, n]) => ({ text: n, value: id })),
+    { text: "On the wires only (no full-screen effect)", value: WIRES },
+    { text: "Random (from the chosen set)", value: "random" },
+    ...FILMS.slice(LONE_WOLF_SCENES.length).map(([id, n]) => ({ text: `Legacy Film: ${n}`, value: id })),
+    ...CLASSICS.map((id) => ({ text: `Classic: ${id}`, value: id })),
+];
 function _preview(id) {
     const why = _blocked();
     if (why) return why;
@@ -178,10 +196,13 @@ async function _openChooser() {
     try {
         const [g] = await Promise.all([import(new URL("./c2c_film_fx/gallery.mjs", import.meta.url).href), _load()]);
         g.openGallery({
-            groups: [["Simple", "", [[WIRES, _label(WIRES)], ["random", "Random"]]],
-                ["Film scenes", "drawn in code, about four seconds each", FILMS],
-                ["Classics", "the earlier effects, back under their old names", CLASSICS.map((id) => [id, id])]],
-            current: () => _setting("style", WIRES), choose: (id) => _put("style", id),
+            groups: [
+                ["Lone Wolf Cinema (default)", "obsidian black, deep violet, blood crimson — 0% idle GPU/RAM", LONE_WOLF_SCENES],
+                ["Simple", "", [[WIRES, _label(WIRES)], ["random", "Random"]]],
+                ["Legacy Film scenes", "optional legacy scenes", FILMS.slice(LONE_WOLF_SCENES.length)],
+                ["Classics", "the earlier effects, back under their old names", CLASSICS.map((id) => [id, id])],
+            ],
+            current: () => _setting("style", DEFAULT_SCENE), choose: (id) => _put("style", id),
             set: _randomSet, setSet: (ids) => _put("random_set", ids.join(",")),
             preview: _preview, playing: () => _player?.playing() ?? null, title: _setting("title", "COMPLETED"),
         });
@@ -229,7 +250,7 @@ app.registerExtension({
     settings: [
         { id: P + "confetti", name: "Full-screen finish effect: on", type: "boolean", defaultValue: true, default: true,
           tooltip: "Off = the chosen full-screen effect never plays." },
-        { id: P + "style", name: "Full-screen finish effect", type: "combo", options: OPTIONS, defaultValue: WIRES, default: WIRES,
+        { id: P + "style", name: "Full-screen finish effect", type: "combo", options: OPTIONS, defaultValue: DEFAULT_SCENE, default: DEFAULT_SCENE,
           tooltip: "Plays once after a run that succeeds, instead of the effect on the wires. Click or Esc skips it." },
         { id: P + "random_set", name: "Full-screen finish effect: pictures, preview, random set", type: _chooserRow, defaultValue: "", default: "",
           tooltip: "See every effect, play it, and tick the ones Random may pick. Nothing ticked = all of them." },
@@ -245,7 +266,7 @@ app.registerExtension({
         { id: P + "chime", name: "C2C finish chime: play when a run succeeds",
           type: "boolean", defaultValue: false, default: false },
         { id: P + "chime_style", name: "C2C finish chime: tone",
-          type: "combo", options: CHIME_STYLES, defaultValue: "arpeggio", default: "arpeggio" },
+          type: "combo", options: CHIME_STYLES, defaultValue: "obsidian-pulse", default: "obsidian-pulse" },
         { id: P + "migrated_l9424", name: "C2C finish effect: settings migrated (internal)",
           type: "hidden", defaultValue: false, default: false },
         { id: P + "restored_l9510", name: "C2C finish effect: old effects restored (internal)",
