@@ -105,6 +105,7 @@ FEATURE = (
     "anchors",   # L9.530 d: multi-keyframe re-anchor JSON (every tracker)
     "temporal_smooth", "smooth_strength",   # L9.530 b: flow-warped alpha EMA (every pipeline)
     "fg_decontam", "fg_despill_strength",   # L9.530 c: clean_foreground decontamination (every pipeline)
+    "pre_grade_mode", "pre_lift", "pre_gamma", "pre_gain", "pre_saturation",   # L9.535: pre-key grade (every pipeline)
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
@@ -222,6 +223,8 @@ TOGGLES: Dict[str, Any] = {
     **dict.fromkeys(("extend_left", "extend_right", "extend_up", "extend_down"), ("finish_mode", "auto")),
     "smooth_strength": ("temporal_smooth", "off"),        # L9.530 b: the EMA weight matters once smoothing is on
     "fg_despill_strength": ("fg_decontam", "off"),        # L9.530 c: shown once decontamination is on
+    # L9.535: lift/gamma/gain/saturation are read by manual + auto_plus_manual (shown once a grade mode is on)
+    **dict.fromkeys(("pre_lift", "pre_gamma", "pre_gain", "pre_saturation"), ("pre_grade_mode", "off")),
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }

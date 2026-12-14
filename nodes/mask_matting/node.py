@@ -39,6 +39,7 @@ from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
 from . import _fg_decontam            # L9.530 c: clean premultiplied foreground (appended output)
 from . import _temporal_smooth         # L9.530 b: flow-warped EMA of alpha in the unknown band
+from . import _pre_grade              # L9.535: analysis-only pre-key grade (segmenter / protect / matter only)
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
 from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
 
@@ -421,6 +422,22 @@ def _with_wave2_info(out, w2):
     return tuple(out)
 
 
+def _with_pre_grade_info(out, pg_info):
+    """L9.535: info.pre_grade summary; ``pg_info`` None (pre_grade_mode off) = ``out`` unchanged."""
+    if not pg_info or len(out) < 8 or not isinstance(out[7], str):
+        return out
+    try:
+        info = json.loads(out[7])
+    except Exception:  # noqa: BLE001 - not JSON: leave it
+        return out
+    if not isinstance(info, dict):
+        return out
+    info["pre_grade"] = pg_info
+    out = list(out)
+    out[7] = json.dumps(info, default=str)
+    return tuple(out)
+
+
 def _with_track_health(out, unique_id, anchors_used):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
     to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
@@ -654,6 +671,8 @@ _SECTIONS = {
                      "exclude_fill_holes"), "Protect / Subtract"),
     **dict.fromkeys(("finish_mode", "extend_left", "extend_right", "extend_up", "extend_down", "comp_mask_expand",
                      "comp_mask_feather"), "Finish & Comp"),
+    # L9.535 (Neon 18:14 spec): analysis-only pre-key grade
+    **dict.fromkeys(("pre_grade_mode", "pre_lift", "pre_gamma", "pre_gain", "pre_saturation"), "Pre-Key Grade"),
 }
 
 
@@ -763,7 +782,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "object_order",                                                               # + L9.463 P4
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                      "fg_decontam", "fg_despill_strength")   # + L9.530 d, c, 4-step, L9.530 b
+                      "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535
 
 
 class MaskOpsMEC:
@@ -1252,6 +1271,8 @@ class MaskOpsMEC:
                     "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "fg_decontam = blur_fusion_despill: how much of the backing-colour excess to remove.",
                 }),
+                # L9.535 (2026-12-14): appended last; "off" = exactly as before
+                **_pre_grade.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1365,14 +1386,22 @@ class MaskOpsMEC:
                 finish_mode="auto", extend_left=0, extend_right=0, extend_up=0, extend_down=0,
                 comp_mask_expand=0, comp_mask_feather=0.0,
                 temporal_smooth="off", smooth_strength=0.5,
-                fg_decontam="off", fg_despill_strength=1.0):
+                fg_decontam="off", fg_despill_strength=1.0,
+                pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength")
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES
+        # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
+        _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
+        if _pg_info is not None and str(backend) != _engines.NATIVE:
+            _pg_info["note"] = f"backend {backend} runs its own node on the original plate: pre-key grade not used"
+        self._pre_graded = _pg
+        self._pre_grade_sig = (_pre_grade.signature(pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
+                               if _pg is not None else None)
         four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
@@ -1386,14 +1415,20 @@ class MaskOpsMEC:
             if _anc:
                 picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
         kw = {k: v for k, v in locals().items()
-              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "four") + w2_names}
+              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "four", "_pg",
+                           "_pg_info") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
         for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
                 self._w2["licence"].append(line)
-        out = self._execute_main(**kw)
+        try:
+            out = self._execute_main(**kw)
+        except BaseException:
+            self._pre_graded = None                                              # L9.535: never outlives the run
+            self._pre_grade_sig = None
+            raise
         if str(refine_mode or "off") != "off":          # L9.530 a: "off" never enters (bit-identical outputs)
             fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
                                          auto_download=auto_download, matter_model=matter_model)
@@ -1407,12 +1442,17 @@ class MaskOpsMEC:
             out = _temporal_smooth.apply_to_outputs(
                 out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
                 split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
-        out = self._protect_pass(out, kw, four)                                  # pass 2 (skipped at defaults)
+        try:
+            out = self._protect_pass(out, kw, four)                              # pass 2 (skipped at defaults)
+        finally:
+            self._pre_graded = None                                              # L9.535: never outlives the run
+            self._pre_grade_sig = None
         out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
         out = _finish_outputs(out, output_mode, edge_threshold)
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
+        out = _with_pre_grade_info(out, _pg_info)                                # L9.535 (None = unchanged)
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg)
 
     def _protect_pass(self, raw, kw, four):
@@ -1879,6 +1919,8 @@ class MaskOpsMEC:
         # L7.114: viewer-driven runs only - the stage cache and the detection model the viewer used
         _cache = _viewer.get("cache") if _viewer else None
         _plate_fp = _viewer.get("plate_fp") if _viewer else None
+        if _plate_fp and getattr(self, "_pre_grade_sig", None):    # L9.535: a graded run never reuses ungraded stages
+            _plate_fp = f"{_plate_fp}|pre_grade:{self._pre_grade_sig}"
         _vstage: Dict[str, str] = {}
 
         # ── auto_route: pick best segmenter/matter from image stats ────
@@ -2055,6 +2097,10 @@ class MaskOpsMEC:
         try:
             img_bhwc = to_bhwc(image)
             B, H, W, _ = img_bhwc.shape
+            # L9.535: what the segmenter / matter see (graded copy, or the plate itself when pre_grade_mode = off)
+            _pgc = getattr(self, "_pre_graded", None)
+            key_bhwc = to_bhwc(_pgc) if isinstance(_pgc, torch.Tensor) and tuple(_pgc.shape[:3]) == \
+                tuple(image.shape[:3]) else img_bhwc
             object_alphas_out: Optional[torch.Tensor] = None
             onyx_pipeline_info: Dict[str, Any] = {}
             onyx_objects_meta: List[Dict[str, Any]] = []
@@ -2062,7 +2108,7 @@ class MaskOpsMEC:
             if _use_onyx:
                 from ._onyx_pipeline import LegacyPrompts, run_onyx_pipeline
                 onyx = _live.within(_live.onyx(B), run_onyx_pipeline)(
-                    img_bhwc,
+                    key_bhwc,
                     scene_raw=str(scene_prompts or ""),
                     legacy=LegacyPrompts(
                         frame_annotation=int(frame_annotation),
@@ -2182,16 +2228,16 @@ class MaskOpsMEC:
                     # Original `img_bhwc` is preserved for matting + preview;
                     # only the segmenter sees the cleaned copy.
                     auto_q_info: Dict[str, Any] = {"enabled": bool(auto_quality)}
-                    seg_image = img_bhwc
+                    seg_image = key_bhwc
                     if bool(auto_quality):
                         try:
                             from ._auto_quality import (
                                 analyze_image as _analyze,
                                 preprocess_for_segmentation as _preproc,
                             )
-                            issues = _analyze(img_bhwc)
+                            issues = _analyze(key_bhwc)
                             seg_image, pre_steps = _preproc(
-                                img_bhwc, issues, quality_mode=quality_mode,
+                                key_bhwc, issues, quality_mode=quality_mode,
                             )
                             auto_q_info.update({
                                 "issues": issues,
@@ -2200,7 +2246,7 @@ class MaskOpsMEC:
                             })
                         except Exception as _e:
                             logger.warning("[MaskOps] auto preprocess failed: %s", _e)
-                            seg_image = img_bhwc
+                            seg_image = key_bhwc
 
                     # ── Luma-key pre-stage ────────────────────────────────────
                     luma_mask_t: Optional[torch.Tensor] = None
@@ -2782,13 +2828,13 @@ class MaskOpsMEC:
                             ]
                             boxes = obj_boxes_raw[:n_obj]
                             mat_out = _live.within(_live.matting(mat_inst, B), mat_inst.matte_multi)(
-                                img_bhwc, om_list, boxes,
+                                key_bhwc, om_list, boxes,
                                 edge_radius=edge, memory_size=int(memory_size),
                                 **_vit_kw,
                             )
                         else:
                             mat_out = _live.within(_live.matting(mat_inst, B), mat_inst.matte)(
-                                img_bhwc, mask_t, trimap=trimap_t,
+                                key_bhwc, mask_t, trimap=trimap_t,
                                 edge_radius=edge, memory_size=int(memory_size),
                                 **_vit_kw,
                             )
