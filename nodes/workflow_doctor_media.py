@@ -37,6 +37,15 @@ def _int(v: Any) -> Optional[int]:
     return None
 
 
+def _linked(n: Dict[str, Any], name: str) -> bool:
+    ins = n.get("inputs")
+    if isinstance(ins, list):
+        return any(isinstance(i, dict) and i.get("name") == name and i.get("link") is not None for i in ins)
+    if isinstance(ins, dict):                     # API JSON: a link is [node_id, slot]
+        return isinstance(ins.get(name), list)
+    return False
+
+
 def _on_grid(n: int, step: int, plus: int) -> bool:
     return n >= plus and (n - plus) % step == 0
 
@@ -52,7 +61,9 @@ def check(nodes: List[Dict[str, Any]], links: List[Any], widget: Callable[[Dict[
         if fmt not in FORMAT_NAMES or fmt not in FORMAT_FRAMES:   # unknown value = wrong slot read: stay silent
             continue
         handles = widget(n, "handles")
-        if handles not in (None, "off"):          # handle modes plan their own grid (fit pads up)
+        if handles == "fit":                      # fit pads UP to the grid instead of snapping down
+            continue
+        if _linked(n, "frame_load_cap"):          # value comes from a wire: the saved widget value is stale
             continue
         secs = widget(n, "seconds_cap")
         if isinstance(secs, (int, float)) and not isinstance(secs, bool) and secs > 0:
