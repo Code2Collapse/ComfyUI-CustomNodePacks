@@ -150,12 +150,12 @@ export const CARDS = {
         moreLabel: "Window Schedule",
     }),
     MiniMaxH3_RemakeConditioning: (d) => autoRows(d, {
-        units: { width: "px", height: "px", length: "f", keyframe_index: "f" },
+        units: { width: "px", height: "px", short_edge: "px", ref_short_edge: "px", length: "f", frames: "f", keyframe_index: "f" },
         more: ["stage2_method"],
         moreLabel: "2-stage upscale (experimental)",
     }),
     MiniMaxH3_RemakeReplace: (d) => autoRows(d, {
-        units: { width: "px", height: "px", length: "f", keyframe_index: "f" },
+        units: { width: "px", height: "px", short_edge: "px", ref_short_edge: "px", length: "f", frames: "f", keyframe_index: "f" },
     }),
     MiniMaxH3_BidirectionalJoin: (d) => autoRows(d, {}),
 };
