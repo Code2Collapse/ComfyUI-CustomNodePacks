@@ -2858,9 +2858,12 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
                 if (saved.w !== meta.w || saved.h !== meta.h) notes.push(`Rescaled edit from ${saved.w}x${saved.h} to ${meta.w}x${meta.h}.`);
                 if (notes.length) ed?.setStatus(notes.join(" "), "warn");
             } else {
-                state = newState(meta, guessKind(meta), scale);
+                const ELEMENT_MODE_TO_KIND = { human: "person", snake: "snake", bird: "bird", quadruped: "free", rigid_prop: "free" };
+                const elMode = String(node?.widgets?.find?.((w) => w.name === "element_mode")?.value || "auto");
+                const initialKind = ELEMENT_MODE_TO_KIND[elMode] || guessKind(meta);
+                state = newState(meta, initialKind, scale);
                 state.n = meta.n;
-                if (!meta.joints && meta.spine && state.kind === "snake") {
+                if (!ELEMENT_MODE_TO_KIND[elMode] && !meta.joints && meta.spine && state.kind === "snake") {
                     guessBar.hidden = false;
                 }
             }
