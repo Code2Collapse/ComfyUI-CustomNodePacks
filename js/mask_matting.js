@@ -14,7 +14,7 @@ import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
 import { executionIdOf } from "./c2c_viewer/transport.js";
-import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton, createWindowViewState } from "./c2c_ui/editor.js";
 import { button, section, selectRow, sliderRow, toggleRow } from "./c2c_ui/components.js";
 
 // L7.73: the live matte while the node runs (nodes/mask_matting/_live_preview.py). The server names the executing
@@ -677,7 +677,12 @@ function openMaskOpsWindow(node) {
     }
 
     const right = document.createElement("div");
-    right.style.cssText = "display:flex; flex-direction:column; gap:14px;";
+    const viewState = createWindowViewState(node, { activeStep: "target", windowMode: "floating" });
+    const savedView = viewState.read();
+
+    right.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+
+    let ed = null;
 
     const mkSelect = (label, wName) => {
         const w = getW(wName);
@@ -711,30 +716,91 @@ function openMaskOpsWindow(node) {
         });
     };
 
-    right.appendChild(section("Pipeline & Models",
+    const mkText = (label, wName, placeholder = "") => {
+        const w = getW(wName);
+        if (!w) return null;
+        const wrap = document.createElement("div");
+        wrap.className = "c2c-ui-row";
+        const lbl = document.createElement("span");
+        lbl.className = "c2c-ui-row__label";
+        lbl.textContent = label;
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.value = String(w.value ?? "");
+        inp.placeholder = placeholder;
+        inp.style.cssText = "flex:1; min-width:0; padding:4px 7px; border-radius:5px; border:1px solid var(--cu-edge); background:var(--cu-ground); color:var(--cu-ink); font:11.5px var(--cu-font-mono);";
+        inp.addEventListener("change", () => { setW(wName, inp.value); ed?.setDirty(true); });
+        wrap.append(lbl, inp);
+        return wrap;
+    };
+
+    // Quick VFX workflow presets (1 click configures the whole pipeline cleanly)
+    const applyPreset = (kind) => {
+        if (kind === "h3_binary") {
+            setW("matter", "none");
+            setW("edge_mode", "binary");
+            setW("edge_feather", 0);
+            setW("finish_mode", "hard_binary");
+            ed?.setStatus?.("Preset applied: H3 Hard Binary (0/1, zero feather)");
+        } else if (kind === "hair_comp") {
+            const mW = getW("matter");
+            const vals = Array.isArray(mW?.options?.values) ? mW.options.values : [];
+            const pick = vals.find((v) => /vitmatte|birefnet|matanyone/i.test(String(v))) || "auto";
+            setW("matter", pick);
+            setW("edge_mode", "soft");
+            setW("finish_mode", "soft_alpha");
+            setW("despill", "auto");
+            setW("temporal_stabilise", true);
+            ed?.setStatus?.(`Preset applied: Hair & Soft Comp (${pick})`);
+        } else if (kind === "fast_roto") {
+            setW("matter", "none");
+            setW("temporal_stabilise", true);
+            setW("finish_mode", "feathered_blend");
+            setW("edge_feather", 2);
+            ed?.setStatus?.("Preset applied: Fast Clean Roto");
+        }
+        ed?.setDirty(true);
+    };
+
+    const presetBar = document.createElement("div");
+    presetBar.style.cssText = "display:grid; grid-template-columns:repeat(3,1fr); gap:4px;";
+    presetBar.append(
+        button("H3 Binary", { onClick: () => applyPreset("h3_binary") }),
+        button("Hair Comp", { onClick: () => applyPreset("hair_comp") }),
+        button("Fast Roto", { onClick: () => applyPreset("fast_roto") }),
+    );
+    right.appendChild(section("Quick VFX Presets", presetBar));
+
+    // 4-Step Pipeline Tabs (Target -> Protect (-) -> Matting -> Finish)
+    const STEPS = [
+        { id: "target",  label: "1 Target" },
+        { id: "protect", label: "2 Protect −" },
+        { id: "matting", label: "3 Matting" },
+        { id: "finish",  label: "4 Finish" },
+    ];
+    let activeStep = STEPS.some((s) => s.id === savedView.activeStep) ? savedView.activeStep : "target";
+
+    const tabBar = document.createElement("div");
+    tabBar.style.cssText = "display:grid; grid-template-columns:repeat(4,1fr); gap:3px; padding:3px; border-radius:6px; background:var(--cu-ground); border:1px solid var(--cu-edge);";
+    const tabBtns = new Map();
+    const panels = new Map();
+
+    const stepContainer = document.createElement("div");
+    stepContainer.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+
+    // Step 1: Target (Include)
+    const pTarget = document.createElement("div");
+    pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    pTarget.appendChild(section("Target Subject (Include)",
         mkSelect("Pipeline", "pipeline"),
         mkSelect("Segmenter", "segmenter"),
-        mkSelect("Matter", "matter"),
-        mkSelect("Offload VRAM", "offload"),
-        mkToggle("Auto Download", "auto_download"),
-    ));
-
-    right.appendChild(section("Edge & Output",
-        mkSelect("Output Mode", "output_mode"),
-        mkSelect("Edge Mode", "edge_mode"),
-        mkSlider("Threshold", "edge_threshold", 0, 1, 0.01),
-        mkSlider("Feather (px)", "edge_feather", 0, 64, 0.5),
-        mkSelect("Despill", "despill"),
-        mkToggle("Auto Quality", "auto_quality"),
-    ));
-
-    right.appendChild(section("Video Tracking",
+        mkText("Target Text", "text_prompt", "e.g. body, skin, person"),
+        mkText("Object Indices", "object_indices", "e.g. 0 or 0,1"),
         mkSelect("Direction", "tracking_direction"),
         mkSlider("Anchor Frame", "frame_annotation", 0, 10000, 1),
         mkSelect("Auto Anchor", "anchor_frame_auto"),
-        mkToggle("Temporal Stabilise", "temporal_stabilise"),
+        mkSelect("Offload VRAM", "offload"),
     ));
-
     const picksW = getW("picks");
     if (picksW) {
         const info = document.createElement("div");
@@ -742,11 +808,11 @@ function openMaskOpsWindow(node) {
         const updatePicksInfo = () => {
             const has = !!String(picksW.value || "").trim();
             info.textContent = has
-                ? "Viewer picks are active (overrides wired point/box/text inputs)."
+                ? "Viewer picks active (overrides wired point/box/text)."
                 : "Using wired inputs (positive_coords, bbox, text_prompt, external_mask).";
         };
         updatePicksInfo();
-        const clearBtn = button("Clear Viewer Picks (Use Wired Inputs)", {
+        const clearBtn = button("Clear Viewer Picks", {
             block: true,
             onClick: () => {
                 setW("picks", "");
@@ -755,8 +821,88 @@ function openMaskOpsWindow(node) {
                 ed?.setDirty(true);
             },
         });
-        right.appendChild(section("Prompt Source", info, clearBtn));
+        pTarget.appendChild(section("Prompt Source", info, clearBtn));
     }
+
+    // Step 2: Protect / Exclude (− Subtract ornaments, face, hands, etc.)
+    const pProtect = document.createElement("div");
+    pProtect.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    const protectControls = [
+        mkText("Exclude Text", "exclude_text", "e.g. ornaments, jewelry, face, hands"),
+        mkSelect("Combine Mode", "exclude_mode"),
+        mkText("Exclude Indices", "exclude_indices", "e.g. 0,1,2"),
+        mkSlider("Detect Thresh", "exclude_threshold", 0.05, 0.95, 0.05),
+        mkSlider("Exclude Expand", "exclude_expand", -128, 128, 1),
+        mkToggle("Fill Holes", "exclude_fill_holes"),
+    ].filter(Boolean);
+    if (protectControls.length) {
+        pProtect.appendChild(section("Protect / Subtract Pass", ...protectControls));
+    } else {
+        const note = document.createElement("div");
+        note.style.cssText = "font-size:11.5px; color:var(--cu-ink-soft); line-height:1.45; padding:8px; border-radius:6px; border:1px dashed var(--cu-edge); background:var(--cu-ground);";
+        note.textContent = "Target − Protect pass (subtract ornaments / jewelry / face / hands directly inside MaskOpsMEC) is queued in backend — controls will appear here automatically once the backend inputs land.";
+        pProtect.appendChild(section("Protect / Subtract Pass", note));
+    }
+
+    // Step 3: Edge Matting & Temporal
+    const pMatting = document.createElement("div");
+    pMatting.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    pMatting.appendChild(section("Edge Matting & Temporal",
+        mkSelect("Matter Engine", "matter"),
+        mkSelect("Subject Preset", "subject_preset"),
+        mkToggle("Temporal Stabilise", "temporal_stabilise"),
+        mkSelect("Despill", "despill"),
+        mkToggle("Auto Quality", "auto_quality"),
+        mkToggle("Auto Download", "auto_download"),
+    ));
+
+    // Step 4: Output Finish & Directional Extend
+    const pFinish = document.createElement("div");
+    pFinish.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    pFinish.appendChild(section("Output Finish & Comp Mask",
+        mkSelect("Finish Mode", "finish_mode"),
+        mkSelect("Output Mode", "output_mode"),
+        mkSelect("Edge Mode", "edge_mode"),
+        mkSlider("Threshold", "edge_threshold", 0, 1, 0.01),
+        mkSlider("Feather (px)", "edge_feather", 0, 64, 0.5),
+        mkSlider("Extend Left", "extend_left", -128, 256, 1),
+        mkSlider("Extend Right", "extend_right", -128, 256, 1),
+        mkSlider("Extend Up", "extend_up", -128, 256, 1),
+        mkSlider("Extend Down", "extend_down", -128, 256, 1),
+        mkSlider("Comp Expand", "comp_mask_expand", -128, 128, 1),
+        mkSlider("Comp Feather", "comp_mask_feather", 0, 64, 0.5),
+    ));
+
+    panels.set("target", pTarget);
+    panels.set("protect", pProtect);
+    panels.set("matting", pMatting);
+    panels.set("finish", pFinish);
+
+    const setStep = (id) => {
+        activeStep = id;
+        viewState.write({ activeStep: id });
+        for (const [k, b] of tabBtns) {
+            const on = k === id;
+            b.setAttribute("aria-pressed", String(on));
+            b.style.background = on ? "var(--cu-accent)" : "transparent";
+            b.style.color = on ? "var(--cu-on-accent, #0a0b14)" : "var(--cu-ink-soft)";
+        }
+        for (const [k, p] of panels) p.hidden = k !== id;
+    };
+
+    for (const s of STEPS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = s.label;
+        b.style.cssText = "border:0; border-radius:4px; padding:4px 3px; cursor:pointer; font:600 10px/1.2 var(--cu-font-ui); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transition:background .12s,color .12s;";
+        b.addEventListener("click", () => setStep(s.id));
+        tabBar.appendChild(b);
+        tabBtns.set(s.id, b);
+    }
+
+    stepContainer.append(pTarget, pProtect, pMatting, pFinish);
+    right.append(tabBar, stepContainer);
+    setStep(activeStep);
 
     const redock = () => {
         if (viewerRoot && origParent) {
@@ -773,12 +919,13 @@ function openMaskOpsWindow(node) {
         }
     };
 
-    const ed = openEditor({
-        title: `${node.title || "Mask + Matting"} — Studio`,
+    ed = openEditor({
+        title: `${node.title || "Mask + Matting"} — 4-Step VFX Studio`,
         node,
         centre,
         right,
-        hints: ["Drag titlebar to move", "Double-click titlebar for Fullscreen", "Peek collapses window", "Esc closes"],
+        windowMode: savedView.windowMode || "floating",
+        hints: ["1-4 Steps: Target → Protect − → Matting → Finish", "F: Fullscreen", "P: Peek", "Esc: Close"],
         onResize: () => {
             try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }
         },
@@ -787,6 +934,10 @@ function openMaskOpsWindow(node) {
             return true;
         },
         onClose: () => {
+            try {
+                const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
+                viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });
+            } catch (_e) { /* ignore */ }
             redock();
             refreshVisibility(node);
         },
