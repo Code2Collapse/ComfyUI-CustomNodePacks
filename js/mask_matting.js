@@ -1008,19 +1008,25 @@ function openMaskOpsWindow(node) {
     syncBandVis();
     const trInfo = document.createElement("div");
     trInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    const tsInfo = document.createElement("div");
+    tsInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
     const lastInfoRaw = node.__c2cLastInfo || node.properties?.c2c_last_info;
     try {
         const parsed = typeof lastInfoRaw === "string" ? JSON.parse(lastInfoRaw) : lastInfoRaw;
         const tr = parsed?.temporal_refine;
         if (tr?.skipped) trInfo.textContent = `Temporal Refine: skipped (${tr.skipped})`;
-        else if (tr?.frames) trInfo.textContent = `Temporal Refine: ${tr.frames} frames (${tr.matter}, band ${tr.band_px}px · experimental)`;
+        else if (tr?.frames) trInfo.textContent = `Temporal Refine: ${tr.frames} frames (${tr.matter}, band ${tr.band_px}px · EXP)`;
+        const ts = parsed?.temporal_smooth;
+        if (ts?.skipped) tsInfo.textContent = `Temporal Smooth (EXP): skipped (${ts.skipped})`;
+        else if (ts?.frames_blended != null) tsInfo.textContent = `Temporal Smooth (EXP): ${ts.frames_blended} frames blended (${ts.flow || "DIS"}, strength ${ts.strength})`;
     } catch (_e) { /* ignore */ }
     pMatting.appendChild(section("Edge Matting & Temporal",
         refineRow,
         bandRow,
         trInfo.textContent ? trInfo : null,
-        mkSelect("Temporal Smooth", "temporal_smooth"),
+        mkSelect("Temporal Smooth (EXP)", "temporal_smooth"),
         mkSlider("Smooth Strength", "smooth_strength", 0, 1, 0.05),
+        tsInfo.textContent ? tsInfo : null,
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
