@@ -431,5 +431,46 @@ def all_backends(report: dict, facts: dict) -> Dict[str, dict]:
     return {b: {"verdict": verdict(r), "rows": r} for b in BACKENDS for r in [matrix(report, facts, b)]}
 
 
+# ── L9.82 slice 6: backend selector (pure; no node wiring - the node preset waits on owner Q1/Q2) ───────────────
+# Preference when several backends pass: split across local GPUs first, then independent local workers, then
+# Raylight, then remote workers; LocalSingleGPU is the fallback that always runs the job as it is.
+PREFERENCE = ("LocalDevicePlacement", "IndependentJobWorkers", "RaylightModelParallel", "RemoteDistributedWorkers",
+              "LocalSingleGPU")
+_RANK = {OK: 0, WARN: 1, UNKNOWN: 1, REFUSE: 2}
+
+
+def select_backend(report: dict, facts: dict, prefer: Optional[str] = None) -> dict:
+    """Pick one backend from the matrix. Returns ``{"backend", "verdict", "reason", "fix", "table"}``.
+
+    ``prefer`` (a name from BACKENDS, or "auto"/None) is honoured unless the matrix refuses it; then the result names
+    the refused row and falls back (owner rule: no dead-end blocks). ``table`` lists every backend with its verdict
+    and first non-ok row, in PREFERENCE order, so a caller can show why each one was or was not chosen."""
+    res = all_backends(report, facts)
+    table = []
+    for b in PREFERENCE:
+        rows = res[b]["rows"]
+        first = next((r for r in rows if r["status"] == REFUSE), None) or next(
+            (r for r in rows if r["status"] != OK), None)
+        table.append({"backend": b, "verdict": res[b]["verdict"],
+                      "field": first["field"] if first else "", "reason": first["reason"] if first else "",
+                      "fix": first["fix"] if first else ""})
+    by = {t["backend"]: t for t in table}
+    if prefer and prefer != "auto" and prefer not in by:
+        raise ValueError(f"unknown backend {prefer!r}; one of {', '.join(BACKENDS)} or 'auto'")
+    if prefer and prefer != "auto" and by[prefer]["verdict"] != REFUSE:
+        t = by[prefer]
+        return {"backend": prefer, "verdict": t["verdict"], "reason": "requested", "fix": t["fix"], "table": table}
+    best = min(table, key=lambda t: (_RANK.get(t["verdict"], 2), PREFERENCE.index(t["backend"])))
+    if best["verdict"] == REFUSE:      # every backend refuses: report LocalSingleGPU's own reason, never a guess
+        best = by["LocalSingleGPU"]
+    reason = "auto: first passing backend in preference order"
+    fix = best["fix"]
+    if prefer and prefer != "auto":
+        r = by[prefer]
+        reason = f"{prefer} refused ({r['field']}: {r['reason']}); fell back to {best['backend']}"
+        fix = r["fix"]
+    return {"backend": best["backend"], "verdict": best["verdict"], "reason": reason, "fix": fix, "table": table}
+
+
 __all__ = ["BACKENDS", "FIELDS", "inspect_model", "inspect_component", "inspect_inputs", "sampler_facts",
-           "matrix", "verdict", "all_backends"]
+           "matrix", "verdict", "all_backends", "PREFERENCE", "select_backend"]
