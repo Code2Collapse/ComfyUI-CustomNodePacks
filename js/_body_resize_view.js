@@ -146,7 +146,8 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
         for (const [k, v] of Object.entries(prompt[id].inputs)) if (Array.isArray(v)) delete prompt[id].inputs[k];
     }
     prompt[id].inputs.edit_json = JSON.stringify(body);
-    const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode: false });
+    const isOutputNode = Boolean(node?.constructor?.nodeData?.output_node);
+    const built = buildRunNodePrompt(prompt, [id], { outputTypes: (node.outputs || []).map((o) => o?.type), isOutputNode });
     if (built.error) return { ok: false, code: "bad_request", error: "This node could not be queued. Check that it is not bypassed." };
 
     let promptId = null, answer = null, stopNow = null;
@@ -188,7 +189,14 @@ export async function runBodyJob(node, body, { onProgress, timeoutMs = 3_600_000
         return { ok: false, code: "failed", error: String(e?.message || e).slice(0, 400) };
     } finally {
         for (const f of off) f();
-        if (promptId) bodyJobs.delete(promptId);
+        if (promptId) {
+            bodyJobs.delete(promptId);
+            api.fetchApi("/history", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ delete: [promptId] }),
+            }).catch(() => {});
+        }
     }
 }
 

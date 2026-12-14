@@ -3101,7 +3101,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
 
     const RESIZE_HINTS = ["Cyan dots: shape", "Tip ring: turn", "Amber: width", "Diamond: anchor", "Hold \\: original", "B: paint", "F: fit", "Space: play", "K: key", "Esc: close"];
     const RESIZE_HINT_TEXT = RESIZE_HINTS.join("  \u00B7  ");
-    const MASK_HINT_TEXT = "Click: + add \u00B7 Right-click: - cut \u00B7 R: box \u00B7 Del: remove mark \u00B7 F: fit \u00B7 Space: play \u00B7 Esc: close";
+    const MASK_HINT_TEXT = "Click: + add \u00B7 Right-click: \u2212 cut \u00B7 R: box \u00B7 Del: remove mark \u00B7 F: fit \u00B7 Space: play \u00B7 Esc: close";
 
     // ── Open Shared Editor Shell ────────────────────────────────────────────────────────────────────────────
     ed = openEditor({

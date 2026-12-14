@@ -127,6 +127,13 @@ const CSS = `
   border-color: var(--cu-danger);
   color: var(--cu-danger);
 }
+@keyframes c2c-mask-banner-flash {
+  0%   { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 55%, transparent); transform: translateX(-50%) scale(1.03); }
+  100% { box-shadow: 0 0 0 0 transparent; transform: translateX(-50%) scale(1); }
+}
+.c2c-mask-banner.is-flash {
+  animation: c2c-mask-banner-flash 0.35s ease-out;
+}
 .c2c-mask-banner__dismiss {
   margin-left: auto;
   padding: 1px 6px;
@@ -167,6 +174,10 @@ const CSS = `
 }
 .c2c-mask-obj.is-hidden {
   opacity: 0.55;
+}
+.c2c-mask-obj.is-error {
+  border-color: var(--cu-danger);
+  background: color-mix(in srgb, var(--cu-danger) 14%, var(--cu-sunken));
 }
 .c2c-mask-obj__top {
   display: flex;
@@ -325,6 +336,22 @@ const CSS = `
   border-color: var(--cu-accent);
   background: var(--cu-raised);
 }
+.c2c-mask-chip:focus-visible {
+  outline: 1.5px solid var(--cu-accent);
+  outline-offset: 1px;
+  border-color: var(--cu-accent);
+  background: var(--cu-raised);
+}
+.c2c-mask-chip--muted {
+  opacity: 0.65;
+  border-style: dashed;
+  color: var(--cu-ink-dim);
+}
+.c2c-mask-chip--muted:hover,
+.c2c-mask-chip--muted:focus-visible {
+  opacity: 0.95;
+  color: var(--cu-ink);
+}
 .c2c-mask-chip__score {
   color: var(--cu-ink-dim);
   font-size: 10px;
@@ -438,18 +465,26 @@ const CSS = `
 }
 .c2c-mask-model-summary {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-width: 0;
 }
-.c2c-mask-model-summary__text {
+.c2c-mask-model-summary__lines {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.c2c-mask-model-summary__line {
+  font-size: 11px;
   color: var(--cu-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.c2c-mask-model-summary__label {
+  color: var(--cu-ink-dim);
 }
 .c2c-mask-confirm {
   display: flex;
@@ -670,11 +705,24 @@ function isCutOnlyEntry(entry) {
     return boxes.length === 0 && points.length > 0 && points.every((p) => p.label === 0);
 }
 
+const LOW_CONF_THRESHOLD = 0.70;
+
+function chipDisplayLabel(c) {
+    const raw = String(c?.label || "Subject");
+    if (c?.is !== "person" && /^Creature(?:\s|$)/i.test(raw)) {
+        return raw.replace(/^Creature/i, "Other");
+    }
+    return raw;
+}
+
 function formatError(err) {
     if (!err) return { code: "failed", message: ERROR_COPY.failed, fix: [] };
-    if (typeof err === "string") return { code: "failed", message: err, fix: [] };
+    const normalize = (s) => String(s)
+        .replace(/\bonly - clicks\b/g, "only \u2212 clicks")
+        .replace(/\bUse - on\b/g, "Use \u2212 on");
+    if (typeof err === "string") return { code: "failed", message: normalize(err), fix: [] };
     const code = String(err.code || "failed");
-    const message = String(err.error || err.message || ERROR_COPY[code] || ERROR_COPY.failed);
+    const message = normalize(err.error || err.message || ERROR_COPY[code] || ERROR_COPY.failed);
     const fix = Array.isArray(err.fix) ? err.fix : [];
     return { code, message, fix };
 }
@@ -770,6 +818,8 @@ export function createMaskTab({
     const activeDownloads = new Map(); // modelId -> { job, pct, text, timer }
 
     let chips = []; // last find() results (with chip metadata, not saved)
+    let hoveredChip = null; // chip currently hovered or keyboard-focused
+    let errorObjId = null; // subject row highlighted as blocking Track
     let findWordsSummary = "";
     let findNote = "";
     let findFix = [];
@@ -882,10 +932,11 @@ export function createMaskTab({
     }
 
     // ── Banner Helper ───────────────────────────────────────────────────────────────────────────────────────
-    function showBanner(text, kind = "", fixList = []) {
+    function showBanner(text, kind = "", fixList = [], { flash = false } = {}) {
         while (bannerEl.firstChild) bannerEl.removeChild(bannerEl.firstChild);
         if (!text) {
             bannerEl.hidden = true;
+            bannerEl.classList.remove("is-flash");
             return;
         }
         bannerEl.className = "c2c-mask-banner" + (kind ? ` c2c-mask-banner--${kind}` : "");
@@ -908,9 +959,20 @@ export function createMaskTab({
         dismiss.type = "button";
         dismiss.className = "c2c-mask-banner__dismiss";
         dismiss.textContent = "Dismiss";
-        dismiss.addEventListener("click", () => { bannerEl.hidden = true; });
+        dismiss.addEventListener("click", () => {
+            bannerEl.hidden = true;
+            if (errorObjId !== null) {
+                errorObjId = null;
+                renderObjects();
+            }
+        });
         bannerEl.appendChild(dismiss);
         bannerEl.hidden = false;
+        if (flash) {
+            bannerEl.classList.remove("is-flash");
+            void bannerEl.offsetWidth;
+            bannerEl.classList.add("is-flash");
+        }
     }
 
     function handleAdapterError(err) {
@@ -918,7 +980,7 @@ export function createMaskTab({
         const kind = code === "not_wired" || code === "nothing_found" || code === "no_finder" || code === "words"
             ? "warn"
             : "danger";
-        showBanner(message, kind, fix);
+        showBanner(message, kind, fix, { flash: true });
     }
 
     // ── Left Pane: OBJECTS ──────────────────────────────────────────────────────────────────────────────────
@@ -1035,9 +1097,29 @@ export function createMaskTab({
     // ── Right Pane: MODEL PICKER ────────────────────────────────────────────────────────────────────────────
     const modelSummaryRow = document.createElement("div");
     modelSummaryRow.className = "c2c-mask-model-summary";
-    const modelSummaryText = document.createElement("span");
-    modelSummaryText.className = "c2c-mask-model-summary__text";
-    modelSummaryText.textContent = "Auto";
+    const modelSummaryLines = document.createElement("div");
+    modelSummaryLines.className = "c2c-mask-model-summary__lines";
+
+    const modelCutLine = document.createElement("div");
+    modelCutLine.className = "c2c-mask-model-summary__line";
+    const modelCutLbl = document.createElement("span");
+    modelCutLbl.className = "c2c-mask-model-summary__label";
+    modelCutLbl.textContent = "Cut/track: ";
+    const modelCutVal = document.createElement("span");
+    modelCutVal.textContent = "Auto";
+    modelCutLine.append(modelCutLbl, modelCutVal);
+
+    const modelFindLine = document.createElement("div");
+    modelFindLine.className = "c2c-mask-model-summary__line";
+    const modelFindLbl = document.createElement("span");
+    modelFindLbl.className = "c2c-mask-model-summary__label";
+    modelFindLbl.textContent = "Find: ";
+    const modelFindVal = document.createElement("span");
+    modelFindVal.textContent = "Auto";
+    modelFindLine.append(modelFindLbl, modelFindVal);
+
+    modelSummaryLines.append(modelCutLine, modelFindLine);
+
     const modelToggleBtn = document.createElement("button");
     modelToggleBtn.type = "button";
     modelToggleBtn.className = "c2c-mask-mini-btn";
@@ -1048,7 +1130,7 @@ export function createMaskTab({
         if (!modelsExpanded) confirmModelId = null;
         renderModels();
     });
-    modelSummaryRow.append(modelSummaryText, modelToggleBtn);
+    modelSummaryRow.append(modelSummaryLines, modelToggleBtn);
 
     const modelsListEl = document.createElement("div");
     modelsListEl.className = "c2c-mask-list";
@@ -1124,6 +1206,7 @@ export function createMaskTab({
         delete masksInfo[String(id)];
         if (selectedObjId === id) selectedObjId = tabState.objects[0]?.id ?? null;
         if (selectedMark?.objId === id) selectedMark = null;
+        if (errorObjId === id) errorObjId = null;
         commitState(true);
         recomputeProblems();
         syncUI();
@@ -1152,8 +1235,23 @@ export function createMaskTab({
         return frames.length ? frames[0] : null;
     }
 
+    function chipBoxOf(chipObj) {
+        const b = chipObj?.chip?.box;
+        if (Array.isArray(b) && b.length === 4) return b;
+        const f = chipFrameOf(chipObj);
+        const entry = f !== null ? chipObj?.keys?.[String(f)] : null;
+        const kb = entry?.boxes?.[0]?.box;
+        if (Array.isArray(kb) && kb.length === 4) return kb;
+        for (const e of Object.values(chipObj?.keys || {})) {
+            const fb = e?.boxes?.[0]?.box;
+            if (Array.isArray(fb) && fb.length === 4) return fb;
+        }
+        return null;
+    }
+
     function addOrSelectChip(chipObj, addNew = false) {
         const clean = sanitizeObjForSave(chipObj);
+        clean.label = chipDisplayLabel(chipObj);
         const cFrame = chipFrameOf(chipObj);
         const sel = selectedObj();
         if (!addNew && sel) {
@@ -1161,6 +1259,7 @@ export function createMaskTab({
             sel.is = clean.is;
             sel.keys = clean.keys;
             selectedObjId = sel.id;
+            if (errorObjId === sel.id) errorObjId = null;
             delete masksInfo[String(sel.id)];
         } else {
             clean.id = nextFreeId(tabState.objects);
@@ -1239,6 +1338,7 @@ export function createMaskTab({
         } else {
             // A + point makes it a frame that marks the subject on its own
             delete entry.turn;
+            if (errorObjId === obj.id) errorObjId = null;
         }
 
         selectedMark = { objId: obj.id, frame: f, kind: "point", index: entry.points.length - 1 };
@@ -1256,6 +1356,7 @@ export function createMaskTab({
         const box = [r5(Math.min(x0, x1)), r5(Math.min(y0, y1)), r5(Math.max(x0, x1)), r5(Math.max(y0, y1))];
         entry.boxes.push({ box, label: 1 });
         delete entry.turn;
+        if (errorObjId === obj.id) errorObjId = null;
         selectedMark = { objId: obj.id, frame: f, kind: "box", index: entry.boxes.length - 1 };
         commitState(true);
         syncUI();
@@ -1449,6 +1550,8 @@ export function createMaskTab({
                 return;
             }
             chips = Array.isArray(res?.objects) ? res.objects : [];
+            hoveredChip = null;
+            errorObjId = null;
             findNote = words ? String(res?.note || "") : "";
             findFix = words && Array.isArray(res?.fix) ? res.fix : [];
             findWordsSummary = words ? formatWordCounts(chips) : "";
@@ -1456,6 +1559,7 @@ export function createMaskTab({
             // Put only the top match into OBJECTS (other results stay as chips); seek to its frame and select it
             if (chips.length) {
                 const topClean = sanitizeObjForSave(chips[0]);
+                topClean.label = chipDisplayLabel(chips[0]);
                 const topFrame = chipFrameOf(chips[0]);
                 if (tabState.objects.length === 0) {
                     topClean.id = nextFreeId(tabState.objects);
@@ -1508,6 +1612,10 @@ export function createMaskTab({
             });
             if (destroyed) return;
             if (res && res.ok === false) {
+                if (res.code === "bad_request") {
+                    errorObjId = obj.id;
+                    renderObjects();
+                }
                 handleAdapterError(res);
                 return;
             }
@@ -1558,12 +1666,52 @@ export function createMaskTab({
         }
     }
 
+    function findInvalidTrackObject(objs) {
+        for (const obj of objs) {
+            const entries = Object.values(obj?.keys || {});
+            let hasAny = false;
+            let hasStart = false;
+            for (const entry of entries) {
+                const boxes = entry?.boxes || [];
+                const points = entry?.points || [];
+                if (boxes.length > 0 || points.length > 0) hasAny = true;
+                if (boxes.length > 0 || points.some((p) => p.label !== 0)) hasStart = true;
+            }
+            if (!hasAny) {
+                return {
+                    obj,
+                    message: `${obj.label || "Subject"} has no marks yet: add a + click or box, or remove it.`,
+                };
+            }
+            if (!hasStart) {
+                return {
+                    obj,
+                    message: `${obj.label || "Subject"} has only \u2212 clicks: add a + click or remove it.`,
+                };
+            }
+        }
+        return null;
+    }
+
     async function runTrack() {
         if (tracking) return;
         const objs = tabState.objects.filter((o) => o.is !== "ignore").map(sanitizeObjForSave);
         if (!objs.length) {
-            showBanner("Add a subject and place at least one + point or box before tracking.", "warn");
+            showBanner("Add a subject and place at least one + point or box before tracking.", "warn", [], { flash: true });
             return;
+        }
+        const bad = findInvalidTrackObject(objs);
+        if (bad) {
+            errorObjId = bad.obj.id;
+            renderObjects();
+            const badRow = objectsListEl.querySelector(`[data-obj-id="${bad.obj.id}"]`);
+            badRow?.scrollIntoView?.({ block: "nearest" });
+            showBanner(bad.message, "danger", [], { flash: true });
+            return;
+        }
+        if (errorObjId !== null) {
+            errorObjId = null;
+            renderObjects();
         }
         tracking = true;
         trackDone = 0;
@@ -1740,9 +1888,14 @@ export function createMaskTab({
         for (const obj of tabState.objects) {
             const isSel = obj.id === selectedObjId;
             const isHidden = hiddenObjIds.has(obj.id);
+            const isErr = obj.id === errorObjId;
 
             const row = document.createElement("div");
-            row.className = "c2c-mask-obj" + (isSel ? " is-selected" : "") + (isHidden ? " is-hidden" : "");
+            row.className = "c2c-mask-obj"
+                + (isSel ? " is-selected" : "")
+                + (isHidden ? " is-hidden" : "")
+                + (isErr ? " is-error" : "");
+            row.dataset.objId = String(obj.id);
             row.addEventListener("click", () => {
                 selectedObjId = obj.id;
                 selectedMark = null;
@@ -1835,6 +1988,10 @@ export function createMaskTab({
             sel.addEventListener("change", (e) => {
                 e.stopPropagation();
                 obj.is = sel.value;
+                if (obj.id === errorObjId && obj.is === "ignore") {
+                    errorObjId = null;
+                    renderObjects();
+                }
                 commitState(true);
                 pollMasks();
             });
@@ -1850,15 +2007,32 @@ export function createMaskTab({
         for (const c of chips) {
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.className = "c2c-mask-chip";
+            const score = c.chip?.score;
+            const isMuted = Number.isFinite(Number(score)) && Number(score) < LOW_CONF_THRESHOLD;
+            btn.className = "c2c-mask-chip" + (isMuted ? " c2c-mask-chip--muted" : "");
             btn.title = "Click to replace selected subject · Shift+click to add as new subject";
             btn.addEventListener("click", (e) => addOrSelectChip(c, e.shiftKey));
+            const onEnter = () => {
+                if (hoveredChip !== c) {
+                    hoveredChip = c;
+                    drawOverlay();
+                }
+            };
+            const onLeave = () => {
+                if (hoveredChip === c) {
+                    hoveredChip = null;
+                    drawOverlay();
+                }
+            };
+            btn.addEventListener("mouseenter", onEnter);
+            btn.addEventListener("mouseleave", onLeave);
+            btn.addEventListener("focus", onEnter);
+            btn.addEventListener("blur", onLeave);
 
             const lbl = document.createElement("span");
-            lbl.textContent = String(c.label || "Subject");
+            lbl.textContent = chipDisplayLabel(c);
             btn.appendChild(lbl);
 
-            const score = c.chip?.score;
             if (Number.isFinite(Number(score))) {
                 const sc = document.createElement("span");
                 sc.className = "c2c-mask-chip__score";
@@ -1912,12 +2086,12 @@ export function createMaskTab({
             || cuts.find((m) => m.installed);
         const activeFinder = (tabState.finder && tabState.finder !== "auto" && finders.find((m) => m.id === tabState.finder && m.installed))
             || finders.find((m) => m.installed);
-        const parts = [];
-        if (activeCut) parts.push(activeCut.title || activeCut.id);
-        if (activeFinder) parts.push(activeFinder.title || activeFinder.id);
-        modelSummaryText.textContent = parts.length
-            ? parts.join(" \u00B7 ")
-            : (modelsLoaded ? (noFinder ? "No finder installed" : "Auto") : "Auto");
+        modelCutVal.textContent = activeCut
+            ? (activeCut.title || activeCut.id)
+            : (modelsLoaded && cuts.length > 0 ? "Not installed" : "Auto");
+        modelFindVal.textContent = activeFinder
+            ? (activeFinder.title || activeFinder.id)
+            : (modelsLoaded && noFinder ? "Not installed" : "Auto");
         modelToggleBtn.textContent = expanded ? "Done" : "Change";
         modelToggleBtn.setAttribute("aria-expanded", String(expanded));
         modelToggleBtn.hidden = forceExpand;
@@ -2112,7 +2286,7 @@ export function createMaskTab({
         const parts = [];
         if (boxes > 0) parts.push(`${boxes} ${boxes === 1 ? "box" : "boxes"}`);
         if (plus > 0) parts.push(`${plus} +`);
-        if (minus > 0) parts.push(`${minus} -`);
+        if (minus > 0) parts.push(`${minus} \u2212`);
         const cutTag = isCutOnlyEntry(entry) ? ` \u00B7 cut turn ${entry.turn || 1}` : "";
         frameMarksNote.textContent = `${obj.label} \u00B7 Frame ${f}: ${parts.join(", ")}${cutTag}`;
     }
@@ -2321,6 +2495,43 @@ export function createMaskTab({
             }
         }
 
+        // Faint box + label preview when hovering or focusing a Find chip
+        const hb = hoveredChip ? chipBoxOf(hoveredChip) : null;
+        if (hb) {
+            const a = normToCanvas(hb[0], hb[1], cw, ch);
+            const c = normToCanvas(hb[2], hb[3], cw, ch);
+            const bx = Math.min(a[0], c[0]);
+            const by = Math.min(a[1], c[1]);
+            const bwBox = Math.abs(c[0] - a[0]);
+            const bhBox = Math.abs(c[1] - a[1]);
+            const chipCol = palette.accent;
+            const labelText = chipDisplayLabel(hoveredChip);
+            const score = hoveredChip.chip?.score;
+            const pillText = Number.isFinite(Number(score))
+                ? `${labelText} ${Math.round(Number(score) * 100)}%`
+                : labelText;
+
+            g.save();
+            g.fillStyle = hexToRgba(chipCol, 0.10);
+            g.fillRect(bx, by, bwBox, bhBox);
+            g.strokeStyle = hexToRgba(chipCol, 0.75);
+            g.lineWidth = 1.75;
+            g.setLineDash([6, 4]);
+            g.strokeRect(bx, by, bwBox, bhBox);
+
+            g.setLineDash([]);
+            g.font = "600 10.5px system-ui, sans-serif";
+            const tw = g.measureText(pillText).width;
+            const pillY = by >= 18 ? by - 17 : by + 2;
+            g.fillStyle = palette.ground;
+            g.globalAlpha = 0.85;
+            g.fillRect(bx, pillY, tw + 8, 15);
+            g.globalAlpha = 1;
+            g.fillStyle = chipCol;
+            g.fillText(pillText, bx + 4, pillY + 11);
+            g.restore();
+        }
+
         // Active box drag preview
         if (boxDrag) {
             const a = normToCanvas(boxDrag.sx, boxDrag.sy, cw, ch);
@@ -2512,6 +2723,7 @@ export function createMaskTab({
     function hide() {
         visible = false;
         boxDrag = null;
+        hoveredChip = null;
         window.removeEventListener("keydown", onKeyDown, true);
         if (hostObj) {
             leftEl.hidden = true;
@@ -2543,6 +2755,7 @@ export function createMaskTab({
         if (destroyed) return;
         destroyed = true;
         visible = false;
+        hoveredChip = null;
         window.removeEventListener("keydown", onKeyDown, true);
         if (trackPollTimer) { clearInterval(trackPollTimer); trackPollTimer = 0; }
         for (const dl of activeDownloads.values()) {
