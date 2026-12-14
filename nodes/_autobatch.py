@@ -110,6 +110,9 @@ FIT_RAM_FRACTION = 0.8      # more than this share of free RAM for the whole bat
 FIT_VRAM_FRACTION = 0.9     # more than this share of free VRAM would spill into shared system RAM (F2.16)
 MAX_SETUP_SHARE = 0.10      # per-call setup at most this share of a chunked run
 _PROFILES: dict[str, dict[str, float]] = {}   # class -> setup_s / frame_s / gpu_bpf from the timed probe
+# L9.522: largest chunk that ran after an out-of-memory halving, per label. Later chunks and later runs start at this
+# size instead of re-hitting the OOM; mirrored into ``_PROFILES[label]["oom_chunk"]`` when the probe made a profile.
+_OOM_CHUNK: dict[str, int] = {}
 
 # Cross-frame by name — chunking would produce visible seams or wrong semantics.
 _NAME_EXCLUSION_WORDS: tuple[str, ...] = (
@@ -153,8 +156,9 @@ C2C_PACKS = (
     "ComfyUI-CustomNodePacks", "ComfyUI-NukeMaxNodes", "ComfyUI-NukeNodePack",
     "ComfyUI-WanNodeExperiments", "ComfyUI-MiniMax-H3-Suite", "ComfyUI-MiniMaxSuite",
     "ComfyUI-LTX-Enhanced", "ComfyUI-WanAnimatePreprocessV2", "ComfyUI-OmniScale",
-    "ComfyUI-GLM_Image", "ComfyUI-WanAnimalPreprocessor",
+    "ComfyUI-GLM_Image", "ComfyUI-WanAnimalPreprocessor", "ComfyUI-WanAnimalPreprocess",
 )
+_C2C_PACKS_LOWER = tuple(p.lower() for p in C2C_PACKS)   # registry / manager installs may lower-case the folder
 
 MODES = ("off", "internal", "universal", "curated")
 
@@ -169,7 +173,8 @@ def _safe_is_c2c(cls: Any) -> bool:
 def _is_c2c_class(cls: type) -> bool:
     """True for a node class shipped by a C2C pack (ComfyUI stamps RELATIVE_PYTHON_MODULE on custom nodes)."""
     where = str(getattr(cls, "RELATIVE_PYTHON_MODULE", "") or "") + " " + str(getattr(cls, "__module__", "") or "")
-    return any(pack in where for pack in C2C_PACKS)
+    where = where.lower()
+    return any(pack in where for pack in _C2C_PACKS_LOWER)
 
 
 class AutobatchError(RuntimeError):
@@ -233,6 +238,9 @@ def _oom_types() -> tuple[type[BaseException], ...]:
 def _is_oom(exc: BaseException) -> bool:
     if isinstance(exc, _oom_types()):
         return True
+    cuda_oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+    if isinstance(cuda_oom, type) and isinstance(exc, cuda_oom):
+        return True
     if isinstance(exc, RuntimeError):
         return "out of memory" in str(exc).lower()
     return False
@@ -246,6 +254,32 @@ def _soft_empty_cache() -> None:
         mm.soft_empty_cache(force=False)
     except Exception:
         return
+
+
+def _empty_cache_after_oom() -> None:
+    """Free cached allocator blocks before a retry: core soft_empty_cache plus torch.cuda.empty_cache (L9.522)."""
+    _soft_empty_cache()
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _learn_oom_chunk(label: str, chunk: int) -> None:
+    """Remember the chunk size that is safe after an OOM (smallest wins); mirrored into the probe profile if any."""
+    chunk = max(1, int(chunk))
+    prev = _OOM_CHUNK.get(label)
+    if prev is None or chunk < prev:
+        _OOM_CHUNK[label] = chunk
+    prof = _PROFILES.get(label)
+    if prof is not None:
+        prof["oom_chunk"] = _OOM_CHUNK[label]
+
+
+def _oom_cap(label: str, chunk: int) -> int:
+    learned = _OOM_CHUNK.get(label)
+    return max(1, min(int(chunk), learned)) if learned else int(chunk)
 
 
 def _get_torch_device():
@@ -1227,7 +1261,8 @@ def status() -> dict[str, Any]:
         "safe": dict(_SAFE),
         "unsafe": dict(_UNSAFE),
         "history": list(_CALL_HISTORY),
-        "profiles": {k: dict(v) for k, v in _PROFILES.items()},   # measured setup_s / frame_s / gpu_bpf (L7.82)
+        "profiles": {k: dict(v) for k, v in _PROFILES.items()},
+        "oom_chunk": dict(_OOM_CHUNK),   # L9.522 learned limits after out-of-memory halvings   # measured setup_s / frame_s / gpu_bpf (L7.82)
         "adapters": _adapters.status(),                             # L2.54 operation adapters (Universal only)
     }
 
@@ -1319,7 +1354,9 @@ def _run_chunk_with_oom_retry(
     chunk_len: int,
     *,
     label: str,
+    warned: list[bool] | None = None,
 ) -> tuple[Any, int]:
+    """Run one slice; on OOM free the cache, halve the slice (min 1) and retry it. One warning per chunked run."""
     current = max(1, int(chunk_len))
     while True:
         try:
@@ -1338,13 +1375,18 @@ def _run_chunk_with_oom_retry(
                         "frame. Lower resolution or frame count."
                     ) from exc
                 raise carrier
-            log.info(
-                "[C2C autobatch] %s: out of memory at chunk %d, halving",
-                label,
-                current,
-            )
-            _soft_empty_cache()
+            if warned is None or not warned[0]:
+                log.warning(
+                    "[C2C autobatch] %s: out of memory at chunk %d; halving and retrying (further halvings in this "
+                    "run are not logged)",
+                    label,
+                    current,
+                )
+                if warned is not None:
+                    warned[0] = True
+            _empty_cache_after_oom()
             current = max(1, current // 2)
+            _learn_oom_chunk(label, current)
         except AutobatchError:
             raise
 
@@ -1403,13 +1445,15 @@ def _run_chunked_impl(
     provisional_chunk = max(1, min(batch_size, budget // input_bpf))
     if max_frames is not None and int(max_frames) > 0:          # max_frames also caps the chunk size
         provisional_chunk = min(provisional_chunk, int(max_frames))
+    provisional_chunk = _oom_cap(label, provisional_chunk)      # L9.522: a size that ran out of memory before
+    oom_warned = [False]
 
     if cal_bootstrap is not None:
         cal_out_raw, used_cal = cal_bootstrap
     else:
         cal_size = min(CALIBRATION_CAP, provisional_chunk, batch_size)
         cal_out_raw, used_cal = _run_chunk_with_oom_retry(
-            fn, frames, static, 0, cal_size, label=label,
+            fn, frames, static, 0, cal_size, label=label, warned=oom_warned,
         )
     if _is_ui_dict(cal_out_raw):
         if strict:
@@ -1428,6 +1472,7 @@ def _run_chunked_impl(
     full_chunk = max(full_chunk, min(batch_size, int(min_chunk)))  # setup amortisation (already capped at what fits)
     if max_frames is not None and int(max_frames) > 0:          # max_frames also caps the chunk size
         full_chunk = min(full_chunk, int(max_frames))
+    full_chunk = _oom_cap(label, full_chunk)
 
     buffers = _allocate_output_buffers(cal_tensors, batch_size)
     _copy_chunk_to_buffers(cal_tensors, buffers, 0, used_cal)
@@ -1442,8 +1487,10 @@ def _run_chunked_impl(
         _throw_interrupt()
         chunk_len = min(full_chunk, batch_size - pos)
         chunk_out_raw, used_chunk = _run_chunk_with_oom_retry(
-            fn, frames, static, pos, chunk_len, label=label,
+            fn, frames, static, pos, chunk_len, label=label, warned=oom_warned,
         )
+        if used_chunk < chunk_len:                               # halved after an OOM: keep the size that ran
+            full_chunk = used_chunk
         chunk_out = _normalize_node_result(chunk_out_raw)
         chunk_tensors, _ = _validate_chunk_outputs(
             chunk_out, used_chunk, reference_non_tensors=cal_non_tensors, label=label,
@@ -1518,13 +1565,15 @@ def _run_chunked_v3_impl(
     provisional_chunk = max(1, min(batch_size, budget // input_bpf))
     if max_frames is not None and int(max_frames) > 0:          # max_frames also caps the chunk size
         provisional_chunk = min(provisional_chunk, int(max_frames))
+    provisional_chunk = _oom_cap(label, provisional_chunk)      # L9.522: a size that ran out of memory before
+    oom_warned = [False]
 
     if cal_bootstrap is not None:
         cal_out_raw, used_cal = cal_bootstrap
     else:
         cal_size = min(CALIBRATION_CAP, provisional_chunk, batch_size)
         cal_out_raw, used_cal = _run_chunk_with_oom_retry(
-            fn, frames, static, 0, cal_size, label=label,
+            fn, frames, static, 0, cal_size, label=label, warned=oom_warned,
         )
     if _is_ui_dict(cal_out_raw):
         if strict:
@@ -1557,6 +1606,7 @@ def _run_chunked_v3_impl(
     full_chunk = max(full_chunk, min(batch_size, int(min_chunk)))  # setup amortisation (already capped at what fits)
     if max_frames is not None and int(max_frames) > 0:          # max_frames also caps the chunk size
         full_chunk = min(full_chunk, int(max_frames))
+    full_chunk = _oom_cap(label, full_chunk)
 
     buffers = _allocate_output_buffers(cal_tensors, batch_size)
     _copy_chunk_to_buffers(cal_tensors, buffers, 0, used_cal)
@@ -1571,8 +1621,10 @@ def _run_chunked_v3_impl(
         _throw_interrupt()
         chunk_len = min(full_chunk, batch_size - pos)
         chunk_out_raw, used_chunk = _run_chunk_with_oom_retry(
-            fn, frames, static, pos, chunk_len, label=label,
+            fn, frames, static, pos, chunk_len, label=label, warned=oom_warned,
         )
+        if used_chunk < chunk_len:                               # halved after an OOM: keep the size that ran
+            full_chunk = used_chunk
         chunk_out, chunk_full = _decode_v3_chunk(chunk_out_raw)
         if chunk_full or chunk_out is None:
             raise AutobatchError(
