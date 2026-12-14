@@ -57,6 +57,8 @@ export function tagNode(node) {
 /** Put the node's own tagged widget elements back into its Nodes 2.0 view. Returns how many were swapped. */
 export function rebindNode(node) {
     if (!globalThis.LiteGraph?.vueNodesMode || !node) return 0;
+    const shown = globalThis.app?.canvas?.graph;
+    if (shown && node.graph && node.graph !== shown) return 0;
     let host = null;
     try { host = document.querySelector(`[data-node-id="${CSS.escape(String(node.id))}"]`); } catch (_e) { return 0; }
     if (!host) return 0;

@@ -110,6 +110,15 @@ function _vueNodesActive() {
     } catch (_) { return false; }
 }
 
+function _vueNodeEl(node) {
+    if (!node || node.id == null || typeof document === "undefined") return null;
+    const shown = window.app?.canvas?.graph;
+    if (shown && node.graph && node.graph !== shown) return null;
+    const id = String(node.id);
+    const sel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/["\\]/g, "\\$&");
+    try { return document.querySelector(`[data-node-id="${sel}"]`); } catch (_) { return null; }
+}
+
 export function vueSyncNodeWidgets(node) {
     if (!node?.widgets || !_vueNodesActive()) return;
     for (const w of node.widgets) {
@@ -118,11 +127,8 @@ export function vueSyncNodeWidgets(node) {
         // any "…hidden" type: the MaskOps spec folding uses "c2c-hidden"
         w.options.hidden = String(w.type).includes("hidden") || w.hidden === true;
     }
-    // Only nudge once the Vue component for this node exists. Before the
-    // initial mount the fresh snapshot reads options.hidden anyway, and a
-    // rebuild racing the first mount detaches the node's DOM widgets
-    // (timeline/player elements end up orphaned from their rows).
-    if (!document.querySelector(`[data-node-id="${node.id}"]`)) return;
+    // Only nudge once the Vue component for this node exists on the CURRENTLY displayed graph.
+    if (!_vueNodeEl(node)) return;
     if (node.__mecVueNudgePending) return;
     node.__mecVueNudgePending = true;
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -145,7 +151,7 @@ export function vueFitNodeHeight(node) {
     let wait = 60, settle = 2;
     const done = () => { node.__mecVueFitPending = false; };
     const step = () => {
-        const el = document.querySelector(`[data-node-id="${node.id}"]`);
+        const el = _vueNodeEl(node);
         if ((!el || node.__mecVueNudgePending) && --wait > 0) { requestAnimationFrame(step); return; }
         if (--settle > 0) { requestAnimationFrame(step); return; }
         if (!el || !node.graph) { done(); return; }

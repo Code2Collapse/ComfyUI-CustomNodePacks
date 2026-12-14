@@ -714,7 +714,9 @@ function openMaskOpsWindow(node) {
     const loadTrackHealth = async () => {
         if (node?.id == null) return;
         try {
-            const resp = await api.fetchApi(`/c2c/maskops/track_health?id=${encodeURIComponent(String(node.id))}`);
+            const root = app.rootGraph ?? app.graph;
+            const execId = (root && executionIdOf(root, node)) || String(node.id);
+            const resp = await api.fetchApi(`/c2c/maskops/track_health?id=${encodeURIComponent(execId)}`);
             const d = await resp.json();
             if (!resp.ok || !Array.isArray(d?.area_per_frame)) {
                 healthStatus.textContent = d?.error || "Track Health: run once to populate";

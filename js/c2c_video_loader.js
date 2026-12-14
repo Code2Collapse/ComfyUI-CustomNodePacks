@@ -745,7 +745,9 @@ function hideCorePreview(node) {
                 + "{ display: none !important; }";
             document.head.appendChild(s);
         }
-        document.querySelector(`[data-node-id="${node.id}"]`)?.setAttribute("data-c2c-no-core-preview", "1");
+        if (!app.canvas?.graph || !node.graph || node.graph === app.canvas.graph) {
+            document.querySelector(`[data-node-id="${node.id}"]`)?.setAttribute("data-c2c-no-core-preview", "1");
+        }
     }
     const w = node.widgets?.find((x) => x.name === "video-preview" || (x.type === "video" && x.name !== "c2c_preview"));
     if (!w) return false;

@@ -15,6 +15,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
+import { executionIdOfNode } from "./_subgraph_walk.js";
 
 const NODE = "InpaintCropProMEC";
 const SETTING = "c2c.inpaintCrop.livePreview";
@@ -37,12 +38,13 @@ function values(node) {
 }
 
 async function refresh(node) {
-    if (!_enabled || !node.graph || node.graph !== app.graph) return;      // subgraph nodes: run to refresh
+    if (!_enabled || !node.graph) return;
+    const execId = executionIdOfNode(node) || String(node.id);
     let body;
     try {
         const r = await api.fetchApi("/c2c/inpaint_crop/plan", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ node_id: String(node.id), values: values(node) }),
+            body: JSON.stringify({ node_id: execId, values: values(node) }),
         });
         if (!r.ok) return;
         body = await r.json();
@@ -52,7 +54,7 @@ async function refresh(node) {
     if (!body?.images?.length) return;                                      // stale: the last run's picture stays
     const store = nodeOutputStore();
     if (!store) return;
-    store.setNodeOutputsByExecutionId(String(node.id), { images: body.images, c2c_crop_plan: [body.plan] });
+    store.setNodeOutputsByExecutionId(execId, { images: body.images, c2c_crop_plan: [body.plan] });
     node.setDirtyCanvas?.(true, true);
 }
 

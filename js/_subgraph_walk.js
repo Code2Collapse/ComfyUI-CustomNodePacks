@@ -210,3 +210,42 @@ export function dirtyAllGraphs() {
         __c2cReport("_subgraph_walk", __c2cErr);
     }
 }
+
+/**
+ * Composite execution ID for `node` ("1525:12" inside a subgraph, or "12" at root),
+ * matching the server's `unique_id` / WS event `node` field.
+ */
+export function executionIdOfNode(node) {
+    if (!node || node.id == null) return "";
+    const root = app.rootGraph ?? app.graph;
+    const targetGraph = node.graph;
+    if (!root || !targetGraph || targetGraph === root) return String(node.id);
+    const walk = (g, prefix, seen) => {
+        if (!g || seen.has(g)) return null;
+        seen.add(g);
+        for (const n of _nodesOf(g)) {
+            if (!n) continue;
+            const inner = _innerGraph(n);
+            if (!inner) continue;
+            const next = prefix ? `${prefix}:${n.id}` : String(n.id);
+            if (inner === targetGraph) return `${next}:${node.id}`;
+            const deeper = walk(inner, next, seen);
+            if (deeper) return deeper;
+        }
+        return null;
+    };
+    return walk(root, "", new Set()) || String(node.id);
+}
+
+/**
+ * Nodes 2.0 DOM element for `node`, or null when `node` lives in a graph other than
+ * the currently displayed canvas graph (prevents colliding with a same-ID node in root vs subgraph).
+ */
+export function vueNodeElement(node) {
+    if (!node || node.id == null || typeof document === "undefined") return null;
+    const shown = app.canvas?.graph;
+    if (shown && node.graph && node.graph !== shown) return null;
+    const id = String(node.id);
+    const sel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id.replace(/["\\]/g, "\\$&");
+    try { return document.querySelector(`[data-node-id="${sel}"]`); } catch (_e) { return null; }
+}

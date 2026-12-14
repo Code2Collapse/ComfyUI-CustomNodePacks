@@ -10,7 +10,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { findNodeAnywhere } from "./_subgraph_walk.js";
+import { findNodeAnywhere, linkOf } from "./_subgraph_walk.js";
 
 function gatherContext(nodeId) {
     // server ids of nodes inside subgraphs are composite ("12:5"): Number() of them is NaN (L2.47)
@@ -27,8 +27,9 @@ function gatherContext(nodeId) {
     const upstream = [];
     for (const inp of n.inputs || []) {
         if (inp.link == null) continue;
-        const link = (n.graph || app.graph)?.links?.[inp.link];
-        const src = link && (n.graph || app.graph)?.getNodeById?.(link.origin_id);
+        const g = n.graph || app.graph;
+        const link = linkOf(g, inp.link);
+        const src = link && g?.getNodeById?.(link.origin_id);
         if (src) upstream.push({ id: String(src.id), type: src.type });
     }
     return { node: n, ctx: { widgets, upstream } };

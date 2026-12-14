@@ -23,6 +23,7 @@ import { mountWidgetCard, autoRows, openHelpCard, closeHelpCard, drawHelpBadge, 
 import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { stripeFor } from "./_c2c_brand.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
+import { findNodeAnywhere, linkOf } from "./_subgraph_walk.js";
 
 const SETTING = "c2c.ui.widgetCards";
 const BADGE_SETTING = "c2c.ui.helpBadge";
@@ -327,8 +328,10 @@ function wireLiveExecutionEvents() {
     LIVE_WIRED = true;
     const findNode = (id) => {
         if (id == null) return null;
-        const s = String(id).split(":").pop();
-        return allNodes().find((n) => String(n.id) === s) || null;
+        const hit = findNodeAnywhere(id)?.node;
+        if (hit) return hit;
+        if (String(id).includes(":")) return null;
+        return allNodes().find((n) => String(n.id) === String(id)) || null;
     };
     api.addEventListener("executing", (ev) => {
         const id = ev?.detail;
@@ -420,8 +423,9 @@ export function runPreflightCheck() {
         }
         if (t === "SetLatentNoiseMask") {
             const maskIn = n.inputs?.find((i) => i.name === "mask");
-            const link = maskIn?.link != null ? app.graph?.links?.[maskIn.link] : null;
-            const src = link ? nodes.find((m) => m.id === link.origin_id) : null;
+            const g = n.graph || app.graph;
+            const link = maskIn?.link != null ? linkOf(g, maskIn.link) : null;
+            const src = link ? (g?.getNodeById?.(link.origin_id) || nodes.find((m) => m.graph === g && m.id === link.origin_id)) : null;
             if (src && /Feather|Blur/i.test(typeOf(src))) {
                 issues.push(`[#${n.id} SetLatentNoiseMask] wired from feathered mask (#${src.id} ${typeOf(src)}). MiniMax H3 requires a hard binary 0/1 latent mask.`);
             }

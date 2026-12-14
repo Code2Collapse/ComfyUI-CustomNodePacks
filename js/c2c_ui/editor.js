@@ -426,10 +426,36 @@ export function openEditor(opts) {
         }
     };
 
-    // Listen to ComfyUI WS execution/progress events for opts.node (no polling)
+    // Listen to ComfyUI WS execution/progress events for opts.node (no polling; subgraph-safe composite ID)
     const wsApi = globalThis.comfyAPI?.api?.api ?? globalThis.app?.api;
-    const targetNodeId = opts.node?.id != null ? String(opts.node.id) : null;
-    const matchNode = (id) => targetNodeId != null && id != null && String(id).split(":").pop() === targetNodeId;
+    const _resolveExecId = (node) => {
+        if (!node || node.id == null) return null;
+        const root = globalThis.app?.rootGraph ?? globalThis.app?.graph;
+        const tg = node.graph;
+        if (!root || !tg || tg === root) return String(node.id);
+        const walk = (g, prefix, seen) => {
+            if (!g || seen.has(g)) return null;
+            seen.add(g);
+            for (const n of g._nodes || g.nodes || []) {
+                const inner = n?.subgraph || n?.graph_data || n?._subgraphInstance;
+                if (!inner) continue;
+                const next = prefix ? `${prefix}:${n.id}` : String(n.id);
+                if (inner === tg) return `${next}:${node.id}`;
+                const deeper = walk(inner, next, seen);
+                if (deeper) return deeper;
+            }
+            return null;
+        };
+        return walk(root, "", new Set()) || String(node.id);
+    };
+    const targetNodeId = _resolveExecId(opts.node);
+    const matchNode = (id) => {
+        if (targetNodeId == null || id == null) return false;
+        const s = String(id);
+        if (s === targetNodeId) return true;
+        // Only match bare local ID when node lives in root graph (never collide root vs subgraph)
+        return !targetNodeId.includes(":") && !s.includes(":") && s === targetNodeId;
+    };
     const onWsExecuting = (ev) => {
         if (closed || !targetNodeId) return;
         const id = ev?.detail;

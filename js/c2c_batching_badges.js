@@ -53,6 +53,7 @@ const PILL = "c2c-batch-pill";
 function vuePill(node, text, bg, title) {
     // Nodes 2.0 builds its header from node.badges when the node view mounts and does not re-read it for a node
     // that is already on screen (measured, frontend 1.53.10), so the pill goes into the header element itself.
+    if (app.canvas?.graph && node?.graph && node.graph !== app.canvas.graph) return;
     let host = null;
     try { host = document.querySelector(`[data-node-id="${CSS.escape(String(node.id))}"] .lg-node-header`); } catch (_e) { /* ignore */ }
     if (!host) return;
