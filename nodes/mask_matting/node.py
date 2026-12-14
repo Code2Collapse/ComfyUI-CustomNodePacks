@@ -37,6 +37,7 @@ from .segmenters import all_segmenters, get_segmenter_cls
 from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
+from . import _fg_decontam            # L9.530 c: clean premultiplied foreground (appended output)
 from . import _temporal_smooth         # L9.530 b: flow-warped EMA of alpha in the unknown band
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
 from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
@@ -761,7 +762,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                      "bidirectional_merge",                                                        # + L9.462
                       "object_order",                                                               # + L9.463 P4
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
-                      "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength")   # + L9.530 d, 4-step, L9.530 b
+                      "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
+                      "fg_decontam", "fg_despill_strength")   # + L9.530 d, c, 4-step, L9.530 b
 
 
 class MaskOpsMEC:
@@ -811,6 +813,8 @@ class MaskOpsMEC:
         "MASK",
         # 2026-12-14 4-step (Neon spec): appended, the first 20 never move
         "MASK",
+        # L9.530 c (2026-12-14): appended, the first 21 never move
+        "IMAGE",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -820,6 +824,7 @@ class MaskOpsMEC:
         "foreground",
         "binary_mask",
         "comp_mask",
+        "clean_foreground",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -845,6 +850,8 @@ class MaskOpsMEC:
         "alpha keeps the soft edge for the pixel comp. Same as alpha when output_mode = hard.",
         "Compositing mask: mask grown by comp_mask_expand and feathered by comp_mask_feather. The same tensor as "
         "mask when both are 0.",
+        "Premultiplied foreground with the edge colour decontaminated (fg_decontam: blur-fusion FG estimation, "
+        "optional despill). The same tensor as foreground when fg_decontam = off. Experimental.",
     )
 
     @classmethod
@@ -1233,6 +1240,18 @@ class MaskOpsMEC:
                     "tooltip": "temporal_smooth: weight of the warped previous alpha (0 = none, 1 = carry it fully "
                                "where trusted). Higher = steadier edges, more lag on fast motion.",
                 }),
+                # L9.530 c (2026-12-14): appended last; "off" = clean_foreground is the foreground output as is
+                "fg_decontam": (list(_fg_decontam.DECONTAM_MODES), {
+                    "default": "off",
+                    "tooltip": "Foreground colour decontamination for the clean_foreground output (experimental): "
+                               "blur_fusion re-estimates the edge foreground colour (Forte & Pitie 2021) so the old "
+                               "background does not tint hair / motion-blur edges; blur_fusion_despill also clamps "
+                               "green / blue backing spill in the edge band. off = foreground as is.",
+                }),
+                "fg_despill_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "fg_decontam = blur_fusion_despill: how much of the backing-colour excess to remove.",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1345,13 +1364,15 @@ class MaskOpsMEC:
                 exclude_expand=0, exclude_fill_holes=True, exclude_mask=None,
                 finish_mode="auto", extend_left=0, extend_right=0, extend_up=0, extend_down=0,
                 comp_mask_expand=0, comp_mask_feather=0.0,
-                temporal_smooth="off", smooth_strength=0.5):
+                temporal_smooth="off", smooth_strength=0.5,
+                fg_decontam="off", fg_despill_strength=1.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
-                    "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength")
+                    "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
+                                                             "fg_decontam", "fg_despill_strength")
         four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
@@ -1391,7 +1412,8 @@ class MaskOpsMEC:
         out = _finish_outputs(out, output_mode, edge_threshold)
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
-        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather),)
+        out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
+        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg)
 
     def _protect_pass(self, raw, kw, four):
         """Pass 2 (Neon 4-step spec): combine a protect mask with mask (output 0) and alpha (output 1). Skipped
