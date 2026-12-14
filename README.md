@@ -575,6 +575,13 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 | Viewer helper: Plate Proxy | [`C2CViewerPlateProxy`](NODE_REFERENCE.md#c2cviewerplateproxy) | Viewer helper (hidden): writes the plate as proxy frames (at most 960 px, at most 240 frames) for the Mask + Matting viewer. |
 | Viewer helper: Result | [`C2CViewerResult`](NODE_REFERENCE.md#c2cviewerresult) | Viewer helper (hidden): writes the rendered alpha and the plate as proxy frames and measures QC for the Mask + Matting viewer. |
 
+## Faster page load 2026-12-14: four panels load when first opened (L9.526, part 1)
+
+The AI settings, the Diagnostics sidebar, the Model Browser and the Preset Hub now load their code only when you first
+open them. The page loads about 250 KB less JavaScript at startup. The shortcuts (for example Ctrl+Alt+M), the OmniBar
+entries and the sidebar tab stay registered at startup as before. If a panel cannot load, an error message names the
+file.
+
 ## Fix 2026-12-08: no startup hang on Linux keyrings
 
 On Linux, ComfyUI could hang forever at startup when the Python `keyring` package was installed but the system keyring could not answer, for example over SSH or while it was locked. The pack no longer reads the keyring while it loads. Every keyring call now gives up after 2 seconds (change with `C2C_KEYRING_TIMEOUT`) and falls back to the environment variable or the encrypted secrets file. Measured on Ubuntu 24.04 over SSH: before, startup stopped for 39 minutes; after, ComfyUI was up in 23 seconds.
