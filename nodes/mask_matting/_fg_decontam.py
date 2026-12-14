@@ -24,6 +24,12 @@ import torch
 
 from ._foreground import estimate_foreground
 
+try:  # L9.530 c follow-up: Stop button between frames (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 DECONTAM_MODES = ("off", "blur_fusion", "blur_fusion_despill")
 
 
@@ -56,6 +62,7 @@ def clean_foreground(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, mode: st
     frames = []
     chans = []
     for i in range(img.shape[0]):
+        _ic_check()
         f = estimate_foreground(img[i], a[i], radii)
         if mode == "blur_fusion_despill":
             ch = backing_channel(img[i], a[i])
