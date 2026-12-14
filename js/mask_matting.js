@@ -88,6 +88,9 @@ const PREDICATES = {
     subject_preset:       (s, m) => m && m !== "none",
     matter_model:         (s, m) => m && m !== "none",
 
+    // L9.530 a: temporal-guided trimap band refine (hide band px when refine_mode == "off")
+    trimap_band_px:       (s, m, mode, sup, v) => !!v.refine_mode && v.refine_mode !== "off",
+
     // post_refine dependents
     refine_radius:        (s, m, mode, sup, v) => v.post_refine && v.post_refine !== "none",
     refine_iterations:    (s, m, mode, sup, v) => v.post_refine === "crf" || v.post_refine === "crf+guided",
@@ -158,7 +161,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -844,10 +847,33 @@ function openMaskOpsWindow(node) {
         pProtect.appendChild(section("Protect / Subtract Pass", note));
     }
 
-    // Step 3: Edge Matting & Temporal
+    // Step 3: Edge Matting & Temporal (includes L9.530 a temporal-guided refine)
     const pMatting = document.createElement("div");
     pMatting.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    const refineRow = mkSelect("Temporal Refine (EXP)", "refine_mode");
+    const bandRow = mkSlider("Trimap Band (px)", "trimap_band_px", 1, 256, 1);
+    const syncBandVis = () => {
+        const rm = String(getW("refine_mode")?.value || "off");
+        if (bandRow) bandRow.hidden = rm === "off";
+    };
+    if (refineRow) {
+        const sel = refineRow.querySelector("select");
+        if (sel) sel.addEventListener("change", syncBandVis);
+    }
+    syncBandVis();
+    const trInfo = document.createElement("div");
+    trInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    const lastInfoRaw = node.__c2cLastInfo || node.properties?.c2c_last_info;
+    try {
+        const parsed = typeof lastInfoRaw === "string" ? JSON.parse(lastInfoRaw) : lastInfoRaw;
+        const tr = parsed?.temporal_refine;
+        if (tr?.skipped) trInfo.textContent = `Temporal Refine: skipped (${tr.skipped})`;
+        else if (tr?.frames) trInfo.textContent = `Temporal Refine: ${tr.frames} frames (${tr.matter}, band ${tr.band_px}px · experimental)`;
+    } catch (_e) { /* ignore */ }
     pMatting.appendChild(section("Edge Matting & Temporal",
+        refineRow,
+        bandRow,
+        trInfo.textContent ? trInfo : null,
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
