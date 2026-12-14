@@ -781,6 +781,7 @@ export function createMaskTab({
     let trackPollTimer = 0;
 
     let masksInfo = {}; // { [objId]: { id: MID, known: [[a,b]], empty: [[a,b]] } }
+    let keyPolled = false; // a reopened window asks once for the stored track, as soon as the clip key is known
     const maskImgCache = new Map(); // `${mid}:${frame}` -> HTMLImageElement | "loading" | "missing"
 
     let problemFrames = [];
@@ -2531,6 +2532,11 @@ export function createMaskTab({
         syncProblemsUI();
         syncFrameMarksNote();
         if (visible) drawOverlay();
+        // refresh() runs on every render: the reopen poll happens once, when the preview clip (and so the key) is ready
+        if (visible && !keyPolled && !tracking && api.key) {
+            keyPolled = true;
+            pollMasks();
+        }
     }
 
     function destroy() {

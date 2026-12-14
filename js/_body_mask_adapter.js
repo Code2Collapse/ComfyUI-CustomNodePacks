@@ -23,11 +23,23 @@ const SAM31_NOTE = "Not installed. The window does not download SAM 3.1; RT-DETR
  *   apiURL(path) -> string                           ComfyUI api.apiURL, for <img src>
  *   runJob(body, { onProgress(done, total) }) -> Promise<answer>   queues the node with edit_json = body
  *   interrupt() -> Promise                           stops the running job (ComfyUI Cancel)
+ *   keyStore?: { get() -> string|null, set(k) }      optional: keeps the clip key past Close, so a reopened window
+ *                                                    shows the stored track again (the store keeps it on disk)
  * }
  */
 export function createMaskAdapter(deps) {
-    const { fetchApi, apiURL, runJob, interrupt } = deps;
+    const { fetchApi, apiURL, runJob, interrupt, keyStore } = deps;
     let key = null;            // clip store key from the last "plate" job
+    function setKey(k) {
+        key = k || null;
+        try { keyStore?.set(key); } catch (_) { /* a broken store never blocks a job */ }
+    }
+    function restoreKey() {
+        if (!key && keyStore) {
+            try { key = keyStore.get() || null; } catch (_) { key = null; }
+        }
+        return key;
+    }
     let plating = null;        // shared promise while a plate job runs
 
     async function json(path, init) {
@@ -46,7 +58,7 @@ export function createMaskAdapter(deps) {
         if (!plating) {
             plating = (async () => {
                 const ans = await runJob({ probe: 1, do: "plate", t: Date.now() }, { onProgress });
-                if (ans?.ok && ans.key) key = ans.key;
+                if (ans?.ok && ans.key) setKey(ans.key);
                 return ans;
             })().finally(() => { plating = null; });
         }
@@ -56,20 +68,20 @@ export function createMaskAdapter(deps) {
     /** A job that needs the clip key: plate first when there is none, plate again once when the store lost it. */
     async function keyed(body, onProgress) {
         for (let attempt = 0; attempt < 2; attempt++) {
-            if (!key) {
+            if (!restoreKey()) {
                 const p = await plate(onProgress);
                 if (!p?.ok) return p || { ok: false, code: "failed", error: "The video could not be read." };
             }
             const ans = await runJob({ probe: 1, ...body, key, t: Date.now() }, { onProgress });
-            if (ans?.ok === false && ans.code === "clip_gone" && attempt === 0) { key = null; continue; }
+            if (ans?.ok === false && ans.code === "clip_gone" && attempt === 0) { setKey(null); continue; }
             return ans;
         }
         return { ok: false, code: "clip_gone", error: "The stored video is gone. Press the button again." };
     }
 
     return {
-        get key() { return key; },
-        set key(k) { key = k || null; },
+        get key() { return restoreKey(); },
+        set key(k) { setKey(k); },
 
         async listModels() {
             const d = await json("/c2c/body_resize/models");
@@ -116,14 +128,14 @@ export function createMaskAdapter(deps) {
         },
 
         async masks({ objects, model = "auto" } = {}) {
-            if (!key) return { ok: true, masks: {} };            // nothing tracked in this window yet; no job started
+            if (!restoreKey()) return { ok: true, masks: {} };   // nothing tracked for this clip yet; no job started
             const d = await post("/c2c/body_resize/masks", { key, objects, model });
-            if (d?.ok === false && d.code === "clip_gone") { key = null; return { ok: true, masks: {} }; }
+            if (d?.ok === false && d.code === "clip_gone") { setKey(null); return { ok: true, masks: {} }; }
             return d;
         },
 
         maskUrl(mid, frame) {
-            if (!key || !/^[0-9a-f]{32}$/.test(String(mid || ""))) return "";
+            if (!restoreKey() || !/^[0-9a-f]{32}$/.test(String(mid || ""))) return "";
             return apiURL(`/c2c/body_resize/mask?key=${encodeURIComponent(key)}&masks=${mid}&frame=${frame | 0}`);
         },
     };

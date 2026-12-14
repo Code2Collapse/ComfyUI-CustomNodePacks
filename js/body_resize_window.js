@@ -730,6 +730,28 @@ function nextPartId(state, base = "part") {
     return `${base}_${i}`;
 }
 
+// The clip store key outlives the window (Close + reopen keeps the track on screen). It is kept per node, in memory
+// only (never saved in the workflow), and reused only while the preview clip has the same frame count and size.
+const _bodyClipKeys = new WeakMap();
+function bodyClipKeyStore(node, getMeta) {
+    const sig = () => {
+        const m = getMeta();
+        return m ? `${m.n | 0}x${m.w | 0}x${m.h | 0}` : "";
+    };
+    return {
+        get() {
+            const e = _bodyClipKeys.get(node);
+            const s = sig();
+            return e && s && e.sig === s ? e.key : null;
+        },
+        set(k) {
+            const s = sig();
+            if (k && s) _bodyClipKeys.set(node, { key: k, sig: s });
+            else _bodyClipKeys.delete(node);
+        },
+    };
+}
+
 export function openBodyResizeWindow(node, { editText = "", scale = 1, save, restored, maskAdapter } = {}) {
     ensureBodyStyles();
 
@@ -3193,6 +3215,7 @@ export function openBodyResizeWindow(node, { editText = "", scale = 1, save, res
             apiURL: (path) => api.apiURL(path),
             runJob: (body, opts) => runBodyJob(node, body, opts),
             interrupt: () => interruptRun(),
+            keyStore: bodyClipKeyStore(node, () => meta),
         }),
         getFrame: () => currentFrame,
         setFrame: (f) => goToFrame(f),
