@@ -93,7 +93,8 @@ FEATURE = (
     # L7.65 P05: whether the edge / inside / outside masks are made (every backend)
     "split_masks",
     "sam_box_crop_pad", "band_fusion_width",   # L9.429: shown while their switch is on
-    # L9.530 a: temporal-guided refine runs on the finished outputs of every pipeline / backend
+    # L9.530 a: temporal-guided refine runs on the finished outputs of every pipeline / backend (trimap_band_px is
+    # always shown until the front end watches refine_mode as a switch)
     "refine_mode", "trimap_band_px",
 )
 
@@ -205,7 +206,6 @@ TOGGLES: Dict[str, Any] = {
 
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
-    "trimap_band_px": ("refine_mode", "off"),             # L9.530 a
 }
 
 #: `edge_band_radius` and `premultiply` are deliberately NOT toggled: the
