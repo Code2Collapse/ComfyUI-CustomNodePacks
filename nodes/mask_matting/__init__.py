@@ -137,3 +137,12 @@ except Exception as _vis_exc:  # noqa: BLE001
     import logging as _lg
     _lg.getLogger("MEC.MaskMatting").warning(
         "[MEC] mask visibility route not registered: %s", _vis_exc)
+
+
+# L9.530 d: GET /c2c/maskops/track_health (guarded like the visibility route)
+try:
+    from ._anchors import register_routes as _reg_anchors
+    _reg_anchors()
+except Exception as _anc_exc:  # noqa: BLE001
+    import logging as _lg
+    _lg.getLogger("MEC.MaskMatting").warning("[MEC] track health route not registered: %s", _anc_exc)

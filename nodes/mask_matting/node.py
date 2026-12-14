@@ -29,6 +29,7 @@ import torch
 from .._is_changed_util import hash_args_and_kwargs
 from . import _engines
 from . import _picks
+from . import _anchors
 from . import _live_preview as _live   # L7.73: live matte while it runs
 from .matters import all_matters, get_matter_cls
 from .matters import list_keys as list_matter_keys
@@ -395,6 +396,31 @@ def _with_wave2_info(out, w2):
     return tuple(out)
 
 
+def _with_track_health(out, unique_id, anchors_used):
+    """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
+    to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
+    try:
+        health = _anchors.track_health(out[1] if len(out) > 1 else None)
+        if anchors_used:
+            health["anchors"] = [int(a["frame"]) for a in anchors_used]
+        _anchors.remember(unique_id, health)
+    except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
+        logger.warning("[MaskOps] track health not computed: %s", exc)
+        return out
+    if not anchors_used or len(out) < 8 or not isinstance(out[7], str):
+        return out
+    try:
+        info = json.loads(out[7])
+    except Exception:  # noqa: BLE001
+        return out
+    if not isinstance(info, dict):
+        return out
+    info["track_health"] = health
+    out = list(out)
+    out[7] = json.dumps(info, default=str)
+    return tuple(out)
+
+
 def _apply_pick_edits(out, pr, image):
     """L9.428 wave 1: the selection's negative boxes and brush / lasso strokes on the run's mask and alpha (after
     segmentation + matting), and the preview / foreground re-made from the edited alpha. No edits = ``out`` as is."""
@@ -705,7 +731,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
                      "bidirectional_merge",                                                        # + L9.462
                       "object_order",                                                               # + L9.463 P4
-                      "refine_mode", "trimap_band_px")                                              # + L9.530 a
+                      "refine_mode", "trimap_band_px",                                              # + L9.530 a
+                      "anchors")                                                                    # + L9.530 d
 
 
 class MaskOpsMEC:
@@ -1147,7 +1174,18 @@ class MaskOpsMEC:
                     "tooltip": "refine_mode: half-width of the unknown band in pixels (inward and outward from the "
                                "core mask's edge). Wider = more room for hair and motion blur.",
                 }),
+                # L9.530 d (2026-12-14): appended last; "" = exactly as before
+                "anchors": ("STRING", {
+                    "default": "", "multiline": True,
+                    "tooltip": "Multi-keyframe re-anchor (video): JSON list of anchor frames, e.g. "
+                               "[{\"frame\": 0, \"points\": [[x, y]]}, {\"frame\": 48, \"box\": [x0, y0, x1, y1]}, "
+                               "{\"frame\": 90, \"mask_frame\": 90}] in plate pixels (\"normalized\": true for 0..1; "
+                               "neg_points for points to leave out; mask_frame = box + centre of external_mask on that "
+                               "frame). The tracker re-seeds at every anchor and propagates forward / backward between "
+                               "them. Ignored while the viewer selection (picks) is set. Empty = as before.",
+                }),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         })
 
     @classmethod
@@ -1160,6 +1198,7 @@ class MaskOpsMEC:
                    pipeline, scene_prompts, band_scale, matte_tile,
                    temporal_stabilise, matte_overlap, matte_tile_batch,
                    **kwargs):
+        kwargs.pop("unique_id", None)        # L9.530 d: hidden id, not a result input
         return hash_args_and_kwargs(
             image, segmenter, matter, model, matter_model,
             precision, attention, offload, subject_preset,
@@ -1251,7 +1290,7 @@ class MaskOpsMEC:
                 output_mode="soft",
                 sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
                 bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0],
-                refine_mode="off", trimap_band_px=12):
+                refine_mode="off", trimap_band_px=12, anchors="", unique_id=None):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -1263,7 +1302,14 @@ class MaskOpsMEC:
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
-        kw = {k: v for k, v in locals().items() if k not in ("self", "output_mode", "w2_names") + w2_names}
+        _anc = None                                   # L9.530 d: "" never enters (bit-identical outputs)
+        if str(anchors or "").strip() and not str(picks or "").strip():
+            _anc = _anchors.parse(anchors, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
+                                  external_mask=external_mask)
+            if _anc:
+                picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
+        kw = {k: v for k, v in locals().items()
+              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
         for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
@@ -1281,7 +1327,8 @@ class MaskOpsMEC:
                                                     getattr(fac, "device", "cpu"))
                               if str(refine_mode) == "trimap_vitmatte" else None))
         out = _finish_outputs(out, output_mode, edge_threshold)
-        return _with_wave2_info(out, self._w2)
+        out = _with_wave2_info(out, self._w2)
+        return _with_track_health(out, unique_id, _anc)
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,

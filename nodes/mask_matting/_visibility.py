@@ -96,6 +96,7 @@ FEATURE = (
     # L9.530 a: temporal-guided refine runs on the finished outputs of every pipeline / backend (trimap_band_px is
     # always shown until the front end watches refine_mode as a switch)
     "refine_mode", "trimap_band_px",
+    "anchors",   # L9.530 d: multi-keyframe re-anchor JSON (every tracker)
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
