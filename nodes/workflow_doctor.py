@@ -1181,7 +1181,7 @@ def _check_resources_outputs(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]
                        "as float32 RGB (not measured; model weights and activations not included).",
                 fix_hint="Decode in chunks (tiled / batched VAE decode) or lower the frame count or resolution."))
 
-    seen: Dict[str, int] = {}
+    savers: List[Tuple[Dict[str, Any], str]] = []
     for n in nodes:
         if not _active(n):
             continue
@@ -1192,13 +1192,20 @@ def _check_resources_outputs(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]
         if prefix is None and isinstance(n.get("widgets_values"), list) and t in _OUTPUT_TYPES \
                 and n["widgets_values"] and isinstance(n["widgets_values"][0], str):
             prefix = n["widgets_values"][0]   # SaveImage-style: filename_prefix is the first widget
-        if not isinstance(prefix, str) or not prefix:
-            continue
+        if isinstance(prefix, str) and prefix:
+            savers.append((n, prefix))
+    used = {p for _, p in savers}     # every prefix in use; suggestions are added as they are made
+    seen: Dict[str, int] = {}
+    for n, prefix in savers:
+        t = str(n.get("type") or "")
         nid = int(n.get("id", -1))
         if prefix not in seen:
             seen[prefix] = nid
             continue
-        new = f"{prefix}_{nid}"
+        new, k = f"{prefix}_{nid}", 2
+        while new in used:            # the suggestion must not collide with any prefix already in use
+            new, k = f"{prefix}_{nid}_{k}", k + 1
+        used.add(new)
         out.append(_finding(
             "duplicate_output_prefix", node_id=nid, node_type=t,
             detail=f"#{nid} and #{seen[prefix]} both save with filename_prefix '{prefix}'.",

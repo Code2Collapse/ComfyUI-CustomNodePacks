@@ -68,8 +68,13 @@ def _subgraph_defs(wf: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 def _widget_pairs(x: Dict[str, Any], y: Dict[str, Any]) -> List[Tuple[str, Any, Any]]:
     """(widget name, before, after) for every widget slot. Dict widgets_values (VHS style) are matched by KEY, so
-    adding or removing one key never shifts the others; list values are matched by position."""
+    adding or removing one key never shifts the others; list values are matched by position. When one side is a dict
+    and the other a list (the node switched format), the dict's values are compared by position."""
     wa, wb = x.get("widgets_values"), y.get("widgets_values")
+    if isinstance(wa, dict) and isinstance(wb, list):   # format switched: compare by position
+        wa = list(wa.values())
+    elif isinstance(wa, list) and isinstance(wb, dict):
+        wb = list(wb.values())
     if isinstance(wa, dict) or isinstance(wb, dict):
         da = wa if isinstance(wa, dict) else {}
         db = wb if isinstance(wb, dict) else {}
@@ -116,7 +121,16 @@ def _is_output_node(n: Dict[str, Any], nid: str, has_out: set) -> bool:
     flag = _core_output_flag(t)
     if flag is not None:
         return flag
-    return nid not in has_out and bool(_type_words(t) & set(_OUTPUT_HINTS))
+    return nid not in has_out and any(_is_output_word(w) for w in _type_words(t))
+
+
+_OUTPUT_SUFFIXES = ("", "r", "er", "s", "rs", "ers")
+
+
+def _is_output_word(w: str) -> bool:
+    """A CamelCase word part that IS an output hint or a hint plus an agent/plural ending: 'saver', 'writer',
+    'exporter' count; 'rewrite' (hint inside the word, not at its start) does not."""
+    return any(w.startswith(h) and w[len(h):] in _OUTPUT_SUFFIXES for h in _OUTPUT_HINTS)
 
 
 def _outputs(nodes: Dict[str, Dict[str, Any]], links) -> set:
