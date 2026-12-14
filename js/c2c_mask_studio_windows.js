@@ -14,7 +14,7 @@
  * License: Apache-2.0
  */
 import { app } from "../../scripts/app.js";
-import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton, createWindowViewState } from "./c2c_ui/editor.js";
 import { section, selectRow, sliderRow, toggleRow } from "./c2c_ui/components.js";
 
 const EXT_NAME = "C2C.MaskStudioWindows";
@@ -171,17 +171,27 @@ function openPopoutStudio(node, spec) {
         }
     };
 
+    const viewState = createWindowViewState(node, { windowMode: "floating" });
+    const savedView = viewState.read();
+
     ed = openEditor({
         title: `${node.title || spec.title}`,
         node,
         centre,
         right: right || undefined,
-        hints: ["Window: drag & resize", "Double-click header: Fullscreen", "Peek: inspect graph", "Esc: close"],
+        windowMode: savedView.windowMode || "floating",
+        hints: ["F: Fullscreen", "P: Peek", "Window: drag & resize", "Esc: close"],
         onResize: () => {
             try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }
         },
         onSave: () => true,
-        onClose: () => redock(),
+        onClose: () => {
+            try {
+                const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
+                viewState.write({ windowMode: isFull ? "fullscreen" : "floating" });
+            } catch (_e) { /* ignore */ }
+            redock();
+        },
     });
     requestAnimationFrame(() => {
         try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }

@@ -1156,6 +1156,72 @@ const CSS = `
 .c2c-ui-objlist__eye { flex: none; width: 22px; height: 20px; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--cu-ink-soft); cursor: pointer; }
 .c2c-ui-objlist__eye:hover { color: var(--cu-ink); background: color-mix(in srgb, var(--cu-ink) 8%, transparent); }
+
+/* Studio Window v2: live busy/progress strip, actionable error banner, track health, accessibility focus rings */
+.c2c-ui-editor__busy {
+  display: flex; align-items: center; gap: 10px; padding: 5px 14px; flex: none;
+  background: color-mix(in srgb, var(--cu-sunken) 94%, var(--cu-accent));
+  border-bottom: 1px solid color-mix(in srgb, var(--cu-accent) 42%, var(--cu-edge));
+  font: 600 11px/1.3 var(--cu-font-mono); color: var(--cu-ink);
+}
+.c2c-ui-editor__busy[hidden] { display: none; }
+.c2c-ui-editor__busy-track {
+  flex: 1 1 auto; height: 4px; border-radius: 99px; overflow: hidden;
+  background: color-mix(in srgb, var(--cu-edge) 75%, transparent);
+}
+.c2c-ui-editor__busy-fill {
+  height: 100%; width: 0%; background: linear-gradient(90deg, var(--cu-accent), color-mix(in srgb, var(--cu-accent) 60%, #fff));
+  transition: width 0.12s linear;
+}
+.c2c-ui-editor__busy-text { flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--cu-ink-soft); }
+.c2c-ui-editor__stop {
+  flex: none; padding: 2px 10px; border-radius: 5px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--cu-danger) 75%, transparent);
+  background: color-mix(in srgb, var(--cu-danger) 20%, var(--cu-sunken));
+  color: #ffd5dc; font: 600 10.5px/1.3 var(--cu-font-ui);
+}
+.c2c-ui-editor__stop:hover { background: color-mix(in srgb, var(--cu-danger) 35%, var(--cu-sunken)); color: #fff; }
+.c2c-ui-editor__error {
+  display: flex; align-items: center; gap: 10px; padding: 7px 14px; flex: none;
+  background: color-mix(in srgb, var(--cu-danger) 16%, var(--cu-sunken));
+  border-bottom: 1px solid color-mix(in srgb, var(--cu-danger) 55%, var(--cu-edge));
+  font: 500 11.5px/1.35 var(--cu-font-ui); color: #ffd9df;
+}
+.c2c-ui-editor__error[hidden] { display: none; }
+.c2c-ui-editor__error-msg { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.c2c-ui-editor__error-fix {
+  flex: none; padding: 3px 10px; border-radius: 5px; cursor: pointer;
+  border: 1px solid var(--cu-accent); background: color-mix(in srgb, var(--cu-accent) 24%, var(--cu-sunken));
+  color: var(--cu-ink); font: 600 11px/1.2 var(--cu-font-ui);
+}
+.c2c-ui-editor__error-fix:hover { background: var(--cu-accent); color: var(--cu-on-accent); }
+.c2c-ui-editor__error-close {
+  flex: none; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent;
+  color: var(--cu-ink-soft); cursor: pointer; font-size: 14px; line-height: 1;
+}
+.c2c-ui-editor__error-close:hover { background: color-mix(in srgb, var(--cu-ink) 12%, transparent); color: var(--cu-ink); }
+.c2c-ui-health {
+  display: flex; align-items: stretch; gap: 1px; height: 10px; width: 100%; padding: 1px;
+  border-radius: 4px; background: var(--cu-ground); border: 1px solid var(--cu-edge); overflow: hidden;
+  cursor: pointer;
+}
+.c2c-ui-health__cell { flex: 1 1 0; min-width: 1px; border-radius: 1px; opacity: 0.9; transition: opacity 0.1s; }
+.c2c-ui-health__cell:hover { opacity: 1; filter: brightness(1.25); }
+.c2c-ui-health__cell.is-good { background: #3dd68c; }
+.c2c-ui-health__cell.is-warn { background: #f2b84b; }
+.c2c-ui-health__cell.is-bad  { background: #ff3b5c; }
+.c2c-ui-health__cell.is-empty { background: color-mix(in srgb, var(--cu-ink-dim) 28%, transparent); }
+.c2c-ui-health__cell.is-cur { outline: 1px solid #fff; opacity: 1; }
+.c2c-ui-editor .c2c-ui-row.is-fix-highlight {
+  border-radius: 6px; padding: 3px 6px; margin: -3px -6px;
+  background: color-mix(in srgb, var(--cu-accent) 18%, transparent);
+  box-shadow: 0 0 0 1px var(--cu-accent);
+}
+.c2c-ui-editor button:focus-visible,
+.c2c-ui-editor .c2c-ui-editor__win-btn:focus-visible,
+.c2c-ui-editor .c2c-ui-pill:focus-visible {
+  outline: 2px solid var(--cu-accent); outline-offset: 2px;
+}
 `;
 
 /** Inject scoped C2C UI styles once per page. */

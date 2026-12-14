@@ -34,7 +34,7 @@ export {
 } from "./nodes2.js";
 export { lineChart, niceTicks, nearestIndex, seriesToCSV } from "./chart.js";
 export { mountPanel } from "./node_panel.js";
-export { openEditor } from "./editor.js";
+export { openEditor, attachWindowControls, createWindowViewState, createTrackHealthStrip } from "./editor.js";
 export { timeline } from "./timeline.js";
 export { attachCrop } from "./crop.js";
 export { attachABView } from "./ab_view.js";
