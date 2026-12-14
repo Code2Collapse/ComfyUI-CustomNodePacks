@@ -1073,8 +1073,20 @@ def register_routes(server) -> None:
         text = str(exc) if isinstance(exc, ValueError) else "The stored frames of this clip cannot be read."
         return web.json_response({"ok": False, "code": "clip_gone", "error": text}, status=404)      # no path in it
 
+    from ._local_ui_guard import refuse_remote
+
+    def deny(request):
+        """403 for any client but the ComfyUI page on this machine, in the form of these routes' other errors."""
+        d = refuse_remote(request, "The body mask window")
+        if d is None:
+            return None
+        return web.json_response({"ok": False, "code": "local_only", "error": json.loads(d.text)["message"]}, status=403)
+
     @server.routes.get("/c2c/body_resize/clip")
     async def _clip(request):
+        d = deny(request)
+        if d is not None:
+            return d
         try:
             return web.json_response({"ok": True, **await off_loop(clip_info, request.query.get("key"))})
         except (ValueError, OSError) as exc:
@@ -1082,6 +1094,9 @@ def register_routes(server) -> None:
 
     @server.routes.post("/c2c/body_resize/masks")
     async def _masks(request):
+        d = deny(request)
+        if d is not None:
+            return d
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
@@ -1091,6 +1106,9 @@ def register_routes(server) -> None:
 
     @server.routes.get("/c2c/body_resize/mask")
     async def _mask(request):
+        d = deny(request)
+        if d is not None:
+            return d
         name, frame = request.query.get("masks", ""), request.query.get("frame", "")
         if not re.fullmatch(r"[0-9a-f]{32}", name) or not re.fullmatch(r"[0-9]{1,6}", frame):
             return web.json_response({"ok": False, "code": "bad_request", "error": "masks must be the name of a track, "

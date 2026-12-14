@@ -487,10 +487,16 @@ class FootAnchoredPoseAndMaskScaleMEC:
     @classmethod
     def IS_CHANGED(cls, **kw):
         """The installed finder and tracker, only while automatic work is really on (another PC can pick other
-        models); one constant otherwise, so every old graph caches as before."""
-        if "image" not in kw or "target_mask" in kw or "pose_keypoint" in kw or not _body_auto_wanted(kw):
+        models); one constant otherwise, so every old graph caches as before. A broken edit_json never raises here:
+        it gives one stable value, and execute() reports the error in plain words."""
+        if "image" not in kw or "target_mask" in kw or "pose_keypoint" in kw:
             return ""
-        return BA().fingerprint(kw)
+        try:
+            if not _body_auto_wanted(kw):
+                return ""
+            return BA().fingerprint(kw)
+        except Exception:  # noqa: BLE001 - IS_CHANGED must not raise; the run says what is wrong
+            return "edit_json_error"
 
     def run(self, **kw):
         """The graph's entry: execute(), a job of the open window, or only the window's preview files."""

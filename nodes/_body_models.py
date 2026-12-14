@@ -237,7 +237,10 @@ def register_routes(server) -> None:
     from ._local_ui_guard import refuse_remote
 
     @server.routes.get("/c2c/body_resize/models")
-    async def _models(_request):
+    async def _models(request):
+        deny = refuse_remote(request, "The model list")
+        if deny is not None:
+            return web.json_response({"ok": False, "code": "local_only", "error": json.loads(deny.text)["message"]}, status=403)
         rows = await asyncio.get_running_loop().run_in_executor(None, listing)
         return web.json_response({"models": rows, "never_download": policy.never_download()})
 
