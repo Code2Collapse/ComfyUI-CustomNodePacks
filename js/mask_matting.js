@@ -14,7 +14,7 @@ import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
 import { executionIdOf } from "./c2c_viewer/transport.js";
-import { openEditor, registerWindowEditor, addOpenEditorButton, createWindowViewState } from "./c2c_ui/editor.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton, createWindowViewState, createTrackHealthStrip } from "./c2c_ui/editor.js";
 import { button, section, selectRow, sliderRow, toggleRow } from "./c2c_ui/components.js";
 
 // L7.73: the live matte while the node runs (nodes/mask_matting/_live_preview.py). The server names the executing
@@ -680,6 +680,101 @@ function openMaskOpsWindow(node) {
     }
 
     const right = document.createElement("div");
+    // L9.530 d (CONTRACT N): live Track Health strip under the viewer
+    const healthWrap = document.createElement("div");
+    healthWrap.style.cssText = "display:flex; flex-direction:column; gap:4px; padding:6px 10px; border-top:1px solid var(--cu-edge); background:var(--cu-sunken); flex:none;";
+    const healthHdr = document.createElement("div");
+    healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 10.5px var(--cu-font-mono); color:var(--cu-ink-soft);";
+    const healthStatus = document.createElement("span");
+    healthStatus.textContent = "Track Health: run once to inspect per-frame stability";
+    let selectedHealthFrame = Number(getW("frame_annotation")?.value || 0);
+    const addAnchorFromBarBtn = button("+ Anchor @ Frame 0", {
+        onClick: () => addAnchorAt(selectedHealthFrame),
+    });
+    healthHdr.append(healthStatus, addAnchorFromBarBtn);
+    const healthStrip = createTrackHealthStrip({
+        onSeek: (f) => {
+            selectedHealthFrame = f;
+            addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${f}`;
+            setW("frame_annotation", f);
+            try { node.__c2cViewer?.setFrame?.(f); } catch (_e) { /* ignore */ }
+            healthStrip.setCurrentFrame(f);
+            ed?.setStatus?.(`Selected frame ${f} — click '+ Anchor @ Frame ${f}' to re-anchor here`);
+        },
+    });
+    healthWrap.append(healthHdr, healthStrip.el);
+    centre.appendChild(healthWrap);
+
+    const loadTrackHealth = async () => {
+        if (node?.id == null) return;
+        try {
+            const resp = await api.fetchApi(`/c2c/maskops/track_health?id=${encodeURIComponent(String(node.id))}`);
+            const d = await resp.json();
+            if (!resp.ok || !Array.isArray(d?.area_per_frame)) {
+                healthStatus.textContent = d?.error || "Track Health: run once to populate";
+                return;
+            }
+            healthStrip.update({ area_per_frame: d.area_per_frame, iou_to_prev: d.iou_to_prev || [] });
+            healthStrip.setCurrentFrame(selectedHealthFrame);
+            const bad = (d.iou_to_prev || []).filter((v, i) => i > 0 && Number(v) < 0.65).length;
+            const anch = Array.isArray(d.anchors) && d.anchors.length ? ` · anchors: [${d.anchors.join(",")}]` : "";
+            healthStatus.textContent = `Track Health: ${d.area_per_frame.length}f · ${bad} jump(s)${anch}`;
+        } catch (_e) { /* ignore */ }
+    };
+
+    // Multi-keyframe anchor list helper (writes `anchors` JSON widget)
+    const anchorsW = getW("anchors");
+    const parseAnchors = () => {
+        try {
+            const raw = String(anchorsW?.value || "").trim();
+            if (!raw) return [];
+            const arr = JSON.parse(raw);
+            return Array.isArray(arr) ? arr : [];
+        } catch (_e) { return []; }
+    };
+    let anchorChipsWrap = null;
+    const renderAnchors = () => {
+        if (!anchorChipsWrap) return;
+        const list = parseAnchors();
+        anchorChipsWrap.replaceChildren();
+        if (!list.length) {
+            const empty = document.createElement("span");
+            empty.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim);";
+            empty.textContent = "No re-anchors set (single start frame).";
+            anchorChipsWrap.appendChild(empty);
+            return;
+        }
+        for (let idx = 0; idx < list.length; idx++) {
+            const item = list[idx];
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.textContent = `F${item.frame ?? item.mask_frame ?? 0} ×`;
+            chip.title = "Click to remove this re-anchor keyframe";
+            chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+            chip.addEventListener("click", () => {
+                const next = parseAnchors().filter((_, j) => j !== idx);
+                setW("anchors", next.length ? JSON.stringify(next) : "");
+                renderAnchors();
+                ed?.setDirty(true);
+            });
+            anchorChipsWrap.appendChild(chip);
+        }
+    };
+    const addAnchorAt = (frameNum) => {
+        if (!anchorsW) {
+            ed?.showError?.("This node doesn't expose the anchors widget yet — reload ComfyUI.");
+            return;
+        }
+        const f = Math.max(0, Math.round(Number(frameNum) || 0));
+        const list = parseAnchors().filter((x) => Number(x?.frame ?? x?.mask_frame) !== f);
+        list.push({ frame: f, mask_frame: f });
+        list.sort((a, b) => Number(a.frame ?? a.mask_frame ?? 0) - Number(b.frame ?? b.mask_frame ?? 0));
+        setW("anchors", JSON.stringify(list));
+        renderAnchors();
+        ed?.setDirty(true);
+        ed?.setStatus?.(`Added re-anchor at frame ${f} (${list.length} total)`);
+    };
+
     const viewState = createWindowViewState(node, { activeStep: "target", windowMode: "floating" });
     const savedView = viewState.read();
 
@@ -826,6 +921,18 @@ function openMaskOpsWindow(node) {
         });
         pTarget.appendChild(section("Prompt Source", info, clearBtn));
     }
+    if (anchorsW) {
+        anchorChipsWrap = document.createElement("div");
+        anchorChipsWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px; min-height:22px; align-items:center;";
+        renderAnchors();
+        const anchorBtns = document.createElement("div");
+        anchorBtns.style.cssText = "display:grid; grid-template-columns:1fr auto; gap:4px;";
+        anchorBtns.append(
+            button("+ Add Anchor (Current)", { onClick: () => addAnchorAt(selectedHealthFrame) }),
+            button("Clear", { onClick: () => { setW("anchors", ""); renderAnchors(); ed?.setDirty(true); } }),
+        );
+        pTarget.appendChild(section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns));
+    }
 
     // Step 2: Protect / Exclude (− Subtract ornaments, face, hands, etc.)
     const pProtect = document.createElement("div");
@@ -951,7 +1058,7 @@ function openMaskOpsWindow(node) {
         centre,
         right,
         windowMode: savedView.windowMode || "floating",
-        hints: ["1-4 Steps: Target → Protect − → Matting → Finish", "F: Fullscreen", "P: Peek", "Esc: Close"],
+        hints: ["1-4 Steps: Target → Protect − → Matting → Finish", "Click Track Health cell to jump & re-anchor", "F: Fullscreen", "Esc: Close"],
         onResize: () => {
             try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }
         },
@@ -968,6 +1075,7 @@ function openMaskOpsWindow(node) {
             refreshVisibility(node);
         },
     });
+    loadTrackHealth();
 }
 
 registerWindowEditor("MaskOpsMEC", openMaskOpsWindow);
