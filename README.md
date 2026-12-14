@@ -49,6 +49,8 @@
 
 > **Recent changes (2026-12-14, later).** **Stop button in long frame loops**: 25 slow per-frame loops (video decode/encode and preview proxies, SeC/SAM tracking, depth backends, matte refine, film grain, Wan tiled decode, LoRA A/B scoring and others) now check the Stop button on every frame or tile, so a stopped run ends within one frame instead of at the end of the loop. Outputs are unchanged.
 
+> **Recent changes (2026-12-14, pack legend).** New optional **pack legend chip** in the C2C OmniPill (Stats & Status): one coloured dot per C2C pack in the open workflow, subgraphs included, with a hover tooltip giving the node count. Off by default; switch it on in Settings > C2C > Appearance > "Pack legend chip in OmniBar" (takes effect without a reload). Checked live in both renderers and inside a subgraph.
+
 > **Recent changes (2026-12-14).** Widget cards no longer appear on nodes that already have their own section layout (Save Video (C2C), Inpaint Crop Pro, Mask Placement and similar), so those nodes show one set of controls again instead of two. Saved workflows load the same values. Checked live in both renderers and inside a subgraph.
 
 > **Recent changes (2026-12-14).** **Auto-batching and out-of-memory**: when a chunked run runs out of graphics memory, C2C halves the chunk, empties the CUDA cache, warns once (not once per halving) and remembers the safe chunk size for the next run. Without an out-of-memory error the output is the same as before.
