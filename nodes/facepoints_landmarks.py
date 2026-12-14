@@ -339,7 +339,8 @@ DEFAULT_SET_HEX = "#E63C3C"              # the 68 / 98 overlay colour (BGR 60, 6
 # A28 (ORDERS 29): the appended controls live in the node's collapsible sections (js/_c2c_node_layout.js), one per
 # name prefix, closed by default. They carry no core "advanced" flag: Nodes 2.0 would fold them a second time.
 CONTROL_SECTIONS = {"appearance": "Appearance", "strength": "Strength", "resolution": "Resolution",
-                    "screening": "Screening", "mask": "Mask", "temporal": "Temporal"}
+                    "screening": "Screening", "mask": "Mask", "temporal": "Temporal",
+                    "expression": "Expression & ControlNet"}
 
 
 def _controls_spec() -> dict:
@@ -509,6 +510,37 @@ def _controls_spec() -> dict:
                                           "0.8 and a doubtful one stays low, like DWPose or SDPose - choose it when a "
                                           "node you connect draws nothing (H3 Swap Control skips points under its 0.3 "
                                           "gate). Coordinates are unchanged."}))
+    # VFX Production Expression & Micro-Texture ControlNet Rendering (appended last for saved-workflow compat)
+    from .facepoints_expression import CONTROL_RENDER_MODES, MICRO_TEXTURE_SCALES
+    c["expression_control_render"] = (list(CONTROL_RENDER_MODES), ({
+        "default": CONTROL_RENDER_MODES[0],
+        "tooltip": "How `landmark_image` is rendered for ControlNet (H3 Fun ControlNet, Wan, Flux, SDXL, LTX, any model). "
+                   "dots (default): legacy dots. 620 dense mesh: full 620-pt Delaunay wireframe (jaw, cheeks, brows, "
+                   "lids, lips, upper/lower teeth, pupils). 620 mesh + speaking micro-textures: fuses the 620-pt mesh "
+                   "with face-masked dynamic speaking creases (nasolabial, brow furrows, lip/chin folds). speaking "
+                   "micro-textures only: pure face-masked HED creases with zero wireframe lines.",
+    }))
+    c["expression_micro_texture_strength"] = ("FLOAT", ({
+        "default": 0.75, "min": 0.0, "max": 2.0, "step": 0.05,
+        "c2c_show_if": {"expression_control_render": [CONTROL_RENDER_MODES[2], CONTROL_RENDER_MODES[3]]},
+        "tooltip": "Intensity of the face-masked dynamic speaking micro-textures & skin folds.",
+    }))
+    c["expression_micro_texture_scale"] = (list(MICRO_TEXTURE_SCALES), ({
+        "default": MICRO_TEXTURE_SCALES[0],
+        "c2c_show_if": {"expression_control_render": [CONTROL_RENDER_MODES[2], CONTROL_RENDER_MODES[3]]},
+        "tooltip": "Detail band of extracted facial micro-textures: speaking folds (balanced DI/VFX), fine pores + "
+                   "creases (maximum fine lip/skin wrinkle detail), or broad expression (clean macro folds).",
+    }))
+    c["expression_include_jaw"] = ("BOOLEAN", ({
+        "default": True,
+        "c2c_show_if": {"expression_control_render": [CONTROL_RENDER_MODES[1], CONTROL_RENDER_MODES[2], CONTROL_RENDER_MODES[4]]},
+        "tooltip": "Include the 17-point jaw contour for chin drop and head rotation.",
+    }))
+    c["expression_include_mouth"] = ("BOOLEAN", ({
+        "default": True,
+        "c2c_show_if": {"expression_control_render": [CONTROL_RENDER_MODES[1], CONTROL_RENDER_MODES[2], CONTROL_RENDER_MODES[4]]},
+        "tooltip": "Include outer/inner lips and upper/lower teeth contours for pin-to-pin speech articulation.",
+    }))
     for name, spec in c.items():
         spec[1]["c2c_section"] = CONTROL_SECTIONS[name.split("_")[0]]
     return c
@@ -619,9 +651,12 @@ class FacepointsLandmarksC2C:
                 raise ValueError(f"{k}: unknown value {d[k]!r} (one of {', '.join(allowed)})")
         from .facepoints_controls import MASK_PARTS, HEAD_REFINE
         from .facepoints_controls import ROBUST_MODES
+        from .facepoints_expression import CONTROL_RENDER_MODES, MICRO_TEXTURE_SCALES
         for k, allowed in (("mask_part", MASK_PARTS), ("mask_head_refine", HEAD_REFINE),
                            ("strength_pose_confidence_mode", POSE_CONF_MODES),
-                           ("screening_robust_detection", ROBUST_MODES)):
+                           ("screening_robust_detection", ROBUST_MODES),
+                           ("expression_control_render", CONTROL_RENDER_MODES),
+                           ("expression_micro_texture_scale", MICRO_TEXTURE_SCALES)):
             if d[k] not in allowed:
                 raise ValueError(f"{k}: unknown value {d[k]!r} (one of {', '.join(allowed)})")
         return d
@@ -862,25 +897,38 @@ class FacepointsLandmarksC2C:
                         face70 = openpose_face70(g, classes, c_face, c_iris)
                         f["screened_pose"] = _screen_pose(face70, float(c["strength_pose_confidence_scale"]),
                                                           float(c["screening_point_confidence_min"]))
+                        # Embed full 620 dense points (lmk, skin, lid, teeth_u, teeth_l, iris) inside pose_keypoint so
+                        # downstream H3 ControlNet / SwapControl nodes can drive pin-to-pin expressions + teeth + jaw
+                        # while standard OpenPose consumers read face_keypoints_2d unchanged.
+                        pts620_arr = np.asarray(g["points"], np.float64)
+                        conf620_det = detector_confidence(f["std"], f["face_size_px"])
+                        dense_payload = {
+                            "points": [[round(float(x), 2), round(float(y), 2), round(float(cf), 4)]
+                                       for (x, y), cf in zip(pts620_arr, conf620_det)],
+                            "classes": [str(v) for v in np.asarray(classes).tolist()],
+                        }
                         people.append({"pose_keypoints_2d": [], "face_keypoints_2d": face70,
-                                       "hand_left_keypoints_2d": [], "hand_right_keypoints_2d": []})
-                        lm_pts = _set_points(g, landmark_set)
-                        if line_k > 0 and line_runs:
-                            FC.draw_lines(lm, lm_pts, line_runs, lm_col if not pal["kinds_on_lm"] else (
-                                pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])),
-                                line_w, line_k)
-                        lm_alpha = None
-                        if landmark_set == SETS[2] and low_mode in ("fade", "hide"):
-                            lm_alpha, _ = FC.point_alpha(f["conf620"], len(lm_pts), rthr, low_mode, low_op)
-                        if pal["kinds_on_lm"] and landmark_set == SETS[2]:
-                            for kk, sel, col in plan620:
-                                FC.draw_points(lm, lm_pts[sel], pal["overlay"] or col, r,
-                                               None if lm_alpha is None else lm_alpha[sel])
-                        else:
-                            col = lm_col
-                            if pal["kinds_on_lm"]:
-                                col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
-                            FC.draw_points(lm, lm_pts, col, r, lm_alpha)
+                                       "hand_left_keypoints_2d": [], "hand_right_keypoints_2d": [],
+                                       "c2c_facepoints_620": dense_payload})
+                        expr_mode = str(c.get("expression_control_render", "dots (default)"))
+                        if expr_mode == "dots (default)":
+                            lm_pts = _set_points(g, landmark_set)
+                            if line_k > 0 and line_runs:
+                                FC.draw_lines(lm, lm_pts, line_runs, lm_col if not pal["kinds_on_lm"] else (
+                                    pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])),
+                                    line_w, line_k)
+                            lm_alpha = None
+                            if landmark_set == SETS[2] and low_mode in ("fade", "hide"):
+                                lm_alpha, _ = FC.point_alpha(f["conf620"], len(lm_pts), rthr, low_mode, low_op)
+                            if pal["kinds_on_lm"] and landmark_set == SETS[2]:
+                                for kk, sel, col in plan620:
+                                    FC.draw_points(lm, lm_pts[sel], pal["overlay"] or col, r,
+                                                   None if lm_alpha is None else lm_alpha[sel])
+                            else:
+                                col = lm_col
+                                if pal["kinds_on_lm"]:
+                                    col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
+                                FC.draw_points(lm, lm_pts, col, r, lm_alpha)
                     if cut:
                         largest_ident = None
                     idents = [gg.get("identity") for gg in outs]
@@ -934,6 +982,25 @@ class FacepointsLandmarksC2C:
                                                float(c["mask_threshold"]))
                     else:
                         mask_f = None
+                    # VFX Production Expression & Micro-Texture rendering into landmark_image (uses the computed face hull mask)
+                    expr_mode = str(c.get("expression_control_render", "dots (default)"))
+                    if expr_mode != "dots (default)" and outs:
+                        from .facepoints_expression import render_expression_control
+                        src_bgr_o = FC.resize_image(bgr, O) if not O.identity else bgr
+                        fm_u8 = np.round(np.clip(mask_f * 255.0, 0, 255)).astype(np.uint8) if mask_f is not None else fm
+                        for g in outs:
+                            render_expression_control(
+                                src_bgr_o, lm,
+                                np.asarray(g["points"], np.float64), classes,
+                                np.asarray(g["300w"], np.float64), np.asarray(g["iris"], np.float64),
+                                fm_u8,
+                                mode=expr_mode,
+                                line_w=max(1, int(line_w)),
+                                micro_strength=float(c.get("expression_micro_texture_strength", 0.75)),
+                                micro_scale=str(c.get("expression_micro_texture_scale", "speaking folds")),
+                                include_jaw=bool(c.get("expression_include_jaw", True)),
+                                include_mouth=bool(c.get("expression_include_mouth", True)),
+                            )
                     if c["mask_invert"]:
                         if mask_f is not None:
                             mask_f = (1.0 - mask_f).astype(np.float32)
