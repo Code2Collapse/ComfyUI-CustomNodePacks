@@ -52,6 +52,10 @@ ALWAYS = (
     "output_mode",
     # L9.429 wave 2 switches (cascade only; their amounts fold in FEATURE + TOGGLES)
     "sam_box_crop", "band_fusion",
+    # 2026-12-14 4-step (Neon spec): pass 2 protect + pass 4 finish, every backend / pipeline; folded behind the
+    # node's "More" bar in their sections (node._SECTIONS "Protect / Subtract" / "Finish & Comp")
+    "exclude_text", "finish_mode", "extend_left", "extend_right", "extend_up", "extend_down",
+    "comp_mask_expand", "comp_mask_feather",
 )
 
 #: Pipeline-level widgets: they belong to the NODE, not to a backend, so no
@@ -61,6 +65,8 @@ ALWAYS = (
 #: so turning on `enable_luma_key` revealed nothing and the feature looked
 #: broken. A TOGGLES entry RESTRICTS when a widget is shown; it never grants.
 FEATURE = (
+    # 2026-12-14 4-step: pass 2 protect amounts (gated on exclude_text in TOGGLES)
+    "exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand", "exclude_fill_holes",
     # colour / compositing stage
     "despill_strength", "preserve_skin",
     "lightwrap_strength", "lightwrap_radius",
@@ -148,6 +154,7 @@ SOCKETS = (
     "pos_bbox", "neg_bbox", "normal_bbox",
     "sam_model",
     "background_plate",      # L9.39: BackgroundMattingV2's clean plate (read only by that matter)
+    "exclude_mask",          # 2026-12-14 4-step: pass 2's wired protect mask
 )
 
 #: widget -> the switch that has to be on for it to matter.
@@ -205,6 +212,10 @@ TOGGLES: Dict[str, Any] = {
     "bidirectional_merge": ("pipeline", "cascade (legacy)"),
     "object_order": ("pipeline", "cascade (legacy)"),
 
+    # 2026-12-14 4-step: the protect amounts matter once exclude_text names something (the Studio Window shows them
+    # always; a wired exclude_mask with empty text uses their values too)
+    **dict.fromkeys(("exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand", "exclude_fill_holes"),
+                    ("exclude_text", "")),
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }

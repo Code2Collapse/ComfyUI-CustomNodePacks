@@ -38,6 +38,7 @@ from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
+from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
 
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
@@ -376,6 +377,28 @@ def _refine_matter_factory(*, precision="fp16", attention="auto", offload="none"
     return make
 
 
+_FOUR_STEP_NAMES = ("exclude_text", "exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand",
+                    "exclude_fill_holes", "exclude_mask", "finish_mode", "extend_left", "extend_right", "extend_up",
+                    "extend_down", "comp_mask_expand", "comp_mask_feather")
+
+
+def _finish_pass(raw, four, edge_threshold=0.5, edge_feather=0.0):
+    """Pass 4 (Neon 4-step spec): directional extend then finish_mode on mask (0) and alpha (1). Defaults (auto,
+    no extend) return ``raw`` itself, untouched."""
+    ext = [int(four.get(k, 0) or 0) for k in ("extend_left", "extend_right", "extend_up", "extend_down")]
+    mode = str(four.get("finish_mode") or "auto")
+    if mode not in _four_step.FINISH_MODES:
+        raise ValueError(f"finish_mode {mode!r} is not one of {', '.join(_four_step.FINISH_MODES)}.")
+    if mode == "auto" and not any(ext):
+        return raw
+    raw = list(raw)
+    for i in (0, 1):
+        if i < len(raw) and isinstance(raw[i], torch.Tensor):
+            m = _four_step.extend_directional(raw[i], *ext)
+            raw[i] = _four_step.finish(m, mode, edge_threshold, edge_feather)
+    return tuple(raw)
+
+
 def _with_wave2_info(out, w2):
     """L9.429: the licence lines of a non-commercial backend and the fusion notes, added to info (output 7) as
     "licence" / "wave2". Nothing to say = ``out`` unchanged (byte-identical info)."""
@@ -624,6 +647,11 @@ _SECTIONS = {
     **dict.fromkeys(("precision", "attention", "offload", "matte_tile", "matte_overlap", "matte_tile_batch",
                      "band_scale", "seed"), "Performance"),
     "auto_download": "Model setup",
+    # 2026-12-14 4-step (Neon spec): the Studio Window binds these by name; exclude_mask is a socket (never folded)
+    **dict.fromkeys(("exclude_text", "exclude_mode", "exclude_indices", "exclude_threshold", "exclude_expand",
+                     "exclude_fill_holes"), "Protect / Subtract"),
+    **dict.fromkeys(("finish_mode", "extend_left", "extend_right", "extend_up", "extend_down", "comp_mask_expand",
+                     "comp_mask_feather"), "Finish & Comp"),
 }
 
 
@@ -732,7 +760,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                      "bidirectional_merge",                                                        # + L9.462
                       "object_order",                                                               # + L9.463 P4
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
-                      "anchors")                                                                    # + L9.530 d
+                      "anchors") + _FOUR_STEP_NAMES                                                                  # + L9.530 d
 
 
 class MaskOpsMEC:
@@ -780,6 +808,8 @@ class MaskOpsMEC:
         "IMAGE",
         # L9.428 wave 1 (2026-12-03): appended, the first 19 never move
         "MASK",
+        # 2026-12-14 4-step (Neon spec): appended, the first 20 never move
+        "MASK",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -788,6 +818,7 @@ class MaskOpsMEC:
         "object_alphas",
         "foreground",
         "binary_mask",
+        "comp_mask",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -811,6 +842,8 @@ class MaskOpsMEC:
         "The image times the final alpha (premultiplied), despilled when despill is on.",
         "The matte as a clean 0/1 mask (alpha >= edge_threshold) - for latent regeneration / inpaint regions, while "
         "alpha keeps the soft edge for the pixel comp. Same as alpha when output_mode = hard.",
+        "Compositing mask: mask grown by comp_mask_expand and feathered by comp_mask_feather. The same tensor as "
+        "mask when both are 0.",
     )
 
     @classmethod
@@ -1184,6 +1217,8 @@ class MaskOpsMEC:
                                "frame). The tracker re-seeds at every anchor and propagates forward / backward between "
                                "them. Ignored while the viewer selection (picks) is set. Empty = as before.",
                 }),
+                # 2026-12-14 (Neon 4-step spec): pass 2 protect + pass 4 finish, APPENDED last; defaults = as before
+                **_four_step.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1290,13 +1325,19 @@ class MaskOpsMEC:
                 output_mode="soft",
                 sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
                 bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0],
-                refine_mode="off", trimap_band_px=12, anchors="", unique_id=None):
+                refine_mode="off", trimap_band_px=12, anchors="", unique_id=None,
+                # 2026-12-14 4-step (Neon spec): appended; defaults = bit-identical outputs
+                exclude_text="", exclude_mode="subtract", exclude_indices="", exclude_threshold=0.5,
+                exclude_expand=0, exclude_fill_holes=True, exclude_mask=None,
+                finish_mode="auto", extend_left=0, extend_right=0, extend_up=0, extend_down=0,
+                comp_mask_expand=0, comp_mask_feather=0.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
-                    "object_order", "refine_mode", "trimap_band_px")
+                    "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES
+        four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
@@ -1309,7 +1350,7 @@ class MaskOpsMEC:
             if _anc:
                 picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
         kw = {k: v for k, v in locals().items()
-              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc") + w2_names}
+              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "four") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
         for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
@@ -1326,9 +1367,59 @@ class MaskOpsMEC:
                 matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
                                                     getattr(fac, "device", "cpu"))
                               if str(refine_mode) == "trimap_vitmatte" else None))
+        out = self._protect_pass(out, kw, four)                                  # pass 2 (skipped at defaults)
+        out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
         out = _finish_outputs(out, output_mode, edge_threshold)
         out = _with_wave2_info(out, self._w2)
-        return _with_track_health(out, unique_id, _anc)
+        out = _with_track_health(out, unique_id, _anc)
+        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather),)
+
+    def _protect_pass(self, raw, kw, four):
+        """Pass 2 (Neon 4-step spec): combine a protect mask with mask (output 0) and alpha (output 1). Skipped
+        entirely (``raw`` returned as is) when exclude_text is empty and exclude_mask is not wired. The protect
+        segmentation is a second run of the SAME segmenter / model (the registry keeps it loaded: no reload),
+        prompted by exclude_text only, with no matter."""
+        text = str(four.get("exclude_text") or "").strip()
+        wired = four.get("exclude_mask")
+        if not text and wired is None:
+            return raw
+        raw = list(raw)
+        target_m, target_a = raw[0], raw[1]
+        if not isinstance(target_a, torch.Tensor):
+            return tuple(raw)
+        B, H, W = target_a.shape[0], target_a.shape[-2], target_a.shape[-1]
+        if wired is not None:
+            src, how = wired, "exclude_mask (wired)"
+        else:
+            k2 = dict(kw)
+            k2.update(text_prompt=text, sec_text_prompt=text, positive_coords="", negative_coords="",
+                      pos_points="", neg_points="", pos_bbox=None, neg_bbox=None, normal_bbox=None,
+                      external_mask=None, external_trimap=None, holdout_mask=None, core_mask=None, picks="",
+                      scene_prompts="", points_json="[]", bbox_json="", matter="none",
+                      enable_diagnose=False, auto_quality=False, _viewer=None)
+            saved = self._w2
+            self._w2 = {**saved, "notes": [], "licence": []}
+            try:
+                ex = self._execute_main(**k2)
+            except Exception as exc:  # noqa: BLE001 - say which pass failed, keep the cause
+                raise RuntimeError(f"MaskOpsMEC pass 2 (Protect / Subtract) could not segment {text!r} with "
+                                   f"segmenter {kw.get('segmenter')!r}: {exc}. Use a text-capable segmenter "
+                                   f"(SAM 3.1 / SeC) or wire exclude_mask.") from exc
+            finally:
+                self._w2 = saved
+            idx = _four_step.parse_indices(four.get("exclude_indices"))
+            src = _four_step.select_objects(ex[17] if len(ex) > 17 else None, ex[0], B, idx)
+            how = f"text {text!r}" + (f" objects {idx}" if idx else "")
+        excl = _four_step.prepare_exclusion(src, (H, W), B, four.get("exclude_threshold", 0.5),
+                                            four.get("exclude_expand", 0), bool(four.get("exclude_fill_holes", True)))
+        mode = str(four.get("exclude_mode") or "subtract")
+        if isinstance(target_m, torch.Tensor) and tuple(target_m.shape[-2:]) == (H, W):
+            raw[0] = _four_step.combine(target_m, excl.to(target_m.device), mode)
+        raw[1] = _four_step.combine(target_a, excl.to(target_a.device), mode)
+        self._w2.setdefault("notes", []).append(
+            f"pass 2 protect: {mode} {how}, {float(excl.mean()) * 100:.1f}% of the frame (mask + alpha; preview "
+            f"and foreground keep the pass-1 matte)")
+        return tuple(raw)
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,
