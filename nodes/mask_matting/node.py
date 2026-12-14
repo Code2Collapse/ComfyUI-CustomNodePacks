@@ -12,6 +12,12 @@ Python classes remain importable for use as internal helpers.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import os
@@ -802,9 +808,9 @@ class MaskOpsMEC:
                 "precision": (["fp16", "bf16", "fp32"], {"default": "fp16",
                     "tooltip": "Number format for the model backends that honour it (ViTMatte, RVM, BGMattingV2, salient, LocateAnything). fp16 = fastest, least memory; bf16 = safer on newer cards; fp32 = slowest, exact."}),
                 "attention": (["auto", "sdpa", "flash", "sage", "xformers", "eager"], {"default": "auto",
-                    "tooltip": "Currently no effect: stored for the backends, but none of them reads it yet."}),
+                    "tooltip": "Attention preference passed to backends that support selectable attention kernels."}),
                 "offload":   (["none", "cpu", "sequential"], {"default": "none",
-                    "tooltip": "Currently no effect: stored for the backends, but none of them reads it yet."}),
+                    "tooltip": "VRAM offloading: 'cpu' or 'sequential' releases segmenter/tracker weights before running the matte stage to prevent OOM on long video clips."}),
                 "subject_preset": (
                     list(["custom", "hair", "fur", "cloth", "skin_face", "hard_edge", "soft_glow"]),
                     {"default": "custom", "tooltip": "Override trimap_dilate/erode/edge with subject-tuned values."},
@@ -1179,7 +1185,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="cascade (legacy)", scene_prompts="",
+                pipeline="onyx", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4,
                 # L7.65 P05: the backend choice + the former matte nodes' inputs (_engines.appended_inputs)
@@ -1256,7 +1262,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="cascade (legacy)", scene_prompts="",
+                pipeline="onyx", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4,
                 # L7.65 P05: the backend choice + the former matte nodes' inputs (_engines.appended_inputs)
@@ -1607,7 +1613,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="cascade (legacy)", scene_prompts="",
+                pipeline="onyx", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4, split_masks=True, background_plate=None, _viewer=None):
         _plate_note = _multi_note = ""          # L9.39: what info says about the plate / per-object matting
@@ -2312,6 +2318,7 @@ class MaskOpsMEC:
                                     method = "flow"
                             from ._reanchor import visit_order as _visit_order, is_absent as _is_absent
                             for t, _restart in _visit_order(mask_t.shape[0], src_idx):
+                                _ic_check()  # L9.525: Stop button
                                 if _restart:                       # L9.378: backward pass starts from the anchor
                                     last_good = mask_t[src_idx].clone()
                                     last_good_idx = src_idx
@@ -2425,6 +2432,14 @@ class MaskOpsMEC:
                             "reasons": list(_auto_route_reasons[_n_reasons:]),
                             "trail": list(_cascade_trail[_n_trail:]),
                             "model_free": _model_free.get("segmenter")})
+                    # Honor offload != "none": free segmenter weights before loading the matte stage
+                    if str(offload or "none").lower() != "none":
+                        try:
+                            if hasattr(seg_inst, "unload"):
+                                seg_inst.unload()
+                        except Exception:
+                            pass
+                        free_vram()
                 else:
                     _vstage["track"] = "reused"
                     mask_t, score, mode, seg_key = _s1["mask_t"], _s1["score"], _s1["mode"], _s1["seg_key"]

@@ -5,6 +5,8 @@ import { screenToImage } from "./coords.js";
 import { IMEEditor } from "./editor.js";
 import { FrameStrip } from "./strip.js";
 import * as api from "./api.js";
+import { attachWindowControls } from "../c2c_ui/editor.js";
+import { ensureStyles } from "../c2c_ui/theme.js";
 
 const TOOL_LABELS = {
     brush: "B", eraser: "E", rect: "R", ellipse: "O", polygon: "P", lasso: "L", bucket: "G", colour: "C",
@@ -69,11 +71,16 @@ function _mkRange(id, label, min, max, step, val, fmt) {
 
 export function openModal(node, editorId, onSaved) {
     if (!node?.graph) return;
+    ensureStyles();
     let closed = false;
     const ed = new IMEEditor(node, editorId);
     const strip = new FrameStrip();
     const prevFocus = document.activeElement;
+    const backdrop = document.createElement("div");
+    backdrop.className = "c2c-ui-editor-backdrop";
+    document.body.appendChild(backdrop);
     const overlay = document.createElement("div");
+    overlay.className = "c2c-ui-editor c2c-ui-editor-overlay";
     overlay.dataset.imeModal = "1";
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
@@ -91,7 +98,13 @@ export function openModal(node, editorId, onSaved) {
     banner.textContent = "Editing at reduced resolution; mask is upscaled on save.";
 
     const toolbar = document.createElement("div");
+    toolbar.className = "c2c-ui-editor__header";
     toolbar.style.cssText = `display:flex;gap:6px;padding:8px;background:${C.panel};border-bottom:1px solid ${C.border};flex-wrap:wrap;align-items:center;`;
+    const winCtrls = attachWindowControls(overlay, toolbar, {
+        backdrop,
+        onResize: () => { try { ed.redraw?.(); } catch (_e) { /* ignore */ } },
+    });
+    toolbar.appendChild(winCtrls.bar);
 
     const status = document.createElement("span");
     status.style.cssText = `margin-left:auto;color:${C.sub};`;
@@ -578,6 +591,8 @@ export function openModal(node, editorId, onSaved) {
         if (node.onRemoved === onRemovedWrapper) node.onRemoved = origRemoved;
         try { strip.dispose(); } catch (_) { /* ignore */ }
         try { ed.dispose(); } catch (_) { /* ignore */ }
+        try { winCtrls.destroy(); } catch (_) { /* ignore */ }
+        try { backdrop.remove(); } catch (_) { /* ignore */ }
         try { overlay.remove(); } catch (_) { /* node may be gone */ }
         try { if (prevFocus?.isConnected && typeof prevFocus.focus === "function") prevFocus.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
     }

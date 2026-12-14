@@ -26,6 +26,12 @@ Files UNTOUCHED: All existing node files
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 import logging
 from typing import Tuple
@@ -340,6 +346,7 @@ def _histogram_diff_masks(images: torch.Tensor,
     results = [torch.zeros(H, W, device=device, dtype=torch.float32)]
 
     for b in range(1, B):
+        _ic_check()  # L9.525: Stop button
         curr_hists = _compute_cell_hists(images[b])
         # L2 distance between histograms per cell
         diff = (curr_hists - prev_hists).pow(2).sum(dim=-1).sqrt()  # (grid_h, grid_w)

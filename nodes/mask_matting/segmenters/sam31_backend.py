@@ -90,7 +90,7 @@ class SAM31Segmenter(BaseSegmenter):
     KEY = "sam3.1"
     DISPLAY = "SAM 3.1 (independent: text + points + bbox)"
     MODELS_KEY = "sam3.1"
-    SUPPORTS_MODES = {"points", "bbox", "text", "auto"}
+    SUPPORTS_MODES = {"points", "bbox", "text", "video", "auto"}
 
     #: Widgets this backend reads; the node shows only these.
     PARAMS = (
@@ -122,6 +122,19 @@ class SAM31Segmenter(BaseSegmenter):
                 and os.path.isfile(self.model_name):
             ckpt = self.model_name      # L7.114: a checkpoint the viewer found in models/sam3/ or another SAM folder
         if ckpt is None or not os.path.isfile(ckpt):
+            # Auto-discover any installed SAM 3.1 or SAM 3 checkpoint (models/sam3.1/ or models/sam3/) before failing
+            # so ComfyUI's core SAM 3 runs real tracking instead of falling back to model-free GrabCut.
+            from ..utils import list_backend_files
+            for alt_key in ("sam3.1", "sam3"):
+                for cand in list_backend_files(alt_key):
+                    p = resolve_backend_weight(alt_key, cand)
+                    if p and os.path.isfile(p):
+                        ckpt = p
+                        logger.info("[SAM3.1] Using installed %s checkpoint: %s", alt_key, ckpt)
+                        break
+                if ckpt and os.path.isfile(ckpt):
+                    break
+        if ckpt is None or not os.path.isfile(ckpt):
             # L7.97: absolute folder + file. "(auto)" with nothing installed arrives here with no name: name the
             # first preset as the file to get.
             from ..utils import list_backend_presets
@@ -129,8 +142,9 @@ class SAM31Segmenter(BaseSegmenter):
             presets = list_backend_presets(self.MODELS_KEY)
             want = self.model_name or (presets[0]["name"] if presets else "a SAM 3.1 checkpoint")
             raise FileNotFoundError(
-                f"SAM 3.1 checkpoint is not installed. Expected file '{want}' in folder: {root}. Place it "
-                "there, or pick a [preset:sam3.1] entry and tick auto_download to download it there."
+                f"SAM 3.1 / SAM 3 checkpoint is not installed. Expected file '{want}' in folder: {root} "
+                f"(or {os.path.abspath(backend_first_root('sam3'))}). Place it there, or pick a [preset:sam3.1] "
+                "entry and tick auto_download to download it there."
             )
 
         if use_core:

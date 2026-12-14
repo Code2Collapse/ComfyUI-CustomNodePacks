@@ -19,6 +19,12 @@ return tensors in [0,1] (or floats / dicts for scoring).
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -346,6 +352,7 @@ def crf_refine(image_bhwc: torch.Tensor, mask_bhw: torch.Tensor, *,
     out = mask_bhw.clone()
     B = mask_bhw.shape[0]
     for b in range(B):
+        _ic_check()  # L9.525: Stop button
         rgb = (image_bhwc[b].detach().cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
         sm = mask_bhw[b].detach().cpu().numpy().clip(1e-6, 1 - 1e-6).astype(np.float32)
         H, W = sm.shape

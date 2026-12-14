@@ -45,6 +45,19 @@ _BACKEND_FOLDERS: Dict[str, str] = {
     "dino":           "dino",
 }
 
+# Shared / alternate ComfyUI model folders where users commonly store weights (checked in addition to primary folder).
+# Each entry is (subfolder, filename_substrings_or_None). Only files matching one of the substrings are picked from
+# shared folders so unrelated weights (e.g. SeC inside models/sams/) never pollute SAM 3's list.
+_BACKEND_EXTRA_FOLDERS: Dict[str, Tuple[Tuple[str, Optional[Tuple[str, ...]]], ...]] = {
+    "sam3.1":      (("sam3", ("sam3",)), ("sams", ("sam3",))),
+    "sam3":        (("sam3.1", ("sam3",)), ("sams", ("sam3",))),
+    "sec":         (("sams", ("sec",)),),
+    "birefnet":    (("background_removal", ("birefnet",)),),
+    "birefnet_hr": (("background_removal", ("birefnet",)),),
+    "lucida":      (("background_removal", ("lucida",)),),
+    "rmbg":        (("background_removal", ("rmbg",)),),
+}
+
 
 def _models_root() -> Optional[str]:
     """ComfyUI's models folder, or None when nothing can anchor it."""
@@ -304,34 +317,80 @@ _SKIP_FRAGMENTS = (".cache", "/cache/", "\\cache\\", ".metadata", ".lock",
                    "\\.locks\\", "/snapshots/", "\\snapshots\\", "blobs/")
 
 
+def _scan_extra_files(key: str) -> List[Tuple[str, str]]:
+    """Scan shared/alternate ComfyUI folders for backend `key`. Returns [(display_name, abs_path), ...]."""
+    root = _models_root()
+    if not root:
+        return []
+    found: List[Tuple[str, str]] = []
+    for sub, needles in _BACKEND_EXTRA_FOLDERS.get(key, ()):
+        base = os.path.join(root, sub)
+        if not os.path.isdir(base):
+            continue
+        try:
+            entries = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for fname in entries:
+            low = fname.lower()
+            if any(s in low for s in _SKIP_FRAGMENTS) or not low.endswith(_WEIGHT_EXTS):
+                continue
+            if needles and not any(nd in low for nd in needles):
+                continue
+            full = os.path.join(base, fname)
+            if os.path.isfile(full):
+                found.append((fname, full))
+    return found
+
+
 def list_backend_files(key: str) -> List[str]:
     """Return real installed weight filenames for the given backend key.
 
     Filters out HF cache subdirs, ``.metadata``/``.lock`` siblings,
     ``.gitignore`` files, etc. Only keeps files whose extension matches a
-    known weight format.
+    known weight format. Also checks shared ComfyUI folders (e.g. models/sam3,
+    models/sams, models/background_removal) so weights installed by other packs
+    are discovered automatically without duplicating multi-GB files.
     """
+    out: List[str] = []
+    seen: set = set()
     try:
         raw = list(folder_paths.get_filename_list(key))
     except Exception:
-        return []
-    out: List[str] = []
+        raw = []
     for f in raw:
         low = f.lower().replace("\\", "/")
         if any(s in low for s in _SKIP_FRAGMENTS):
             continue
         if not low.endswith(_WEIGHT_EXTS):
             continue
-        out.append(f)
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    for fname, _full in _scan_extra_files(key):
+        if fname not in seen:
+            seen.add(fname)
+            out.append(fname)
     return out
 
 
 def resolve_backend_weight(key: str, name: str) -> Optional[str]:
-    """Resolve ``name`` against backend folder ``key``; returns absolute path or None."""
-    try:
-        return folder_paths.get_full_path(key, name)
-    except Exception:
+    """Resolve ``name`` against backend folder ``key`` (and shared alternate folders); returns absolute path or None."""
+    if not name:
         return None
+    if os.path.isabs(name) and os.path.isfile(name):
+        return name
+    try:
+        p = folder_paths.get_full_path(key, name)
+        if p and os.path.isfile(p):
+            return p
+    except Exception:
+        pass
+    base_name = os.path.basename(str(name))
+    for fname, full in _scan_extra_files(key):
+        if fname == name or fname == base_name:
+            return full
+    return None
 
 
 def backend_first_root(key: str) -> str:

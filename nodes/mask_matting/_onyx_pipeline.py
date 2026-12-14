@@ -1,6 +1,12 @@
 """ONYX-style SAM3.1 video session + tiled ViTMatte pipeline for MaskOpsMEC."""
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import os
@@ -1174,6 +1180,18 @@ def run_onyx_pipeline(
             model.reset_state(state)
         except Exception as exc:
             logger.warning("[ONYX] reset_state failed: %s", exc)
+        # Honor offload != "none": release tracker weights BEFORE tiled ViTMatte loads so long video clips don't OOM.
+        if str(offload or "none").lower() != "none":
+            try:
+                from .segmenters import _core_sam3
+                _core_sam3.release()
+            except Exception:
+                pass
+            if seg_inst is not None and hasattr(seg_inst, "unload"):
+                try:
+                    seg_inst.unload()
+                except Exception:
+                    pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
                                                 "core_tracking", "bidirectional_merge")
@@ -1274,6 +1292,7 @@ def _post_refine(img_bhwc, alpha_o, mode, radius, iterations):
     img = img_bhwc.to(alpha_o.device)
     out = alpha_o.clone()
     for o in range(out.shape[0]):
+        _ic_check()  # L9.525: Stop button
         a = out[o]
         if mode in ("guided", "crf+guided"):
             a = _vfx.guided_refine(img, a, radius=int(radius), epsilon=1e-4)

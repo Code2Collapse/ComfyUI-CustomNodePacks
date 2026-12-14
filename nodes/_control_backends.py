@@ -26,6 +26,12 @@ faithfully to each repo's documented API but are pending a live GPU verification
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import os
 import sys
 
@@ -359,6 +365,7 @@ def run_hf_depth(image_bhwc, version, size, custom_model=""):
         pipe = _CACHE[key]
         frames = []
         for pil in _to_pil_list(image_bhwc):
+            _ic_check()  # L9.525: Stop button
             d = pipe(pil)["depth"]  # PIL grayscale
             frames.append(_gray_to_bhwc3(np.array(d), normalise=False))
         return _clip_norm(frames), f"hf_depth ok [{model_id}]" + (f" ({size_note})" if size_note else "")
@@ -399,6 +406,7 @@ def run_da3(image_bhwc, size="large", custom_model=""):
         model = _CACHE[key]
         frames = []
         for pil in _to_pil_list(image_bhwc):
+            _ic_check()  # L9.525: Stop button
             pred = model.inference([pil])  # API takes a list of views
             depth = getattr(pred, "depth", None)
             if depth is None and isinstance(pred, dict):
@@ -443,6 +451,7 @@ def run_depth_pro(image_bhwc, custom_model=""):
             model, transform = _CACHE["depth_pro"]
             frames = []
             for pil in _to_pil_list(image_bhwc):
+                _ic_check()  # L9.525: Stop button
                 img = transform(pil)
                 if torch.cuda.is_available():
                     try: img = img.to("cuda")
@@ -468,6 +477,7 @@ def run_depth_pro(image_bhwc, custom_model=""):
         dev = next(model.parameters()).device
         frames = []
         for pil in _to_pil_list(image_bhwc):
+            _ic_check()  # L9.525: Stop button
             inputs = proc(images=pil, return_tensors="pt").to(dev)
             with torch.no_grad():
                 out = model(**inputs)

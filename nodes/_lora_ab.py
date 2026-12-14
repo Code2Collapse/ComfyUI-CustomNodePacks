@@ -26,6 +26,12 @@ Original code (Apache-2.0).
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import hashlib
 import json
 import math
@@ -377,6 +383,7 @@ class DinoEmbedder(Embedder):
     def embed(self, frames):
         out = []
         for i in range(0, len(frames), 16):
+            _ic_check()  # L9.525: Stop button
             x = _prep(frames[i:i + 16], 224, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)).to(self.device)
             o = self.model(pixel_values=x)
             v = o.pooler_output if getattr(o, "pooler_output", None) is not None else o.last_hidden_state[:, 0]
@@ -404,6 +411,7 @@ class ClipEmbedder(Embedder):
     def embed(self, frames):
         out = []
         for i in range(0, len(frames), 16):
+            _ic_check()  # L9.525: Stop button
             x = _prep(frames[i:i + 16], 224, (0.48145466, 0.4578275, 0.40821073),
                       (0.26862954, 0.26130258, 0.27577711)).to(self.device)
             out.append(F.normalize(self.model.encode_image(x).float().cpu(), dim=-1))

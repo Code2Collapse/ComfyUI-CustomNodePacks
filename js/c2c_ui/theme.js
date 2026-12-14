@@ -872,6 +872,39 @@ const CSS = `
   display: flex;
   flex-direction: column;
   background: var(--cu-ground);
+  transition: box-shadow 0.16s ease, border-radius 0.16s ease;
+}
+
+.c2c-ui-editor.c2c-ui-editor-overlay.c2c-ui-editor--floating {
+  border: 1px solid var(--cu-edge-strong);
+  border-radius: 10px;
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px color-mix(in srgb, var(--cu-accent) 22%, transparent);
+  overflow: hidden;
+}
+
+.c2c-ui-editor.c2c-ui-editor-overlay.c2c-ui-editor--shaded {
+  height: auto !important;
+  min-height: 0 !important;
+  border: 1px solid var(--cu-accent);
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+.c2c-ui-editor.c2c-ui-editor--shaded .c2c-ui-editor__body,
+.c2c-ui-editor.c2c-ui-editor--shaded .c2c-ui-editor__footer,
+.c2c-ui-editor.c2c-ui-editor--shaded .c2c-ui-editor__resize {
+  display: none !important;
+}
+
+.c2c-ui-editor-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--c2c-z-modal, 10000) - 1);
+  background: rgba(6, 7, 12, 0.56);
+  backdrop-filter: blur(2px);
+}
+.c2c-ui-editor-backdrop[hidden] {
+  display: none;
 }
 
 .c2c-ui-editor .c2c-ui-editor__header {
@@ -882,6 +915,69 @@ const CSS = `
   background: var(--cu-panel);
   border-bottom: 1px solid var(--cu-edge);
   flex-shrink: 0;
+  user-select: none;
+}
+.c2c-ui-editor.c2c-ui-editor--floating .c2c-ui-editor__header,
+.c2c-ui-editor.c2c-ui-editor--shaded .c2c-ui-editor__header {
+  cursor: grab;
+}
+.c2c-ui-editor.c2c-ui-editor--dragging .c2c-ui-editor__header {
+  cursor: grabbing;
+}
+
+.c2c-ui-editor .c2c-ui-editor__win-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--cu-sunken);
+  border: 1px solid var(--cu-edge);
+  margin-right: 4px;
+}
+.c2c-ui-editor .c2c-ui-editor__win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cu-ink-soft);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.c2c-ui-editor .c2c-ui-editor__win-btn:hover {
+  background: color-mix(in srgb, var(--cu-accent) 18%, transparent);
+  color: var(--cu-ink);
+}
+.c2c-ui-editor .c2c-ui-editor__win-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--cu-accent) 28%, transparent);
+  color: var(--cu-ink);
+  font-weight: 600;
+}
+
+.c2c-ui-editor .c2c-ui-editor__resize {
+  position: absolute;
+  z-index: 4;
+}
+.c2c-ui-editor .c2c-ui-editor__resize--n  { top: 0; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--s  { bottom: 0; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--e  { right: 0; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--w  { left: 0; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--nw { top: 0; left: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--ne { top: 0; right: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--sw { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.c2c-ui-editor .c2c-ui-editor__resize--se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.c2c-ui-editor:not(.c2c-ui-editor--floating) .c2c-ui-editor__resize {
+  display: none;
+}
+
+.c2c-ui-editor .c2c-ui-editor__left:empty,
+.c2c-ui-editor .c2c-ui-editor__right:empty {
+  display: none;
 }
 
 .c2c-ui-editor .c2c-ui-editor__brand {

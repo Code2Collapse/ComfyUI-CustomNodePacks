@@ -14,6 +14,8 @@ import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
 import { executionIdOf } from "./c2c_viewer/transport.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton } from "./c2c_ui/editor.js";
+import { button, section, row, select, slider, toggle } from "./c2c_ui/components.js";
 
 // L7.73: the live matte while the node runs (nodes/mask_matting/_live_preview.py). The server names the executing
 // node by its execution id ("12" or "7:12" inside a subgraph); the viewer of the node with that id draws it, and the
@@ -131,8 +133,8 @@ const PREDICATES = {
 // Keep in sync if you wire new backends.
 const SEGMENTER_MODES = {
     "sam2.1":         new Set(["points", "bbox", "auto", "video"]),
-    "sam3":           new Set(["points", "bbox", "text", "auto"]),
-    "sam3.1":         new Set(["points", "bbox", "text", "auto"]),
+    "sam3":           new Set(["points", "bbox", "text", "video", "auto"]),
+    "sam3.1":         new Set(["points", "bbox", "text", "video", "auto"]),
     "sec":            new Set(["points", "bbox", "video", "auto"]),
     "grounding-dino": new Set(["text"]),
     "birefnet":       new Set(["auto"]),
@@ -144,11 +146,12 @@ const SEGMENTER_MODES = {
     "xmem":           new Set(["points", "bbox", "video"]),
     "person-mask":    new Set(["auto"]),
     "locate_anything": new Set(["text", "auto"]),
-    // L9.429 wave 2
+    // L9.429 wave 2 + wave 3
     "birefnet_hr":    new Set(["auto"]),
     "lucida":         new Set(["auto"]),
     "feynobg":        new Set(["auto"]),
     "finegrain_box":  new Set(["bbox", "auto"]),
+    "multimatte":     new Set(["bbox", "text", "auto"]),
     "rmbg3":          new Set(["auto"]),
     "vrmbg3":         new Set(["auto"]),
 };
@@ -174,20 +177,23 @@ const SEGMENTER_TO_KEY = {
     "xmem":           "xmem",
     "person-mask":    "person-mask",
     "locate_anything": "locate_anything",
-    // L9.429 wave 2 (rmbg3 / vrmbg3 read ComfyUI's own folders: no weight list of their own)
+    // L9.429 wave 2 + wave 3
     "birefnet_hr":    "birefnet_hr",
     "lucida":         "lucida",
     "feynobg":        "feynobg",
     "finegrain_box":  "finegrain",
+    "multimatte":     "multimatte",
 };
 const MATTER_TO_KEY = {
     "vitmatte":   "vitmatte",
     "rvm":        "rvm",
     "matanyone":  "matanyone",
+    "matanyone2": "matanyone",
     "bgmattingv2":"bgmattingv2",
-    "birefnet_hr":"birefnet_hr",     // L9.429 wave 2
+    "birefnet_hr":"birefnet_hr",
     "lucida":     "lucida",
     "feynobg":    "feynobg",
+    "multimatte": "multimatte",
 };
 
 // Filter a flat dropdown list (sam2/foo.pt, [preset:sam3] x.safetensors, ...)
@@ -352,7 +358,8 @@ function refreshVisibility(node) {
         // their model dropdown is legitimately "(auto)"-only. Only warn for
         // an actual named backend (present in *_TO_KEY) with no weights.
         const segIsConcrete = Object.prototype.hasOwnProperty.call(SEGMENTER_TO_KEY, seg);
-        const onyxNoLocal = onyx && !(modelW?.options?.values || []).some((c) => c.startsWith("sam3.1/"));
+        const allModelChoices = modelW?.__mec_allChoices || modelW?.options?.values || [];
+        const onyxNoLocal = onyx && !allModelChoices.some((c) => c.startsWith("sam3.1/") || c.startsWith("sam3/"));
         const matIsConcrete = !!mat && mat !== "none" && Object.prototype.hasOwnProperty.call(MATTER_TO_KEY, mat);
         const segChoices = modelW?.options?.values || [];
         const matChoices = matterModelW?.options?.values || [];
@@ -435,6 +442,18 @@ function mountViewer(node) {
     const i = node.widgets.indexOf(widget);
     if (i > 0) { node.widgets.splice(i, 1); node.widgets.unshift(widget); }
     node.__c2cViewer = v;
+    node.__c2cViewerWidget = widget;
+    // Studio Window button directly in the viewer header so users can pop out into Floating / Fullscreen / Peek mode
+    const head = v.root?.querySelector?.(".c2cv-head");
+    if (head && !head.querySelector(".c2cv-popout")) {
+        const popBtn = button("Window", {
+            title: "Open Mask + Matting in a resizable / fullscreen Studio Window (Alt+Shift+J)",
+            onClick: (e) => { e?.stopPropagation?.(); openMaskOpsWindow(node); },
+        });
+        popBtn.classList.add("c2cv-popout");
+        popBtn.style.flex = "none";
+        head.appendChild(popBtn);
+    }
     liveNodes.add(node);               // L7.73
     node.__c2cViewerFold = (name) => !node.properties?.c2c_viewer_advanced && name !== "picks";
     if ((node.size?.[0] || 0) < VIEWER_MIN_W) node.setSize([VIEWER_MIN_W, node.size[1]]);
@@ -501,6 +520,7 @@ app.registerExtension({
                 setTimeout(() => refreshVisibility(node), 400);
                 return r;
             }
+            addOpenEditorButton(node, "Open Studio Window");
             const statusEl = document.createElement("div");
             statusEl.className = "c2ck";
             statusEl.style.cssText =
@@ -619,3 +639,163 @@ app.registerExtension({
         };
     },
 });
+
+function openMaskOpsWindow(node) {
+    const getW = (name) => (node.widgets || []).find((w) => w.name === name);
+    const setW = (name, val) => {
+        const w = getW(name);
+        if (!w || w.value === val) return;
+        w.value = val;
+        w.callback?.(val);
+        node.setDirtyCanvas?.(true, true);
+    };
+
+    const centre = document.createElement("div");
+    centre.style.cssText = "display:flex; flex-direction:column; width:100%; height:100%; padding:8px; box-sizing:border-box; min-height:0;";
+
+    let viewerRoot = node.__c2cViewer?.root || null;
+    let origParent = viewerRoot?.parentNode || null;
+    let origNext = viewerRoot?.nextSibling || null;
+    let placeholder = null;
+    let popBtn = null;
+
+    if (viewerRoot && origParent) {
+        placeholder = document.createElement("div");
+        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; height:120px; color:#9593c4; font-size:12px; border:1px dashed #3b3a68; border-radius:6px;";
+        placeholder.textContent = "Mask + Matting Studio Window is open…";
+        origParent.insertBefore(placeholder, origNext);
+        popBtn = viewerRoot.querySelector(".c2cv-popout");
+        if (popBtn) popBtn.style.display = "none";
+        viewerRoot.style.height = "100%";
+        viewerRoot.style.flex = "1 1 auto";
+        centre.appendChild(viewerRoot);
+    } else {
+        const empty = document.createElement("div");
+        empty.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:#9593c4; font-size:13px; text-align:center; padding:24px;";
+        empty.textContent = "Adjust Mask + Matting settings in the side panel. Enable the Matte Viewer (C2C_VIEWER=1) for live plate scrubbing and click-prompting.";
+        centre.appendChild(empty);
+    }
+
+    const right = document.createElement("div");
+    right.style.cssText = "display:flex; flex-direction:column; gap:14px;";
+
+    const addSelectRow = (container, label, wName) => {
+        const w = getW(wName);
+        if (!w) return;
+        const vals = Array.isArray(w.options?.values) ? w.options.values : [String(w.value ?? "")];
+        const ctrl = select({
+            options: vals.map((v) => ({ value: String(v), label: String(v) })),
+            value: String(w.value ?? vals[0] ?? ""),
+            onChange: (v) => { setW(wName, v); ed?.setDirty(true); },
+        });
+        container.appendChild(row(label, ctrl));
+    };
+
+    const addSliderRow = (container, label, wName, fallbackMin, fallbackMax, fallbackStep) => {
+        const w = getW(wName);
+        if (!w) return;
+        const min = w.options?.min ?? fallbackMin;
+        const max = w.options?.max ?? fallbackMax;
+        const step = w.options?.step ?? fallbackStep;
+        const ctrl = slider({
+            min, max, step, value: Number(w.value ?? min),
+            onChange: (v) => { setW(wName, step >= 1 ? Math.round(v) : v); ed?.setDirty(true); },
+        });
+        container.appendChild(row(label, ctrl));
+    };
+
+    const addToggleRow = (container, label, wName) => {
+        const w = getW(wName);
+        if (!w) return;
+        const ctrl = toggle({
+            value: !!w.value,
+            onChange: (v) => { setW(wName, !!v); ed?.setDirty(true); },
+        });
+        container.appendChild(row(label, ctrl));
+    };
+
+    const engineSec = section("Pipeline & Models");
+    addSelectRow(engineSec.body, "Pipeline", "pipeline");
+    addSelectRow(engineSec.body, "Segmenter", "segmenter");
+    addSelectRow(engineSec.body, "Matter", "matter");
+    addSelectRow(engineSec.body, "Offload VRAM", "offload");
+    addToggleRow(engineSec.body, "Auto Download", "auto_download");
+    right.appendChild(engineSec.el);
+
+    const edgeSec = section("Edge & Output");
+    addSelectRow(edgeSec.body, "Output Mode", "output_mode");
+    addSelectRow(edgeSec.body, "Edge Mode", "edge_mode");
+    addSliderRow(edgeSec.body, "Threshold", "edge_threshold", 0, 1, 0.01);
+    addSliderRow(edgeSec.body, "Feather (px)", "edge_feather", 0, 64, 0.5);
+    addSelectRow(edgeSec.body, "Despill", "despill");
+    addToggleRow(edgeSec.body, "Auto Quality", "auto_quality");
+    right.appendChild(edgeSec.el);
+
+    const trackSec = section("Video Tracking");
+    addSelectRow(trackSec.body, "Direction", "tracking_direction");
+    addSliderRow(trackSec.body, "Anchor Frame", "frame_annotation", 0, 10000, 1);
+    addSelectRow(trackSec.body, "Auto Anchor", "anchor_frame_auto");
+    addToggleRow(trackSec.body, "Temporal Stabilise", "temporal_stabilise");
+    right.appendChild(trackSec.el);
+
+    const picksW = getW("picks");
+    if (picksW) {
+        const pSec = section("Prompt Source");
+        const info = document.createElement("div");
+        info.style.cssText = "font-size:11px; color:var(--cu-ink-soft); line-height:1.4;";
+        const updatePicksInfo = () => {
+            const has = !!String(picksW.value || "").trim();
+            info.textContent = has
+                ? "Viewer picks are active (overrides wired point/box/text inputs)."
+                : "Using wired inputs (positive_coords, bbox, text_prompt, external_mask).";
+        };
+        updatePicksInfo();
+        const clearBtn = button("Clear Viewer Picks (Use Wired Inputs)", {
+            block: true,
+            onClick: () => {
+                setW("picks", "");
+                node.__c2cViewer?.syncFromWidget?.();
+                updatePicksInfo();
+                ed?.setDirty(true);
+            },
+        });
+        pSec.body.append(info, clearBtn);
+        right.appendChild(pSec.el);
+    }
+
+    const redock = () => {
+        if (viewerRoot && origParent) {
+            if (popBtn) popBtn.style.display = "";
+            viewerRoot.style.height = "";
+            viewerRoot.style.flex = "";
+            if (placeholder && placeholder.parentNode === origParent) {
+                origParent.insertBefore(viewerRoot, placeholder);
+                placeholder.remove();
+            } else {
+                origParent.appendChild(viewerRoot);
+            }
+            requestAnimationFrame(() => fitHeight(node));
+        }
+    };
+
+    const ed = openEditor({
+        title: `${node.title || "Mask + Matting"} — Studio`,
+        node,
+        centre,
+        right,
+        hints: ["Drag titlebar to move", "Double-click titlebar for Fullscreen", "Peek collapses window", "Esc closes"],
+        onResize: () => {
+            try { window.dispatchEvent(new Event("resize")); } catch (_e) { /* ignore */ }
+        },
+        onSave: () => {
+            refreshVisibility(node);
+            return true;
+        },
+        onClose: () => {
+            redock();
+            refreshVisibility(node);
+        },
+    });
+}
+
+registerWindowEditor("MaskOpsMEC", openMaskOpsWindow);

@@ -19,6 +19,12 @@ Only core's public classes and methods are called; no core code is copied (core 
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import queue
 import threading
@@ -274,6 +280,7 @@ def _wan_tiles_via_disk(vae, fsm, zb: torch.Tensor, fam: str, tile_px: int, tmp_
     try:
         for hs, he in h_tiles:
             for ws, we in w_tiles:
+                _ic_check()  # L9.525: Stop button
                 oh0, oh1, ow0, ow1 = hs * factor, he * factor, ws * factor, we * factor
                 mask = _build_feather_mask(oh1 - oh0, ow1 - ow0, ov_px, hs == 0, he == H, ws == 0, we == W,
                                            torch.float32, torch.device("cpu"))[0]          # [1, h, w, 1]
@@ -331,6 +338,7 @@ def stream_decode_images(vae, latent: dict) -> tuple[FrameStream, StreamInfo]:
 
     def chunks() -> Iterator[torch.Tensor]:
         for i in range(0, n, per_batch):
+            _ic_check()  # L9.525: Stop button
             px = vae.decode(z[i:i + per_batch])
             # Some VAEs hand back 5D video batches; flatten to a plain frame list.
             if px.dim() == 5:

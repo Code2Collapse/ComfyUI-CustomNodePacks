@@ -15,6 +15,12 @@ Each run processes the full batch, giving per-frame masks for video workflows.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from . import _interrupt_check as _IC
 from ._is_changed_util import hash_args_and_kwargs
 
@@ -356,6 +362,7 @@ class SemanticSegmentMEC:
                 bwd[t] = a * bwd[t + 1] + (1.0 - a) * p[t]
             p = (fwd + bwd) / 2.0
             for i in range(B):
+                _ic_check()  # L9.525: Stop button
                 masks.append(_edge_refine(i, (p[i] > threshold).float()))
 
         result = torch.stack(masks).clamp(0.0, 1.0)
