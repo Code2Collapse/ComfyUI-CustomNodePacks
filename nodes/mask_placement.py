@@ -796,12 +796,19 @@ class MaskPlacementMEC:
         sh, sw = alpha_crop.shape
         quad_rect = np.asarray([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
         scale_info: Optional[Dict[str, Any]] = None
+        stretched_cover = None
         if scale is not None:
             # L9.463 P1: stretch the cut-out once (so every frame gets the identical shape) into a padded canvas;
             # the placement keeps mapping the ORIGINAL crop rect, so the shape grows past the quad, anchored.
             alpha0, Hm_pad = alpha_crop, None
-            alpha_crop, rgb_crop, (ox, oy), scale_info = _stretch_cutout(
-                alpha_crop, rgb_crop, scale, (sx1, sy1), pad=mesh is None, src_hw=alpha_src.shape[:2])
+            # L9.537 follow-up: a 4th all-ones channel rides through the same stretch, so the plate knows where the
+            # stretched picture really has pixels (the padded canvas is black elsewhere)
+            rgba = (np.concatenate([rgb_crop.astype(np.float32), np.ones(rgb_crop.shape[:2] + (1,), np.float32)], -1)
+                    if rgb_crop is not None else None)
+            alpha_crop, rgba, (ox, oy), scale_info = _stretch_cutout(
+                alpha_crop, rgba, scale, (sx1, sy1), pad=mesh is None, src_hw=alpha_src.shape[:2])
+            rgb_crop = np.ascontiguousarray(rgba[..., :3]) if rgba is not None else None
+            stretched_cover = np.ascontiguousarray(rgba[..., 3]) if rgba is not None else None
             quad_rect = quad_rect + np.asarray([ox, oy], np.float32)
             T_pad = np.asarray([[1, 0, -ox], [0, 1, -oy], [0, 0, 1]], np.float64)
 
@@ -830,8 +837,16 @@ class MaskPlacementMEC:
                 rgb_crop.astype(np.float32), Hm, (W, H),
                 flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0,
             )
+            # L9.537 follow-up: where placed_rgb has source pixels (0..1, bilinear at the edge) - the plate blends by
+            # masks x cover so the feather outside the warped picture never mixes in black (dark ring)
+            ones_crop = (stretched_cover if scale is not None and stretched_cover is not None
+                         else np.ones(rgb_crop.shape[:2], np.float32))
+            cover0 = cv2.warpPerspective(ones_crop, Hm, (W, H), flags=cv2.INTER_LINEAR,
+                                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
         else:
             warped_rgb = np.zeros((H, W, 3), np.float32)
+            ones_crop, cover0 = None, None
+        cover = None
 
         requested = str(track_mode)
         effective = "static"
@@ -904,6 +919,10 @@ class MaskPlacementMEC:
                     a = cv2.GaussianBlur(a, (k, k), feather * 0.5)
                 masks[i] = np.clip(a, 0.0, 1.0)
                 placed[i] = mesh_warp(rgb_crop, pts, rows, cols, W, H) if rgb_crop is not None else 0.0
+                if ones_crop is not None:
+                    if cover is None:
+                        cover = np.empty((B, H, W), np.float32)
+                    cover[i] = mesh_warp(ones_crop, pts, rows, cols, W, H)
                 quads.append(mesh_boundary(pts, rows, cols))
         elif use_mats:
             src_rect3 = quad_rect
@@ -926,6 +945,11 @@ class MaskPlacementMEC:
                 placed[i] = (cv2.warpPerspective(rgb_crop.astype(np.float32), Ht, (W, H), flags=cv2.INTER_LINEAR,
                                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
                              if rgb_crop is not None else 0.0)
+                if ones_crop is not None:
+                    if cover is None:
+                        cover = np.empty((B, H, W), np.float32)
+                    cover[i] = cv2.warpPerspective(ones_crop, Ht, (W, H), flags=cv2.INTER_LINEAR,
+                                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
                 quads.append(cv2.perspectiveTransform(src_rect3[None].astype(np.float32), Ht)[0])
         else:
             # same placement on every frame: read-only views of the one placed frame (audit 2026-11-27: np.repeat
@@ -1025,9 +1049,16 @@ class MaskPlacementMEC:
         _bk = min(int(anchor_frame), B - 1)
         backdrop = images_np[_bk].copy()
         # L9.537: placed_plate, before the overlay is drawn into images_np
+        # L9.537 follow-up: placed_rgb is premultiplied by its coverage (black outside the warped picture), so the
+        # plate is img x (1 - m x cover) + placed x m - no dark ring where the feathered mask passes the picture
+        # edge. Built frame by frame into one array (no full-clip temporaries, RAM budget).
         if rgb_crop is not None:
-            m3 = np.asarray(masks, np.float32)[..., None]
-            plate = images_np * (1.0 - m3) + np.asarray(placed, np.float32) * m3
+            plate = np.empty_like(images_np)
+            for i in range(B):
+                m_i = np.asarray(masks[i], np.float32)
+                c_i = cover0 if cover is None else cover[i]
+                np.multiply(images_np[i], (1.0 - m_i * np.clip(c_i, 0.0, 1.0))[..., None], out=plate[i])
+                plate[i] += np.asarray(placed[i], np.float32) * m_i[..., None]
         else:
             plate = images_np.copy()
         overlay = images_np
@@ -1116,7 +1147,8 @@ class MaskPlacementMEC:
                 torch.from_numpy(occ).float(),
                 torch.from_numpy(contact).float(),        # L9.463 P2: appended output (old links 0-4 unchanged)
                 torch.from_numpy(np.ascontiguousarray(plate)).float(),   # L9.537: appended outputs 6-7
-                _np_to_tensor(tracked),
+                # L9.537 follow-up: own memory, never the `masks` array (outputs 0 and 7 must not alias)
+                _np_to_tensor(np.array(tracked) if (tracked is masks and tracked.flags.writeable) else tracked),
             ),
         }
 
