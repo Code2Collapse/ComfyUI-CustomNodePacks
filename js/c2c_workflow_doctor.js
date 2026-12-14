@@ -142,9 +142,13 @@ function _renderFindings(refs) {
         const fixBtn = f.fix
             ? `<button class="c2c-apply-fix" data-idx="${idx}" style="margin-top:4px;background:${C.bg};color:${C.fg};border:1px solid ${C.border};border-radius:3px;padding:2px 6px;font-size:10px;cursor:pointer">Apply fix: ${esc(f.fix.label || "auto")}</button>`
             : "";
+        const providerBadge = f.provider
+            ? `<span style="padding:1px 5px;border-radius:3px;font-size:9px;font-weight:600;background:rgba(255,42,75,0.14);color:${C.fg};border:1px solid rgba(255,42,75,0.35);letter-spacing:.03em">${esc(f.provider)}</span>`
+            : "";
         row.innerHTML =
             `<div style="display:flex;gap:6px;align-items:center">
                <span style="color:${SEV_COLOR[f.severity]};font-weight:600;font-size:11px">${SEV_ICON[f.severity]} ${esc(f.title)}</span>
+               ${providerBadge}
                <span style="flex:1"></span>
                ${nodeLink}
              </div>
