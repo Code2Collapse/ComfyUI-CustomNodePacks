@@ -47,6 +47,12 @@ License: Apache-2.0 (this file). RAFT weights are torchvision's standard
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -420,6 +426,7 @@ class MaskTemporalMEC:
                         log.warning("[MaskTemporal] %s", fallback_note)
                 out_frames = [m[0].to(dev)]
                 for i in range(1, B):
+                    _ic_check()  # L9.525: Stop button
                     if use_dis:
                         warped = _dis_warp_mask(out_frames[-1], img_bchw[i - 1], img_bchw[i], dev)
                     else:

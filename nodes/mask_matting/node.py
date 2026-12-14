@@ -12,6 +12,12 @@ Python classes remain importable for use as internal helpers.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import os
@@ -2312,6 +2318,7 @@ class MaskOpsMEC:
                                     method = "flow"
                             from ._reanchor import visit_order as _visit_order, is_absent as _is_absent
                             for t, _restart in _visit_order(mask_t.shape[0], src_idx):
+                                _ic_check()  # L9.525: Stop button
                                 if _restart:                       # L9.378: backward pass starts from the anchor
                                     last_good = mask_t[src_idx].clone()
                                     last_good_idx = src_idx

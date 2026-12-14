@@ -32,6 +32,12 @@ Copyright (c) 2026 Matthew Hallett): ffmpeg discovery (find_ffmpeg), the fixed-s
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import os
 import queue
@@ -481,6 +487,7 @@ def _run(h: C2CVideo, chunk_frames: int, mode: str, device, *, seek: bool) -> It
     delivered = 0
     try:
         for buf in _read_frames(out_pipe, frame_bytes):
+            _ic_check()  # L9.525: Stop button
             try:
                 info = err.frames.get(timeout=60)
             except queue.Empty:

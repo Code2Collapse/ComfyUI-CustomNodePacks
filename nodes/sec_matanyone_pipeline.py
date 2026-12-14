@@ -19,6 +19,12 @@ Key differences from SAM + ViTMatte Pipeline:
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from . import _interrupt_check as _IC
 from ._is_changed_util import hash_args_and_kwargs
 
@@ -460,6 +466,7 @@ class SeCMatAnyonePipelineMEC:
         from .mask_matting import _classic
         alphas = []
         for i in range(coarse_masks.shape[0]):
+            _ic_check()  # L9.525: Stop button
             tri = torch.from_numpy(self._generate_trimap(coarse_masks[i].cpu().numpy().astype(np.float32),
                                                          int(edge_radius)).astype(np.float32) / 255.0)
             img = image[min(i, image.shape[0] - 1):min(i, image.shape[0] - 1) + 1, ..., :3].float().cpu()

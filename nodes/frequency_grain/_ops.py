@@ -20,6 +20,12 @@
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from typing import Optional
 
 import torch
@@ -459,6 +465,7 @@ def film_grain(
     out = image.clone()
 
     for s in range(0, b, _GRAIN_FRAME_CHUNK):
+        _ic_check()  # L9.525: Stop button
         e = min(b, s + _GRAIN_FRAME_CHUNK)
         idx = slice(s, e) if animate else slice(0, 1)
         n = e - s

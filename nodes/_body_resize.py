@@ -30,6 +30,12 @@ Pure NumPy / OpenCV, CPU, no weights. Apache-2.0, C2C/MEC.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -918,6 +924,7 @@ def camera_moves(images: np.ndarray, masks: np.ndarray) -> Tuple[np.ndarray, dic
     lost = moved = 0
     prev = None
     for t in range(n):
+        _ic_check()  # L9.525: Stop button
         g = _small_gray(images[t], w)
         m = cv2.resize(masks[t].astype(np.float32), (g.shape[1], g.shape[0]), interpolation=cv2.INTER_AREA)
         bg = (dilate(m, 4) < 0.05).astype(np.uint8) * 255

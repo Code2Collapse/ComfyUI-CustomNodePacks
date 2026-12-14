@@ -12,6 +12,12 @@ Files UNTOUCHED: All other existing node files
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import gc
 import hashlib
 import json
@@ -384,6 +390,7 @@ class SamMultiMaskPickerMEC:
                 # L9.172 temporal scoring: the same model + prompts on frames 1..N, before the model is unloaded
                 if temporal_frames > 0 and B > 1 and masks_np is not None:
                     for t in range(1, min(temporal_frames, B - 1) + 1):
+                        _ic_check()  # L9.525: Stop button
                         frame_np = (np.clip(image[t].cpu().numpy(), 0.0, 1.0) * 255).astype(np.uint8)
                         pred_t = get_sam_predictor(model, model_type, frame_np)
                         if pred_t is None:

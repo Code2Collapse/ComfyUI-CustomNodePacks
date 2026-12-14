@@ -29,6 +29,12 @@ The seeding strategy if no explicit mask is supplied:
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ..._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
@@ -448,6 +454,7 @@ class SeCSegmenter(BaseSegmenter):
                 for fi, _ids, logits in model.propagate_in_video(state, start_frame_idx=ref,
                                                                   max_frame_num_to_track=max_frames, reverse=reverse,
                                                                   init_mask=init, mllm_memory_size=self.MLLM_MEMORY):
+                    _ic_check()  # L9.525: Stop button
                     fi = int(fi)
                     if done[fi] and reverse:                 # bidirectional: keep the forward result (upstream)
                         continue

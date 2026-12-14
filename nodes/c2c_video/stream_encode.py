@@ -22,6 +22,12 @@ Anything else (other video VAEs) is not streamed here: the caller keeps today's 
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import math
 import os
@@ -295,6 +301,7 @@ def _encode_tiled(vae, fam, prepared, sizes, c, h, w, tile_px, tmp_dir, info: En
         # pass 2: each tile over the whole clip, its own cache; blended in latent space
         acc = weight = None
         for idx, (path, (hs, he, ws, we)) in enumerate(zip(paths, tiles)):
+            _ic_check()  # L9.525: Stop button
             th, tw = (he - hs) * factor, (we - ws) * factor
             per = c * th * tw * esize
 

@@ -11,6 +11,12 @@ Clamping is core's process_output; callers choose clamp_output on the node.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import weakref
 from contextlib import contextmanager
@@ -279,6 +285,7 @@ def decode_wan_spatial_tiled(
 
     for h_start, h_end in h_tiles:
         for w_start, w_end in w_tiles:
+            _ic_check()  # L9.525: Stop button
             if h_start == h0 and w_start == w0:
                 continue
             tile_lat = latents[:, :, :, h_start:h_end, w_start:w_end]

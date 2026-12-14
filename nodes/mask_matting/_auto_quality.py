@@ -28,6 +28,12 @@ Everything degrades gracefully when cv2 / scipy aren't available.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 from typing import Dict, List, Optional, Tuple
 
@@ -157,6 +163,7 @@ def preprocess_for_segmentation(
     B = out.shape[0]
 
     for b in range(B):
+        _ic_check()  # L9.525: Stop button
         rgb = (out[b].cpu().clamp(0, 1).numpy() * 255).astype(np.uint8)
         modified = False
 

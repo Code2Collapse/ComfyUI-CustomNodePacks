@@ -22,6 +22,12 @@ Features:
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from . import _interrupt_check as _IC
 from ._is_changed_util import hash_args_and_kwargs
 
@@ -1122,6 +1128,7 @@ class UnifiedSegmentation:
             collected: dict[int, torch.Tensor] = {}
             with _autocast(dtype, device):
                 for fidx, _oids, logits in video_pred.propagate_in_video(state):
+                    _ic_check()  # L9.525: Stop button
                     # logits: (num_obj, 1, H, W)
                     collected[fidx] = (logits[0, 0] > 0.0).float().cpu()
 
