@@ -33,6 +33,14 @@ from .propainter_bridge import (
     to_propainter_video,
 )
 from ._is_changed_util import hash_args_and_kwargs
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 log = logging.getLogger("MEC.propainter_temporal")
 
@@ -337,6 +345,7 @@ def _color_match(filled: torch.Tensor, original: torch.Tensor,
     inner, outer = _match_bands(mask)
     if mode == "reinhard":
         for f in range(out.shape[0]):
+            _ic_check()
             shifted = _transfer(out[f], original[f], inner[f], outer[f])
             if shifted is None:
                 continue
@@ -346,6 +355,7 @@ def _color_match(filled: torch.Tensor, original: torch.Tensor,
     ref_lab = _rgb_to_lab(original)
     tgt_lab = _rgb_to_lab(out)
     for f in range(out.shape[0]):
+        _ic_check()
         shifted_lab = _transfer(tgt_lab[f], ref_lab[f], inner[f], outer[f])
         if shifted_lab is None:
             continue
@@ -381,6 +391,7 @@ def _ssim_pair(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor) -> float:
 def _temporal_ssim_check(filled: torch.Tensor, mask: torch.Tensor) -> List[Tuple[int, int, float]]:
     out: List[Tuple[int, int, float]] = []
     for i in range(filled.shape[0] - 1):
+        _ic_check()
         joint = ((mask[i] + mask[i + 1]) > 0.5).to(filled.dtype)
         if joint.sum() < 16:
             continue

@@ -19,6 +19,14 @@ import math
 import cv2
 import numpy as np
 import torch
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 PRE_SIGMA = 1.0
 MIN_ROI_PX = 16
@@ -116,6 +124,7 @@ class SharpestFrameProxyMEC:
         proxy = src.clone() if sharpen_amount <= 0 else torch.empty_like(src)
         scores = []
         for t in range(n):
+            _ic_check()
             img = src[t].numpy()
             gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
             roi = None if rois is None else rois[0 if rois.shape[0] == 1 else t]

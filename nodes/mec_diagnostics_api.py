@@ -27,6 +27,15 @@ import time
 from collections import Counter, deque
 from typing import Any, Deque, Dict
 
+
+def _c2c_local_only(req, what: str = "This action"):
+    """L9.111: write/download routes answer only the ComfyUI page on this machine."""
+    try:
+        from ._local_ui_guard import refuse_remote
+    except ImportError:
+        from _local_ui_guard import refuse_remote
+    return refuse_remote(req, what)
+
 log = logging.getLogger("MEC.diagnostics_api")
 
 # ---------------------------------------------------------------------
@@ -201,6 +210,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/reload_patterns")
     async def _reload(_req):  # noqa: ARG001
+        _deny = _c2c_local_only(_req)
+        if _deny is not None:
+            return _deny
         try:
             from . import error_assistant as _ea  # type: ignore
         except Exception:
@@ -235,6 +247,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/settings")
     async def _set_settings(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         try:
             payload = await req.json()
         except Exception as e:
@@ -257,6 +272,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/clear")
     async def _clear(_req):  # noqa: ARG001
+        _deny = _c2c_local_only(_req)
+        if _deny is not None:
+            return _deny
         with _BUFFER_LOCK:
             _BUFFER.clear()
             _PATTERN_HITS.clear()
@@ -389,6 +407,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/error_assistant/test_tier")
     async def _ea_test_tier(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         try:
             payload = await req.json()
         except Exception as e:
@@ -627,6 +648,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/local_llm/download")
     async def _llm_download(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         import uuid
         try:
             payload = await req.json()
@@ -711,6 +735,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/local_llm/download_cancel")
     async def _llm_download_cancel(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         try:
             payload = await req.json()
         except Exception as e:
@@ -890,6 +917,9 @@ def register_routes(server) -> None:
 
     @routes.post("/mec/diagnostics/patterns/custom")
     async def _custom_add(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         import re as _re
         try:
             payload = await req.json()
@@ -930,6 +960,9 @@ def register_routes(server) -> None:
 
     @routes.delete("/mec/diagnostics/patterns/custom")
     async def _custom_remove(req):
+        _deny = _c2c_local_only(req)
+        if _deny is not None:
+            return _deny
         pid = req.query.get("id")
         if not pid:
             return web.json_response(_envelope_err(

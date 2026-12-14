@@ -27,6 +27,14 @@ import logging
 
 import numpy as np
 import torch
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +255,7 @@ class FluidShotEncoderMEC:
 
         prev_gray = None
         for i in range(B - 1):
+            _ic_check()
             a_t, b_t = images[i], images[i + 1]
             n_insert, flow = 0, None
             try:

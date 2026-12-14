@@ -27,6 +27,14 @@ import torch
 import torch.nn.functional as F
 
 from ._is_changed_util import hash_args_and_kwargs
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 logger = logging.getLogger("MEC.Paint")
 
@@ -652,6 +660,7 @@ class MECContextInpainter:
         pick = lambda t, i: t[i % t.shape[0]:i % t.shape[0] + 1]  # noqa: E731
         outs, dbgs = [], []
         for i in range(B):
+            _ic_check()
             o, d = self._blend_frame(pick(oi, i), pick(mm, i), pick(ii, i), crop_padding, blend_softness,
                                      mask_expansion_blend, enable_color_correction, enable_lightness_rescue,
                                      enable_differential_diffusion, sampling_mask_blur_size,

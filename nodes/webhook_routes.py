@@ -249,8 +249,14 @@ def register_routes(server) -> None:
         w = _inbound.get(wid)
         if w is None:
             return err("unknown webhook id", 404)
+        _secret = A.get_secret(_SEC_IN + wid)
+        if not _secret:                          # L9.111: no secret = nothing authenticates it -> local page only
+            _deny = _c2c_refuse_remote(request, "Triggering a webhook without a secret")
+            if _deny is not None:
+                _log_call("inbound", wid, "trigger", "unauthorized", "no secret; remote refused")
+                return _deny
         raw = await request.read()
-        if not verify(A.get_secret(_SEC_IN + wid), raw, request.headers.get("X-Hub-Signature-256", "")):
+        if not verify(_secret, raw, request.headers.get("X-Hub-Signature-256", "")):
             _log_call("inbound", wid, "trigger", "unauthorized")
             return err("invalid signature", 401)
         try:

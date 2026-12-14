@@ -26,6 +26,14 @@ import numpy as np
 import torch
 
 from ._is_changed_util import hash_args_and_kwargs
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 logger = logging.getLogger("MEC.TemporalConsistencyChecker")
 
@@ -235,6 +243,7 @@ class TemporalConsistencyCheckerMEC:
             img_cpu = None                                # frames that do not match the matte: score uncompensated
         compensated_any = False
         for i in range(B - 1):
+            _ic_check()
             a = seq_cpu[i]
             b = seq_cpu[i + 1]
             if actual_metric == "edge_stability":

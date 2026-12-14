@@ -48,6 +48,14 @@ from .mec_paint_suite import (
     _to_mask,
     MECContextInpainter,
 )
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 try:                                                       # A28 layout declarations (display only)
     from ._layout_decl import with_layout
 except ImportError:  # loaded as a plain file (tests): the same module by path, never an absolute import
@@ -591,6 +599,7 @@ class MECFaceFixer:
             inp_helper = MECContextInpainter()
 
             for fi in range(B):
+                _ic_check()
                 frame = img_b[fi].cpu().numpy()
                 fb_mask = None
                 if mask_np_full is not None:

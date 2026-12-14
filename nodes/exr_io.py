@@ -27,6 +27,14 @@ from typing import Any
 
 import numpy as np
 import torch
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 logger = logging.getLogger("MEC.EXRIO")
 
@@ -329,6 +337,7 @@ class SaveEXRMEC:
         if not ext:
             ext = ".exr"
         for i in range(B):
+            _ic_check()
             out_path = file_path if B == 1 else f"{stem}_{i + 1:04d}{ext}"
             rgb = image[i].cpu().numpy().astype(np.float32)
             extra = {}
