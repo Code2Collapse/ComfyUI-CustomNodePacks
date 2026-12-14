@@ -88,9 +88,10 @@ const PREDICATES = {
     subject_preset:       (s, m) => m && m !== "none",
     matter_model:         (s, m) => m && m !== "none",
 
-    // L9.530 a/b + Pre-Key Nuke Grade (analysis-only)
+    // L9.530 a/b/c + Pre-Key Nuke Grade (analysis-only)
     trimap_band_px:       (s, m, mode, sup, v) => !!v.refine_mode && v.refine_mode !== "off",
     smooth_strength:      (s, m, mode, sup, v) => !!v.temporal_smooth && v.temporal_smooth !== "off",
+    fg_despill_strength:  (s, m, mode, sup, v) => !!v.fg_decontam && v.fg_decontam !== "off",
     pre_lift:             (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
     pre_gamma:            (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
     pre_gain:             (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
@@ -166,7 +167,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -1010,6 +1011,8 @@ function openMaskOpsWindow(node) {
     trInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
     const tsInfo = document.createElement("div");
     tsInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    const fgInfo = document.createElement("div");
+    fgInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
     const lastInfoRaw = node.__c2cLastInfo || node.properties?.c2c_last_info;
     try {
         const parsed = typeof lastInfoRaw === "string" ? JSON.parse(lastInfoRaw) : lastInfoRaw;
@@ -1019,6 +1022,8 @@ function openMaskOpsWindow(node) {
         const ts = parsed?.temporal_smooth;
         if (ts?.skipped) tsInfo.textContent = `Temporal Smooth (EXP): skipped (${ts.skipped})`;
         else if (ts?.frames_blended != null) tsInfo.textContent = `Temporal Smooth (EXP): ${ts.frames_blended} frames blended (${ts.flow || "DIS"}, strength ${ts.strength})`;
+        const fg = parsed?.fg_decontam;
+        if (fg?.mode && fg.mode !== "off") fgInfo.textContent = `Clean FG (EXP): ${fg.mode}${fg.backing ? ` (${fg.backing})` : ""} · strength ${fg.despill_strength ?? 1}`;
     } catch (_e) { /* ignore */ }
     pMatting.appendChild(section("Edge Matting & Temporal",
         refineRow,
@@ -1027,6 +1032,9 @@ function openMaskOpsWindow(node) {
         mkSelect("Temporal Smooth (EXP)", "temporal_smooth"),
         mkSlider("Smooth Strength", "smooth_strength", 0, 1, 0.05),
         tsInfo.textContent ? tsInfo : null,
+        mkSelect("Clean FG (EXP)", "fg_decontam"),
+        mkSlider("FG Despill Strength", "fg_despill_strength", 0, 1, 0.05),
+        fgInfo.textContent ? fgInfo : null,
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),

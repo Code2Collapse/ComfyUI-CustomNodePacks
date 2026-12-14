@@ -224,7 +224,7 @@ function apply(node) {
 /** The switches whose value a rule reads: a fixed core set plus every switch the spec's toggle rules name (those
  *  are known only once the spec is fetched). */
 const FIXED_SWITCHES = [
-    "segmenter", "matter", "pipeline", "backend", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode",
+    "segmenter", "matter", "pipeline", "backend", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam",
     "enable_luma_key", "enable_advanced_trimap", "enable_diagnose",
     "robust_propagation", "auto_quality", "post_refine", "despill",
     "lightwrap_strength", "edge_mode",
