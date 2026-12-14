@@ -88,9 +88,13 @@ const PREDICATES = {
     subject_preset:       (s, m) => m && m !== "none",
     matter_model:         (s, m) => m && m !== "none",
 
-    // L9.530 a/b: temporal-guided trimap band refine + flow-warped EMA alpha smoothing
+    // L9.530 a/b + Pre-Key Nuke Grade (analysis-only)
     trimap_band_px:       (s, m, mode, sup, v) => !!v.refine_mode && v.refine_mode !== "off",
     smooth_strength:      (s, m, mode, sup, v) => !!v.temporal_smooth && v.temporal_smooth !== "off",
+    pre_lift:             (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
+    pre_gamma:            (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
+    pre_gain:             (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
+    pre_saturation:       (s, m, mode, sup, v) => v.pre_grade_mode === "manual" || v.pre_grade_mode === "auto_plus_manual",
 
     // post_refine dependents
     refine_radius:        (s, m, mode, sup, v) => v.post_refine && v.post_refine !== "none",
@@ -162,7 +166,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -900,6 +904,16 @@ function openMaskOpsWindow(node) {
         mkSelect("Auto Anchor", "anchor_frame_auto"),
         mkSelect("Offload VRAM", "offload"),
     ));
+    const preGradeControls = [
+        mkSelect("Pre-Grade Mode", "pre_grade_mode"),
+        mkSlider("Lift (Shadows)", "pre_lift", -0.5, 0.5, 0.01),
+        mkSlider("Gamma (Midtones)", "pre_gamma", 0.2, 4.0, 0.05),
+        mkSlider("Gain (Highlights)", "pre_gain", 0.2, 4.0, 0.05),
+        mkSlider("Saturation", "pre_saturation", 0.0, 3.0, 0.05),
+    ].filter(Boolean);
+    if (preGradeControls.length) {
+        pTarget.appendChild(section("Pre-Key Grade (Analysis Only)", ...preGradeControls));
+    }
     const picksW = getW("picks");
     if (picksW) {
         const info = document.createElement("div");
