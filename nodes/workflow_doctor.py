@@ -168,9 +168,86 @@ RULES: List[Dict[str, str]] = [
      "title": "Two outputs share a filename prefix",
      "description": "Two active save nodes write with the same filename_prefix, so their files interleave "
                     "in one numbered sequence."},
+    {"id": "rule_provider_failed", "severity": "info",
+     "title": "A pack's Doctor rules could not run",
+     "description": "A registered rule provider raised an error; its checks were skipped for this graph level. "
+                    "The other checks are unaffected."},
 ]
 
 _RULES_BY_ID = {r["id"]: r for r in RULES}
+_SEVERITIES = ("error", "warning", "info", "optimization")
+
+# ------------------------------------------------- L9.83 S8: pack rule providers
+# A pack adds its own static checks without touching this file:
+#     register_rules("minimax_h3", [{"id": "h3_off_grid", "severity": "warning", "title": ..., "description": ...}],
+#                    check)
+# check(nodes, links) gets deep copies of ONE graph level (root or one subgraph definition; vault-protected nodes are
+# never passed) and returns finding dicts {"id", "node_id", "node_type", "detail", "fix_hint", "fix"?}. Only ids the
+# provider registered are accepted. A provider that raises yields one rule_provider_failed info finding.
+_PROVIDERS: Dict[str, Dict[str, Any]] = {}
+_BUILTIN_RULE_IDS = frozenset(_RULES_BY_ID)
+
+
+def register_rules(provider_id: str, rules: List[Dict[str, Any]], check: Any) -> None:
+    """Register (or replace) a pack's rules. Raises ValueError on a bad rule or an id another provider owns."""
+    if not isinstance(provider_id, str) or not provider_id.strip():
+        raise ValueError("provider_id must be a non-empty string")
+    if not callable(check):
+        raise ValueError(f"{provider_id}: check must be callable")
+    clean: List[Dict[str, str]] = []
+    for r in rules or []:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"]:
+            raise ValueError(f"{provider_id}: every rule needs a string id")
+        if r.get("severity") not in _SEVERITIES:
+            raise ValueError(f"{provider_id}: rule {r['id']} severity must be one of {_SEVERITIES}")
+        owner = next((pid for pid, p in _PROVIDERS.items() if r["id"] in p["ids"]), None)
+        if r["id"] in _BUILTIN_RULE_IDS or (owner is not None and owner != provider_id):
+            raise ValueError(f"{provider_id}: rule id {r['id']} is already registered")
+        clean.append({"id": r["id"], "severity": r["severity"], "title": str(r.get("title") or r["id"]),
+                      "description": str(r.get("description") or ""), "provider": provider_id})
+    if len({r["id"] for r in clean}) != len(clean):
+        raise ValueError(f"{provider_id}: duplicate rule ids")
+    unregister_rules(provider_id)
+    _PROVIDERS[provider_id] = {"ids": frozenset(r["id"] for r in clean), "check": check}
+    for r in clean:
+        RULES.append(r)
+        _RULES_BY_ID[r["id"]] = r
+
+
+def unregister_rules(provider_id: str) -> bool:
+    p = _PROVIDERS.pop(provider_id, None)
+    if p is None:
+        return False
+    RULES[:] = [r for r in RULES if r["id"] not in p["ids"]]
+    for rid in p["ids"]:
+        _RULES_BY_ID.pop(rid, None)
+    return True
+
+
+def _run_providers(nodes: List[Dict[str, Any]], links: List[Any]) -> List[Dict[str, Any]]:
+    import copy
+    out: List[Dict[str, Any]] = []
+    for pid, p in list(_PROVIDERS.items()):
+        try:
+            raw = p["check"](copy.deepcopy(nodes), copy.deepcopy(links)) or []
+        except Exception as e:  # noqa: BLE001
+            log.warning("[workflow_doctor] rule provider %s failed: %s", pid, e)
+            f = _finding("rule_provider_failed", detail=f"{pid}: {type(e).__name__}: {e}"[:300],
+                         fix_hint="Report this to the pack that registered the rules.")
+            f["provider"] = pid
+            out.append(f)
+            continue
+        for r in raw:
+            if not isinstance(r, dict) or r.get("id") not in p["ids"]:
+                log.warning("[workflow_doctor] provider %s returned an unregistered finding: %r", pid,
+                            r.get("id") if isinstance(r, dict) else type(r).__name__)
+                continue
+            fx = r.get("fix") if isinstance(r.get("fix"), dict) else None
+            f = _finding(r["id"], node_id=r.get("node_id"), node_type=r.get("node_type"),
+                         detail=str(r.get("detail") or ""), fix_hint=str(r.get("fix_hint") or ""), fix=fx)
+            f["provider"] = pid
+            out.append(f)
+    return out
 
 
 def _finding(rule_id: str, *, node_id: Optional[int] = None,
@@ -803,6 +880,7 @@ def analyze(workflow: Dict[str, Any], context: Optional[Dict[str, Any]] = None) 
     for n in vault_root:
         findings.append(_vault_finding(n, int(n.get("id", -1))))
     findings.extend(_check_dependencies([n for n in root_nodes if not _is_vault_node(n)], dep))
+    findings.extend(_run_providers([n for n in root_nodes if not _is_vault_node(n)], _normalize_links(workflow)))
     if not defs:
         res["summary"] = _summarize(findings)
         return res
@@ -840,6 +918,7 @@ def analyze(workflow: Dict[str, Any], context: Optional[Dict[str, Any]] = None) 
             local.extend(_check_interface(defn, inner_all, inner_links, name))
             local.extend(_check_instances(inner, defs))
             local.extend(_check_dependencies(inner, dep))
+            local.extend(_run_providers(inner, inner_links))
             for n in inner_all:
                 if _is_vault_node(n):
                     local.append(_vault_finding(n, int(n.get("id", -1))))
@@ -1511,3 +1590,18 @@ def register_routes(server: Any) -> None:
 
     # the info line names only routes that really registered
     log.info("[workflow_doctor] Routes registered: %s", ", ".join(registered))
+
+
+# L9.83 S8: CNP's own providers (guarded: a provider that fails to import changes nothing else)
+try:
+    from . import workflow_doctor_media as _wd_media  # type: ignore
+except ImportError:
+    try:
+        import workflow_doctor_media as _wd_media  # type: ignore  # tests: nodes/ on sys.path
+    except ImportError as _e:  # noqa: F841
+        _wd_media = None
+if _wd_media is not None:
+    try:
+        _wd_media.register(register_rules, _named_widget)
+    except Exception as _e:  # noqa: BLE001
+        log.warning("[workflow_doctor] media rules not registered: %s", _e)
