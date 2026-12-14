@@ -112,19 +112,7 @@ export const CARDS = {
     MiniMaxH3_ImageAndReferenceToVideo: (d) => autoRows(d, {
         units: { width: "px", height: "px", length: "f" },
     }),
-    // Hero high-input VFX nodes across CNP, H3-Suite, NukeNodePack, WanAnimatePreprocessV2
-    SaveVideoC2C: (d) => autoRows(d, {
-        units: { frame_rate: "fps", crf: "", quality: "%" },
-        more: listSecondaryInputs(d, ["filename_prefix", "format", "frame_rate", "save_output", "pingpong", "loop_count"]),
-        moreLabel: "Codec, Color & Metadata",
-    }),
-    InpaintCropProMEC: (d) => autoRows(d, {
-        units: { context_expand_pixels: "px", mask_expand_pixels: "px", mask_blend_pixels: "px",
-            output_target_width: "px", output_target_height: "px", force_width: "px", force_height: "px" },
-        more: listSecondaryInputs(d, ["mode", "context_expand_factor", "context_expand_pixels", "mask_expand_pixels",
-            "mask_blend_pixels", "output_resize_to_target_size", "output_target_width", "output_target_height"]),
-        moreLabel: "Advanced Crop & Mask",
-    }),
+    // Hero high-input VFX nodes across H3-Suite, NukeNodePack, WanAnimatePreprocessV2
     PoseAndFaceDetectionV2: (d) => autoRows(d, {
         more: listSecondaryInputs(d, ["width", "height", "detect_body", "detect_hand", "detect_face",
             "include_face", "face_crop_scale", "confidence_threshold"]),
@@ -157,6 +145,22 @@ export const CARDS = {
 };
 
 const WIDGET_TYPES = new Set(["INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"]);
+const SECTION_WIDGETS = new Set(["_c2c_sections", "_c2c_layout_sections"]);
+
+/** True when a node type already owns a collapsible section layout (_c2c_sections / _c2c_layout_sections). */
+export function hasSectionLayout(nodeData, node = null) {
+    if (node?.widgets?.some((w) => SECTION_WIDGETS.has(w?.name))) return true;
+    const name = nodeData?.name || (node ? typeOf(node) : "");
+    if (name && globalThis.__c2cVisibilityOwners?.has?.(name)) return true;
+    const inp = nodeData?.input || {};
+    for (const part of ["required", "optional"]) {
+        for (const spec of Object.values(inp[part] || {})) {
+            const o = Array.isArray(spec) && spec[1] && typeof spec[1] === "object" ? spec[1] : null;
+            if (o?.c2c_section) return true;
+        }
+    }
+    return false;
+}
 
 function inputSpecEntries(nodeData) {
     const inp = nodeData?.input || {};
@@ -389,6 +393,7 @@ export function mountCard(node) {
     if (!cardsOn() || !node || node.__c2cCard || node.__c2cCardGone) return null;
     const d = node.constructor?.nodeData;
     if (!d || !c2cFolder(d)) return null;
+    if (hasSectionLayout(d, node)) return null;
     const make = CARDS[typeOf(node)];
     const rows = make ? make(d) : buildUniversalRows(d);
     if (!rows || !rows.length) return null;
@@ -520,6 +525,7 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!c2cFolder(nodeData)) return;
         try { installHelpBadge(nodeType); } catch (err) { __c2cReport("c2c_widget_cards", err); }
+        if (hasSectionLayout(nodeData)) return;
         if (CARDS[nodeData?.name] || inputSpecEntries(nodeData).length > 0) {
             installCardLifecycle(nodeType);
         }
