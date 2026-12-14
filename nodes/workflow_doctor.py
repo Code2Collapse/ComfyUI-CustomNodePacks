@@ -155,6 +155,19 @@ RULES: List[Dict[str, str]] = [
     {"id": "missing_executable", "severity": "error",
      "title": "Required program not found",
      "description": "A node needs an external program (e.g. ffmpeg) that is not on PATH or configured."},
+    # ---- L9.83 S7: resource + output rules (static; memory figures are estimates, never measurements)
+    {"id": "duplicate_model_load", "severity": "optimization",
+     "title": "Same model loaded twice",
+     "description": "Two active loader nodes of the same type load the same file with the same settings; "
+                    "wire one loader to both consumers to save memory and load time."},
+    {"id": "large_decode_estimate", "severity": "info",
+     "title": "Large decoded batch (estimate)",
+     "description": "Width x height x frames of an empty latent implies a large decoded IMAGE tensor "
+                    "(float32 RGB estimate, excludes model weights and activations)."},
+    {"id": "duplicate_output_prefix", "severity": "info",
+     "title": "Two outputs share a filename prefix",
+     "description": "Two active save nodes write with the same filename_prefix, so their files interleave "
+                    "in one numbered sequence."},
 ]
 
 _RULES_BY_ID = {r["id"]: r for r in RULES}
@@ -591,6 +604,7 @@ def _analyze_flat(workflow: Dict[str, Any]) -> Dict[str, Any]:
     findings.extend(_check_lora_strength_sum(nodes))
     findings.extend(_check_sdxl_resolution(nodes, checkpoint_families))
     findings.extend(_check_vae_unet_family(nodes, links))
+    findings.extend(_check_resources_outputs(nodes))
 
     # ---------- LoRA stack depth
     if stats["loras"] > 5:
@@ -1087,6 +1101,113 @@ def _trace_unet_family(by_id: Dict[int, Dict[str, Any]],
 
 
 # ------------------------------------------------------------ helpers
+# ------------------------------------------------ L9.83 S7: resources + outputs
+_LOADER_EXCLUDE_WORDS = ("lora",)       # LoRA loaders patch a model chain: same file twice can be intended
+_LARGE_DECODE_BYTES = 4 * 1024 ** 3     # 4 GiB of float32 RGB frames
+_EMPTY_LATENT_FRAMES = ("length", "num_frames", "frames", "video_frames")
+_SAVE_PREFIX_WIDGET = "filename_prefix"
+
+
+def _active(n: Dict[str, Any]) -> bool:
+    return n.get("mode") not in (2, 4)    # 2 = muted, 4 = bypassed
+
+
+def _named_widget(n: Dict[str, Any], name: str) -> Any:
+    """Widget by name incl. dict widgets_values (VHS style); then the positional lookup."""
+    wv = n.get("widgets_values")
+    if isinstance(wv, dict):
+        return wv.get(name)
+    return _widget_value(n, (name,))
+
+
+def _is_model_loader(n: Dict[str, Any]) -> bool:
+    t = str(n.get("type") or "")
+    tl = t.lower()
+    if "loader" not in tl or any(w in tl for w in _LOADER_EXCLUDE_WORDS):
+        return False
+    wv = n.get("widgets_values")
+    vals = list(wv.values()) if isinstance(wv, dict) else (wv if isinstance(wv, list) else [])
+    return any(_looks_like_model_file(v) for v in vals)
+
+
+def _int_or_none(v: Any) -> Optional[int]:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
+def _check_resources_outputs(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """S7 rules on ONE graph level. Read-only: no fix payloads that rewire links (only the reversible
+    set_widget kind is offered, for a renamed output prefix)."""
+    import json as _json
+    out: List[Dict[str, Any]] = []
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for n in nodes:
+        if _active(n) and _is_model_loader(n):
+            try:
+                key = str(n.get("type")) + "|" + _json.dumps(n.get("widgets_values"), sort_keys=True, default=str)
+            except Exception:  # noqa: BLE001
+                continue
+            groups.setdefault(key, []).append(n)
+    for grp in groups.values():
+        if len(grp) < 2:
+            continue
+        ids = [int(n.get("id", -1)) for n in grp]
+        files = [v for v in (grp[0].get("widgets_values") or []) if _looks_like_model_file(v)] \
+            if isinstance(grp[0].get("widgets_values"), list) else \
+            [v for v in grp[0]["widgets_values"].values() if _looks_like_model_file(v)]
+        out.append(_finding(
+            "duplicate_model_load", node_id=ids[1], node_type=str(grp[0].get("type")),
+            detail=f"Nodes {ids} load {files[0] if files else 'the same file'} with identical settings.",
+            fix_hint=f"Keep #{ids[0]} and connect its outputs to the consumers of the others."))
+
+    for n in nodes:
+        if not _active(n):
+            continue
+        w = _int_or_none(_named_widget(n, "width"))
+        h = _int_or_none(_named_widget(n, "height"))
+        if w is None or h is None or "latent" not in str(n.get("type") or "").lower():
+            continue
+        frames = _int_or_none(_named_widget(n, "batch_size")) or 1
+        for k in _EMPTY_LATENT_FRAMES:
+            f = _int_or_none(_named_widget(n, k))
+            if f:
+                frames *= f
+                break
+        est = w * h * 3 * 4 * frames
+        if est >= _LARGE_DECODE_BYTES:
+            nid = int(n.get("id", -1))
+            out.append(_finding(
+                "large_decode_estimate", node_id=nid, node_type=str(n.get("type")),
+                detail=f"Estimate: {w}x{h} x {frames} frame(s) decode to about {est / 1024 ** 3:.1f} GiB "
+                       "as float32 RGB (not measured; model weights and activations not included).",
+                fix_hint="Decode in chunks (tiled / batched VAE decode) or lower the frame count or resolution."))
+
+    seen: Dict[str, int] = {}
+    for n in nodes:
+        if not _active(n):
+            continue
+        t = str(n.get("type") or "")
+        if "save" not in t.lower() and "combine" not in t.lower():
+            continue
+        prefix = _named_widget(n, _SAVE_PREFIX_WIDGET)
+        if prefix is None and isinstance(n.get("widgets_values"), list) and t in _OUTPUT_TYPES \
+                and n["widgets_values"] and isinstance(n["widgets_values"][0], str):
+            prefix = n["widgets_values"][0]   # SaveImage-style: filename_prefix is the first widget
+        if not isinstance(prefix, str) or not prefix:
+            continue
+        nid = int(n.get("id", -1))
+        if prefix not in seen:
+            seen[prefix] = nid
+            continue
+        new = f"{prefix}_{nid}"
+        out.append(_finding(
+            "duplicate_output_prefix", node_id=nid, node_type=t,
+            detail=f"#{nid} and #{seen[prefix]} both save with filename_prefix '{prefix}'.",
+            fix_hint=f"Give #{nid} its own prefix, e.g. '{new}'.",
+            fix={"kind": "set_widget", "node_id": nid, "widget": _SAVE_PREFIX_WIDGET, "value": new,
+                 "label": f"Set filename_prefix='{new}' on {t} #{nid}"}))
+    return out
+
+
 def _approx_batch_size(nodes: List[Dict[str, Any]]) -> int:
     """Heuristic batch-size for the graph. Looks at EmptyLatentImage.batch_size,
     VHS_LoadVideo.frame_load_cap, and any node with a 'batch_size' widget."""
