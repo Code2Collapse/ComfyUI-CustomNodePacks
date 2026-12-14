@@ -110,6 +110,18 @@ def _complete(path: str) -> bool:
         return False
 
 
+def _register(folder: str) -> None:
+    """Make models/<folder> a known model folder. Core ComfyUI has no "sam2" key: it came only from another pack, so on a
+    PC with just this pack an installed SAM 2.1 was never found (live check L9.519, 2026-12-14)."""
+    import folder_paths
+    if folder in getattr(folder_paths, "folder_names_and_paths", {}):
+        return
+    try:
+        folder_paths.add_model_folder_path(folder, os.path.join(folder_paths.models_dir, folder))
+    except Exception as exc:  # noqa: BLE001 - an old core without the helper: the lookup below just finds nothing
+        log.debug("register %s: %s", folder, exc)
+
+
 def _files(entry: Entry) -> List[str]:
     """Paths of the entry's files on this PC, best name first, also from subfolders and extra model folders."""
     if entry.id == "sam3.1":                                           # the viewer's rule: sam3.1/, sam3/, checkpoints/
@@ -120,9 +132,10 @@ def _files(entry: Entry) -> List[str]:
             log.debug("sam checkpoints: %s", exc)
             return []
     import folder_paths
+    _register(entry.folder)
     try:
         names = list(folder_paths.get_filename_list(entry.folder))
-    except Exception:  # noqa: BLE001 - the key is registered by mask_matting; a bare test has none
+    except Exception:  # noqa: BLE001 - a bare test has no folder_paths keys
         names = []
     got = []
     for want in entry.files:
@@ -146,6 +159,7 @@ def path_of(model_id: str) -> Optional[str]:
 def _target(entry: Entry) -> str:
     """The folder a download goes to. "diffusion_models" lists models/unet first; the folder with the key's name wins."""
     import folder_paths
+    _register(entry.folder)
     try:
         dirs = list(folder_paths.get_folder_paths(entry.folder))
     except Exception:  # noqa: BLE001
