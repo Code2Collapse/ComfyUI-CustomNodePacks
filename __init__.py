@@ -1041,6 +1041,15 @@ try:
 except Exception:
     pass  # Server not available
 
+# L9.537: Mask Placement track preview (POST /c2c/mask_placement/track_preview, local only)
+try:
+    import server as _comfy_server_mpt
+    _register_mpt_routes, = _c2c_try_import(".nodes._mask_placement_routes", "register_routes")
+    if _register_mpt_routes is not None:
+        _register_mpt_routes(_comfy_server_mpt.PromptServer.instance)
+except Exception:
+    pass  # Server not available
+
 # L9.402: Video Frame Player float pixel readout (GET /c2c/vfp/pixel)
 try:
     import server as _comfy_server_vfp

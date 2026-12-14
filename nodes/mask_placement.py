@@ -37,9 +37,13 @@ log = logging.getLogger("C2C.MaskPlacement")
 try:
     from ._mask_deform import SCALE_ANCHORS, SCALE_MODES
     from ._mask_zorder import Z_ORDER_MODES, contact_band, decide, parse_z_keys, split_object_masks
+    from ._mask_placement_track import (TRACK_POINT_MODES, animation_at, animation_matrix, parse_animation_keys,
+                                        parse_track_points, point_track_transforms)
 except ImportError:  # pragma: no cover - loaded outside the pack
     from _mask_deform import SCALE_ANCHORS, SCALE_MODES  # type: ignore
     from _mask_zorder import Z_ORDER_MODES, contact_band, decide, parse_z_keys, split_object_masks  # type: ignore
+    from _mask_placement_track import (TRACK_POINT_MODES, animation_at, animation_matrix,  # type: ignore
+                                       parse_animation_keys, parse_track_points, point_track_transforms)
 
 try:
     import cv2
@@ -624,11 +628,29 @@ class MaskPlacementMEC:
                 "z_hysteresis_frames": ("INT", {"default": 3, "min": 1, "max": 120, "step": 1,
                     "tooltip": "A depth flip must hold this many touching frames in a row before the order switches "
                                "(stops flicker when both are at nearly the same depth)."}),
+                # L9.537 Phase 2: appended last; every default = exactly as before
+                "track_points": (list(TRACK_POINT_MODES), {"default": TRACK_POINT_MODES[0],
+                    "tooltip": "Match-move from track points (wins over track_mode on a clip). quad (as before) = "
+                               "track_mode decides. 1-point = position only; 2-point = position + scale + rotation; "
+                               "4-point = corner pin (homography). Each point follows the image detail in a small "
+                               "window (Lucas-Kanade, no model); a lost point holds and info says so."}),
+                "track_points_json": ("STRING", {"default": "",
+                    "tooltip": "Track points [[x, y], ...] in anchor-frame pixels (1, 2 or 4 of them). Empty = from "
+                               "the quad: its centre (1), TL + BR corners (2), all 4 corners (4)."}),
+                "track_window_px": ("INT", {"default": 31, "min": 7, "max": 201, "step": 2,
+                    "tooltip": "Size of the square window of detail each track point follows (px)."}),
+                "animation_keys_json": ("STRING", {"default": "", "multiline": True,
+                    "tooltip": "Relative animation on top of the track (or the static placement). Empty = none. "
+                               "{\"keys\": [{\"frame\": f, \"dx\": px, \"dy\": px, \"scale\": 1.0, \"rot\": "
+                               "degrees, \"ease\": \"linear\"|\"ease_in\"|\"ease_out\"|\"ease_in_out\"|\"hold\"}]}. "
+                               "Scale/rot are about the placement's centre; the ease of a key shapes the move to the "
+                               "next key; frames outside the keys hold the nearest key."}),
             },
         }
 
-    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE", "STRING", "MASK", "MASK")
-    RETURN_NAMES = ("masks", "placed_rgb", "overlay_preview", "info", "occluder", "contact_region")
+    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE", "STRING", "MASK", "MASK", "IMAGE", "MASK")
+    RETURN_NAMES = ("masks", "placed_rgb", "overlay_preview", "info", "occluder", "contact_region", "placed_plate",
+                    "tracked_mask")
     OUTPUT_TOOLTIPS = (
         "Per-frame placed alpha (B,H,W float 0..1). Feed to inpaint/composite.",
         "Per-frame RGB of the placed source pixels over black (use with `masks` to composite).",
@@ -638,6 +660,9 @@ class MaskPlacementMEC:
         "when neither is wired. `masks` = placed alpha x (1 - occluder); placed_rgb is not changed.",
         "Where the placement and each object_masks object touch (dilated intersection, contact_band_px); all zeros "
         "without object_masks. Use it as the inpaint mask to regenerate only the grip.",
+        "The input frames with placed_rgb composited over them by `masks` (holdout applied): plate x (1 - masks) + "
+        "placed_rgb x masks. Without source pixels it is the plate unchanged.",
+        "The tracked placement alpha BEFORE the occluder holdout (B,H,W 0..1); `masks` = this x (1 - occluder).",
     )
     FUNCTION = "execute"
     CATEGORY = "MEC/Masking"
@@ -699,12 +724,16 @@ class MaskPlacementMEC:
                 depth_near_is_white=True, depth_softness=0.02, scale_mode="off", scale_along=1.0, scale_across=1.0,
                 scale_anchor="centre", pose_keypoints=None, pose_scale_json="", include_vacated=False,
                 object_masks=None, z_order_mode="scalar (as before)", z_keys_json="", contact_band_px=12,
-                z_hysteresis_frames=3):
+                z_hysteresis_frames=3, track_points=TRACK_POINT_MODES[0], track_points_json="",
+                track_window_px=31, animation_keys_json=""):
         scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
                  "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated,
                  # L9.463 P2 rides along in the same dict (no positional signature change)
                  "z": {"objects": object_masks, "mode": z_order_mode, "keys": z_keys_json,
-                       "band": contact_band_px, "hyst": z_hysteresis_frames}}
+                       "band": contact_band_px, "hyst": z_hysteresis_frames},
+                 # L9.537 Phase 2 rides along too
+                 "p2": {"points": track_points, "points_json": track_points_json, "window": track_window_px,
+                        "anim": animation_keys_json}}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
@@ -736,6 +765,12 @@ class MaskPlacementMEC:
                       depth_near_is_white=True, depth_softness=0.02, scale=None):
         mesh = parse_mesh_keyframes(mesh_keyframes_json)     # L9.172: malformed -> ValueError before any work
         zcfg = (scale or {}).pop("z", None) if isinstance(scale, dict) else None
+        p2 = (scale or {}).pop("p2", None) if isinstance(scale, dict) else None
+        p2 = p2 or {"points": TRACK_POINT_MODES[0], "points_json": "", "window": 31, "anim": ""}
+        if p2["points"] not in TRACK_POINT_MODES:
+            raise ValueError(f"MaskPlacementMEC: track_points '{p2['points']}' is unknown; use one of "
+                             f"{list(TRACK_POINT_MODES)}.")
+        anim = parse_animation_keys(p2["anim"])              # L9.537: malformed -> ValueError before any work
         if zcfg is not None and zcfg["mode"] not in Z_ORDER_MODES:
             raise ValueError(f"MaskPlacementMEC: z_order_mode '{zcfg['mode']}' is unknown; use one of "
                              f"{list(Z_ORDER_MODES)}.")
@@ -820,8 +855,32 @@ class MaskPlacementMEC:
             if held:
                 note = (f"{held} of {B} frame(s) held the last placement (too little trackable detail inside the "
                         "quad). Place the quad over textured content, or use landmark_lock for a face or body.")
+        point_info: Optional[Dict[str, Any]] = None
+        if p2["points"] != TRACK_POINT_MODES[0] and B > 1:
+            # L9.537 Phase 2: point match-move wins over track_mode
+            pts0 = parse_track_points(p2["points_json"], p2["points"], corners, W, H)
+            mats, frame_status, where = point_track_transforms(images_np, int(anchor_frame), p2["points"], pts0,
+                                                               int(p2["window"]))
+            effective = f"point_track ({p2['points']})"
+            held = sum(s.startswith("held") for s in frame_status)
+            note = (f"{held} of {B} frame(s) held the last placement (a track point lost its detail)." if held
+                    else "")
+            point_info = {"mode": p2["points"], "points": pts0.tolist(), "window_px": int(p2["window"]),
+                          "held_frames": int(held), "points_per_frame": [[[round(v, 2) for v in p] for p in f]
+                                                                         for f in where]}
         if note:
             log.info("MaskPlacementMEC: %s", note)
+        use_mats = effective != "static"
+        if anim is not None:
+            # L9.537: relative animation keys on top of the track (static: on top of the one placement)
+            if not use_mats:
+                mats = [np.eye(3)] * B
+            q32 = np.asarray(corners, np.float64)[None]
+            new_mats = []
+            for i in range(B):
+                c = cv2.perspectiveTransform(q32, np.asarray(mats[i], np.float64))[0].mean(0)
+                new_mats.append(animation_matrix(*animation_at(anim, i), centre=c) @ np.asarray(mats[i], np.float64))
+            mats, use_mats = new_mats, True
 
         if mesh is not None:
             # L9.172: the animated mesh replaces the quad for warping; tracking (computed from the quad above) moves
@@ -837,7 +896,7 @@ class MaskPlacementMEC:
                 except ImportError:
                     pass
                 pts = mesh_points_at(mesh["keys"], i, mesh["interp"])
-                if effective in ("landmark_lock", "object_track"):
+                if use_mats:
                     pts = cv2.perspectiveTransform(pts[None].astype(np.float64), np.asarray(mats[i], np.float64))[0]
                 a = mesh_warp(alpha_crop, pts, rows, cols, W, H)
                 if feather > 0.5:
@@ -846,7 +905,7 @@ class MaskPlacementMEC:
                 masks[i] = np.clip(a, 0.0, 1.0)
                 placed[i] = mesh_warp(rgb_crop, pts, rows, cols, W, H) if rgb_crop is not None else 0.0
                 quads.append(mesh_boundary(pts, rows, cols))
-        elif effective in ("landmark_lock", "object_track"):
+        elif use_mats:
             src_rect3 = quad_rect
             masks = np.empty((B, H, W), np.float32)
             placed = np.empty((B, H, W, 3), np.float32)
@@ -882,11 +941,11 @@ class MaskPlacementMEC:
             for i in range(B):
                 if mesh is not None:
                     pts = mesh_points_at(mesh["keys"], i, mesh["interp"])
-                    if effective in ("landmark_lock", "object_track"):
+                    if use_mats:
                         pts = cv2.perspectiveTransform(pts[None].astype(np.float64), np.asarray(mats[i], np.float64))[0]
                     a = mesh_warp(alpha0, pts, mesh["rows"], mesh["cols"], W, H)
                 else:
-                    Ht0 = (mats[i] @ Hm0) if effective in ("landmark_lock", "object_track") else Hm0
+                    Ht0 = (mats[i] @ Hm0) if use_mats else Hm0
                     a = cv2.warpPerspective(alpha0.astype(np.float32), Ht0, (W, H), flags=cv2.INTER_LINEAR,
                                             borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
                 if feather > 0.5:
@@ -895,6 +954,7 @@ class MaskPlacementMEC:
                 vac[i] = np.maximum(np.clip(a, 0.0, 1.0), masks[i])
             masks = vac
 
+        tracked = masks                                       # L9.537: tracked_mask = before the holdout
         # L9.172: occlusion - things in front of the placement cut it out of `masks` (placed_rgb unchanged).
         occ = np.zeros((B, H, W), np.float32)
         occ_info: Optional[Dict[str, Any]] = None
@@ -964,6 +1024,12 @@ class MaskPlacementMEC:
         # editor backdrop frame is taken first.
         _bk = min(int(anchor_frame), B - 1)
         backdrop = images_np[_bk].copy()
+        # L9.537: placed_plate, before the overlay is drawn into images_np
+        if rgb_crop is not None:
+            m3 = np.asarray(masks, np.float32)[..., None]
+            plate = images_np * (1.0 - m3) + np.asarray(placed, np.float32) * m3
+        else:
+            plate = images_np.copy()
         overlay = images_np
         tint = np.zeros_like(overlay[0])
         tint[..., 1] = 1.0
@@ -1013,6 +1079,10 @@ class MaskPlacementMEC:
             info_d["scale"] = scale_info
         if z_info is not None:                        # L9.463 P2: new key only when the feature is on
             info_d["z_order"] = z_info
+        if point_info is not None:                    # L9.537: new keys only when the feature is on
+            info_d["point_track"] = point_info
+        if anim is not None:
+            info_d["animation"] = {"keys": len(anim), "frames": [k["frame"] for k in anim]}
         info = json.dumps(info_d)
 
         # Anchor-frame preview for the editor backdrop (b64, downscaled).
@@ -1045,6 +1115,8 @@ class MaskPlacementMEC:
                 info,
                 torch.from_numpy(occ).float(),
                 torch.from_numpy(contact).float(),        # L9.463 P2: appended output (old links 0-4 unchanged)
+                torch.from_numpy(np.ascontiguousarray(plate)).float(),   # L9.537: appended outputs 6-7
+                _np_to_tensor(tracked),
             ),
         }
 
@@ -1097,4 +1169,6 @@ APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "pla
                       "scale_mode", "scale_along", "scale_across", "scale_anchor", "pose_keypoints", "pose_scale_json",
                       "include_vacated",
                       # L9.463 P2
-                      "object_masks", "z_order_mode", "z_keys_json", "contact_band_px", "z_hysteresis_frames")
+                      "object_masks", "z_order_mode", "z_keys_json", "contact_band_px", "z_hysteresis_frames",
+                      # L9.537 Phase 2
+                      "track_points", "track_points_json", "track_window_px", "animation_keys_json")
