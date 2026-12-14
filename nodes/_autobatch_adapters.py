@@ -512,7 +512,7 @@ def run_chunks(adapter: ChunkAdapter, original: Callable[..., Any], args: Mappin
     n, lo = int(plan["n"]), max(1, int(plan.get("min_chunk", 1)))
     chunk = max(lo, min(int(chunk), n))
     parts: list[tuple[Any, ...]] = []
-    s, calls, sizes = 0, 0, []
+    s, calls, sizes, ooms = 0, 0, [], 0
     while s < n:
         e = min(n, s + chunk)
         if 0 < n - e < lo:              # never leave a tail below the legal minimum: fold it into this chunk
@@ -525,13 +525,15 @@ def run_chunks(adapter: ChunkAdapter, original: Callable[..., Any], args: Mappin
                 if on_oom is not None:
                     on_oom(chunk, new)
                 chunk = new
+                ooms += 1
                 continue
             raise
         parts.append(_result_values(res))
         calls += 1
         sizes.append(e - s)
         s = e
-    return _merge(parts, list(plan["outputs"]), sizes), {"chunks": calls, "chunk_sizes": sizes, "final_chunk": chunk}
+    return _merge(parts, list(plan["outputs"]), sizes), {"chunks": calls, "chunk_sizes": sizes, "final_chunk": chunk,
+                                                         "oom_retries": ooms}
 
 
 def _wrap_values(adapter: ChunkAdapter, values: tuple[Any, ...]) -> Any:
@@ -789,5 +791,5 @@ def run_chunk_adapter(class_id: str, original: Callable[..., Any], args: Mapping
         return False, None
     if info["chunks"] > 1:
         _record({"label": class_id, "strategy": "chunked-adapter", "frames": n, "chunks": info["chunks"],
-                 "chunk_size": info["final_chunk"], "seconds": round(time.perf_counter() - t0, 4)})
+                 "chunk_size": info["final_chunk"], "oom_retries": int(info["oom_retries"]), "seconds": round(time.perf_counter() - t0, 4)})
     return True, _wrap_values(adapter, values)
