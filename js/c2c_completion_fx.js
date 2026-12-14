@@ -211,8 +211,10 @@ async function _openChooser() {
 function _menu() {
     const cur = _setting("style", WIRES), item = ([id, n]) => ({ content: `${id === cur ? "✓ " : "  "}${n}`, callback: () => { _put("style", id); if (id !== WIRES) _preview(id); } });
     return { content: "Finish scene (full screen)", has_submenu: true, submenu: { options: [
-        { content: "Choose and preview...", callback: _openChooser }, item([WIRES, "On the wires only"]), item(["random", "Random"]), null,
-        { content: "Film scenes", has_submenu: true, submenu: { options: FILMS.map(item) } }, { content: "Classics", has_submenu: true, submenu: { options: CLASSICS.map((id) => item([id, id])) } }] } };
+        { content: "Choose and preview (70+ scenes)...", callback: _openChooser }, item([WIRES, "On the wires only"]), item(["random", "Random"]), null,
+        { content: "Lone Wolf Cinema (4)", has_submenu: true, submenu: { options: LONE_WOLF_SCENES.map(item) } },
+        { content: "3D / Movie scenes (34)", has_submenu: true, submenu: { options: FILMS.slice(LONE_WOLF_SCENES.length).map(item) } },
+        { content: "Classics (32)", has_submenu: true, submenu: { options: CLASSICS.map((id) => item([id, id])) } }] } };
 }
 /** Settings row: one button that opens the chooser. The value is the random set (ids with commas; empty = all). */
 function _chooserRow() {
@@ -259,8 +261,8 @@ app.registerExtension({
         { id: P + "intensity", name: "Full-screen finish effect: intensity", type: "combo", options: ["low", "normal", "high"], defaultValue: "normal", default: "normal",
           tooltip: "How many sparks and pieces, and how hard the picture shakes." },
         { id: P + "length", name: "Full-screen finish effect: length", type: "combo", options: ["short", "normal", "long"], defaultValue: "normal", default: "normal" },
-        { id: P + "quality", name: "Full-screen finish effect: picture size", type: "combo", options: ["auto", "low", "medium", "high"], defaultValue: "auto", default: "auto",
-          tooltip: "auto lowers the picture size once when this computer cannot keep up." },
+        { id: P + "quality", name: "Full-screen finish effect: picture size", type: "combo", options: ["auto", "low", "medium", "high", "ultra"], defaultValue: "auto", default: "auto",
+          tooltip: "auto renders crisp HD/QHD (up to 3.7MP); ultra renders up to native 4K (8.3MP)." },
         { id: P + "min_runtime_ms", name: "Finish effect + chime: skip if the run was shorter than (ms)", type: "number", defaultValue: 0, default: 0 },
         { id: P + "queue_end_only", name: "Finish effect + chime: only when the whole queue is done", type: "boolean", defaultValue: false, default: false },
         { id: P + "chime", name: "C2C finish chime: play when a run succeeds",

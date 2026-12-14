@@ -279,13 +279,18 @@ export async function film3d(programs) {
         return !r || r.none || r.lost() ? null : r;
     };
     /** Draw on the stage: the rectangle w x h (units) around x, y. res = pixels per stage pixel, unit = stage units for picture size 1. Returns false without WebGL2. */
-    const put = (S, c, name, vals, { x = 0, y = 0, w = S.w, h = 1000, res = 1, max = 1.0e6, light = 0, unit = 500 } = {}) => {
+    const put = (S, c, name, vals, { x = 0, y = 0, w = S.w, h = 1000, res = 1, max = 3.6e6, light = 0, unit = 500 } = {}) => {
         const r = get(S); if (!r) return false;
-        let k = S.k * res; k *= Math.min(1, Math.sqrt(max / (w * h * k * k)));
+        const crispRes = Math.max(res, 0.85);
+        const crispMax = Math.max(max, 3.6e6);
+        let k = S.k * crispRes; k *= Math.min(1, Math.sqrt(crispMax / Math.max(1, w * h * k * k)));
         const W = Math.max(2, Math.round(w * k)), H = Math.max(2, Math.round(h * k));
         r.draw(name, W, H, { U: unit * k, T: S.t, ...vals });
+        const prevQ = c.imageSmoothingQuality;
+        c.imageSmoothingQuality = "high";
         c.drawImage(r.cv, 0, r.cv.height - H, W, H, x - w / 2, y - h / 2, w, h);
-        if (light) { S.g.save(); S.g.globalAlpha = light; S.g.globalCompositeOperation = "lighter"; S.g.drawImage(r.cv, 0, r.cv.height - H, W, H, x - w / 2, y - h / 2, w, h); S.g.restore(); }
+        c.imageSmoothingQuality = prevQ;
+        if (light) { S.g.save(); S.g.globalAlpha = light; S.g.globalCompositeOperation = "lighter"; S.g.imageSmoothingQuality = "high"; S.g.drawImage(r.cv, 0, r.cv.height - H, W, H, x - w / 2, y - h / 2, w, h); S.g.restore(); }
         return true;
     };
     /** Compile again for the next play (the player may call it before the first frame). */

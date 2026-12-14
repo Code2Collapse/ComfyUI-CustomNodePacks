@@ -8,7 +8,8 @@
 import { Stage, rng } from "./lib.mjs";
 
 export const CANVAS_ID = "mec-confetti-canvas";           // the old id: the Overlays switch and the owner's CSS know it
-const MAX_PIXELS = { low: 0.6e6, medium: 1.2e6, high: 2.2e6, auto: 1.7e6 };
+// Native crispness: auto renders full 1080p-1440p (up to 3.7MP), high up to 4.2MP, ultra up to native 4K (8.3MP)
+const MAX_PIXELS = { low: 1.0e6, medium: 2.1e6, high: 4.2e6, ultra: 8.3e6, auto: 3.7e6 };
 const INTENSITY = { low: 0.55, normal: 1, high: 1.5 };
 const LENGTH = { short: 0.75, normal: 1, long: 1.35 };
 const _mods = new Map();
@@ -65,7 +66,7 @@ function _fence(cv) {
     const c = p.getContext("2d"); c.drawImage(cv, 0, 0, 1, 1, 0, 0, 1, 1); c.getImageData(0, 0, 1, 1);
     return performance.now() - t0;
 }
-const _scale = (q) => Math.min(window.devicePixelRatio || 1, Math.sqrt((MAX_PIXELS[q] || MAX_PIXELS.auto) / (innerWidth * innerHeight)));
+const _scale = (q) => Math.min(window.devicePixelRatio || 1, Math.sqrt((MAX_PIXELS[q] || MAX_PIXELS.auto) / Math.max(1, innerWidth * innerHeight)));
 
 let _now = null;                                          // the play on screen: { id, stop }
 let _turn = 0;                                            // a newer play() or stop() cancels one that still loads
@@ -81,7 +82,7 @@ export async function play(id, opt = {}) {
     if (turn !== _turn || document.hidden) { fx.dispose(); return "hidden"; }
     const rate = 1 / (LENGTH[opt.length] ?? 1);
     return new Promise((resolve, reject) => {
-        let raf = 0, t = 0, last = null, frames = 0, mark = 0, over = false;
+        let raf = 0, t = 0, last = null, slowStreak = 0, over = false;
         const end = (why, err) => {
             if (over) return;
             over = true; cancelAnimationFrame(raf); clearInterval(guard);
@@ -101,14 +102,17 @@ export async function play(id, opt = {}) {
             t += Math.min(dt, 110) * rate;                 // after a stall the story goes on, it does not jump
             if (t >= fx.total) return end("done");
             try { fx.draw(t); } catch (e) { return end("fault", e); }
-            cv.style.opacity = String(Math.max(0, Math.min(1, t / 150, (fx.total - t) / 240)));
-            if (++frames % 4 === 0) {                     // four frames of real time, card included
-                _fence(cv); const each = (performance.now() - mark) / 4; mark = performance.now();
-                if (frames > 4 && each > 30) {
-                    if (q === "auto" && cut > 0.35) { cut *= each > 90 ? 0.5 : 0.7; size(); } else if (each > 260) return end("too slow");
-                    if (over) return;
-                    _fence(cv); mark = performance.now();
+            cv.style.opacity = String(Math.max(0, Math.min(1, t / 140, (fx.total - t) / 220)));
+            // Non-blocking frame pacing check (no synchronous getImageData GPU stall that crushed resolution to 270p).
+            // Only trim slightly if genuinely <22 FPS for 8 straight frames, and never drop below 0.70x native scale.
+            if (dt > 45) {
+                if (++slowStreak >= 8 && q === "auto" && cut > 0.70) {
+                    slowStreak = 0;
+                    cut = Math.max(0.70, cut * 0.85);
+                    size();
                 }
+            } else {
+                slowStreak = 0;
             }
             raf = requestAnimationFrame(tick);
         };

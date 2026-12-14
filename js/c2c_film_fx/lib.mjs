@@ -186,7 +186,8 @@ export class Stage {
         const W = Math.max(2, Math.round(cssW * scale)), H = Math.max(2, Math.round(cssH * scale));
         this.canvas.width = W; this.canvas.height = H; this.baked.clear(); this._tk = null;
         this.W = W; this.H = H; this.k = H / 1000; this.w = W / this.k; this.hw = this.w / 2;
-        this.mips = [4, 8, 16, 32].map((d) => _mk(W / d, H / d));
+        // High-res optical bloom mip chain (1/2 -> 1/16 instead of blocky 1/4 -> 1/32)
+        this.mips = [2, 4, 8, 16].map((d) => _mk(W / d, H / d));
         this.g = this.mips[0].getContext("2d");
     }
     /** Free everything at once: no pixels stay behind after a scene. */
@@ -285,10 +286,10 @@ export class Stage {
     /** Blur the light buffer by shrinking and growing it, and add it to the picture. Call again to layer light. */
     bloom(amount = 1) {
         const m = this.mips, ctx = this.ctx;
-        const cp = (src, dst, op, a) => { const c = dst.getContext("2d"); c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = op; c.globalAlpha = a; c.drawImage(src, 0, 0, dst.width, dst.height); c.restore(); };
+        const cp = (src, dst, op, a) => { const c = dst.getContext("2d"); c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.imageSmoothingQuality = "high"; c.globalCompositeOperation = op; c.globalAlpha = a; c.drawImage(src, 0, 0, dst.width, dst.height); c.restore(); };
         for (let i = 1; i < m.length; i++) cp(m[i - 1], m[i], "copy", 1);
-        for (let i = m.length - 1; i > 0; i--) cp(m[i], m[i - 1], "lighter", 0.75);
-        ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.5 * amount;
+        for (let i = m.length - 1; i > 0; i--) cp(m[i], m[i - 1], "lighter", 0.72);
+        ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingQuality = "high"; ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.52 * amount;
         ctx.drawImage(m[0], 0, 0, this.W, this.H); ctx.restore();
         const g = this.g; g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, m[0].width, m[0].height); g.restore();
     }
@@ -323,16 +324,29 @@ export class Stage {
         if (this._tk !== key) { this._tk = key; this._tl = layout(this.text, size, track, this.w * 0.84); }
         return this._tl;
     }
-    /** Draw the title letters as one stroke, centred on 0,0. Other alphabets use the system font. */
+    /** Draw razor-sharp tracked cinema typography centred on (0,0) (replaces blocky 4x6 stick glyphs). */
     word(c, { size = 112, track = 1.5, w = 20, col = "#ffffff", k = 1, r = 0, cap = "butt", join = "miter", fill = false }) {
-        const L = this.title(size, track);
-        c.strokeStyle = col; c.fillStyle = col; c.lineWidth = w; c.lineCap = cap; c.lineJoin = join; c.miterLimit = 3;
-        if (L) { c.beginPath(); for (const gl of L.glyphs) for (const l of gl.lines) traceLine(c, l, k, r); c.stroke(); return L.w; }
-        c.textAlign = "center"; c.textBaseline = "middle";
-        const f = this.fitText(c, this.text, "900 $px system-ui, 'Segoe UI', sans-serif", size * 1.15);
-        c.globalAlpha *= k;
-        if (fill || w > 8) c.fillText(this.text, 0, 0); else c.strokeText(this.text, 0, 0);
-        return f.w;
+        c.save();
+        c.textAlign = "center";
+        c.textBaseline = "middle";
+        const px = Math.max(12, size * 1.08);
+        const f = this.fitText(c, this.text, "800 $px 'Segoe UI', system-ui, -apple-system, sans-serif", px);
+        const spacing = Math.max(0, (track - 1) * f.size * 0.14);
+        if ("letterSpacing" in c) c.letterSpacing = `${spacing.toFixed(1)}px`;
+        c.globalAlpha *= clamp(k);
+        c.strokeStyle = col;
+        c.fillStyle = col;
+        c.lineCap = cap;
+        c.lineJoin = join;
+        c.miterLimit = 3;
+        if (fill || w <= 6) {
+            c.fillText(this.text, 0, 0);
+        } else {
+            c.lineWidth = Math.max(1.5, w * 0.42);
+            c.strokeText(this.text, 0, 0);
+        }
+        c.restore();
+        return f.w + spacing * Math.max(0, this.text.length - 1);
     }
     /** Set a system font that fits. `font` has $ where the size goes. */
     fitText(c, text, font, size, maxW = this.w * 0.84) {
