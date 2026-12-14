@@ -759,6 +759,11 @@ class SAMMaskGeneratorMEC:
         best_score = 0.0
 
         for iteration in range(refine_iterations):
+            try:
+                import comfy.model_management as _mm
+                _mm.throw_exception_if_processing_interrupted()
+            except ImportError:
+                pass
             iter_coords = point_coords
             iter_labels = point_labels
             iter_box = box_np

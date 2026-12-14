@@ -131,16 +131,14 @@ export function vueSyncNodeWidgets(node) {
     }));
 }
 
-// Nodes 2.0 keeps a node at least as tall as its content, so after the row rebuild a 1 px request makes the node's
-// element exactly as tall as its content; that height (layout px, unscaled) minus the title is written back, because
-// Nodes 2.0 only writes a size back when the element's height CHANGES. The classic computeSize counts the rows core
-// folds behind "Show advanced inputs", so owners that set that height left dead space under the node there
-// (measured 2026-10-12, docs/evidence/L7.81). Owners that fit their node to its content call this after
-// vueSyncNodeWidgets; it waits for the node's element and the pending rebuild, then settles.
+// Nodes 2.0 keeps a node at least as tall as its content. Measure the natural content height synchronously by
+// temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, restoring
+// style.height, and writing node.setSize([width, h]) ONCE — avoiding the 2-frame 1px collapse flicker and
+// jumping wires that setting [width, 1] caused.
 export function vueFitNodeHeight(node) {
     if (!node || !_vueNodesActive() || node.__mecVueFitPending) return;
     node.__mecVueFitPending = true;
-    let wait = 60, settle = 3;
+    let wait = 60, settle = 2;
     const done = () => { node.__mecVueFitPending = false; };
     const step = () => {
         const el = document.querySelector(`[data-node-id="${node.id}"]`);
@@ -149,18 +147,27 @@ export function vueFitNodeHeight(node) {
         if (!el || !node.graph) { done(); return; }
         const width = node.size[0];
         const before = node.size[1];
-        try { node.setSize([width, 1]); } catch (_) { done(); return; }
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            done();
-            const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
-            // the frontend may have mounted the node again since: measure the element that is there now
-            const now = el.isConnected ? el : document.querySelector(`[data-node-id="${node.id}"]`);
-            const h = (now?.offsetHeight || 0) - title;
-            try {
-                if (node.graph) node.setSize([width, h > 0 ? h : before]);
+        const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+        let targetH = 0;
+        try {
+            const prevHeight = el.style.height;
+            const prevMinHeight = el.style.minHeight;
+            el.style.height = "auto";
+            el.style.minHeight = "0px";
+            const measured = el.offsetHeight || 0;
+            el.style.height = prevHeight;
+            el.style.minHeight = prevMinHeight;
+            if (measured > title) targetH = measured - title;
+        } catch (_) { /* fall back to computeSize below */ }
+        done();
+        try {
+            if (!node.graph) return;
+            const nextH = targetH > 0 ? targetH : before;
+            if (Math.abs(nextH - before) >= 1) {
+                node.setSize([width, nextH]);
                 node.setDirtyCanvas?.(true, true);
-            } catch (_) { /* node may be mid-removal */ }
-        }));
+            }
+        } catch (_) { /* node may be mid-removal */ }
     };
     requestAnimationFrame(step);
 }

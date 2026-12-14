@@ -562,7 +562,7 @@ def ensure_downloaded(name: str, dest_dir: Optional[str] = None) -> str:
         tmp = target + ".part"
         logger.info("[MEC] Downloading %s from %s …", fname, reg["url"])
         try:
-            with urllib.request.urlopen(reg["url"]) as resp, open(tmp, "wb") as f:
+            with urllib.request.urlopen(reg["url"], timeout=120) as resp, open(tmp, "wb") as f:
                 while True:
                     chunk = resp.read(1 << 20)
                     if not chunk:

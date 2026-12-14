@@ -831,6 +831,11 @@ class MaskPlacementMEC:
             placed = np.empty((B, H, W, 3), np.float32)
             quads = []
             for i in range(B):
+                try:
+                    import comfy.model_management as _mm
+                    _mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
                 pts = mesh_points_at(mesh["keys"], i, mesh["interp"])
                 if effective in ("landmark_lock", "object_track"):
                     pts = cv2.perspectiveTransform(pts[None].astype(np.float64), np.asarray(mats[i], np.float64))[0]
@@ -847,6 +852,11 @@ class MaskPlacementMEC:
             placed = np.empty((B, H, W, 3), np.float32)
             quads = []
             for i in range(B):
+                try:
+                    import comfy.model_management as _mm
+                    _mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
                 Ht = mats[i] @ Hm
                 a = cv2.warpPerspective(alpha_crop.astype(np.float32), Ht, (W, H), flags=cv2.INTER_LINEAR,
                                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
@@ -958,6 +968,11 @@ class MaskPlacementMEC:
         tint = np.zeros_like(overlay[0])
         tint[..., 1] = 1.0
         for i in range(B):
+            try:
+                import comfy.model_management as _mm
+                _mm.throw_exception_if_processing_interrupted()
+            except ImportError:
+                pass
             a3 = masks[i][..., None] * 0.45
             quad_i = np.asarray(quads[i]).astype(np.int32).reshape(-1, 1, 2)
             overlay[i] = overlay[i] * (1.0 - a3) + tint * a3

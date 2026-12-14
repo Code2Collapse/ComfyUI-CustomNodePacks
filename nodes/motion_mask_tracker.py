@@ -175,8 +175,14 @@ def _optical_flow_masks_cv2(images: torch.Tensor,
         return torch.zeros(B, H, W, device=device, dtype=torch.float32)
 
     results = [np.zeros((H, W), dtype=np.float32)]  # frame 0 = zeros
+    try:
+        import comfy.model_management as _mm
+    except Exception:
+        _mm = None
 
     for i in range(1, B):
+        if _mm is not None:
+            _mm.throw_exception_if_processing_interrupted()
         prev = (images[i - 1].cpu().numpy() * 255).astype(np.uint8)
         curr = (images[i].cpu().numpy() * 255).astype(np.uint8)
 

@@ -275,7 +275,7 @@ def download_preset(key: str, name: str, *, force: bool = False) -> str:
         import urllib.error
         import urllib.request
         try:
-            resp_ctx = urllib.request.urlopen(url)
+            resp_ctx = urllib.request.urlopen(url, timeout=120)
         except urllib.error.HTTPError as e:
             if e.code in (401, 403) and "huggingface.co" in url:
                 raise PermissionError(_gated_message(url.split("huggingface.co/", 1)[1].split("/resolve/")[0],
