@@ -234,6 +234,19 @@ const el = (tag, cls = "", text) => {
 const findWidget = (node, name) => node.widgets?.find((w) => w?.name === name) ?? null;
 const widgetSlot = (node, name) => node.inputs?.find((i) => i?.widget?.name === name) ?? null;
 const isLinked = (node, name) => { const s = widgetSlot(node, name); return !!(s && s.link != null); };
+/** True when `name` on `node` is wired to its enclosing Subgraph's inputNode (-10) (promoted widget).
+ *  Promoted widgets must NOT be marked hidden in ComfyUI's widget store, or the outer SubgraphNode hides them. */
+function isPromotedToSubgraph(node, name) {
+    const g = node?.graph;
+    if (!g) return false;
+    const slot = widgetSlot(node, name);
+    if (!slot || slot.link == null) return false;
+    const L = g.links;
+    const link = L ? (typeof L.get === "function" ? L.get(slot.link) : L[slot.link]) : null;
+    if (!link) return false;
+    const inputId = g.inputNode?.id ?? -10;
+    return link.origin_id === inputId || link.origin_id === -10;
+}
 const isVue = () => {
     try { return globalThis.app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled") === true || !!globalThis.LiteGraph?.vueNodesMode; }
     catch (_e) { return false; }
@@ -445,18 +458,32 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         const kind = rowKind(row, w, controlWidth(Math.max(minWidth, Number(node.size?.[0]) || 0)));
         if (kind === "skip") continue;
         const alreadyHidden = w.__mec_hidden === true || w.hidden === true || String(w.type || "").includes("hidden");
+        const syncManagedHide = (mw) => {
+            if (!mw) return;
+            if (isPromotedToSubgraph(node, mw.name)) {
+                showWidget(mw);
+                if ("__mec_origType" in mw && mw.__mec_origType !== undefined) {
+                    mw.type = mw.__mec_origType;
+                    delete mw.__mec_origType;
+                }
+                mw.hidden = false;
+                if (mw.options) mw.options.hidden = false;
+            } else {
+                hideWidget(mw);
+            }
+        };
         if (kind === "hidden") {
             // another panel on the node owns this control (e.g. the lerp panel's curve chips): the widget stays
             // the saved value, hidden under the card, its socket on the card's top edge
             if (w.__c2cWanted === undefined) w.__c2cWanted = !alreadyHidden;
-            hideWidget(w);
+            syncManagedHide(w);
             w.__c2cCard = state;
             state.managed.push(w);
             continue;
         }
         // the owner's verdict before the card took the widget over (it may already be hidden)
         if (w.__c2cWanted === undefined) w.__c2cWanted = !alreadyHidden;
-        hideWidget(w);
+        syncManagedHide(w);
         w.__c2cCard = state;
         state.managed.push(w);
         const line = el("div", "c2c-card__row");
@@ -553,7 +580,9 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         node.getWidgetOnPos = function (x, y, inc) {
             const found = ownGetWidgetOnPos.call(this, x, y, inc);
             if (state.disposed || found !== state.widget) return found;
-            if (!globalThis.app?.canvas?.linkConnector?.isConnecting) return found;
+            // Map card row -> real widget while dragging links OR when ComfyUI queries with inc=true
+            // (e.g. right-click "Promote Widget" inside a subgraph).
+            if (!inc && !globalThis.app?.canvas?.linkConnector?.isConnecting) return found;
             const name = rowAt(y);
             return (name && findWidget(this, name)) || found;
         };
@@ -624,10 +653,25 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
     };
     const undo = [];
     for (const w of state.managed) undo.push(chain(w, "callback", refreshSoon));
+    const syncAllManagedHide = () => {
+        for (const mw of state.managed) {
+            if (isPromotedToSubgraph(node, mw.name)) {
+                showWidget(mw);
+                if ("__mec_origType" in mw && mw.__mec_origType !== undefined) {
+                    mw.type = mw.__mec_origType;
+                    delete mw.__mec_origType;
+                }
+                mw.hidden = false;
+                if (mw.options) mw.options.hidden = false;
+            } else {
+                hideWidget(mw);
+            }
+        }
+    };
     undo.push(chain(node, "onConfigure", (info) => {
         state.restoring = true;
         queueMicrotask(() => {
-            for (const w of state.managed) hideWidget(w);
+            syncAllManagedHide();
             try { refresh(); } finally { state.restoring = false; }
             // a save made before the card fits the classic rows: never leave the card clipped
             try {
@@ -636,7 +680,10 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             } catch (_e) { /* cosmetic */ }
         });
     }));
-    undo.push(chain(node, "onConnectionsChange", refreshSoon));
+    undo.push(chain(node, "onConnectionsChange", () => {
+        syncAllManagedHide();
+        refreshSoon();
+    }));
     // A removed node releases its card at once (both renderers; a subgraph convert's old instance too): every
     // listener lives on the card's own elements, so dropping them + the chained hooks frees the whole closure. A node
     // added back gets a new card from its mounter (CNP js/c2c_widget_cards.js onAdded).

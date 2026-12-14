@@ -440,7 +440,22 @@ export function runPreflightCheck() {
     return issues;
 }
 
+/** Strip redundant V3 Autogrow dot prefixes on display-only slot labels (e.g. `masks.mask_0` -> `mask 0`,
+ *  `masks.mask` -> `mask`) without touching `slot.name` so saved workflows and API prompts stay 100% intact. */
+function cleanAutogrowSlotLabels(node) {
+    if (!node?.inputs?.length) return;
+    for (const inp of node.inputs) {
+        if (!inp || typeof inp.name !== "string" || !inp.name.includes(".")) continue;
+        if (inp.label && inp.label !== inp.name) continue;
+        const dot = inp.name.indexOf(".");
+        const suffix = inp.name.slice(dot + 1);
+        if (!suffix) continue;
+        inp.label = suffix.replace(/_/g, " ");
+    }
+}
+
 export function mountCard(node) {
+    cleanAutogrowSlotLabels(node);
     if (!cardsOn() || !node || node.__c2cCard || node.__c2cCardGone) return null;
     const d = node.constructor?.nodeData;
     if (!d || !c2cFolder(d)) return null;
@@ -604,6 +619,12 @@ export function installCardLifecycle(nodeType) {
         const node = this;
         node.__c2cCardGone = false;
         if (!node.__c2cCard) queueMicrotask(() => { if (node.graph) mountCard(node); });
+        return r;
+    };
+    const ownConn = P.onConnectionsChange;
+    P.onConnectionsChange = function (...a) {
+        const r = ownConn?.apply(this, a);
+        try { cleanAutogrowSlotLabels(this); } catch (_e) { /* cosmetic */ }
         return r;
     };
     const ownRemoved = P.onRemoved;

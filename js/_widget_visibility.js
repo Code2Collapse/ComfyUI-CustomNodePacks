@@ -119,11 +119,27 @@ function _vueNodeEl(node) {
     try { return document.querySelector(`[data-node-id="${sel}"]`); } catch (_) { return null; }
 }
 
+function _isPromotedSubgraphWidget(node, w) {
+    const g = node?.graph;
+    if (!g || !w?.name) return false;
+    const slot = node.inputs?.find((i) => i?.widget?.name === w.name);
+    if (!slot || slot.link == null) return false;
+    const L = g.links;
+    const link = L ? (typeof L.get === "function" ? L.get(slot.link) : L[slot.link]) : null;
+    if (!link) return false;
+    const inputId = g.inputNode?.id ?? -10;
+    return link.origin_id === inputId || link.origin_id === -10;
+}
+
 export function vueSyncNodeWidgets(node) {
     if (!node?.widgets || !_vueNodesActive()) return;
     for (const w of node.widgets) {
         if (!w) continue;
         w.options = w.options || {};
+        if (_isPromotedSubgraphWidget(node, w)) {
+            w.options.hidden = false;
+            continue;
+        }
         // any "…hidden" type: the MaskOps spec folding uses "c2c-hidden"
         w.options.hidden = String(w.type).includes("hidden") || w.hidden === true;
     }
