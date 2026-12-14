@@ -135,6 +135,22 @@ const CSS = `
 .c2c-card__live.is-run .c2c-card__live-dot{background:var(--cw-accent,var(--cu-accent));box-shadow:0 0 6px var(--cw-accent,var(--cu-accent))}
 .c2c-card__live-bar{flex:1;height:3px;border-radius:2px;background:color-mix(in srgb,var(--cu-edge) 60%,transparent);overflow:hidden}
 .c2c-card__live-fill{height:100%;width:0%;background:var(--cw-accent,var(--cu-accent));transition:width .12s linear}
+.c2c-sections-bar{gap:4px !important;padding:4px 6px !important;border-radius:7px;
+  background:color-mix(in srgb,var(--cu-sunken,#0d0d14) 88%,transparent);
+  border:1px solid color-mix(in srgb,var(--cu-edge,#2b2c3d) 65%,transparent);
+  font:600 10px/1.3 var(--cu-font-mono,monospace) !important;letter-spacing:.03em}
+.c2c-sections-bar .c2c-section-chip{border-radius:5px !important;padding:2px 7px !important;
+  border:1px solid color-mix(in srgb,var(--cu-edge,#2b2c3d) 85%,transparent) !important;
+  background:color-mix(in srgb,var(--cu-raised,#161724) 80%,transparent) !important;
+  color:var(--cu-ink-soft,#b8bbd4) !important;transition:border-color .12s ease,background .12s ease,color .12s ease}
+.c2c-sections-bar .c2c-section-chip:hover{color:var(--cu-ink,#f2f3fb) !important;
+  border-color:color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#ff2a4b)) 55%,var(--cu-edge,#2b2c3d)) !important;
+  background:color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#ff2a4b)) 14%,var(--cu-raised,#161724)) !important}
+.c2c-sections-bar .c2c-section-chip[aria-expanded="true"]{
+  color:var(--cu-ink,#f6f7ff) !important;
+  border-color:color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#ff2a4b)) 75%,transparent) !important;
+  background:color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#ff2a4b)) 26%,var(--cu-sunken,#0d0d14)) !important;
+  box-shadow:0 0 8px color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#ff2a4b)) 25%,transparent)}
 `;
 
 export function ensureCardStyles() {
@@ -428,22 +444,23 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         w.__c2cCardType = w.__mec_origType ?? w.type;
         const kind = rowKind(row, w, controlWidth(Math.max(minWidth, Number(node.size?.[0]) || 0)));
         if (kind === "skip") continue;
+        const alreadyHidden = w.__mec_hidden === true || w.hidden === true || String(w.type || "").includes("hidden");
         if (kind === "hidden") {
             // another panel on the node owns this control (e.g. the lerp panel's curve chips): the widget stays
             // the saved value, hidden under the card, its socket on the card's top edge
-            if (w.__c2cWanted === undefined) w.__c2cWanted = !(w.__mec_hidden === true);
+            if (w.__c2cWanted === undefined) w.__c2cWanted = !alreadyHidden;
             hideWidget(w);
             w.__c2cCard = state;
             state.managed.push(w);
             continue;
         }
         // the owner's verdict before the card took the widget over (it may already be hidden)
-        if (w.__c2cWanted === undefined) w.__c2cWanted = !(w.__mec_hidden === true);
+        if (w.__c2cWanted === undefined) w.__c2cWanted = !alreadyHidden;
         hideWidget(w);
         w.__c2cCard = state;
         state.managed.push(w);
         const line = el("div", "c2c-card__row");
-        const label = el("span", "c2c-card__label", row.label ?? prettyLabel(row.widget));
+        const label = el("span", "c2c-card__label", (w.label && w.label !== row.widget) ? w.label : (row.label ?? prettyLabel(row.widget)));
         const tip = row.title ?? widgetTooltip(def, row.widget, w);
         label.title = tip ? `${tip}\n(double-click to edit)` : "double-click to edit";
         label.addEventListener("dblclick", (e) => { e.stopPropagation(); state.editors.get(row.widget)?.(); });
@@ -460,7 +477,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             if (text) { line.classList.add("has-hint"); line.append(el("div", "c2c-card__hint", text)); }
             else row.hint = false;
         }
-        state.entries.push({ row, element: line, syncs: [sync], name: row.widget });
+        state.entries.push({ row, element: line, labelEl: label, syncs: [sync], name: row.widget });
         root.append(line);
     }
     if (corner) {
@@ -561,13 +578,19 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 e.count.textContent = String(groupCount(list, e.row.group, vals, ctx));
             }
             if (!on || !e.name) continue;
+            if (e.labelEl) {
+                const w = findWidget(node, e.name);
+                const nextLabel = (w?.label && w.label !== e.name) ? w.label : (e.row.label ?? prettyLabel(e.name));
+                if (e.labelEl.textContent !== nextLabel) e.labelEl.textContent = nextLabel;
+            }
             const linked = isLinked(node, e.name);
             e.element.classList.toggle("is-linked", linked);
             for (const s of e.syncs) { try { s(vals); } catch (err) { console.error(err); } }
         }
         const cardY = Number(state.widget?.y);
         sockets = socketMap(list, vis, Number.isFinite(cardY) ? cardY : 0);
-        const h = cardHeight(vis);
+        const h = vis.length ? cardHeight(vis) : 0;
+        root.style.display = vis.length ? "" : "none";
         root.style.height = `${h}px`;
         if (h !== state.height) {
             const first = !state.height;

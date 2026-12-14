@@ -63,8 +63,10 @@ export const CARDS = {
         units: { preview_fps: "fps", frame_index: "f", b_offset: "f" },
         labels: { file_a: "File A", file_b: "File B", file_c: "File C", file_d: "File D", preview_fps: "Preview fps",
             b_offset: "B offset", label_a: "Label A", label_b: "Label B", label_c: "Label C", label_d: "Label D" },
-        more: ["label_a", "label_b", "label_c", "label_d", "file_c", "file_d", "b_offset", "preview_fps", "metrics"],
-        moreLabel: "More",
+        ...(hasSectionLayout(d) ? {} : {
+            more: ["label_a", "label_b", "label_c", "label_d", "file_c", "file_d", "b_offset", "preview_fps", "metrics"],
+            moreLabel: "More",
+        }),
     }),
     ImageMaskEditorC2C: (d) => [
         { section: "Finish" },
@@ -78,12 +80,17 @@ export const CARDS = {
     LoadVideoC2C: (d) => autoRows(d, {
         units: { force_rate: "fps", custom_width: "px", custom_height: "px", frame_load_cap: "f",
             skip_first_frames: "f", seconds_cap: "s", handle_frames: "f", handle_target: "f", sequence_fps: "fps" },
-        more: ["crop_x", "crop_y", "crop_w", "crop_h", "decoder", "seconds_cap", "divisible_by",
-            "audio_when_missing", "handles", "handle_frames", "handle_target", "handle_side", "handle_grid",
-            "handle_custom_step", "handle_custom_plus", "colorspace_in", "working_space", "name_prefix",
-            "name_suffix", "extra_handles", "location", "path", "source_mode", "sequence_fps", "frame_range",
-            "reverse", "frame_offset", "missing_frames", "edge_policy", "exr_layer", "par_mode"],
-        moreLabel: "Advanced & Sequence",
+        ...(hasSectionLayout(d) ? {} : {
+            more: ["crop_x", "crop_y", "crop_w", "crop_h", "decoder", "seconds_cap", "divisible_by",
+                "audio_when_missing", "handles", "handle_frames", "handle_target", "handle_side", "handle_grid",
+                "handle_custom_step", "handle_custom_plus", "colorspace_in", "working_space", "name_prefix",
+                "name_suffix", "extra_handles", "location", "path", "source_mode", "sequence_fps", "frame_range",
+                "reverse", "frame_offset", "missing_frames", "edge_policy", "exr_layer", "par_mode"],
+            moreLabel: "Advanced & Sequence",
+        }),
+    }),
+    SaveVideoC2C: (d) => autoRows(d, {
+        units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", tile_size: "px" },
     }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {
@@ -147,26 +154,12 @@ export const CARDS = {
 const WIDGET_TYPES = new Set(["INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"]);
 const SECTION_WIDGETS = new Set(["_c2c_sections", "_c2c_layout_sections"]);
 
-// Nodes that already own a full custom DOM UI (video players, loaders, comparers, interactive mask/roto editors).
-// Mounting the generic widget card on top of them hides their widgets or fights their DOM layout.
-const CUSTOM_UI_NODES = new Set([
-    "LoadVideoC2C", "SaveVideoC2C", "VideoFramePlayerMEC", "VideoComparerC2C",
-    "MaskOpsMEC", "MaskRefineMEC", "MaskTemporalMEC", "MaskPlacementMEC",
-    "FootAnchoredPoseAndMaskScaleMEC", "PointsMaskEditor", "SplineMaskEditorMEC",
-    "SplineMaskTrackerMEC", "VideoMaskEditorMEC", "ImageMaskEditor",
-    "SamMultiMaskPickerMEC", "MECAdvancedPaintCanvas", "FacepointsLandmarksC2C",
-    "DrawShapeMEC", "MaskToolsMEC", "InpaintCropProMEC",
-    "MiniMaxH3_MaskPrep", "MiniMaxH3_SwapControl", "MiniMaxH3_PosePuppeteer",
-    "MiniMaxH3_SubjectCrop", "MiniMaxH3_MaskAwareControlNet",
-    "NukeMax_RotoSplineEditor",
-]);
-
-/** True when a node type already owns a collapsible section layout or a full custom DOM UI (player/editor). */
+/** True when a node type already owns a collapsible section bar / visibility owner (_c2c_sections / _c2c_layout_sections / c2c_section).
+ *  Cards STILL mount on these nodes to give them the Nightcall DOM UI, but omit their own duplicate "More" fold so
+ *  the node's single section bar / visibility owner drives which card rows are visible (zero double-folding). */
 export function hasSectionLayout(nodeData, node = null) {
     const name = nodeData?.name || (node ? typeOf(node) : "");
-    if (name && CUSTOM_UI_NODES.has(name)) return true;
     if (node?.widgets?.some((w) => SECTION_WIDGETS.has(w?.name))) return true;
-    if (node?.widgets?.some((w) => w?.element && w?.name !== "__c2c_widget_card" && w?.serialize === false)) return true;
     if (name && globalThis.__c2cVisibilityOwners?.has?.(name)) return true;
     const inp = nodeData?.input || {};
     for (const part of ["required", "optional"]) {
@@ -200,18 +193,18 @@ function listSecondaryInputs(nodeData, primaryNames) {
 }
 
 /** Universal auto-card builder for ANY C2C/H3/Nuke/Wan/LTX/GLM node without a bespoke CARDS entry.
- *  Honours c2c_section metadata to fold secondary controls, and caps visible primary rows at 6 when a node
- *  has > 8 widgets so no node ever renders an ugly 40-row LiteGraph widget wall. */
-export function buildUniversalRows(nodeData) {
+ *  - When the node already has a native section layout / visibility owner (SaveVideoC2C, FolderVersionIncrementer,
+ *    MaskOpsMEC, etc.), renders all rows flat without a second fold so only the node's section chips fold them.
+ *  - Otherwise caps visible primary rows at 6 when a node has > 8 widgets behind a single "More" disclosure. */
+export function buildUniversalRows(nodeData, node = null) {
     const entries = inputSpecEntries(nodeData);
     if (!entries.length) return null;
-    const sectioned = entries.filter(([, o]) => !!o.c2c_section).map(([n]) => n);
+    if (hasSectionLayout(nodeData, node)) {
+        return autoRows(nodeData, {});
+    }
     let more = [];
     let moreLabel = "More";
-    if (sectioned.length > 0 && sectioned.length < entries.length) {
-        more = sectioned;
-        moreLabel = "Advanced";
-    } else if (entries.length > 8) {
+    if (entries.length > 8) {
         more = entries.slice(6).map(([n]) => n);
         moreLabel = "More";
     }
@@ -409,9 +402,8 @@ export function mountCard(node) {
     if (!cardsOn() || !node || node.__c2cCard || node.__c2cCardGone) return null;
     const d = node.constructor?.nodeData;
     if (!d || !c2cFolder(d)) return null;
-    if (hasSectionLayout(d, node)) return null;
     const make = CARDS[typeOf(node)];
-    const rows = make ? make(d) : buildUniversalRows(d);
+    const rows = make ? make(d) : buildUniversalRows(d, node);
     if (!rows || !rows.length) return null;
     try {
         wireLiveExecutionEvents();
@@ -541,7 +533,6 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!c2cFolder(nodeData)) return;
         try { installHelpBadge(nodeType); } catch (err) { __c2cReport("c2c_widget_cards", err); }
-        if (hasSectionLayout(nodeData)) return;
         if (CARDS[nodeData?.name] || inputSpecEntries(nodeData).length > 0) {
             installCardLifecycle(nodeType);
         }

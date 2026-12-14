@@ -19,6 +19,10 @@ export function setWidgetVisible(widget, visible) {
     // card ROW shows; the standard widget itself stays hidden under the card (one visibility owner, no double rows).
     if (widget.__c2cCard && !widget.__c2cCard.disposed) {
         widget.__c2cWanted = !!visible;
+        // Keep __mec_hidden aligned with owner intent so _c2c_node_layout, c2c_save_video,
+        // c2c_mode_widgets, and video_comparer_c2c stay in sync when toggling sections/modes.
+        if (visible) delete widget.__mec_hidden;
+        else widget.__mec_hidden = true;
         widget.__c2cCard.refreshSoon?.();
         return;
     }
