@@ -93,6 +93,8 @@ FEATURE = (
     # L7.65 P05: whether the edge / inside / outside masks are made (every backend)
     "split_masks",
     "sam_box_crop_pad", "band_fusion_width",   # L9.429: shown while their switch is on
+    # L9.530 a: temporal-guided refine runs on the finished outputs of every pipeline / backend
+    "refine_mode", "trimap_band_px",
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
@@ -203,6 +205,7 @@ TOGGLES: Dict[str, Any] = {
 
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
+    "trimap_band_px": ("refine_mode", "off"),             # L9.530 a
 }
 
 #: `edge_band_radius` and `premultiply` are deliberately NOT toggled: the

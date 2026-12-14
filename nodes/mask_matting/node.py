@@ -36,6 +36,7 @@ from .segmenters import all_segmenters, get_segmenter_cls
 from .segmenters import list_keys as list_segmenter_keys
 from . import _vfx
 from . import _wave2                  # L9.429: SAM-box crop, boundary band, licence badges
+from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
 
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
@@ -344,6 +345,34 @@ def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5)
     if mode == "hard" and isinstance(binary, torch.Tensor):
         out[1] = binary.clone()
     return tuple(out) + (binary,)
+
+
+def _refine_matter_factory(*, precision="fp16", attention="auto", offload="none", auto_download=False,
+                           matter_model="(auto)"):
+    """L9.530 a: makes the refine_mode matter (vitmatte / birefnet_hr) on ComfyUI's device, loaded now so a missing
+    weight fails here with the key named (auto_download fetches the preset when allowed)."""
+    try:
+        import comfy.model_management as _mm
+        device = str(_mm.get_torch_device())
+    except Exception:  # noqa: BLE001
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    def make(key):
+        cls = get_matter_cls(key)
+        if cls is None:
+            raise ValueError(f"refine_mode needs the '{key}' matter, which is not registered in this install.")
+        choice = matter_model if str(matter_model or "").startswith(key + "/") else "(auto)"
+        inst = cls(model_name=_resolve_model_choice(choice, cls.MODELS_KEY, auto_download=bool(auto_download)),
+                   device=device, precision=precision, attention=attention, offload=offload)
+        if getattr(inst, "_model", None) is None and hasattr(inst, "load"):
+            try:
+                inst.load()
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"refine_mode: the '{key}' matter could not load ({exc}). Put its weights in "
+                                   f"models/ or turn on auto_download.") from exc
+        return inst
+    make.device = device
+    return make
 
 
 def _with_wave2_info(out, w2):
@@ -675,7 +704,8 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
                       "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
                      "bidirectional_merge",                                                        # + L9.462
-                      "object_order")                                                               # + L9.463 P4
+                      "object_order",                                                               # + L9.463 P4
+                      "refine_mode", "trimap_band_px")                                              # + L9.530 a
 
 
 class MaskOpsMEC:
@@ -1102,6 +1132,21 @@ class MaskOpsMEC:
                                "so disabling or reordering one renumbers the rest; by object id = object id N is "
                                "always object N-1 (a disabled id stays as empty frames).",
                 }),
+                # L9.530 a (2026-12-14): appended last; "off" = exactly as before
+                "refine_mode": (list(_temporal_refine.REFINE_MODES), {
+                    "default": "off",
+                    "tooltip": "Temporal-guided refine (experimental): the tracker's core mask (output mask) becomes a "
+                               "trimap on every frame - solid inside, solid outside, unknown in a band of "
+                               "trimap_band_px around its edge - and a matter re-mattes ALL frames inside that band "
+                               "only. trimap_vitmatte = ViTMatte (Apache-2.0); trimap_birefnet_hr = BiRefNet "
+                               "HR-matting (MIT), clamped to the band. Identity stays the tracker's; only the edge "
+                               "changes. off = as before.",
+                }),
+                "trimap_band_px": ("INT", {
+                    "default": 12, "min": 1, "max": 256, "step": 1,
+                    "tooltip": "refine_mode: half-width of the unknown band in pixels (inward and outward from the "
+                               "core mask's edge). Wider = more room for hair and motion blur.",
+                }),
             },
         })
 
@@ -1205,13 +1250,14 @@ class MaskOpsMEC:
                 video_cross_check="off", motion_blur_band="off",
                 output_mode="soft",
                 sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
-                bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0]):
+                bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0],
+                refine_mode="off", trimap_band_px=12):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
-                    "object_order")
+                    "object_order", "refine_mode", "trimap_band_px")
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
@@ -1224,7 +1270,17 @@ class MaskOpsMEC:
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
                 self._w2["licence"].append(line)
-        out = _finish_outputs(self._execute_main(**kw), output_mode, edge_threshold)
+        out = self._execute_main(**kw)
+        if str(refine_mode or "off") != "off":          # L9.530 a: "off" never enters (bit-identical outputs)
+            fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
+                                         auto_download=auto_download, matter_model=matter_model)
+            out = _temporal_refine.apply_to_outputs(
+                out, image, str(refine_mode), int(trimap_band_px), fac,
+                premultiply=bool(premultiply), split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius),
+                matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
+                                                    getattr(fac, "device", "cpu"))
+                              if str(refine_mode) == "trimap_vitmatte" else None))
+        out = _finish_outputs(out, output_mode, edge_threshold)
         return _with_wave2_info(out, self._w2)
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
