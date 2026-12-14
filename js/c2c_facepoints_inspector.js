@@ -1,0 +1,344 @@
+/**
+ * c2c_facepoints_inspector.js — Live 620-pt Face Mesh & Speaking Micro-Texture Studio Inspector (L9.529).
+ *
+ * Wired directly to CONTRACT M (`POST /c2c/facepoints/preview`):
+ *   Request:  { image: { filename, subfolder, type } | { png_base64 }, frame: 0,
+ *               mode, line_w, micro_strength, micro_scale, include_jaw, include_mouth,
+ *               output: "landmark_image"|"overlay" }
+ *   Response: 200 image/png + headers X-C2C-Render-Ms, X-C2C-Faces, X-C2C-Width, X-C2C-Height
+ *   Errors:   JSON { ok:false, code, error, fix:{ widget, action, label, value } }
+ *
+ * License: Apache-2.0
+ */
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+import { openEditor, registerWindowEditor, addOpenEditorButton, createWindowViewState } from "./c2c_ui/editor.js";
+import { section, selectRow, sliderRow, toggleRow, button } from "./c2c_ui/components.js";
+
+const EXT_NAME = "C2C.FacepointsInspector";
+const NODE_TYPE = "FacepointsLandmarksC2C";
+const STYLE_ID = "c2c-fp-inspector-v1";
+
+const RENDER_MODES = [
+    "620 mesh + speaking micro-textures (all models)",
+    "620 dense mesh (jaw + expression + teeth)",
+    "speaking micro-textures only (face-masked HED)",
+    "openpose_face + dense_jaw_mouth",
+    "dots (default)",
+];
+
+const MICRO_SCALES = [
+    "speaking folds (recommended)",
+    "fine pores + creases",
+    "broad expression",
+];
+
+function ensureStyles() {
+    if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    const s = document.createElement("style");
+    s.id = STYLE_ID;
+    s.textContent = `
+.c2c-fp-stage{display:flex;flex-direction:column;width:100%;height:100%;gap:8px;padding:10px;box-sizing:border-box;min-height:0}
+.c2c-fp-view{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
+  border-radius:8px;border:1px solid var(--cu-edge,#2e2c61);background:#05060e;overflow:hidden;position:relative}
+.c2c-fp-img{max-width:100%;max-height:100%;object-fit:contain;display:block;user-select:none}
+.c2c-fp-empty{color:var(--cu-ink-dim,#9c99cc);font:12px/1.45 var(--cu-font-ui,sans-serif);text-align:center;padding:24px;max-width:420px}
+.c2c-fp-stats{display:flex;flex-wrap:wrap;gap:8px;padding:6px 10px;border-radius:7px;
+  border:1px solid var(--cu-edge,#2e2c61);background:var(--cu-sunken,#0a0b20);
+  font:600 11px/1.3 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#bab7db);font-variant-numeric:tabular-nums}
+.c2c-fp-stat{padding:2px 7px;border-radius:5px;background:var(--cu-ground,#07081a);
+  border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 70%,transparent)}
+.c2c-fp-input{width:100%;padding:5px 7px;border-radius:5px;border:1px solid var(--cu-edge,#2e2c61);
+  background:var(--cu-ground,#07081a);color:var(--cu-ink,#eceaf8);font:11.5px var(--cu-font-mono,monospace);box-sizing:border-box}
+`;
+    document.head.appendChild(s);
+}
+
+function captureNodePreviewBase64(node) {
+    try {
+        const im = Array.isArray(node?.imgs) && node.imgs.length ? node.imgs[0] : null;
+        if (!im || !im.naturalWidth || !im.naturalHeight) return null;
+        const c = document.createElement("canvas");
+        c.width = im.naturalWidth;
+        c.height = im.naturalHeight;
+        c.getContext("2d").drawImage(im, 0, 0);
+        return c.toDataURL("image/png");
+    } catch (_e) {
+        return null;
+    }
+}
+
+export function openFacepointsInspector(node) {
+    ensureStyles();
+    const getW = (name) => (node?.widgets || []).find((w) => w?.name === name);
+    const setW = (name, val) => {
+        const w = getW(name);
+        if (!w || w.value === val) return;
+        w.value = val;
+        w.callback?.(val);
+        node.setDirtyCanvas?.(true, true);
+    };
+
+    const viewState = createWindowViewState(node, {
+        filename: "",
+        imgType: "input",
+        output: "overlay",
+        mode: String(getW("expression_control_render")?.value || RENDER_MODES[0]),
+        line_w: 2,
+        micro_strength: Number(getW("micro_texture_strength")?.value ?? 0.65),
+        micro_scale: String(getW("micro_texture_scale")?.value || MICRO_SCALES[0]),
+        include_jaw: true,
+        include_mouth: true,
+        windowMode: "floating",
+    });
+    const st = viewState.read();
+
+    let ed = null;
+    let aborter = null;
+    let debounceTimer = null;
+    let objectUrl = null;
+    let cachedBase64 = captureNodePreviewBase64(node);
+
+    const centre = document.createElement("div");
+    centre.className = "c2c-fp-stage";
+
+    const view = document.createElement("div");
+    view.className = "c2c-fp-view";
+    const img = document.createElement("img");
+    img.className = "c2c-fp-img";
+    img.hidden = true;
+    const empty = document.createElement("div");
+    empty.className = "c2c-fp-empty";
+    empty.textContent = cachedBase64
+        ? "Rendering live 620-pt face mesh preview…"
+        : "Run the node once (or enter a filename from ComfyUI input/ or output/) to inspect 620-pt expression mesh & speaking micro-textures live.";
+    view.append(img, empty);
+
+    const stats = document.createElement("div");
+    stats.className = "c2c-fp-stats";
+    const facesEl = document.createElement("span"); facesEl.className = "c2c-fp-stat"; facesEl.textContent = "Faces: —";
+    const dimEl = document.createElement("span"); dimEl.className = "c2c-fp-stat"; dimEl.textContent = "Size: —";
+    const msEl = document.createElement("span"); msEl.className = "c2c-fp-stat"; msEl.textContent = "Render: —";
+    stats.append(facesEl, dimEl, msEl);
+
+    centre.append(view, stats);
+
+    const right = document.createElement("div");
+    right.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "text";
+    fileInput.className = "c2c-fp-input";
+    fileInput.placeholder = cachedBase64 ? "(using node preview — or type filename)" : "e.g. portrait.png";
+    fileInput.value = st.filename || "";
+    fileInput.addEventListener("change", () => {
+        st.filename = fileInput.value.trim();
+        viewState.write({ filename: st.filename });
+        scheduleRender(true);
+    });
+
+    const folderRow = selectRow("Folder", {
+        options: [
+            { value: "input", label: "input/" },
+            { value: "output", label: "output/" },
+            { value: "temp", label: "temp/" },
+        ],
+        value: st.imgType || "input",
+        onChange: (v) => { st.imgType = v; viewState.write({ imgType: v }); scheduleRender(true); },
+    });
+
+    const outRow = selectRow("Preview View", {
+        options: [
+            { value: "overlay", label: "Overlay on Face" },
+            { value: "landmark_image", label: "Control Map Only" },
+        ],
+        value: st.output || "overlay",
+        onChange: (v) => { st.output = v; viewState.write({ output: v }); scheduleRender(true); },
+    });
+
+    const modeOpts = Array.isArray(getW("expression_control_render")?.options?.values)
+        ? getW("expression_control_render").options.values
+        : RENDER_MODES;
+    const modeRow = selectRow("Render Mode", {
+        options: modeOpts.map((v) => ({ value: String(v), label: String(v) })),
+        value: st.mode || modeOpts[0],
+        onChange: (v) => {
+            st.mode = v;
+            setW("expression_control_render", v);
+            viewState.write({ mode: v });
+            ed?.setDirty(true);
+            scheduleRender(true);
+        },
+    });
+
+    const lineRow = sliderRow("Line Width", {
+        min: 1, max: 16, step: 1, value: Number(st.line_w ?? 2),
+        onChange: (v) => { st.line_w = Math.round(v); viewState.write({ line_w: st.line_w }); scheduleRender(false); },
+    });
+
+    const microRow = sliderRow("Micro-Texture", {
+        min: 0, max: 2, step: 0.05, value: Number(st.micro_strength ?? 0.65),
+        onChange: (v) => {
+            st.micro_strength = Number(v);
+            setW("micro_texture_strength", st.micro_strength);
+            viewState.write({ micro_strength: st.micro_strength });
+            ed?.setDirty(true);
+            scheduleRender(false);
+        },
+    });
+
+    const scaleOpts = Array.isArray(getW("micro_texture_scale")?.options?.values)
+        ? getW("micro_texture_scale").options.values
+        : MICRO_SCALES;
+    const scaleRow = selectRow("Texture Scale", {
+        options: scaleOpts.map((v) => ({ value: String(v), label: String(v) })),
+        value: st.micro_scale || scaleOpts[0],
+        onChange: (v) => {
+            st.micro_scale = v;
+            setW("micro_texture_scale", v);
+            viewState.write({ micro_scale: v });
+            ed?.setDirty(true);
+            scheduleRender(true);
+        },
+    });
+
+    const jawRow = toggleRow("Include Jaw", {
+        value: st.include_jaw !== false,
+        onChange: (v) => { st.include_jaw = !!v; viewState.write({ include_jaw: st.include_jaw }); scheduleRender(true); },
+    });
+    const mouthRow = toggleRow("Include Mouth", {
+        value: st.include_mouth !== false,
+        onChange: (v) => { st.include_mouth = !!v; viewState.write({ include_mouth: st.include_mouth }); scheduleRender(true); },
+    });
+
+    const renderBtn = button("Render Live Preview (Enter)", { primary: true, onClick: () => scheduleRender(true) });
+
+    right.append(
+        section("Source Image", fileInput, folderRow, outRow),
+        section("620-pt Expression & Micro-Texture", modeRow, lineRow, microRow, scaleRow, jawRow, mouthRow, renderBtn),
+    );
+
+    async function renderPreview() {
+        const cleanFile = String(st.filename || "").trim();
+        let imagePayload = null;
+        if (cleanFile) {
+            imagePayload = { filename: cleanFile, subfolder: "", type: st.imgType || "input" };
+        } else {
+            cachedBase64 = cachedBase64 || captureNodePreviewBase64(node);
+            if (cachedBase64) imagePayload = { png_base64: cachedBase64 };
+        }
+        if (!imagePayload) {
+            img.hidden = true;
+            empty.hidden = false;
+            return;
+        }
+        if (aborter) aborter.abort();
+        aborter = new AbortController();
+        ed?.clearError?.();
+        ed?.setBusy?.(true, "Rendering 620-pt face mesh…", null);
+
+        try {
+            const resp = await api.fetchApi("/c2c/facepoints/preview", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    image: imagePayload,
+                    frame: 0,
+                    mode: st.mode,
+                    line_w: Number(st.line_w ?? 2),
+                    micro_strength: Number(st.micro_strength ?? 0.65),
+                    micro_scale: st.micro_scale,
+                    include_jaw: st.include_jaw !== false,
+                    include_mouth: st.include_mouth !== false,
+                    output: st.output || "overlay",
+                }),
+                signal: aborter.signal,
+            });
+            if (!resp.ok) {
+                let errText = `HTTP ${resp.status}`;
+                let fix = null;
+                try {
+                    const j = await resp.json();
+                    if (j?.error) errText = j.error;
+                    if (j?.fix) fix = j.fix;
+                } catch (_e) { /* ignore */ }
+                ed?.showError?.(errText, fix);
+                return;
+            }
+            const faces = resp.headers.get("X-C2C-Faces");
+            const w = resp.headers.get("X-C2C-Width");
+            const h = resp.headers.get("X-C2C-Height");
+            const ms = resp.headers.get("X-C2C-Render-Ms");
+
+            const blob = await resp.blob();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            objectUrl = URL.createObjectURL(blob);
+            img.src = objectUrl;
+            img.hidden = false;
+            empty.hidden = true;
+
+            facesEl.textContent = `Faces: ${faces ?? "—"}`;
+            dimEl.textContent = w && h ? `${w}×${h}` : "Size: —";
+            msEl.textContent = ms != null ? `Render: ${Number(ms).toFixed(1)} ms` : "Render: —";
+            ed?.setStatus?.(`Rendered ${faces ?? 0} face(s) in ${ms != null ? Number(ms).toFixed(1) : "?"} ms`);
+        } catch (err) {
+            if (err?.name !== "AbortError") ed?.showError?.(`Preview error: ${err?.message || err}`);
+        } finally {
+            ed?.setBusy?.(false);
+        }
+    }
+
+    function scheduleRender(immediate = false) {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (immediate) renderPreview();
+        else debounceTimer = setTimeout(renderPreview, 100);
+    }
+
+    ed = openEditor({
+        title: `${node?.title || "Facepoints Landmarks"} — 620-pt Live Inspector`,
+        node,
+        centre,
+        right,
+        windowMode: st.windowMode || "floating",
+        hints: ["Scrub sliders for live 620-pt mesh + micro-texture", "Enter: Render", "F: Fullscreen", "Esc: Close"],
+        onPrimaryAction: () => scheduleRender(true),
+        onSave: () => true,
+        onClose: () => {
+            if (debounceTimer) clearTimeout(debounceTimer);
+            if (aborter) aborter.abort();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            try {
+                const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
+                viewState.write({ windowMode: isFull ? "fullscreen" : "floating" });
+            } catch (_e) { /* ignore */ }
+        },
+    });
+
+    if (cachedBase64 || st.filename) scheduleRender(true);
+}
+
+registerWindowEditor(NODE_TYPE, openFacepointsInspector);
+
+if (!(app.extensions || []).some((e) => e?.name === EXT_NAME)) {
+    app.registerExtension({
+        name: EXT_NAME,
+        beforeRegisterNodeDef(nodeType, nodeData) {
+            if (nodeData?.name !== NODE_TYPE) return;
+            const origMenu = nodeType.prototype.getExtraMenuOptions;
+            nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+                const r = origMenu?.apply(this, arguments);
+                options?.push?.({
+                    content: "Open 620-pt Face Mesh Live Inspector",
+                    callback: () => openFacepointsInspector(this),
+                });
+                return r;
+            };
+        },
+        nodeCreated(node) {
+            if (node?.comfyClass !== NODE_TYPE) return;
+            setTimeout(() => {
+                if (node.graph || node.widgets) addOpenEditorButton(node, "Open Face Inspector");
+            }, 60);
+        },
+    });
+}

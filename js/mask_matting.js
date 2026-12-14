@@ -937,7 +937,30 @@ function openMaskOpsWindow(node) {
     // Step 2: Protect / Exclude (− Subtract ornaments, face, hands, etc.)
     const pProtect = document.createElement("div");
     pProtect.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    const secWarn = document.createElement("div");
+    secWarn.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:7px 9px; border-radius:6px; border:1px solid rgba(242,184,75,.65); background:rgba(242,184,75,.12); color:#ffd580; font-size:11px; line-height:1.35;";
+    const secWarnTxt = document.createElement("span");
+    secWarnTxt.textContent = "SeC-4B needs a point/box and cannot run Protect from text alone. Wire the exclude_mask socket or switch Segmenter to SAM 3.1.";
+    const switchSamBtn = button("Switch Segmenter to SAM 3.1", {
+        onClick: () => {
+            const segW = getW("segmenter");
+            const vals = Array.isArray(segW?.options?.values) ? segW.options.values : [];
+            const pick = vals.find((v) => String(v).startsWith("sam3.1")) || vals.find((v) => String(v).startsWith("sam3")) || "sam3.1";
+            setW("segmenter", pick);
+            syncSecWarn();
+            ed?.setDirty(true);
+            ed?.setStatus?.(`Switched segmenter to ${pick} for text-based Protect pass`);
+        },
+    });
+    secWarn.append(secWarnTxt, switchSamBtn);
+    const syncSecWarn = () => {
+        const seg = String(getW("segmenter")?.value || "").toLowerCase();
+        secWarn.hidden = !seg.startsWith("sec");
+    };
+    syncSecWarn();
+
     const protectControls = [
+        secWarn,
         mkText("Exclude Text", "exclude_text", "e.g. ornaments, jewelry, face, hands"),
         mkSelect("Combine Mode", "exclude_mode"),
         mkText("Exclude Indices", "exclude_indices", "e.g. 0,1,2"),
@@ -945,7 +968,7 @@ function openMaskOpsWindow(node) {
         mkSlider("Exclude Expand", "exclude_expand", -128, 128, 1),
         mkToggle("Fill Holes", "exclude_fill_holes"),
     ].filter(Boolean);
-    if (protectControls.length) {
+    if (protectControls.length > 1) {
         pProtect.appendChild(section("Protect / Subtract Pass", ...protectControls));
     } else {
         const note = document.createElement("div");
