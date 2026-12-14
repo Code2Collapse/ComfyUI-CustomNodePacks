@@ -367,6 +367,35 @@ function wireLiveExecutionEvents() {
             setNodeLiveStatus(node, "is-err", "Error — check console", null);
         }
     });
+    // L9.527 (CONTRACT O): live autobatch chunk-adapter + OOM recovery telemetry
+    api.addEventListener("c2c.autobatch.decision", (ev) => {
+        const d = ev?.detail;
+        if (!d) return;
+        const node = findNode(d.node);
+        if (!node) return;
+        if (d.strategy === "chunked-adapter") {
+            const oom = Number(d.oom_retries || 0);
+            const sec = Number.isFinite(Number(d.seconds)) ? ` · ${Number(d.seconds).toFixed(2)}s` : "";
+            const oomTxt = oom > 0 ? ` · ${oom} OOM retry${oom > 1 ? "s" : ""}` : "";
+            setNodeLiveStatus(node, "is-ok", `AutoBatch ${d.frames}f (${d.chunks}×${d.chunk_size}${oomTxt})${sec}`, null);
+        } else if (d.strategy === "original" && d.reason) {
+            setNodeLiveStatus(node, "is-ok", `AutoBatch: ${d.reason}`, null);
+        }
+    });
+}
+
+/** Query GET /c2c/autobatch/status (CONTRACT O) and show active chunk adapters + recent OOM recoveries. */
+export async function showAutobatchStatus() {
+    try {
+        const r = await api.fetchApi("/c2c/autobatch/status");
+        const j = await r.json();
+        const adapters = j?.adapters?.chunk_adapters || {};
+        const decisions = Array.isArray(j?.adapters?.decisions) ? j.adapters.decisions : [];
+        const names = Object.entries(adapters).map(([k, v]) => `${k} (${v?.validated === true ? "ok" : v?.validated === false ? "fail" : "ready"})`);
+        const oomTotal = decisions.reduce((s, d) => s + Number(d?.oom_retries || 0), 0);
+        const msg = `Chunk adapters (${names.length}): ${names.join(", ") || "none"}\nRecent decisions: ${decisions.length} · Total OOM recoveries: ${oomTotal}`;
+        app.extensionManager?.toast?.add?.({ severity: "info", summary: "C2C AutoBatch Telemetry", detail: msg, life: 7000 });
+    } catch (_e) { /* ignore */ }
 }
 
 /** Pre-flight graph check for common VFX / H3 footguns (right-click any C2C node -> Pre-flight check). */
@@ -503,6 +532,7 @@ function installHelpBadge(nodeType) {
             options?.push?.(
                 { content: "About this node (C2C help)", callback: () => helpFor(node) },
                 { content: "C2C Pre-Flight Check (graph guard)", callback: () => runPreflightCheck() },
+                { content: "C2C AutoBatch Telemetry (chunk adapters)", callback: () => showAutobatchStatus() },
             );
         } catch (_e) { /* ignore */ }
         return r;
