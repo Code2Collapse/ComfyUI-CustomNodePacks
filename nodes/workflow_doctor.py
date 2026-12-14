@@ -1370,4 +1370,13 @@ def register_routes(server: Any) -> None:
     async def _rules(_req: "web.Request") -> "web.Response":
         return web.json_response({"success": True, "data": RULES})
 
-    log.info("[workflow_doctor] Routes registered: POST /c2c/doctor/analyze, GET /c2c/doctor/rules")
+    try:  # L9.83 S6 change tracker; a failure here must not lose the routes above
+        try:
+            from .workflow_change_tracker import register_diff_route
+        except ImportError:
+            from workflow_change_tracker import register_diff_route  # type: ignore
+        register_diff_route(routes)
+    except Exception as e:  # noqa: BLE001
+        log.warning("[workflow_doctor] /c2c/doctor/diff not registered: %s", e)
+
+    log.info("[workflow_doctor] Routes registered: POST /c2c/doctor/analyze, GET /c2c/doctor/rules, POST /c2c/doctor/diff")
