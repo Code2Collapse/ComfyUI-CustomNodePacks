@@ -1339,3 +1339,9 @@ def _face_json(f: dict, g: dict, O) -> dict:
 
 NODE_CLASS_MAPPINGS = {"FacepointsLandmarksC2C": FacepointsLandmarksC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"FacepointsLandmarksC2C": "Face Landmarks"}
+
+try:                                                    # L9.529: live preview route for the face-mesh inspector
+    from ._facepoints_preview_routes import register_routes as _register_preview_routes
+    _register_preview_routes()
+except Exception as _exc:  # noqa: BLE001 - the node works without the route
+    LOG.debug("Face Landmarks: preview route not registered (%s)", _exc)
