@@ -340,6 +340,9 @@ def _png_to_mask(png_bytes: bytes) -> np.ndarray:
     if not png_bytes or len(png_bytes) > _MAX_PNG_BYTES:
         raise ValueError("empty or too-large PNG payload")
     im = Image.open(io.BytesIO(png_bytes))
+    w0, h0 = im.size                         # L9.111: header size, checked BEFORE the pixels are decoded
+    if h0 > _MAX_DIM or w0 > _MAX_DIM:
+        raise ValueError(f"mask dimensions exceed {_MAX_DIM}")
     if im.mode != "L":
         im = im.convert("L")
     arr = np.array(im, dtype=np.uint8)

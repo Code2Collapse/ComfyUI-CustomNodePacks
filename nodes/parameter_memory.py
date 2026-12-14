@@ -626,14 +626,30 @@ class ParameterHistoryMEC:
 #  Server route registration (called from __init__.py)
 # ══════════════════════════════════════════════════════════════════════
 
+_PARAM_HISTORY_MAX_BODY = 2 * 1024 * 1024   # L9.111: cap one POST at 2 MB
+
+
 def register_routes(server):
     """Register /mec/param_history POST endpoint on the ComfyUI server."""
     from aiohttp import web
 
     @server.routes.post("/mec/param_history")
     async def _handle_param_history(request):
+        try:                                     # L9.111: local ComfyUI page only
+            from ._local_ui_guard import refuse_remote
+        except ImportError:
+            from _local_ui_guard import refuse_remote
+        _deny = refuse_remote(request, "Writing parameter history")
+        if _deny is not None:
+            return _deny
+        _cl = request.content_length
+        if _cl is not None and _cl > _PARAM_HISTORY_MAX_BODY:
+            return web.json_response({"status": "error", "msg": "body too large"}, status=413)
         try:
-            data = await request.json()
+            raw = await request.content.read(_PARAM_HISTORY_MAX_BODY + 1)
+            if len(raw) > _PARAM_HISTORY_MAX_BODY:
+                return web.json_response({"status": "error", "msg": "body too large"}, status=413)
+            data = json.loads(raw)
             _store_snapshot(data)
             return web.json_response({"status": "ok"})
         except Exception as e:

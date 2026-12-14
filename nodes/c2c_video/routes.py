@@ -203,9 +203,9 @@ def resolve_media_path(params: dict[str, Any]) -> str:
             raise RouteError(404, f"Nothing found at {name}.")
     path = os.path.abspath(path)
     # an upload name must stay inside ComfyUI's input folder ("../" escapes it)
-    base = os.path.abspath(fp.get_input_directory())
+    base = os.path.realpath(fp.get_input_directory())   # L9.111: realpath - a junction/symlink can't escape
     try:
-        inside = os.path.commonpath([base, path]) == base
+        inside = os.path.commonpath([base, os.path.realpath(path)]) == base
     except ValueError:  # different drives on Windows
         inside = False
     if not inside or not _is_media_file(path):
@@ -971,8 +971,9 @@ def register_routes() -> bool:
                 sub_ = (q.get("subfolder") or "").strip()
                 name = strip_path(str(q.get("filename") or ""))
                 path = os.path.abspath(os.path.join(base, sub_, name))
-                try:
-                    inside = os.path.commonpath([base, path]) == base
+                try:                                 # L9.111: realpath - a junction/symlink can't escape
+                    _rb = os.path.realpath(base)
+                    inside = os.path.commonpath([_rb, os.path.realpath(path)]) == _rb
                 except ValueError:
                     inside = False
                 if not inside:

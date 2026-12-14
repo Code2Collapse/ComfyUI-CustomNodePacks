@@ -195,6 +195,8 @@ def _download_worker() -> None:
                                 bytes_done=done,
                                 progress=(done / total) if total else 0.0,
                             )
+            if total and done != total:          # L9.111: truncated body never becomes the final .gguf
+                raise IOError(f"incomplete download: {done} of {total} bytes")
             os.replace(part, dest)
             with _DL_LOCK:
                 _DL_STATE.update(downloading=False, progress=1.0,

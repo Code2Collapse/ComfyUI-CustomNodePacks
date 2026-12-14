@@ -338,6 +338,9 @@ def register_routes(server: Any) -> None:
 
     @routes.get("/c2c/styles/seed")
     async def _seed(_req: "web.Request") -> "web.Response":
+        _deny = _c2c_refuse_remote(_req, "This action")
+        if _deny is not None:
+            return _deny
         n = _seed_builtins()
         return web.json_response({"success": True, "data": {"written": n}})
 
@@ -392,6 +395,9 @@ def register_routes(server: Any) -> None:
 
     @routes.delete("/c2c/styles/{pid}")
     async def _delete(req: "web.Request") -> "web.Response":
+        _deny = _c2c_refuse_remote(req, "This action")
+        if _deny is not None:
+            return _deny
         pid = req.match_info.get("pid", "")
         try:
             p = _path_for(pid)

@@ -50,6 +50,14 @@ import numpy as np
 import torch
 
 from ._is_changed_util import hash_args_and_kwargs
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 log = logging.getLogger("MEC.spline_mask_tracker")
 
@@ -403,6 +411,7 @@ class SplineMaskTrackerMEC:
             # tracking_weight.
             n_seg = f_end - f_start
             for k in range(n_seg + 1):
+                _ic_check()
                 alpha = k / max(n_seg, 1)
                 tracked_combo = (1 - alpha) * fwd[k] + alpha * bwd[k]
                 lerp = (1 - alpha) * pts_start + alpha * pts_end

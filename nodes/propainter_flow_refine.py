@@ -25,6 +25,14 @@ from .propainter_bridge import (
     load_raft,
     require_propainter,
 )
+try:                                                   # L9.111: Stop reaches the per-frame loops
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # loaded by file path (tests / tools)
+    try:
+        from _interrupt_check import check as _ic_check
+    except ImportError:
+        def _ic_check() -> None:
+            return None
 
 log = logging.getLogger("MEC.flow_refine")
 
@@ -141,6 +149,7 @@ def _opencv_flow(a_g: torch.Tensor, b_g: torch.Tensor, method: str) -> torch.Ten
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM) if method == "dis" else None
     out = []
     for i in range(a8.shape[0]):
+        _ic_check()
         if dis is not None:
             f = dis.calc(np.ascontiguousarray(a8[i]), np.ascontiguousarray(b8[i]), None)
         else:
