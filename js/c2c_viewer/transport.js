@@ -243,12 +243,21 @@ export function createRunner(api, { pollMs = 1000, vanishPolls = 6, setTimer = s
                 if (!done) timer = setTimer(poll, pollMs);
             };
 
+            let cancelled = false;
+            const sendInterrupt = async (id) => {
+                const headers = { "Content-Type": "application/json" };
+                if (id) {
+                    try { await api.fetchApi("/queue", { method: "POST", headers, body: JSON.stringify({ delete: [id] }) }); } catch (_e) { /* ignore */ }
+                    try { await api.fetchApi("/interrupt", { method: "POST", headers, body: JSON.stringify({ prompt_id: id }) }); } catch (_e) { /* ignore */ }
+                }
+                // Always also send a bare /interrupt so ComfyUI stops the active run even if prompt_id matching differs
+                try { await api.fetchApi("/interrupt", { method: "POST", headers, body: JSON.stringify({}) }); } catch (_e) { /* ignore */ }
+            };
+
             active = { cancel: async () => {
                 if (done) return;
-                if (pid) {
-                    try { await api.fetchApi("/queue", { method: "POST", body: JSON.stringify({ delete: [pid] }) }); } catch (_e) { /* ignore */ }
-                    try { await api.fetchApi("/interrupt", { method: "POST", body: JSON.stringify({ prompt_id: pid }) }); } catch (_e) { /* ignore */ }
-                }
+                cancelled = true;
+                await sendInterrupt(pid);
                 finish(new Error("Stopped."));
             } };
 
@@ -259,7 +268,10 @@ export function createRunner(api, { pollMs = 1000, vanishPolls = 6, setTimer = s
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ client_id: clientId(), prompt, front: true, extra_data: { c2c_viewer: true } }),
                     });
-                    if (done) return;
+                    if (cancelled || done) {
+                        if (r.ok && r.body?.prompt_id) await sendInterrupt(r.body.prompt_id);
+                        return;
+                    }
                     if (!r.ok || !r.body?.prompt_id) return finish(new Error(validationMessage(r.body)));
                     pid = r.body.prompt_id;
                     onStatus("queued", "Queued.");

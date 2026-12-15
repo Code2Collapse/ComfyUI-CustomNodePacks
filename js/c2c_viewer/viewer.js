@@ -61,7 +61,7 @@ const FIXED = ROWS.reduce((a, b) => a + b, 0) + GAP * ROWS.length + PAD * 2 + 2;
 const QC_ROWS = [0, 1, 2, 5, 6, 7];
 const FIXED_QC = QC_ROWS.reduce((a, i) => a + ROWS[i], 0) + GAP * QC_ROWS.length + PAD * 2 + 2;
 const VIEW_MIN = 140;
-const VIEW_MAX = 640;
+const VIEW_MAX = 360;
 
 const STYLE_ID = "c2c-viewer-v1";
 const CSS = `
@@ -1720,12 +1720,15 @@ export function createViewer(node, opts) {
         return Math.min(VIEW_MAX, Math.max(VIEW_MIN, Math.round(Math.max(120, inner) / aspect)));
     }
     function heightFor(width) {
-        return (qcMode ? FIXED_QC : FIXED) + viewHeight((width || 400) - 8 - PAD * 2 - 2);
+        return (qcMode ? FIXED_QC : FIXED + 16) + viewHeight((width || 400) - 8 - PAD * 2 - 2);
     }
     /** The view's minimum height follows the panel's own width: Nodes 2.0 fits the node to its content, so a view
      *  that only flexed into the space shrank to VIEW_MIN there (live check 2026-10-29). */
     function syncViewHeight() {
-        if (fsOverlay) { view.style.minHeight = `${VIEW_MIN}px`; return; }   // fullscreen: shrink, keep the rows on screen
+        if (fsOverlay || root.closest?.(".c2c-ui-editor")) {
+            view.style.minHeight = `${VIEW_MIN}px`;
+            return;
+        }   // Studio window / fullscreen: let flex-shrink keep every row below the timeline on screen
         const inner = root.clientWidth - PAD * 2 - 2;
         if (inner <= 0) return;
         const h = `${viewHeight(inner)}px`;
