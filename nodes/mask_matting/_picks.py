@@ -96,6 +96,9 @@ class Picks:
     #: ([{x, y, box?, rle?}]). None / [] when the picks predate d86af27.
     hero_rle: Optional[Dict[str, Any]] = None
     cut_regions: List[Dict[str, Any]] = field(default_factory=list)
+    #: L9.547 (Neon 2026-12-15 20:48): the viewer asks explicitly that its hero mask seed object 1 even without cuts
+    #: (Color-K subject, brush / lasso roto, pick + seed-frame edits). Only the JSON literal true counts.
+    seed_from_hero: bool = False
 
     @property
     def has_range(self) -> bool:
@@ -787,6 +790,7 @@ def _rle(raw: Any) -> Optional[Dict[str, Any]]:
 
 def _read_hero(p: Picks, data: Dict[str, Any]) -> None:
     p.hero_rle = _rle(data.get("hero_mask"))
+    p.seed_from_hero = data.get("seed_from_hero") is True
     regions = []
     raw_regions = data.get("cut_regions")
     for r in raw_regions if isinstance(raw_regions, list) else []:
@@ -836,7 +840,10 @@ def has_cut_seed(p: Picks) -> bool:
     """The selection has cut parts: ONYX then seeds object 1 with a mask (the viewer's hero mask, else subject minus
     each cut). Without cuts the run is as before, hero mask or not: the hero is at most 256 px on its long side, and
     since 21cd2c4 a v2 hero without a detection holds only the strokes. v2 needs the hero and the cut regions (the
-    viewer sends both only when it had a detection)."""
+    viewer sends both only when it had a detection). ``seed_from_hero: true`` (sent by the viewer only for a Color-K
+    subject, brush / lasso roto or seed-frame edits) seeds object 1 from a valid hero mask even without cuts."""
+    if p.hero_rle is not None and p.seed_from_hero:
+        return True
     if p.version == 1:
         return bool(p.cut or p.cut_regions)
     return bool(p.hero_rle is not None and p.cut_regions)
