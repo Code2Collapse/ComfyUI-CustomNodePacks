@@ -108,7 +108,7 @@ export const LOOKS = {
             _collar(ctx, g, false, 10, 4.0 * w, "#120c20", "#a855f7");
             _collar(ctx, g, true, 10, 4.0 * w, "#120c20", "#ff2a4b");
         }
-        if (st.anim) {
+        if (st.anim && !g.lod) {
             // Blood-crimson energy pulse travels ONLY during active execution (0% idle repaints)
             _hotSlice(ctx, g, (st.t / 950) % 1, 30, "#ff2a4b", 2.4, g.scale);
             const L = g.lut();
@@ -129,7 +129,7 @@ export const LOOKS = {
             _collar(ctx, g, false, 10, 4.0 * w, "#140914", "#e11d48");
             _collar(ctx, g, true, 10, 4.0 * w, "#140914", "#a855f7");
         }
-        if (st.anim) {
+        if (st.anim && !g.lod) {
             _hotSlice(ctx, g, (st.t / 880) % 1, 32, "#a855f7", 2.5, g.scale);
             const L = g.lut();
             pointAtArc(L.lut, (st.t / 880) % 1, _P);
