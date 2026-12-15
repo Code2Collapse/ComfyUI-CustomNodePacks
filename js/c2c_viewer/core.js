@@ -121,10 +121,13 @@ export function addPart(sel, objects, x, y, region = null) {
     return { ok: true, sel: next, reason: "" };
 }
 
-/** Alt-click: cut a part (a negative point; its region, when known, is taken out of the preview). */
-export function cutPart(sel, x, y, region = null) {
+/** Alt-click: cut a part (a negative point; its region and tight box, when known, are kept for preview and tracking). */
+export function cutPart(sel, x, y, region = null, box = null) {
     if (!sel?.subject) return { ok: false, sel, reason: "Click the subject first, then Alt-click to cut parts away." };
-    return { ok: true, sel: { ...sel, cut: [...sel.cut, region ? { x, y, region } : { x, y }] }, reason: "" };
+    const item = { x, y };
+    if (region) item.region = region;
+    if (Array.isArray(box) && box.length === 4) item.box = box.slice(0, 4);
+    return { ok: true, sel: { ...sel, cut: [...sel.cut, item] }, reason: "" };
 }
 
 /** Ctrl-click: remove the nearest marker (subject, added, cut, excluded) within REMOVE_RADIUS. ``aspect`` = plate
@@ -161,12 +164,186 @@ export function selectionMask(objects, sel, w, h) {
     return out;
 }
 
+/** Tight normalised bounding box [x0, y0, x1, y1] of a binary Uint8Array mask, or null when empty. */
+export function maskTightBox(mask, w, h) {
+    if (!mask || !w || !h || mask.length < w * h) return null;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y += 1) {
+        const row = y * w;
+        for (let x = 0; x < w; x += 1) {
+            if (!mask[row + x]) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    if (x1 < x0 || y1 < y0) return null;
+    return [x0 / w, y0 / h, (x1 + 1) / w, (y1 + 1) / h];
+}
+
+/** Downsample a binary Uint8Array mask by nearest-neighbour when max(w,h) > maxSide, keeping JSON lean (~1-4 KB). */
+export function downsampleMask(mask, w, h, maxSide = 256) {
+    if (!mask || !w || !h) return null;
+    const long = Math.max(w, h);
+    if (long <= maxSide) return { mask, w, h };
+    const scale = maxSide / long;
+    const nw = Math.max(1, Math.round(w * scale));
+    const nh = Math.max(1, Math.round(h * scale));
+    const out = new Uint8Array(nw * nh);
+    for (let y = 0; y < nh; y += 1) {
+        const sy = Math.min(h - 1, Math.floor((y + 0.5) * h / nh));
+        for (let x = 0; x < nw; x += 1) {
+            const sx = Math.min(w - 1, Math.floor((x + 0.5) * w / nw));
+            out[y * nw + x] = mask[sy * w + sx] ? 1 : 0;
+        }
+    }
+    return { mask: out, w: nw, h: nh };
+}
+
+/** Compact 1-bit RLE {w, h, runs: [zeros, ones, zeros, ...]} for transmitting exact Frame-0 hero & cut masks. */
+export function encodeMaskRle(mask, w, h, maxSide = 256) {
+    const ds = downsampleMask(mask, w, h, maxSide);
+    if (!ds) return null;
+    const m = ds.mask, n = ds.w * ds.h;
+    const runs = [];
+    let cur = 0, len = 0;
+    for (let i = 0; i < n; i += 1) {
+        const v = m[i] ? 1 : 0;
+        if (v === cur) { len += 1; } else { runs.push(len); cur = v; len = 1; }
+    }
+    runs.push(len);
+    return { w: ds.w, h: ds.h, runs };
+}
+
+/** Decode encodeMaskRle() back to a Uint8Array hit map. */
+export function decodeMaskRle(rle) {
+    if (!rle || !rle.w || !rle.h || !Array.isArray(rle.runs)) return null;
+    const out = new Uint8Array(rle.w * rle.h);
+    let idx = 0, val = 0;
+    for (const run of rle.runs) {
+        const end = Math.min(out.length, idx + (run | 0));
+        if (val) out.fill(1, idx, end);
+        idx = end;
+        val ^= 1;
+    }
+    return out;
+}
+
+/** Intersection-over-Union (0..1) of two equal-sized binary masks, or null if empty / mismatched. */
+export function maskIoU(a, b) {
+    if (!a || !b || a.length !== b.length || !a.length) return null;
+    let inter = 0, uni = 0;
+    for (let i = 0; i < a.length; i += 1) {
+        const x = a[i] ? 1 : 0, y = b[i] ? 1 : 0;
+        if (x & y) inter += 1;
+        if (x | y) uni += 1;
+    }
+    return uni > 0 ? inter / uni : null;
+}
+
+/** Measure plate brightness percentiles (Rec.709 luma) and recommend analysis-only gamma/gain for dark shots. */
+export function measurePlateLuma(rgba, w, h) {
+    if (!rgba || !w || !h) return null;
+    const total = w * h;
+    const stride = Math.max(1, Math.floor(total / 16000));
+    const hist = new Uint32Array(256);
+    let n = 0;
+    for (let i = 0; i < total; i += stride) {
+        const o = i * 4;
+        const y = Math.min(255, Math.max(0, Math.round(0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2])));
+        hist[y] += 1;
+        n += 1;
+    }
+    if (!n) return null;
+    const pct = (p) => {
+        const want = n * p;
+        let acc = 0;
+        for (let b = 0; b < 256; b += 1) { acc += hist[b]; if (acc >= want) return b / 255; }
+        return 1;
+    };
+    const p05 = pct(0.05), p50 = pct(0.50), p95 = pct(0.95);
+    const darkShot = p50 < 0.22;
+    const suggestedGain = darkShot ? Math.min(3.5, Math.max(1.2, Math.round((0.42 / Math.max(0.08, p95)) * 100) / 100)) : 1.0;
+    const liftedMid = Math.min(0.9, p50 * suggestedGain);
+    const suggestedGamma = darkShot && liftedMid > 0.01 && liftedMid < 0.42
+        ? Math.min(2.6, Math.max(1.15, Math.round((Math.log(liftedMid) / Math.log(0.42)) * 100) / 100))
+        : 1.0;
+    return { p05, p50, p95, darkShot, suggestedGamma, suggestedGain };
+}
+
+function _rgbToLab(r8, g8, b8) {
+    let r = r8 / 255, g = g8 / 255, b = b8 / 255;
+    r = r > 0.04045 ? Math.pow((r + 0.055) / 1.055, 2.4) : r / 12.92;
+    g = g > 0.04045 ? Math.pow((g + 0.055) / 1.055, 2.4) : g / 12.92;
+    b = b > 0.04045 ? Math.pow((b + 0.055) / 1.055, 2.4) : b / 12.92;
+    let x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+    let y = (r * 0.2126729 + g * 0.7151522 + b * 0.0721750);
+    let z = (r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883;
+    const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    x = f(x); y = f(y); z = f(z);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/** Perceptual CIELAB ΔE color-key segmenter (5x5 seed patch -> flood-fill or global frame match). */
+export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 18, contiguous = true) {
+    if (!rgba || !w || !h) return null;
+    const cx = Math.min(w - 1, Math.max(0, Math.round(nx * (w - 1))));
+    const cy = Math.min(h - 1, Math.max(0, Math.round(ny * (h - 1))));
+    let lSum = 0, aSum = 0, bSum = 0, sn = 0;
+    for (let dy = -2; dy <= 2; dy += 1) {
+        const y = cy + dy;
+        if (y < 0 || y >= h) continue;
+        for (let dx = -2; dx <= 2; dx += 1) {
+            const x = cx + dx;
+            if (x < 0 || x >= w) continue;
+            const o = (y * w + x) * 4;
+            const [L, a, b] = _rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);
+            lSum += L; aSum += a; bSum += b; sn += 1;
+        }
+    }
+    if (!sn) return null;
+    const L0 = lSum / sn, a0 = aSum / sn, b0 = bSum / sn;
+    const thr2 = tolDeltaE * tolDeltaE;
+    const match = (idx) => {
+        const o = idx * 4;
+        const [L, a, b] = _rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);
+        const dL = L - L0, da = a - a0, db = b - b0;
+        return (dL * dL + da * da + db * db) <= thr2;
+    };
+    const mask = new Uint8Array(w * h);
+    let count = 0;
+    if (contiguous) {
+        const visited = new Uint8Array(w * h);
+        const start = cy * w + cx;
+        const q = new Int32Array(w * h);
+        let head = 0, tail = 0;
+        q[tail++] = start;
+        visited[start] = 1;
+        mask[start] = 1;
+        count = 1;
+        while (head < tail) {
+            const idx = q[head++];
+            const x = idx % w, y = (idx - x) / w;
+            if (x > 0) { const n = idx - 1; if (!visited[n]) { visited[n] = 1; if (match(n)) { mask[n] = 1; count += 1; q[tail++] = n; } } }
+            if (x + 1 < w) { const n = idx + 1; if (!visited[n]) { visited[n] = 1; if (match(n)) { mask[n] = 1; count += 1; q[tail++] = n; } } }
+            if (y > 0) { const n = idx - w; if (!visited[n]) { visited[n] = 1; if (match(n)) { mask[n] = 1; count += 1; q[tail++] = n; } } }
+            if (y + 1 < h) { const n = idx + w; if (!visited[n]) { visited[n] = 1; if (match(n)) { mask[n] = 1; count += 1; q[tail++] = n; } } }
+        }
+    } else {
+        for (let i = 0; i < w * h; i += 1) {
+            if (match(i)) { mask[i] = 1; count += 1; }
+        }
+    }
+    return { mask, w, h, box: maskTightBox(mask, w, h), labMean: [Math.round(L0 * 10) / 10, Math.round(a0 * 10) / 10, Math.round(b0 * 10) / 10], count };
+}
+
 // ── picks JSON (the node's `picks` input) ───────────────────────────────────────────────────────────────────────
 
 const r5 = (v) => Math.round(v * 1e5) / 1e5;
 
 /** The selection as the node reads it. ``plate`` = {frames, w, h}; ``range`` only for the viewer's own preview. */
-export function toPicks(sel, { text = "", model = "", plate = null, range = null } = {}) {
+export function toPicks(sel, { text = "", model = "", plate = null, range = null, heroMask = null, cutRegions = null } = {}) {
     if (!sel?.subject) return "";
     const pt = (m, withBox) => {
         const o = { x: r5(m.x), y: r5(m.y) };
@@ -179,10 +356,15 @@ export function toPicks(sel, { text = "", model = "", plate = null, range = null
         subject: pt(sel.subject, true),
         excluded: sel.excluded.map((m) => pt(m, true)),
         add: sel.add.map((m) => pt(m, false)),
-        cut: sel.cut.map((m) => pt(m, false)),
+        cut: sel.cut.map((m) => pt(m, !!m.box)),
     };
     if (plate) p.plate = { frames: plate.frames | 0, w: plate.w | 0, h: plate.h | 0 };
     if (range) p.range = { start: range.start | 0, count: range.count | 0 };
+    if (heroMask?.mask && heroMask.w && heroMask.h) {
+        const rle = encodeMaskRle(heroMask.mask, heroMask.w, heroMask.h);
+        if (rle) p.hero_mask = rle;
+    }
+    if (Array.isArray(cutRegions) && cutRegions.length) p.cut_regions = cutRegions;
     return JSON.stringify(p);
 }
 

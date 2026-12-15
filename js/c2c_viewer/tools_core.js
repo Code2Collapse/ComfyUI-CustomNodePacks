@@ -16,11 +16,11 @@
  */
 
 import { brushAdjusts, brushFlips } from "../c2c_ui/brush_core.js";
-import { emptySelection, toPicks } from "./core.js";
+import { emptySelection, encodeMaskRle, toPicks } from "./core.js";
 
-export const TOOLS = ["pick", "point", "box", "brush", "erase", "lasso"];
-export const TOOL_LETTERS = { w: "pick", p: "point", r: "box", b: "brush", e: "erase", l: "lasso" };
-const TOOL_CODES = { KeyW: "w", KeyP: "p", KeyR: "r", KeyB: "b", KeyE: "e", KeyL: "l" };
+export const TOOLS = ["pick", "point", "box", "brush", "erase", "lasso", "color"];
+export const TOOL_LETTERS = { w: "pick", p: "point", r: "box", b: "brush", e: "erase", l: "lasso", k: "color" };
+const TOOL_CODES = { KeyW: "w", KeyP: "p", KeyR: "r", KeyB: "b", KeyE: "e", KeyL: "l", KeyK: "k" };
 /** Stroke radius is stored as a share of the plate's SHORT side (picks v2 "r"). */
 export const ZOOM_MIN = 1;
 export const ZOOM_MAX = 32;
@@ -80,6 +80,9 @@ export function pressAction(tool, e, { space = false, onHandle = false } = {}) {
         case "lasso":
             return b === 0 ? { action: "lasso", mode: e.ctrlKey ? "erase" : "paint" }
                 : b === 2 ? { action: "lasso", mode: "erase" } : { action: "none" };
+        case "color":
+            if (b === 2 || (b === 0 && e.altKey)) return { action: "color", cut: true };
+            return b === 0 ? { action: "color", cut: false } : { action: "none" };
         default:
             return { action: "none" };
     }
@@ -340,6 +343,11 @@ export function serialisePicks(sel, meta = {}) {
     const p = { v: 2, frame: sel.frame | 0, text: String(meta.text || ""), model: String(meta.model || ""), objects };
     if (meta.plate) p.plate = { frames: meta.plate.frames | 0, w: meta.plate.w | 0, h: meta.plate.h | 0 };
     if (meta.range) p.range = { start: meta.range.start | 0, count: meta.range.count | 0 };
+    if (meta.heroMask?.mask && meta.heroMask.w && meta.heroMask.h) {
+        const rle = encodeMaskRle(meta.heroMask.mask, meta.heroMask.w, meta.heroMask.h);
+        if (rle) p.hero_mask = rle;
+    }
+    if (Array.isArray(meta.cutRegions) && meta.cutRegions.length) p.cut_regions = meta.cutRegions;
     return JSON.stringify(p);
 }
 

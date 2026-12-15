@@ -31,8 +31,9 @@ import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
 import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
-    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, cutPart, emptySelection, fitRect, frameLabel, fromPicks,
-    hitTest, maskFromRGBA, matteDiff, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
+    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, colorKeyMask, cutPart, emptySelection, encodeMaskRle,
+    fitRect, frameLabel, fromPicks, hitTest, maskFromRGBA, maskIoU, maskTightBox, matteDiff, measurePlateLuma,
+    nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
     selectionMask, stepper,
 } from "./core.js";
 import { SnapshotHistory } from "../c2c_ui/history_core.js";
@@ -133,7 +134,7 @@ const CSS = `
 /* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
 .c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 5px; }
 /* content-sized columns: equal 1fr columns cut "Brush B" to "Brush..." at the Nodes 2.0 default width */
-.c2cv-toolbox .c2c-ui-pillbar { grid-template-columns:repeat(6, auto) !important; }
+.c2cv-toolbox .c2c-ui-pillbar { grid-template-columns:repeat(7, auto) !important; }
 /* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
 .c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
@@ -286,6 +287,7 @@ export function createViewer(node, opts) {
         wrapper: "", selVer: 0, peek: false,
         // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
+        colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null,
         lastSel: null,
     };
     const history = new SnapshotHistory(80);
@@ -379,6 +381,56 @@ export function createViewer(node, opts) {
     overall.chip.addEventListener("click", goWorst);
     overall.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goWorst(); } });
     qcRow.prepend(overall.chip);                       // first: it must never be the one that is clipped
+    // Seed-frame collapse guard: compares Frame-0 rendered alpha against Pick's hero_mask (catches SAM collapse)
+    const seedChip = { chip: el("span", "c2cv-chip c2cv-chip--action"), dot: el("span", "c2cv-dot"), label: el("span", "") };
+    seedChip.chip.append(seedChip.dot, seedChip.label);
+    seedChip.chip.hidden = true;
+    seedChip.chip.tabIndex = 0;
+    seedChip.chip.setAttribute("role", "button");
+    seedChip.chip.addEventListener("click", () => { if (st.sel?.frame != null) { setFrame(st.sel.frame); tl.focus(); } });
+    qcRow.append(seedChip.chip);
+    function showSeedIoU(iou) {
+        if (iou == null || !Number.isFinite(iou) || st.tab !== "result" || !st.result) { seedChip.chip.hidden = true; return; }
+        const pct = Math.round(iou * 100);
+        const lvl = pct >= 75 ? "green" : pct >= 50 ? "amber" : "red";
+        seedChip.chip.hidden = false;
+        seedChip.dot.className = `c2cv-dot c2cv-dot--${lvl}`;
+        seedChip.label.textContent = pct < 50 ? `COLLAPSE ${pct}%` : `Seed ${pct}%`;
+        seedChip.chip.title = pct < 50
+            ? `Seed-frame collapse detected (${pct}% IoU vs Pick preview). Your cuts or negative points collapsed SAM on frame ${st.sel?.frame ?? 0}.`
+            : `Rendered seed frame matches Pick preview at ${pct}% IoU.`;
+    }
+    // Dark-shot exposure meter + 1-click analysis-only Auto-Lift
+    const expChip = { chip: el("span", "c2cv-chip c2cv-chip--action"), dot: el("span", "c2cv-dot c2cv-dot--amber"), label: el("span", "") };
+    expChip.chip.append(expChip.dot, expChip.label);
+    expChip.chip.hidden = true;
+    expChip.chip.tabIndex = 0;
+    expChip.chip.setAttribute("role", "button");
+    const applyAutoLift = () => {
+        const l = st.lumaInfo;
+        if (!l) return;
+        const setW = (name, val) => {
+            const w = node?.widgets?.find((x) => x?.name === name);
+            if (!w) return;
+            w.value = val;
+            try { w.callback?.(val); } catch (_e) { /* cosmetic */ }
+        };
+        setW("pre_grade_mode", "manual");
+        setW("pre_grade_gamma", l.suggestedGamma);
+        setW("pre_grade_gain", l.suggestedGain);
+        node?.__c2cCard?.refreshSoon?.();
+        node?.setDirtyCanvas?.(true, true);
+        setStatus(`Analysis-only Auto-Lift applied (gamma ${l.suggestedGamma}, gain ${l.suggestedGain}) — output plate colours stay untouched.`, "ok");
+    };
+    expChip.chip.addEventListener("click", applyAutoLift);
+    expChip.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyAutoLift(); } });
+    qcRow.append(expChip.chip);
+    function showExposure(l) {
+        if (!l?.darkShot) { expChip.chip.hidden = true; return; }
+        expChip.chip.hidden = false;
+        expChip.label.textContent = `Dark ${Math.round(l.p50 * 100)}% · Auto-Lift`;
+        expChip.chip.title = `Dark shot detected (median luma ${Math.round(l.p50 * 100)}%, p95 ${Math.round(l.p95 * 100)}%). Click to apply analysis-only gamma ${l.suggestedGamma} + gain ${l.suggestedGain} for cleaner SAM & matte edges (output plate unchanged).`;
+    }
     function showOverall(q, on) {
         const sum = qcSummary(q);
         overall.chip.hidden = !on || !sum.chip;
@@ -407,9 +459,10 @@ export function createViewer(node, opts) {
         brush: "Brush (B): paint the matte exactly. [ ] size, Shift+[ ] softness, Alt+right-drag sets both, right button or Ctrl erases",
         erase: "Erase (E): erase from the matte. [ ] size, Shift+[ ] softness, right button or Ctrl paints",
         lasso: "Lasso (L): draw a closed shape - left adds it, right (or Ctrl) takes it away",
+        color: "Color (K): click any colour (skin, cloth, ornament) to segment by CIELAB ΔE; Alt-click or right-click cuts that colour; [ ] tolerance, Shift+[ ] flood/global",
     };
     const toolBar = pillBar([["pick", "Pick W"], ["point", "Point P"], ["box", "Box R"], ["brush", "Brush B"],
-        ["erase", "Erase E"], ["lasso", "Lasso L"]].map(([value, label]) => ({ value, label })),
+        ["erase", "Erase E"], ["lasso", "Lasso L"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
     { value: "pick", onChange: (v) => setTool(v) });
     for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
@@ -547,10 +600,33 @@ export function createViewer(node, opts) {
         opts.onAdvanced?.(!!open);
     }
 
+    function buildHeroMeta(sel) {
+        if (!sel?.subject || st.detFrame !== (sel.frame | 0) || !st.objects.length) return {};
+        const o0 = st.objects[0];
+        if (!o0?.w || !o0?.h) return {};
+        const hero = selectionMask(st.objects, sel, o0.w, o0.h);
+        const cutRegions = [];
+        for (const c of sel.cut || []) {
+            if (!c?.region || c.region.length !== o0.w * o0.h) continue;
+            const rle = encodeMaskRle(c.region, o0.w, o0.h, 256);
+            if (!rle) continue;
+            const box = c.box || maskTightBox(c.region, o0.w, o0.h);
+            cutRegions.push({
+                x: Math.round(c.x * 1e5) / 1e5,
+                y: Math.round(c.y * 1e5) / 1e5,
+                ...(box ? { box: box.map((v) => Math.round(v * 1e5) / 1e5) } : {}),
+                rle,
+            });
+        }
+        return { heroMask: { mask: hero, w: o0.w, h: o0.h }, ...(cutRegions.length ? { cutRegions } : {}) };
+    }
+
     function writePicks() {
         const p = st.plate;
+        const heroMeta = buildHeroMeta(st.sel);
         const json = hasSelection(st.sel) ? serialisePicks(st.sel, {
             text: st.text, model: st.model, plate: p ? { frames: p.count, w: p.width, h: p.height } : null,
+            ...heroMeta,
         }) : "";
         opts.setPicks?.(json);
     }
@@ -628,6 +704,8 @@ export function createViewer(node, opts) {
         try {
             const p = await job("plate", {}, "Loading the plate…");
             st.plate = p;
+            st.lumaInfo = null;
+            showExposure(null);
             plateImgs.clear();
             st.frame = Math.min(Math.max(0, st.sel?.frame ?? st.frame), p.count - 1);
             setStatus(`Plate: ${p.width} × ${p.height}, ${p.count} frame${p.count === 1 ? "" : "s"}`
@@ -732,7 +810,8 @@ export function createViewer(node, opts) {
             const hit = mods.shift ? hitTest(objs, x, y) : null;
             const reg = await regionAt(x, y, mods.shift ? "Finding the part…" : "Finding the part to cut…");
             const region = reg ? reg.mask : null;
-            const r = mods.shift ? addPart(st.sel, objs, x, y, region) : cutPart(st.sel, x, y, region);
+            const cutBox = !mods.shift && reg ? (reg.box || (region ? maskTightBox(region, reg.w, reg.h) : null)) : null;
+            const r = mods.shift ? addPart(st.sel, objs, x, y, region) : cutPart(st.sel, x, y, region, cutBox);
             if (!r.ok) { setStatus(r.reason, "warn"); update(); return; }
             st.sel = r.sel;
             setStatus(mods.shift ? `Part added${hit ? ` (${hit.label})` : ""}${region ? "" : " (point only: no part preview)"}.`
@@ -772,8 +851,10 @@ export function createViewer(node, opts) {
         const plate = { frames: p.count, w: p.width, h: p.height };
         const range = preview ? previewRange(st.sel?.frame ?? st.frame, p.count, previewN()) : null;
         const sel = hasSelection(st.sel) ? st.sel : { ...emptySelection(st.frame), subject: { x: 0.5, y: 0.5, id: null } };
-        const picks = serialisePicks(sel, { text: st.text, model: st.model, plate, range });
+        const heroMeta = buildHeroMeta(sel);
+        const picks = serialisePicks(sel, { text: st.text, model: st.model, plate, range, ...heroMeta });
         writePicks();
+        st.seedIoU = null;
         try {
             const res = await job("render", { picks, start: range ? range.start : 0 },
                 preview ? `Rendering the preview (${range.count} frames)…` : "Rendering the full shot…");
@@ -784,6 +865,21 @@ export function createViewer(node, opts) {
             if (preview) st.previewDone = true;
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
+            // Live Seed-Frame Collapse Guard: compare rendered pick-frame alpha vs Pick tab's hero_mask
+            if (heroMeta.heroMask?.mask && res?.frames?.length) {
+                const sf = nearestFrame(res.frames, sel.frame | 0);
+                if (sf?.alpha) {
+                    hitMapOf(viewUrl(api, sf.alpha), heroMeta.heroMask.w, heroMeta.heroMask.h)
+                        .then((hm) => {
+                            st.seedIoU = maskIoU(hm.mask, heroMeta.heroMask.mask);
+                            showSeedIoU(st.seedIoU);
+                            if (st.seedIoU != null && st.seedIoU < 0.5) {
+                                setStatus(`WARNING: Seed frame collapsed (${Math.round(st.seedIoU * 100)}% match vs Pick preview). Cuts/negative points shrank SAM on frame ${sel.frame | 0}.`, "danger");
+                            }
+                        })
+                        .catch(() => { /* best effort */ });
+                }
+            }
             const empty = res.empty ? ` Frames ${res.empty[0]}–${res.empty[1] - 1} are empty: SeC + MatAnyone2 starts on the pick frame.` : "";
             const kfNote = keyframeNote(res, sel);
             const kfOutside = keyframesOutside(sel, res.start, res.count).length > 0;
@@ -930,9 +1026,70 @@ export function createViewer(node, opts) {
     }
     function updateBrushInfo() {
         const b = st.brush;
-        brushInfo.textContent = st.tool === "brush" || st.tool === "erase" ? `${b.size}px · soft ${b.soft}%` : "";
+        if (st.tool === "brush" || st.tool === "erase") {
+            brushInfo.textContent = `${b.size}px · soft ${b.soft}%`;
+            brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
+        } else if (st.tool === "color") {
+            brushInfo.textContent = `Color ΔE ${st.colorTol} · ${st.colorContiguous ? "flood" : "global"}`;
+            brushInfo.title = "CIELAB colour tolerance: [ ] adjusts ΔE, Shift+[ ] toggles flood-fill vs whole frame. Click adds colour, Alt-click or right-click cuts colour.";
+        } else {
+            brushInfo.textContent = "";
+        }
         brushInfo.hidden = !brushInfo.textContent || !st.plate || st.tab !== "pick";
-        brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
+    }
+    function onColorPick(nx, ny, isCut) {
+        const img = plateImageAt(st.frame);
+        if (!img) { setStatus("Wait for the plate frame to load first.", "warn"); return; }
+        const w = Math.min(512, img.naturalWidth || img.width || 512);
+        const h = Math.max(1, Math.round(w * ((img.naturalHeight || img.height || 512) / Math.max(1, img.naturalWidth || img.width || 512))));
+        const oc = document.createElement("canvas");
+        oc.width = w; oc.height = h;
+        const og = oc.getContext("2d", { willReadFrequently: true });
+        og.drawImage(img, 0, 0, w, h);
+        const rgba = og.getImageData(0, 0, w, h).data;
+        const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous);
+        if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (try raising ΔE with ]).", "warn"); return; }
+        // Keep object dimensions aligned if an existing SAM detection is loaded on this frame
+        const o0 = st.detFrame === st.frame && st.objects.length ? st.objects[0] : null;
+        let regMask = ck.mask, rw = ck.w, rh = ck.h;
+        if (o0 && (o0.w !== rw || o0.h !== rh)) {
+            const res = new Uint8Array(o0.w * o0.h);
+            for (let y = 0; y < o0.h; y += 1) {
+                const sy = Math.min(rh - 1, Math.floor((y + 0.5) * rh / o0.h));
+                for (let x = 0; x < o0.w; x += 1) {
+                    const sx = Math.min(rw - 1, Math.floor((x + 0.5) * rw / o0.w));
+                    res[y * o0.w + x] = regMask[sy * rw + sx];
+                }
+            }
+            regMask = res; rw = o0.w; rh = o0.h;
+        }
+        if (isCut) {
+            if (!st.sel?.subject) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
+            const r = cutPart(st.sel, nx, ny, regMask, ck.box);
+            if (!r.ok) { setStatus(r.reason, "warn"); return; }
+            st.sel = r.sel;
+            tintCache.clear();
+            setStatus(`Colour cut (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
+            selectionChanged();
+            return;
+        }
+        if (!st.sel?.subject || st.detFrame !== st.frame) {
+            const obj = { id: 0, label: "color", score: 1, box: ck.box, mask: regMask, w: rw, h: rh, count: ck.count };
+            st.objects = [obj];
+            st.detFrame = st.frame;
+            tintCache.clear();
+            const r = clickSubject(st.objects, nx, ny, st.frame);
+            st.sel = st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel;
+            setStatus(`Subject selected by colour (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame). Alt-click ornaments to cut.`, "ok");
+            selectionChanged();
+        } else {
+            const r = addPart(st.sel, st.objects, nx, ny, regMask);
+            if (!r.ok) { setStatus(r.reason, "warn"); return; }
+            st.sel = r.sel;
+            tintCache.clear();
+            setStatus(`Colour region added (ΔE ${st.colorTol}, Lab ${ck.labMean.join(",")}).`, "ok");
+            selectionChanged();
+        }
     }
     function undoRedo(which) {
         const snap = which === "undo" ? history.undo(st.sel) : history.redo(st.sel);
@@ -974,6 +1131,7 @@ export function createViewer(node, opts) {
         e.preventDefault();
         canvas.setPointerCapture?.(e.pointerId);
         if (a.action === "pick") { drag = { kind: "pick", start: pt, pts: [[pt.x, pt.y]], mods: { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey } }; return; }
+        if (a.action === "color") { onColorPick(pt.x, pt.y, !!a.cut); return; }
         if (a.action === "point") {
             commit(addMark(st.sel, st.frame, "points", { x: pt.x, y: pt.y, label: a.label }),
                 `${a.label ? "Keep" : "Take-away"} point added${st.sel && st.frame !== (st.sel.frame | 0) ? ` (keyframe ${st.frame})` : ""}.`);
@@ -1106,6 +1264,17 @@ export function createViewer(node, opts) {
         if (st.tab !== "pick" || qcMode) return;
         const t = toolKey(e);
         if (t) { e.preventDefault(); e.stopPropagation(); setTool(t); return; }
+        if (st.tool === "color") {
+            const ck = brushKey(e);
+            if (ck) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (ck.what === "size") st.colorTol = Math.min(60, Math.max(4, st.colorTol + (ck.up ? 2 : -2)));
+                else st.colorContiguous = !st.colorContiguous;
+                updateBrushInfo();
+                return;
+            }
+        }
         const bk = (st.tool === "brush" || st.tool === "erase") ? brushKey(e) : null;
         if (bk) {
             e.preventDefault();
@@ -1173,7 +1342,20 @@ export function createViewer(node, opts) {
 
     function plateImageAt(index) {
         const f = nearestFrame(st.plate?.frames, index);
-        return f ? plateImgs.get(viewUrl(api, f)) : null;
+        const img = f ? plateImgs.get(viewUrl(api, f)) : null;
+        if (img && !st.lumaInfo && (img.naturalWidth || img.width) > 0) {
+            try {
+                const mw = Math.min(256, img.naturalWidth || img.width);
+                const mh = Math.max(1, Math.round(mw * ((img.naturalHeight || img.height) / Math.max(1, img.naturalWidth || img.width))));
+                const oc = document.createElement("canvas");
+                oc.width = mw; oc.height = mh;
+                const og = oc.getContext("2d", { willReadFrequently: true });
+                og.drawImage(img, 0, 0, mw, mh);
+                st.lumaInfo = measurePlateLuma(og.getImageData(0, 0, mw, mh).data, mw, mh);
+                showExposure(st.lumaInfo);
+            } catch (_e) { /* best effort */ }
+        }
+        return img;
     }
 
     function paintPick(g, r, T) {
@@ -1317,7 +1499,24 @@ export function createViewer(node, opts) {
         };
         for (const e of sel.excluded) glyph(...at(e), T.danger, "x");
         for (const a of sel.add) glyph(...at(a), T.ok, "+");
-        for (const c of sel.cut) glyph(...at(c), T.warn, "-");
+        sel.cut.forEach((c, ci) => {
+            if (Array.isArray(c.box) && c.box.length === 4) {
+                const [bx0, by0, bx1, by1] = c.box;
+                const x0 = r.x + bx0 * r.w, y0 = r.y + by0 * r.h;
+                const bw = (bx1 - bx0) * r.w, bh = (by1 - by0) * r.h;
+                g.save();
+                g.strokeStyle = T.warn;
+                g.lineWidth = 1.25;
+                g.setLineDash([4, 3]);
+                g.strokeRect(x0, y0, bw, bh);
+                g.setLineDash([]);
+                g.font = "600 9px monospace";
+                g.fillStyle = T.warn;
+                g.fillText(`CUT #${ci + 1}`, x0 + 3, Math.max(r.y + 10, y0 - 3));
+                g.restore();
+            }
+            glyph(...at(c), T.warn, "-");
+        });
         const [sx, sy] = at(sel.subject);
         ring(sx, sy, T.accent, 7);
         ring(sx, sy, T.ink, 2.5);
@@ -1700,6 +1899,8 @@ export function createViewer(node, opts) {
         resultInfo.textContent = res ? `${res.preview ? "Preview" : "Full shot"} ${res.start}–${res.start + res.count - 1}${st.resultStale ? " · selection changed" : ""}` : "";
         tl.setMarkers(st.tab === "result" ? qcMarkers(q) : []);   // L9.398 M: flagged frames on the ruler
         showOverall(q, st.tab === "result" && !!res);
+        showSeedIoU(st.seedIoU);
+        showExposure(st.lumaInfo);
         for (const [name, c] of Object.entries(qcChips)) {
             const metric = q?.[name];
             const t = q?.thresholds?.[name];
