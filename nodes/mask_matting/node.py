@@ -2416,6 +2416,7 @@ class MaskOpsMEC:
                     plate_fp=_plate_fp,
                 )
                 _vstage.update(onyx.pipeline_info.get("stage_cache", {}))
+                key_bhwc = None              # L9.553: the graded copy is only read by the cascade branch below
                 mask_t = onyx.mask_coarse
                 alpha_t = onyx.alpha_combined
                 trimap_t = onyx.trimap_combined
