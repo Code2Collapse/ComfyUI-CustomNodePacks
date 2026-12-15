@@ -721,6 +721,58 @@ function openMaskOpsWindow(node, initialStep = null) {
         },
     });
     healthWrap.append(healthHdr, healthStrip.el);
+    // L9.547 P0CUT contract telemetry strip: Seed IoU, Cut Tracking guards, start_frame_window & seed_edits_skipped
+    const p0cutRow = document.createElement("div");
+    p0cutRow.style.cssText = "display:flex; flex-wrap:wrap; align-items:center; gap:6px; font:600 10px var(--cu-font-mono); color:var(--cu-ink-soft);";
+    p0cutRow.hidden = true;
+    const renderP0CutTelemetry = (rawInfo) => {
+        p0cutRow.replaceChildren();
+        let parsed = null;
+        try { parsed = typeof rawInfo === "string" ? JSON.parse(rawInfo) : rawInfo; } catch (_e) { parsed = null; }
+        const qc = parsed?.qc;
+        const onyx = parsed?.onyx;
+        if (!qc && !onyx?.seed_edits_skipped && !onyx?.start_frame_window?.note) {
+            p0cutRow.hidden = true;
+            return;
+        }
+        const mkPill = (text, color, title) => {
+            const s = document.createElement("span");
+            s.style.cssText = `display:inline-flex; align-items:center; gap:4px; padding:1px 7px; border-radius:9px; border:1px solid ${color}; color:${color}; background:color-mix(in srgb, ${color} 10%, transparent);`;
+            s.textContent = text;
+            if (title) s.title = title;
+            return s;
+        };
+        if (qc && typeof qc.seed_iou === "number") {
+            const pct = Math.round(qc.seed_iou * 100);
+            const enforced = Array.isArray(qc.seeds) && qc.seeds.some((s) => s?.enforced);
+            const col = qc.seed_collapse ? "#ff4d6d" : (enforced ? "#f59e0b" : "#34d399");
+            const lbl = qc.seed_collapse ? `Seed Collapse (${pct}% · enforced)` : `Seed IoU ${pct}%${enforced ? " (enforced)" : ""}`;
+            const tip = `P0CUT seed fidelity vs Frame-0 hero mask (min ${Math.round((qc.seed_iou_min ?? 0.7) * 100)}%).`
+                + (Array.isArray(qc.seeds) ? "\n" + qc.seeds.map((s) => `obj ${s.obj_id} @ F${s.frame}: ${Math.round((s.seed_iou ?? 0) * 100)}%${s.enforced ? " [enforced]" : ""}`).join("\n") : "");
+            p0cutRow.appendChild(mkPill(lbl, col, tip));
+        }
+        const cuts = qc?.cut_tracking || onyx?.cut_tracking;
+        if (Array.isArray(cuts) && cuts.length) {
+            const localOnly = cuts.filter((c) => c?.local_only).length;
+            const rejFrames = cuts.reduce((acc, c) => acc + (Array.isArray(c?.rejected) ? c.rejected.length : 0), 0);
+            const col = localOnly ? "#f59e0b" : "#a855f7";
+            const lbl = `Cuts: ${cuts.length} tracked${localOnly ? ` · ${localOnly} local-only` : ""}${rejFrames ? ` · ${rejFrames} guarded` : ""}`;
+            const tip = cuts.map((c) =>
+                `obj ${c.obj_id} (cuts [${(c.cuts || []).join(",")}]): seed ${c.seed_area}px, ${c.tracked_frames}f`
+                + (c.local_only ? " [LOCAL-ONLY]" : "")
+                + (c.rejected?.length ? ` [guarded: ${c.rejected.map((r) => `F${r[0]}:${r[1]}`).join(", ")}]` : "")
+            ).join("\n");
+            p0cutRow.appendChild(mkPill(lbl, col, tip));
+        }
+        if (onyx?.start_frame_window?.note) {
+            p0cutRow.appendChild(mkPill(`Window: F${onyx.start_frame_window.start_frame}+`, "#f59e0b", onyx.start_frame_window.note));
+        }
+        if (onyx?.seed_edits_skipped) {
+            p0cutRow.appendChild(mkPill("Seed edits skipped (fallback)", "#f59e0b", String(onyx.seed_edits_skipped)));
+        }
+        p0cutRow.hidden = p0cutRow.childElementCount === 0;
+    };
+    healthWrap.appendChild(p0cutRow);
     centre.appendChild(healthWrap);
 
     const loadTrackHealth = async () => {
@@ -1272,6 +1324,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         },
         onClose: () => {
             delete node.__c2cStudioSetStep;
+            api.removeEventListener("executed", onWinExecuted);
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });
@@ -1280,6 +1333,21 @@ function openMaskOpsWindow(node, initialStep = null) {
             refreshVisibility(node);
         },
     });
+    const onWinExecuted = (ev) => {
+        const d = ev?.detail;
+        if (!d) return;
+        const root = app.rootGraph ?? app.graph;
+        const execId = (root && executionIdOf(root, node)) || String(node.id);
+        if (String(d.node) !== String(execId) && String(d.node) !== String(node.id)) return;
+        const outInfo = d.output?.info?.[0] ?? d.output?.c2c_info?.[0];
+        if (outInfo) {
+            node.__c2cLastInfo = outInfo;
+            renderP0CutTelemetry(outInfo);
+        }
+        loadTrackHealth();
+    };
+    api.addEventListener("executed", onWinExecuted);
+    renderP0CutTelemetry(node.__c2cLastInfo || node.properties?.c2c_last_info);
     loadTrackHealth();
 }
 
