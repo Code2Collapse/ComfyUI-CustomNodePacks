@@ -507,16 +507,28 @@ def _with_track_health(out, unique_id, anchors_used):
     return tuple(out)
 
 
+def _seeded_frames(out):
+    """L9.547 XC#7: the run-local frames whose viewer edits seeded the ONYX tracker (info.onyx.seed_edits)."""
+    try:
+        info = json.loads(out[7]) if isinstance(out[7], str) else {}
+        rows = (info.get("onyx") or {}).get("seed_edits") or []
+        return {int(r[1]) for r in rows}
+    except Exception:  # noqa: BLE001 - no info: nothing was seeded
+        return set()
+
+
 def _apply_pick_edits(out, pr, image):
     """L9.428 wave 1: the selection's negative boxes and brush / lasso strokes on the run's mask and alpha (after
-    segmentation + matting), and the preview / foreground re-made from the edited alpha. No edits = ``out`` as is."""
+    segmentation + matting), and the preview / foreground re-made from the edited alpha. No edits = ``out`` as is.
+    L9.547 XC#7: strokes on a frame whose edits already seeded the tracker are not composited a second time."""
     if not getattr(pr, "has_edits", False):
         return out
     out = list(out)
     alpha_old = out[1]
+    seeded = _seeded_frames(out)
     for i in (0, 1):
         if isinstance(out[i], torch.Tensor) and out[i].ndim == 3:
-            out[i] = _picks.apply_edits(out[i].float(), pr)
+            out[i] = _picks.apply_edits(out[i].float(), pr, skip_stroke_frames=seeded)
     a_new = out[1]
     if isinstance(a_new, torch.Tensor) and isinstance(alpha_old, torch.Tensor) and a_new.shape == alpha_old.shape:
         for i in (2, 18):                              # preview, foreground: image x alpha, re-made only where edited

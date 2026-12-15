@@ -599,6 +599,11 @@ def propagate_objects(
     if direction == "auto":                                # L9.462: a mid-clip seed reaches frame 0 and the end
         direction = "both" if earliest > 0 else "forward"
     max_f = scene.tracking.max_frames
+    # L9.547 XC#3: a start_frame past the seed still seeds on the seed frame (R7), but the forward window counts from
+    # start_frame and the forward pass's frames before it are emptied (as before R7). Unchanged when start_frame <=
+    # the earliest seed.
+    win = _clamp_frame(int(scene.tracking.start_frame), B)
+    lead = max(0, win - start_fwd) if direction in ("forward", "both") else 0
 
     # L9.156: with direction "both" the two passes are kept apart and merged per frame by the nearer keyframe (the
     # backward pass used to overwrite every frame the forward pass had tracked, wherever the keyframes were)
@@ -642,7 +647,7 @@ def propagate_objects(
                 scores[oid] = max(scores.get(oid, 0.0), sc)
 
     if direction in ("forward", "both"):
-        mf = _max_track_forward(start_fwd, B, max_f)
+        mf = _max_track_forward(start_fwd, B, max_f) if not lead else _max_track_forward(win, B, max_f) + lead
         for fi, outputs in model.propagate_in_video(
             state,
             start_frame_idx=start_fwd,
@@ -652,6 +657,9 @@ def propagate_objects(
             _ic_check()  # L9.547: Stop within one frame
             _ingest(int(fi), outputs if isinstance(outputs, dict) else {})
 
+    if lead and direction == "both":                       # L9.547 XC#3: the backward pass may still reach them
+        target[:, :win] = 0.0
+        seen[:, :win] = False
     seen_fwd = seen.clone()
     if direction == "both":
         target = torch.zeros_like(coarse)
@@ -679,6 +687,17 @@ def propagate_objects(
                 h = (F.interpolate(h[None, None], size=(H, W), mode="nearest")[0, 0] >= 0.5).float()
             oi = id_to_idx[int(oid)]
             coarse[oi, int(f)] = torch.maximum(coarse[oi, int(f)], h)
+    if lead:
+        zeroed = None
+        if direction == "forward":                         # L9.547 XC#3: nothing before start_frame
+            coarse[:, :win] = 0.0
+            zeroed = [0, int(win) - 1]
+        if isinstance(merge_info, dict):
+            merge_info["start_frame_window"] = {
+                "start_frame": int(scene.tracking.start_frame), "seed_frame": int(earliest), "zeroed": zeroed,
+                "note": f"seeded on frame {int(earliest)}, tracked from start_frame {int(win)}"
+                        + (f"; frames 0-{int(win) - 1} are empty" if zeroed else
+                           "; the forward pass is not used before start_frame")}
 
     return coarse, scores
 
@@ -1484,7 +1503,13 @@ def run_onyx_pipeline(
     try:
         seed_masks = None
         cut_objs: List[Dict[str, Any]] = []
-        if seed_edits:                                     # L9.547 carry: the viewer's seed + its edits (R1 / R2)
+        # L9.547 XC#1: the model-free tracker takes no seed masks (no add_mask) and detects nothing without a model, so
+        # the seed edits are skipped there (the strokes still reach the matte through _apply_pick_edits)
+        seed_ok = bool(seed_edits) and hasattr(model, "add_mask") and not pipeline_info.get("approximate")
+        if seed_edits and not seed_ok:
+            pipeline_info["seed_edits_skipped"] = "the model-free tracker takes no seed mask; the viewer's edits are " \
+                                                  "composited onto the finished matte only"
+        if seed_ok:                                        # L9.547 carry: the viewer's seed + its edits (R1 / R2)
             _det = seed_detect_fn or _seed_detector(seg_inst, seg_one_fn)
             seed_masks = build_seed_masks(img_bhwc, seed_edits, _det)
             pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
@@ -1498,7 +1523,7 @@ def run_onyx_pipeline(
             seed_masks=seed_masks,
         )
         pipeline_info["seed_calls"] = seed_calls
-        if seed_edits and any(e.get("cuts") for e in seed_edits.values()):
+        if seed_ok and any(e.get("cuts") for e in seed_edits.values()):
             cut_objs = seed_cut_objects(model, state, scene, img_bhwc, seed_edits, _det)   # L9.547 P0CUT
         cut_tracks = {c["id"]: torch.zeros((B, H, W), dtype=torch.float32) for c in cut_objs}
         merge_info: Dict[str, Any] = {}
@@ -1509,6 +1534,12 @@ def run_onyx_pipeline(
         if cut_objs:
             coarse, cut_report = subtract_cut_objects(coarse, scene, cut_objs, cut_tracks)
             pipeline_info["cut_tracking"] = cut_report
+        _sfw = merge_info.pop("start_frame_window", None)
+        if _sfw:                                           # L9.547 XC#3
+            pipeline_info["start_frame_window"] = _sfw
+            if _sfw.get("zeroed"):
+                z0, z1 = _sfw["zeroed"]
+                gate_masks = {k: v for k, v in gate_masks.items() if not (z0 <= int(k[1]) <= z1)}
         if merge_info:
             pipeline_info["bidirectional_merge"] = merge_info
         from .segmenters._core_sam3 import CoreVideoTracker
@@ -1534,7 +1565,8 @@ def run_onyx_pipeline(
                     pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
-                                                "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking")
+                                                "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking",
+                                                "seed_edits_skipped", "start_frame_window")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(

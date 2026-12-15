@@ -984,9 +984,10 @@ def stroke_coverage(stroke: Dict[str, Any], height: int, width: int):
     return out
 
 
-def apply_edits(alpha, pr: Prompts, stroke_frame: Optional[int] = None):
+def apply_edits(alpha, pr: Prompts, stroke_frame: Optional[int] = None, skip_stroke_frames=()):
     """The matte (B, H, W float tensor) with the v2 edits: negative boxes cut out on every frame, then strokes in
-    order on ``stroke_frame`` (paint = max, erase = multiply by 1 - coverage). Unchanged when there are no edits."""
+    order on ``stroke_frame`` (paint = max, erase = multiply by 1 - coverage). Unchanged when there are no edits.
+    ``skip_stroke_frames``: frames whose strokes already seeded the tracker (L9.547 XC#7: not applied twice)."""
     import torch
     if not pr.has_edits or not isinstance(alpha, torch.Tensor) or alpha.ndim != 3:
         return alpha
@@ -997,8 +998,10 @@ def apply_edits(alpha, pr: Prompts, stroke_frame: Optional[int] = None):
         y0, y1 = max(0, min(H, y0)), max(0, min(H, y1))
         if x1 > x0 and y1 > y0:
             a[:, y0:y1, x0:x1] = 0
+    skip = {int(f) for f in skip_stroke_frames or ()}
+
     def _paint(f: int, strokes) -> None:
-        if not strokes or not (0 <= f < B):
+        if not strokes or not (0 <= f < B) or f in skip:
             return
         plane = a[f]
         for s in strokes:
