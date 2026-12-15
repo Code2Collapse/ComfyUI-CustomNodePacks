@@ -36,6 +36,7 @@ logger = logging.getLogger("MEC.MaskOps")
 
 PROPAGATE_MODES = ("off", "sam", "flow", "sam_plus_flow")
 NAMES = ("propagate_mode", "interface_band_px", "interface_feather_px")
+FLOW_CHUNK = 8               # L9.547: flow pairs held at once by flow_propagate (bounded RAM)
 _SAM_FLOW_REACH = 6          # px: flow strokes kept within this distance of SAM's mask (sam_plus_flow)
 
 
@@ -91,7 +92,7 @@ def _fit(seed_hw: torch.Tensor, H: int, W: int) -> torch.Tensor:
 
 def flow_propagate(image: torch.Tensor, seed_hw: torch.Tensor, k: int) -> torch.Tensor:
     """[B, H, W] soft mask: seed at k, chained DIS-flow warps forward and backward."""
-    from ..propainter_flow_refine import compute_flow, _grid_from_flow
+    from .. import propainter_flow_refine as _pfr
 
     img = image[..., :3].detach().float().cpu()
     B, H, W = int(img.shape[0]), int(img.shape[1]), int(img.shape[2])
@@ -99,17 +100,20 @@ def flow_propagate(image: torch.Tensor, seed_hw: torch.Tensor, k: int) -> torch.
     out[k] = _fit(seed_hw, H, W)
 
     def chain(targets, sources):
-        # L9.547: one flow pair at a time (was: every pair's flow + warp for the whole clip at once). DIS runs per
-        # pair anyway, so the result is bit-identical; peak RAM is one pair instead of the clip.
-        for t, s in zip(targets, sources):
-            _ic_check()  # L9.547: Stop within one frame
+        # L9.547: a rolling window of FLOW_CHUNK pairs (was: every pair's flow for the whole clip at once). DIS runs
+        # per pair anyway, so the result is bit-identical; peak RAM is one window instead of the clip.
+        for c0 in range(0, len(targets), FLOW_CHUNK):
+            tc, sc = targets[c0:c0 + FLOW_CHUNK], sources[c0:c0 + FLOW_CHUNK]
             # flow target -> source: target(x) ~ source(x + flow(x)); sampling source's mask at x + flow puts it on
             # the target grid (flow-warp-direction: never the source -> target flow here)
-            flow = compute_flow(img[t:t + 1], img[s:s + 1], backend="opencv_dis")[0]
-            flow = flow.detach().float().cpu().permute(0, 3, 1, 2)          # (1, 2, H, W)
-            grid = _grid_from_flow(flow)
-            out[t] = F.grid_sample(out[s][None, None], grid.to(out.dtype), mode="bilinear",
-                                   padding_mode="zeros", align_corners=True)[0, 0].clamp(0, 1)
+            flow = _pfr.compute_flow(img[tc], img[sc], backend="opencv_dis")[0]
+            flow = flow.detach().float().cpu().permute(0, 3, 1, 2)      # (n, 2, H, W), n <= FLOW_CHUNK
+            for j, (t, s) in enumerate(zip(tc, sc)):
+                _pfr._ic_check()  # L9.547: Stop within one frame
+                grid = _pfr._grid_from_flow(flow[j:j + 1])
+                out[t] = F.grid_sample(out[s][None, None], grid.to(out.dtype), mode="bilinear",
+                                       padding_mode="zeros", align_corners=True)[0, 0].clamp(0, 1)
+            del flow
 
     chain(list(range(k + 1, B)), list(range(k, B - 1)))
     chain(list(range(k - 1, -1, -1)), list(range(k, 0, -1)))
@@ -195,7 +199,12 @@ def interface_band(target: Optional[torch.Tensor], protect: Optional[torch.Tenso
     if tuple(p.shape[-2:]) != tuple(t.shape[-2:]):
         p = F.interpolate(p[:, None], size=t.shape[-2:], mode="bilinear", align_corners=False)[:, 0]
     if p.shape[0] != t.shape[0]:
-        p = p[:1].expand(t.shape[0], -1, -1) if p.shape[0] == 1 else p[: t.shape[0]]
+        if p.shape[0] == 1:
+            p = p[:1].expand(t.shape[0], -1, -1)
+        elif p.shape[0] > t.shape[0]:
+            p = p[: t.shape[0]]
+        else:                                 # L9.547: a shorter protect holds its last frame
+            p = torch.cat([p, p[-1:].expand(t.shape[0] - p.shape[0], -1, -1)], 0)
     band = torch.minimum(_dilate(t, int(band_px)), _dilate(p, int(band_px)))
     if float(feather) > 0:
         sigma = float(feather)
