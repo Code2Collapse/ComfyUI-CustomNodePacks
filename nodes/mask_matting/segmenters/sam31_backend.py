@@ -333,7 +333,9 @@ class SAM31Segmenter(BaseSegmenter):
             self.load()
             B = image_bhwc.shape[0]
             tracked = self._track_clip_core(image_bhwc, positive_points, negative_points, bbox, neg_bbox,
-                                            text_prompt, frame_annotation)
+                                            text_prompt, frame_annotation, start_frame=start_frame,
+                                            end_frame=end_frame, max_frames=max_frames,
+                                            direction=tracking_direction)
             if tracked is not None:
                 return tracked
             outs: List[np.ndarray] = []
@@ -360,7 +362,7 @@ class SAM31Segmenter(BaseSegmenter):
             raise
 
     def _track_clip_core(self, image_bhwc, positive_points, negative_points, bbox, neg_bbox, text_prompt,
-                         frame_annotation):
+                         frame_annotation, *, start_frame=0, end_frame=-1, max_frames=0, direction="forward"):
         """L9.156: a clip on ComfyUI's own SAM 3 is segmented on its annotated frame and TRACKED from there (it used to
         apply the same pixel prompts to every frame). None = not applicable (one frame, the library path, or an empty
         seed - then the per-frame path runs as before)."""
@@ -373,9 +375,12 @@ class SAM31Segmenter(BaseSegmenter):
         seed = torch.from_numpy(np.asarray(m, dtype=np.float32))
         if float(seed.sum()) <= 0:
             return None
-        mask_t = _core_sam3.track_clip(self._core, image_bhwc, seed, k)
+        rng = {"start_frame": int(start_frame or 0), "end_frame": int(-1 if end_frame is None else end_frame),
+               "max_frames": int(max_frames or 0), "direction": str(direction or "forward")}
+        mask_t = _core_sam3.track_clip(self._core, image_bhwc, seed, k, **rng)  # L9.547 S8: window + backward
         return {"mask": mask_t.float(), "score": float(s),
-                "info": {"backend": self.KEY, "tracked": True, "seed_frame": k}}
+                "info": {"backend": self.KEY, "tracked": True, "seed_frame": k,
+                         "tracking": _core_sam3.tracking_info(B, k, **rng)}}
 
     def unload(self) -> None:
         if self._core is not None:

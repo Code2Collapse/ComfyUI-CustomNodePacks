@@ -390,25 +390,59 @@ _lock = threading.Lock()
 _current: Dict[str, Any] = {}
 
 
-def track_clip(core, frames_bhwc: torch.Tensor, seed_hw: torch.Tensor, seed_frame: int) -> torch.Tensor:
-    """L9.156: a clip's mask [B, H, W] tracked from one segmented frame - forward to the end and backward to frame 0 -
-    instead of the same pixel prompts applied to every frame (which loses a subject the moment it moves)."""
-    B, H, W = int(frames_bhwc.shape[0]), int(frames_bhwc.shape[1]), int(frames_bhwc.shape[2])
+def track_window(B: int, seed_frame: int, start_frame: int = 0, end_frame: int = -1,
+                 max_frames: int = 0) -> tuple:
+    """L9.547 S8: the clamped frame window [lo, hi] a cascade track may visit around seed frame k. end_frame < 0 = the
+    last frame; max_frames > 0 caps each direction to that many frames counting the seed; the window always holds k."""
     k = max(0, min(B - 1, int(seed_frame)))
+    lo = max(0, min(B - 1, int(start_frame or 0)))
+    e = int(-1 if end_frame is None else end_frame)
+    hi = B - 1 if e < 0 else max(0, min(B - 1, e))
+    lo, hi = min(lo, k), max(hi, k)
+    m = int(max_frames or 0)
+    if m > 0:
+        lo, hi = max(lo, k - m + 1), min(hi, k + m - 1)
+    return k, lo, hi
+
+
+def track_clip(core, frames_bhwc: torch.Tensor, seed_hw: torch.Tensor, seed_frame: int, *, start_frame: int = 0,
+               end_frame: int = -1, max_frames: int = 0, direction: str = "forward") -> torch.Tensor:
+    """L9.156: a clip's mask [B, H, W] tracked from one segmented frame - forward to the end and backward to frame 0 -
+    instead of the same pixel prompts applied to every frame (which loses a subject the moment it moves).
+
+    L9.547 S8: only frames inside track_window() are visited (zeros outside); direction 'backward' skips the forward
+    block. Every other direction (including 'forward', owner decision OD-2 pending) tracks both ways. The defaults
+    give the old full-clip result unchanged."""
+    B, H, W = int(frames_bhwc.shape[0]), int(frames_bhwc.shape[1]), int(frames_bhwc.shape[2])
+    k, lo, hi = track_window(B, seed_frame, start_frame, end_frame, max_frames)
     init = (seed_hw.float() > 0.5).float().unsqueeze(0)
     out = torch.zeros(B, H, W)
     out[k] = init[0]
-    if k < B - 1:
-        fwd = core.track(frames_bhwc[k:], init)
-        for j in range(1, B - k):
+    if k < hi and str(direction or "forward").lower() != "backward":
+        fwd = core.track(frames_bhwc[k:hi + 1], init)
+        for j in range(1, hi - k + 1):
             _ic_check()  # L9.547: Stop within one frame
             out[k + j] = fwd.frame(j)[0]
-    if k > 0:
-        bwd = core.track(FrameView(frames_bhwc, range(k, -1, -1)), init)
-        for j in range(1, k + 1):
+    if k > lo:
+        bwd = core.track(FrameView(frames_bhwc, range(k, lo - 1, -1)), init)
+        for j in range(1, k - lo + 1):
             _ic_check()  # L9.547: Stop within one frame
             out[k - j] = bwd.frame(j)[0]
     return out
+
+
+def tracking_info(B: int, seed_frame: int, start_frame: int = 0, end_frame: int = -1, max_frames: int = 0,
+                  direction: str = "forward") -> dict:
+    """L9.547 S8: what track_clip covered, for info['tracking']."""
+    k, lo, hi = track_window(B, seed_frame, start_frame, end_frame, max_frames)
+    d = str(direction or "forward").lower()
+    if d == "backward":
+        note = "backward: frames after the seed frame are left empty"
+    else:
+        note = ("both directions from the seed frame: the cascade still covers the full clip window for "
+                "'%s' (owner decision OD-2 pending)" % d)
+    return {"direction": d, "seed_frame": k, "first_frame": lo, "last_frame": hi if d != "backward" else k,
+            "note": note}
 
 
 def release() -> None:
