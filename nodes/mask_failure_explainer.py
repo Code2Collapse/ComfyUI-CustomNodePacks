@@ -859,6 +859,7 @@ def _suggest_method(
 #  L9.174 (A25): temporal failure timeline + corrective-action preview
 # ══════════════════════════════════════════════════════════════════════
 
+_ANALYZE_CHUNK = 16          # L9.553: frames per analysis chunk (metrics are per frame; bounds the peak RAM)
 _CENTROID_JUMP = 0.1          # centroid moved more than 10 % of the image diagonal between frames
 
 
@@ -881,17 +882,28 @@ def _frame_flags(i, vals, cov, dark_t, blur_t):
     return flags
 
 
-def _build_timeline(brightness, blur, boundary_contrast, color_confusion, bg_complexity, mq, mask_a,
-                    dark_t, blur_t, area_jump_threshold) -> dict:
-    """Per-frame metrics and problem flags (same thresholds as the explanation) plus area / centroid jumps."""
-    B, H, W = mask_a.shape
-    diag = (H * H + W * W) ** 0.5
+def _area_centroid(mask_a: torch.Tensor):
+    """Per-frame mask area and centroid (y, x) of the binarised mask, each (B,) float32 (L9.553: one chunk at a time)."""
+    _, H, W = mask_a.shape
     binm = (mask_a > 0.5).to(torch.float32)
     areas = binm.sum(dim=(1, 2))
     ys = torch.arange(H, dtype=torch.float32, device=binm.device).view(1, H, 1)
     xs = torch.arange(W, dtype=torch.float32, device=binm.device).view(1, 1, W)
     cy = (binm * ys).sum(dim=(1, 2)) / areas.clamp_min(1.0)
     cx = (binm * xs).sum(dim=(1, 2)) / areas.clamp_min(1.0)
+    return areas, cy, cx
+
+
+def _build_timeline(brightness, blur, boundary_contrast, color_confusion, bg_complexity, mq, mask_a,
+                    dark_t, blur_t, area_jump_threshold) -> dict:
+    """Per-frame metrics and problem flags (same thresholds as the explanation) plus area / centroid jumps."""
+    if isinstance(mask_a, tuple):                     # L9.553: (areas, cy, cx, H, W) from _area_centroid per chunk
+        areas, cy, cx, H, W = mask_a
+        B = int(areas.shape[0])
+    else:
+        B, H, W = mask_a.shape
+        areas, cy, cx = _area_centroid(mask_a)
+    diag = (H * H + W * W) ** 0.5
     frames, problem, counts = [], [], {}
     for i in range(B):
         vals = {"brightness": float(brightness[i]), "blur": float(blur[i]),
@@ -1179,28 +1191,52 @@ class MaskFailureExplainerMEC:
                 scale = ANALYZE_MAX_EDGE / float(long_edge)
                 aH = max(1, int(round(H * scale)))
                 aW = max(1, int(round(W * scale)))
-                image_a = F.interpolate(
-                    image.permute(0, 3, 1, 2), size=(aH, aW),
-                    mode="bilinear", align_corners=False,
-                ).permute(0, 2, 3, 1).contiguous()
-                mask_a = F.interpolate(
-                    mask.unsqueeze(1), size=(aH, aW),
-                    mode="bilinear", align_corners=False,
-                ).squeeze(1)
             else:
-                image_a, mask_a = image, mask
+                aH, aW = H, W
 
-            # ── Run all 5 analysis metrics ────────────────────────────
-            brightness = _compute_brightness(image_a)                          # (B,)
-            blur = _compute_blur_score(image_a)                                # (B,)
-            # A22 L9.136: ring_width / blur_threshold / brightness_threshold reach the metrics (they changed nothing)
+            def _analysis_inputs(img, msk):
+                if (aH, aW) == (H, W):
+                    return img, msk
+                return (F.interpolate(img.permute(0, 3, 1, 2), size=(aH, aW), mode="bilinear",
+                                      align_corners=False).permute(0, 2, 3, 1).contiguous(),
+                        F.interpolate(msk.unsqueeze(1), size=(aH, aW), mode="bilinear",
+                                      align_corners=False).squeeze(1))
+
+            # L9.553: every metric and the heatmap are per frame, so they run _ANALYZE_CHUNK frames at a time (same
+            # numbers; the whole-clip pass held ~2x the clip in temporaries: +12.5 GB at 96 frames of 1920^2)
             rw, dark_t, blur_t = int(ring_width), float(brightness_threshold), float(blur_threshold)
-            boundary_contrast = _compute_boundary_contrast(image_a, mask_a, ring_width=rw)    # (B,)
-            color_confusion = _compute_boundary_color_confusion(image_a, mask_a, ring_width=rw) # (B,)
-            bg_complexity = _compute_bg_complexity(image_a, mask_a)             # (B,)
-
-            # ── Mask-centric quality metrics (v2) ─────────────────────
-            mq = _compute_mask_quality(image_a, mask_a)
+            cols = {k: [] for k in ("brightness", "blur", "boundary_contrast", "color_confusion", "bg_complexity")}
+            mq_parts, ac_parts = [], []
+            heatmap = None
+            for s0 in range(0, B, _ANALYZE_CHUNK):
+                s1 = min(B, s0 + _ANALYZE_CHUNK)
+                image_a, mask_a = _analysis_inputs(image[s0:s1], mask[s0:s1])
+                # ── Run all 5 analysis metrics ────────────────────────────
+                br = _compute_brightness(image_a)                                   # (n,)
+                bl = _compute_blur_score(image_a)                                   # (n,)
+                # A22 L9.136: ring_width / blur_threshold / brightness_threshold reach the metrics
+                bc = _compute_boundary_contrast(image_a, mask_a, ring_width=rw)    # (n,)
+                cc = _compute_boundary_color_confusion(image_a, mask_a, ring_width=rw)  # (n,)
+                bg = _compute_bg_complexity(image_a, mask_a)                        # (n,)
+                for k, v in zip(cols, (br, bl, bc, cc, bg)):
+                    cols[k].append(v)
+                # ── Mask-centric quality metrics (v2) ─────────────────────
+                mq_parts.append(_compute_mask_quality(image_a, mask_a))
+                # ── Problem regions heatmap ───────────────────────────────
+                heat = _build_problem_heatmap(image_a, mask_a, br, bl, bc, cc, bg,
+                                              ring_width=rw, dark_t=dark_t, blur_t=blur_t)
+                # Upsample heatmap to match the original image size if we downsampled.
+                if heat.shape[-2:] != (H, W):
+                    heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
+                                         align_corners=False).squeeze(1)
+                if heatmap is None:
+                    heatmap = torch.empty((B, H, W), dtype=heat.dtype, device=heat.device)
+                heatmap[s0:s1] = heat
+                ac_parts.append(_area_centroid(mask_a))
+                del image_a, mask_a, heat
+            brightness, blur, boundary_contrast, color_confusion, bg_complexity = (torch.cat(cols[k]) for k in cols)
+            mq = {k: torch.cat([p[k] for p in mq_parts]) for k in mq_parts[0]}
+            area_centroid = tuple(torch.cat([p[i] for p in ac_parts]) for i in range(3)) + (aH, aW)
 
             # ── Severity score ────────────────────────────────────────
             severity = _compute_severity(
@@ -1214,19 +1250,6 @@ class MaskFailureExplainerMEC:
                 bg_complexity, severity, B, H, W, mq=mq, dark_t=dark_t, blur_t=blur_t,
             )
 
-            # ── Problem regions heatmap ───────────────────────────────
-            heatmap = _build_problem_heatmap(
-                image_a, mask_a, brightness, blur,
-                boundary_contrast, color_confusion, bg_complexity,
-                ring_width=rw, dark_t=dark_t, blur_t=blur_t,
-            )
-            # Upsample heatmap to match the original image size if we downsampled.
-            if heatmap.shape[-2:] != (H, W):
-                heatmap = F.interpolate(
-                    heatmap.unsqueeze(1), size=(H, W),
-                    mode="bilinear", align_corners=False,
-                ).squeeze(1)
-
             # ── Suggested method ──────────────────────────────────────
             method = _suggest_method(
                 brightness, blur, boundary_contrast, color_confusion, bg_complexity,
@@ -1235,7 +1258,7 @@ class MaskFailureExplainerMEC:
 
             # ── L9.174: temporal timeline + corrective-action preview ──
             timeline = _build_timeline(brightness, blur, boundary_contrast, color_confusion, bg_complexity, mq,
-                                       mask_a, dark_t, blur_t, area_jump_threshold)
+                                       area_centroid, dark_t, blur_t, area_jump_threshold)
             if preview_fix == "none":
                 corrected = mask.clone()
                 fix = {"requested": "none", "applied": "none", "reason": "no fix requested"}
@@ -1254,8 +1277,9 @@ class MaskFailureExplainerMEC:
                 fix = {"requested": preview_fix, "applied": op, "reason": reason, "findings": findings,
                        "radius_px": int(fix_radius_px), "before": _mq_means(mq)}
                 if op != "none":
-                    corr_a = corrected if corrected.shape[-2:] == mask_a.shape[-2:] else F.interpolate(
-                        corrected.unsqueeze(1), size=tuple(mask_a.shape[-2:]), mode="bilinear",
+                    image_a, _ = _analysis_inputs(image, mask[:1])
+                    corr_a = corrected if tuple(corrected.shape[-2:]) == (aH, aW) else F.interpolate(
+                        corrected.unsqueeze(1), size=(aH, aW), mode="bilinear",
                         align_corners=False).squeeze(1)
                     mq_after = _compute_mask_quality(image_a, corr_a.to(device=device, dtype=image_a.dtype))
                     fix["after"] = _mq_means(mq_after)
