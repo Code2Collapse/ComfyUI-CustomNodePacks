@@ -189,6 +189,32 @@ export function marksOn(sel, obj, frame) {
     return obj?.keyframes?.[String(frame | 0)] || { points: [], boxes: [], strokes: [] };
 }
 
+/** Sorted list of unique keyframe indices (excluding sel.frame) that carry at least one mark across objects. */
+export function listKeyframes(sel) {
+    const out = new Set();
+    const seed = sel?.frame | 0;
+    for (const o of sel?.objects || []) {
+        for (const [k, m] of Object.entries(o?.keyframes || {})) {
+            const f = Number(k);
+            if (Number.isFinite(f) && (f | 0) !== seed && hasMarks(m)) out.add(f | 0);
+        }
+    }
+    return [...out].sort((a, b) => a - b);
+}
+
+/** Remove all marks on keyframe `frame` across every object (never modifies sel.frame). */
+export function removeKeyframe(sel, frame) {
+    if (!sel?.objects) return sel;
+    const key = String(frame | 0);
+    if ((frame | 0) === (sel.frame | 0)) return sel;
+    const objects = sel.objects.map((o) => {
+        const c = cloneObj(o);
+        delete c.keyframes[key];
+        return c;
+    });
+    return { ...sel, objects };
+}
+
 /** Remove the nearest point or box corner/centre of any object on ``frame`` within ``radius`` (plate units). */
 export function removeNearestMark(sel, frame, x, y, radius = 0.035, aspect = 1) {
     if (!sel?.objects) return { sel, removed: null };

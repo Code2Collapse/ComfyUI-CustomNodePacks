@@ -31,17 +31,17 @@ import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
 import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
-    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, clickSubject, colorKeyMask, cutPart, emptySelection, encodeMaskRle,
-    fitRect, frameLabel, fromPicks, hitTest, maskFromRGBA, maskIoU, maskTightBox, matteDiff, measurePlateLuma,
-    nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest,
-    selectionMask, stepper,
+    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, clickSubject, colorKeyMask, cutPart, emptySelection,
+    encodeMaskRle, fitRect, frameLabel, fromPicks, hitTest, interiorPoint, maskFromRGBA, maskIoU, maskTightBox,
+    matteDiff, measurePlateLuma, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip,
+    qcValueText, removeNearest, selectionMask, stepper,
 } from "./core.js";
 import { SnapshotHistory } from "../c2c_ui/history_core.js";
 import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrushSize, steppedSoft } from "../c2c_ui/brush_core.js";
 import {
-    addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, lookMatte, makeStroke,
-    marksOn, panBy, pressAction, proxySize, removeNearestMark, removeObject, resizeBox, serialisePicks, setActive,
-    setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
+    addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, listKeyframes, lookMatte,
+    makeStroke, marksOn, panBy, pressAction, proxySize, removeKeyframe, removeNearestMark, removeObject, resizeBox,
+    serialisePicks, setActive, setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
     keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
@@ -287,7 +287,8 @@ export function createViewer(node, opts) {
         wrapper: "", selVer: 0, peek: false,
         // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
-        colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null,
+        colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
+        keyframeMode: null,
         lastSel: null,
     };
     const history = new SnapshotHistory(80);
@@ -381,6 +382,25 @@ export function createViewer(node, opts) {
     overall.chip.addEventListener("click", goWorst);
     overall.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goWorst(); } });
     qcRow.prepend(overall.chip);                       // first: it must never be the one that is clipped
+    // Real matte area share of the frame (e.g. "Area 12.4%"), computed per-frame from rendered alpha
+    const areaChip = { chip: el("span", "c2cv-chip"), dot: el("span", "c2cv-dot"), label: el("span", "", "Area n/a") };
+    areaChip.chip.append(areaChip.dot, areaChip.label);
+    areaChip.chip.title = "Real share of the frame covered by the matte on the shown frame (alpha > 0.5).";
+    overall.chip.after(areaChip.chip);
+    function showAreaShare(share) {
+        if (share == null || !Number.isFinite(share) || !st.result || (st.tab !== "result" && !qcMode)) {
+            areaChip.dot.className = "c2cv-dot";
+            areaChip.label.textContent = "Area n/a";
+            areaChip.chip.title = "Real share of the frame covered by the matte (shown after a render).";
+            return;
+        }
+        const pct = share * 100;
+        const txt = pct < 0.05 && pct > 0 ? "<0.1%" : `${pct.toFixed(pct >= 10 ? 1 : 2)}%`;
+        const lvl = share <= 1e-5 ? "red" : share >= 0.92 ? "amber" : "green";
+        areaChip.dot.className = `c2cv-dot c2cv-dot--${lvl}`;
+        areaChip.label.textContent = `Area ${txt}`;
+        areaChip.chip.title = `Frame ${st.frame}: matte covers ${txt} of the full frame (alpha > 0.5).`;
+    }
     // Seed-frame collapse guard: compares Frame-0 rendered alpha against Pick's hero_mask (catches SAM collapse)
     const seedChip = { chip: el("span", "c2cv-chip c2cv-chip--action"), dot: el("span", "c2cv-dot"), label: el("span", "") };
     seedChip.chip.append(seedChip.dot, seedChip.label);
@@ -653,6 +673,15 @@ export function createViewer(node, opts) {
         opts.setPicks?.(json);
     }
 
+    const selectionListeners = new Set();
+    const plateListeners = new Set();
+    function notifySelection() {
+        for (const fn of selectionListeners) { try { fn(st.sel); } catch (_e) { /* cosmetic */ } }
+    }
+    function notifyPlate() {
+        for (const fn of plateListeners) { try { fn(st.plate); } catch (_e) { /* cosmetic */ } }
+    }
+
     function selectionChanged(record = true) {
         if (record) history.record(st.lastSel);        // L9.428: undo goes back to the selection before this change
         st.lastSel = st.sel;
@@ -660,7 +689,113 @@ export function createViewer(node, opts) {
         st.previewDone = false;
         if (st.result) st.resultStale = true;
         writePicks();
+        notifySelection();
         update();
+    }
+
+    // ── plate proxy cache across page reloads (proxy PNGs/JPGs stay in ComfyUI temp/) ───────────────────────────
+    function plateFingerprint() {
+        try {
+            const g = node?.graph;
+            const imgIn = (node?.inputs || []).find((i) => i?.name === "image" || i?.name === "images");
+            const linkId = imgIn?.link;
+            const link = linkId != null ? (g?.links?.[linkId] ?? g?.links?.get?.(linkId)) : null;
+            const src = link ? g?.getNodeById?.(link.origin_id) : null;
+            if (!src) return `node:${node?.id ?? 0}`;
+            const parts = [src.type || src.comfyClass || "", src.id];
+            for (const w of src.widgets || []) {
+                if (!w?.name) continue;
+                if (/^(video|file|image|path|directory|reverse|frame_load_cap|skip_first_frames|select_every_nth|force_size|custom_width|custom_height)$/i.test(w.name)) {
+                    parts.push(`${w.name}=${String(w.value ?? "")}`);
+                }
+            }
+            return parts.join("|");
+        } catch (_e) {
+            return `node:${node?.id ?? 0}`;
+        }
+    }
+    function plateCacheStorageKey() {
+        return `c2c_viewer_plate_v1:${node?.id ?? "x"}`;
+    }
+    function savePlateCache(plate) {
+        if (!plate || !Array.isArray(plate.frames) || !plate.frames.length) return;
+        const payload = JSON.stringify({ fp: plateFingerprint(), ts: Date.now(), plate });
+        try { globalThis.sessionStorage?.setItem?.(plateCacheStorageKey(), payload); } catch (_e) { /* quota */ }
+        try { globalThis.localStorage?.setItem?.(plateCacheStorageKey(), payload); } catch (_e) { /* quota */ }
+    }
+    let restoringPlate = false;
+    async function restoreCachedPlate() {
+        if (qcMode || st.plate || st.busy || restoringPlate) return false;
+        restoringPlate = true;
+        try {
+            const key = plateCacheStorageKey();
+            let raw = null;
+            try { raw = globalThis.sessionStorage?.getItem?.(key) || globalThis.localStorage?.getItem?.(key); } catch (_e) { raw = null; }
+            if (!raw) return false;
+            let rec = null;
+            try { rec = JSON.parse(raw); } catch (_e) { return false; }
+            const p = rec?.plate;
+            if (!p || !Array.isArray(p.frames) || !p.frames.length || !p.width || !p.height) return false;
+            const curFp = plateFingerprint();
+            if (rec.fp && curFp && rec.fp !== curFp) return false;
+            try {
+                await loadImage(viewUrl(api, p.frames[0]));
+            } catch (_e) {
+                try { globalThis.sessionStorage?.removeItem?.(key); } catch (_e2) { /* ignore */ }
+                try { globalThis.localStorage?.removeItem?.(key); } catch (_e2) { /* ignore */ }
+                return false;
+            }
+            if (st.plate) return true;
+            st.plate = p;
+            st.lumaInfo = null;
+            showExposure(null);
+            plateImgs.clear();
+            st.frame = Math.min(Math.max(0, st.sel?.frame ?? st.frame), p.count - 1);
+            notifyFrame();
+            notifyPlate();
+            setStatus(`Plate restored: ${p.width} × ${p.height}, ${p.count} frame${p.count === 1 ? "" : "s"}.`, "ok");
+            opts.onLayout?.();
+            update();
+            maybeAutoPreviewSavedPoints();
+            return true;
+        } finally {
+            restoringPlate = false;
+        }
+    }
+
+    /** Run a 1-frame SAM preview for saved Point P dots on the current frame so artists see what their dots select. */
+    async function previewPointsMask({ auto = false } = {}) {
+        if (!st.plate || !pickStep() || st.busy) return false;
+        const o1 = st.sel?.objects?.[0];
+        const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
+        const pts = (m?.points || []).map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 }));
+        if (!pts.length) return false;
+        try {
+            const r = await detect({ points: pts }, auto ? "Previewing saved points…" : "Previewing points with SAM…");
+            if (r.objects?.length) {
+                const reg = { ...r.objects[0], label: "points_preview" };
+                st.objects = [reg];
+                st.detFrame = r.frame;
+                tintCache.clear();
+                const pct = reg.w && reg.h ? ((reg.count / (reg.w * reg.h)) * 100).toFixed(1) : "?";
+                setStatus(`Mask preview for ${pts.length} saved point(s) on frame ${st.frame} (${pct}% of frame).`, "ok");
+                update();
+                return true;
+            }
+        } catch (e) {
+            if (!auto) setStatus(humanError(e), "danger");
+            update();
+        }
+        return false;
+    }
+
+    function maybeAutoPreviewSavedPoints() {
+        if (qcMode || !st.plate || !pickStep() || st.busy || st.objects.length) return;
+        const o1 = st.sel?.objects?.[0];
+        const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
+        if (m?.points?.length) {
+            previewPointsMask({ auto: true });
+        }
     }
 
     // ── the model slot (the Detect helper's definition) ─────────────────────────────────────────────────────────
@@ -729,8 +864,13 @@ export function createViewer(node, opts) {
             st.lumaInfo = null;
             showExposure(null);
             plateImgs.clear();
+            st.objects = [];
+            st.detFrame = null;
+            tintCache.clear();
             st.frame = Math.min(Math.max(0, st.sel?.frame ?? st.frame), p.count - 1);
+            savePlateCache(p);
             notifyFrame();
+            notifyPlate();
             setStatus(`Plate: ${p.width} × ${p.height}, ${p.count} frame${p.count === 1 ? "" : "s"}`
                 + (p.step > 1 ? ` (every ${p.step}th shown)` : "") + (st.wrapper ? ` · in subgraph ${st.wrapper}` : "")
                 + ". " + (pickStep() ? "Type what to find, or click the subject." : "Render when ready."), "ok");
@@ -739,6 +879,7 @@ export function createViewer(node, opts) {
             setStatus(humanError(e), "danger");
         }
         update();
+        maybeAutoPreviewSavedPoints();
     }
 
     function checkModel() {
@@ -768,21 +909,7 @@ export function createViewer(node, opts) {
         if (!st.plate) { setStatus("Load the plate first.", "warn"); return; }
         if (!text) {
             // If user placed Point P dots on this frame and presses Find with empty text, run live SAM preview for those points!
-            const o1 = st.sel?.objects?.[0];
-            const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
-            if (m?.points?.length) {
-                try {
-                    const r = await detect({ points: m.points.map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 })) }, "Previewing points with SAM…");
-                    if (r.objects?.length) {
-                        st.objects = r.objects;
-                        st.detFrame = r.frame;
-                        tintCache.clear();
-                        setStatus(`SAM previewed ${m.points.length} point(s) on frame ${st.frame}.`, "ok");
-                        update();
-                        return;
-                    }
-                } catch (e) { setStatus(humanError(e), "danger"); update(); return; }
-            }
+            if (await previewPointsMask({ auto: false })) return;
             setStatus("Type what to find (for example: person), or click the subject on the frame.", "warn");
             findBox.focus();
             return;
@@ -873,11 +1000,43 @@ export function createViewer(node, opts) {
         const objs = onDetFrame ? st.objects : [];
         if (mods.ctrl) {
             if (!st.sel) return;
+            if (st.keyframeMode === st.frame && st.frame !== (st.sel.frame | 0)) {
+                const rm = removeNearestMark(st.sel, st.frame, x, y, 0.035, plateAspect());
+                if (!rm.removed) { setStatus("No keyframe mark near that point.", "warn"); return; }
+                commit(rm.sel, `Removed a keyframe ${rm.removed} on frame ${st.frame}.`);
+                return;
+            }
             const r = removeNearest(st.sel, x, y, st.plate.width / st.plate.height);
             if (!r.removed) { setStatus("No marker near that point.", "warn"); return; }
             st.sel = r.sel.subject || r.sel.objects ? r.sel : null;
             setStatus(`Removed the ${r.removed === "excluded" ? "excluded object" : r.removed} marker.`);
             selectionChanged();
+            return;
+        }
+        // Keyframe mode on frame N != sel.frame: Pick W clicks add marks into keyframes["N"] (NEVER move sel.frame!).
+        if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0) && st.keyframeMode === st.frame) {
+            if (mods.alt) {
+                commit(addMark(st.sel, st.frame, "points", { x, y, label: 0 }),
+                    `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`);
+                return;
+            }
+            const reg = await regionAt(x, y, `Finding subject for KF ${st.frame}…`);
+            let nextSel = withMarks(st.sel, st.sel.frame);
+            if (reg) {
+                reg.id = 0;
+                reg.label = "points_preview";
+                st.objects = [reg];
+                st.detFrame = st.frame;
+                tintCache.clear();
+                const box = reg.box || (reg.mask ? maskTightBox(reg.mask, reg.w, reg.h) : null);
+                const pt = reg.mask ? (interiorPoint(reg.mask, reg.w, reg.h) || { x, y }) : { x, y };
+                if (box) nextSel = addMark(nextSel, st.frame, "boxes", { box, label: 1 });
+                nextSel = addMark(nextSel, st.frame, "points", { x: pt.x, y: pt.y, label: 1 });
+                commit(nextSel, `KF ${st.frame}: subject anchored (box + point; frame ${st.sel.frame | 0} untouched). Alt-click to add cut points.`, "ok");
+            } else {
+                nextSel = addMark(nextSel, st.frame, "points", { x, y, label: 1 });
+                commit(nextSel, `KF ${st.frame}: keep (+) point added (frame ${st.sel.frame | 0} untouched).`, "ok");
+            }
             return;
         }
         if (mods.shift || mods.alt) {
@@ -896,9 +1055,9 @@ export function createViewer(node, opts) {
             selectionChanged();
             return;
         }
-        // a plain click: the subject. Only hit-test real Find/Scan candidates (not previous ad-hoc "clicked"/"color"
-        // masks), so clicking a new spot in Pick mode ALWAYS asks SAM for what is under your cursor!
-        const scanObjs = objs.filter((o) => o.label !== "clicked" && o.label !== "color");
+        // a plain click: the subject. Only hit-test real Find/Scan candidates (not previous ad-hoc "clicked"/"color"/
+        // "points_preview" masks), so clicking a new spot in Pick mode ALWAYS asks SAM for what is under your cursor!
+        const scanObjs = objs.filter((o) => o.label !== "clicked" && o.label !== "color" && o.label !== "points_preview");
         let pool = scanObjs;
         let fromPoint = false;
         if (!hitTest(scanObjs, x, y)) {
@@ -946,8 +1105,10 @@ export function createViewer(node, opts) {
                 preview ? `Rendering the preview (${range.count} frames)…` : "Rendering the full shot…");
             st.result = { ...res, preview: !!preview };
             st.resultStale = false;
+            st.frameArea = null;
             resultImgs.clear();
             diffCache.clear();                           // L9.398 M3: keyed by frame index
+            areaCache.clear();
             if (preview) st.previewDone = true;
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
@@ -1040,12 +1201,33 @@ export function createViewer(node, opts) {
             chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
             return chip;
         });
+        const kfList = listKeyframes(st.sel);
+        const kfChips = kfList.map((kf) => {
+            const chip = el("span", `c2cv-chip c2cv-objchip${kf === st.frame ? " c2cv-objchip--active" : ""}`);
+            chip.style.borderColor = "var(--cu-warn)";
+            chip.title = `Keyframe anchor KF ${kf} (re-seeds tracker at frame ${kf}). Click to jump here.`;
+            const lbl = el("span", "", `KF ${kf}`);
+            const x = el("button", "c2cv-x", "×");
+            x.type = "button";
+            x.title = `Remove KF ${kf}`;
+            x.addEventListener("click", (e) => { e.stopPropagation(); removeKeyframeAnchor(kf); });
+            chip.append(lbl, x);
+            chip.addEventListener("click", () => { st.keyframeMode = kf; setFrame(kf); });
+            return chip;
+        });
+        if (st.keyframeMode === st.frame && !kfList.includes(st.frame)) {
+            const pending = el("span", "c2cv-chip c2cv-objchip c2cv-objchip--active");
+            pending.style.borderColor = "var(--cu-warn)";
+            pending.title = `Keyframe mode active on frame ${st.frame} — click the subject to place marks for KF ${st.frame}.`;
+            pending.append(el("span", "", `KF ${st.frame} (click subject)`));
+            kfChips.push(pending);
+        }
         const addPos = button("+ Object", { onClick: () => commit(addObject(st.sel, "pos"), "New object to keep: mark it with Point, Box, Brush or Lasso.") });
         addPos.title = "Add another object to keep";
         const addNeg = button("− Object", { onClick: () => commit(addObject(st.sel, "neg"), "New object to take away: mark it.") });
         addNeg.title = "Add an object to take away (its marks subtract)";
         addPos.disabled = addNeg.disabled = st.busy;
-        chipRow.replaceChildren(...kids, el("span", "c2cv-spacer"), addPos, addNeg);
+        chipRow.replaceChildren(...kids, ...kfChips, el("span", "c2cv-spacer"), addPos, addNeg);
     }
 
     // ── frames ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1057,19 +1239,86 @@ export function createViewer(node, opts) {
         const n = plateFrames();
         if (!n) return;
         st.frame = Math.min(n - 1, Math.max(0, Math.round(f)));
+        if (st.keyframeMode != null && st.keyframeMode !== st.frame) st.keyframeMode = null;
         notifyFrame();
         update();
     }
-    /** Move the selection's anchor frame (used when Studio Window's Anchor Frame slider or + Anchor button changes it). */
+    /** Seek to frame `f` without ever moving existing Frame-0 coordinates to a stale frame. */
     function setAnchorFrame(f) {
         const target = Math.max(0, Math.round(Number(f) || 0));
         if (plateFrames()) st.frame = Math.min(plateFrames() - 1, target);
-        if (st.sel && st.sel.frame !== st.frame) {
-            st.sel = { ...st.sel, frame: st.frame };
-            writePicks();
-        }
         notifyFrame();
         update();
+    }
+
+    /**
+     * Add a real picks v2 keyframe on frame `f` (objects[0].keyframes[String(f)]) without moving st.sel.frame!
+     * - When a rendered Result alpha exists on frame `f`, auto-seeds keyframe `f` from the matte's tight box + interior point.
+     * - Otherwise switches to Pick tab + Point P tool on frame `f` so the artist clicks the subject at its true position on frame `f`.
+     */
+    async function addKeyframeAnchor(f) {
+        const n = plateFrames();
+        const target = n ? Math.min(n - 1, Math.max(0, Math.round(Number(f ?? st.frame) || 0))) : Math.max(0, Math.round(Number(f ?? st.frame) || 0));
+        st.frame = target;
+        notifyFrame();
+        if (!hasSelection(st.sel)) {
+            st.tab = "pick";
+            setTool("pick");
+            setStatus(`No subject picked yet — click the subject on frame ${target} to set the seed frame.`, "warn");
+            update();
+            return { ok: false, mode: "no_selection", frame: target };
+        }
+        if (target === (st.sel.frame | 0)) {
+            st.keyframeMode = null;
+            setStatus(`Frame ${target} is already the seed frame (pick frame). Scrub to a drifted frame to add a re-anchor keyframe.`, "ok");
+            update();
+            return { ok: true, mode: "seed", frame: target };
+        }
+        st.keyframeMode = target;
+        // If we have a rendered Result alpha covering frame `target`, auto-seed keyframe `target` from its box + centre!
+        const res = st.result;
+        if (res?.frames?.length && target >= res.start && target < res.start + res.count) {
+            const rf = nearestFrame(res.frames, target);
+            if (rf?.alpha && Math.abs(rf.index - target) <= Math.max(1, res.step || 1)) {
+                try {
+                    const pw = st.plate?.width || 256, ph = st.plate?.height || 256;
+                    const sc = Math.min(1, 256 / Math.max(1, pw, ph));
+                    const mw = Math.max(1, Math.round(pw * sc)), mh = Math.max(1, Math.round(ph * sc));
+                    const hm = await hitMapOf(viewUrl(api, rf.alpha), mw, mh);
+                    const box = maskTightBox(hm.mask, hm.w, hm.h);
+                    const pt = interiorPoint(hm.mask, hm.w, hm.h);
+                    if (box && pt) {
+                        let nextSel = withMarks(st.sel, st.sel.frame);
+                        nextSel = { ...nextSel, active: 0 };
+                        nextSel = addMark(nextSel, target, "boxes", { box, label: 1 });
+                        nextSel = addMark(nextSel, target, "points", { x: pt.x, y: pt.y, label: 1 });
+                        st.tab = "pick";
+                        commit(nextSel, `KF ${target} added from rendered matte (box + centre; frame ${st.sel.frame | 0} untouched). Click to refine or Render.`, "ok");
+                        return { ok: true, mode: "auto_from_result", frame: target, box, point: pt };
+                    }
+                } catch (_e) { /* fall through to click-to-seed */ }
+            }
+        }
+        // No rendered Result matte on frame `target`: jump to frame `target`, stay in KF N mode for Pick / Point / Box!
+        st.tab = "pick";
+        setTool("point");
+        setStatus(`KF ${target} mode: click the subject on frame ${target} (Point/Pick/Box) to anchor frame ${target}. Frame ${st.sel.frame | 0} stays intact.`, "warn");
+        update();
+        return { ok: false, mode: "await_click", frame: target };
+    }
+
+    function removeKeyframeAnchor(f) {
+        const target = Math.max(0, Math.round(Number(f) || 0));
+        if (!st.sel || target === (st.sel.frame | 0)) return false;
+        commit(removeKeyframe(st.sel, target), `Removed keyframe anchor at frame ${target}.`);
+        return true;
+    }
+
+    function getKeyframes() {
+        return {
+            seed: hasSelection(st.sel) ? (st.sel.frame | 0) : null,
+            keyframes: listKeyframes(st.sel),
+        };
     }
     findBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } });
     nBox.addEventListener("change", () => {
@@ -1478,6 +1727,8 @@ export function createViewer(node, opts) {
                     const o = st.objects.find((x) => x.id === e.id);
                     if (o) g.drawImage(tinted(`o${o.id}`, o.mask, o.w, o.h, T.danger, 0.28), r.x, r.y, r.w, r.h);
                 }
+            } else if (o0?.label === "points_preview") {
+                g.drawImage(tinted(`pp${st.detFrame}_${st.selVer}`, o0.mask, o0.w, o0.h, T.accent, 0.48), r.x, r.y, r.w, r.h);
             } else {
                 st.objects.forEach((o, i) => {
                     g.drawImage(tinted(`o${o.id}`, o.mask, o.w, o.h, T.series[i % T.series.length], 0.38), r.x, r.y, r.w, r.h);
@@ -1643,6 +1894,22 @@ export function createViewer(node, opts) {
         const pImg = f ? resultImgs.get(viewUrl(api, f.plate)) : null;
         let aImg = f ? resultImgs.get(viewUrl(api, f.alpha)) : null;
         if (!pImg || !aImg) { if (plateImg) g.drawImage(plateImg, r.x, r.y, r.w, r.h); return; }
+        // Measure & display real frame-area share of the matte on the current frame (cached per frame index)
+        if (f) {
+            let area = areaCache.get(f.index);
+            if (area === undefined) {
+                try {
+                    const ad = alphaData(aImg);
+                    area = alphaAreaShare(ad.data, ad.width, ad.height);
+                    if (areaCache.size > 128) areaCache.clear();
+                    areaCache.set(f.index, area);
+                } catch (_e) { area = null; }
+            }
+            if (st.frameArea !== area) {
+                st.frameArea = area;
+                showAreaShare(area);
+            }
+        }
         if (st.view === "diff") { paintDiff(g, r, f, aImg, pImg); return; }   // L9.398 M3
         aImg = lookOf(f, aImg);                       // L9.428: the live grow / feather / invert look (view only)
         // the cut-out: plate x alpha, at proxy size
@@ -1704,6 +1971,7 @@ export function createViewer(node, opts) {
     const _white = new WeakMap();
     // L9.398 M3: the matte diff against the previous shown frame; cached per frame pair
     const diffCache = new Map();
+    const areaCache = new Map();
     function alphaData(img) {
         const c = document.createElement("canvas");
         c.width = img.naturalWidth;
@@ -1841,7 +2109,10 @@ export function createViewer(node, opts) {
             else if (res.empty && st.frame >= res.empty[0] && st.frame < res.empty[1]) t += " · empty (before the pick frame)";
             if (st.resultStale) t += " · selection changed since";
         } else if (hasSelection(st.sel) && st.sel.frame !== st.frame) {
-            t += ` · pick frame ${st.sel.frame}`;
+            const kfs = listKeyframes(st.sel);
+            if (kfs.includes(st.frame)) t += ` · KF ${st.frame} (seed F${st.sel.frame})`;
+            else if (st.keyframeMode === st.frame) t += ` · KF ${st.frame} mode (seed F${st.sel.frame})`;
+            else t += ` · pick frame ${st.sel.frame}`;
         }
         tag.hidden = false;
         tag.textContent = t;
@@ -1883,6 +2154,9 @@ export function createViewer(node, opts) {
             + (res.step > 1 ? ` · every ${res.step}th shown` : "") : "";
         tl.setMarkers(qcMarkers(q));                    // L9.398 M: flagged frames on the ruler, [ ] jump
         showOverall(q, !!res);
+        const rfNow = res?.frames?.length && st.frame >= res.start && st.frame < res.start + res.count ? resultFrame(st.frame) : null;
+        st.frameArea = rfNow && areaCache.has(rfNow.index) ? areaCache.get(rfNow.index) : null;
+        showAreaShare(st.frameArea);
         for (const [name, c] of Object.entries(qcChips)) {
             const metric = q?.[name];
             const t = q?.thresholds?.[name];
@@ -1903,14 +2177,19 @@ export function createViewer(node, opts) {
         if (!payload || payload.kind !== "result" || !Array.isArray(payload.frames)) return;
         const frames = payload.frames.map((f) => ({ ...f.plate, index: f.index }));
         const aspectChanged = !st.plate || st.plate.width / st.plate.height !== payload.width / payload.height;
-        st.plate = { kind: "plate", count: payload.count, width: payload.width, height: payload.height,
-            proxy: payload.proxy, step: payload.step, frames };
+        const totalCount = Math.max(st.plate?.count || 0, (payload.start || 0) + (payload.count || 0));
+        if (!st.plate || qcMode) {
+            st.plate = { kind: "plate", count: totalCount, width: payload.width, height: payload.height,
+                proxy: payload.proxy, step: payload.step, frames };
+        }
         st.result = { ...payload, preview: false };
         st.resultStale = false;
+        st.frameArea = null;
         plateImgs.clear();
         resultImgs.clear();
         diffCache.clear();                           // L9.398 M3: keyed by frame index
-        st.frame = Math.min(Math.max(0, st.frame), Math.max(0, payload.count - 1));
+        areaCache.clear();
+        st.frame = Math.min(Math.max(0, st.frame), Math.max(0, totalCount - 1));
         setStatus(`${payload.width} × ${payload.height}, ${payload.count} frame${payload.count === 1 ? "" : "s"}`
             + (payload.step > 1 ? ` (every ${payload.step}th shown)` : "") + ". Drag on the frame to wipe to the plate.", "ok");
         if (aspectChanged) opts.onLayout?.();
@@ -2001,6 +2280,9 @@ export function createViewer(node, opts) {
         resultInfo.textContent = res ? `${res.preview ? "Preview" : "Full shot"} ${res.start}–${res.start + res.count - 1}${st.resultStale ? " · selection changed" : ""}` : "";
         tl.setMarkers(st.tab === "result" ? qcMarkers(q) : []);   // L9.398 M: flagged frames on the ruler
         showOverall(q, st.tab === "result" && !!res);
+        const rfNow = res?.frames?.length && st.frame >= res.start && st.frame < res.start + res.count ? resultFrame(st.frame) : null;
+        st.frameArea = rfNow && areaCache.has(rfNow.index) ? areaCache.get(rfNow.index) : null;
+        showAreaShare(st.frameArea);
         showSeedIoU(st.seedIoU);
         showExposure(st.lumaInfo);
         for (const [name, c] of Object.entries(qcChips)) {
@@ -2065,7 +2347,9 @@ export function createViewer(node, opts) {
         }
         st.lastSel = st.sel;
         history.clear();                               // a widget change (load / paste) starts a new history
+        notifySelection();
         update();
+        if (!st.plate && !qcMode) setTimeout(() => { restoreCachedPlate(); }, 150);
     }
 
     function destroy() {
@@ -2077,6 +2361,7 @@ export function createViewer(node, opts) {
         plateImgs.clear();
         resultImgs.clear();
         diffCache.clear();                           // L9.398 M3: keyed by frame index
+        areaCache.clear();
         tintCache.clear();
     }
 
@@ -2138,10 +2423,13 @@ export function createViewer(node, opts) {
     else { loadModels(); syncFromWidget(); }
     return {
         root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
-        setFrame, setAnchorFrame,
+        setFrame, setAnchorFrame, addKeyframeAnchor, removeKeyframeAnchor, getKeyframes, previewPointsMask,
         getFrame: () => st.frame,
         getFrameCount: () => plateFrames(),
+        getResultMeta: () => (st.result ? { start: st.result.start, count: st.result.count, preview: !!st.result.preview } : null),
         onFrameChange: (fn) => { frameListeners.add(fn); return () => frameListeners.delete(fn); },
+        onSelectionChange: (fn) => { selectionListeners.add(fn); return () => selectionListeners.delete(fn); },
+        onPlateLoad: (fn) => { plateListeners.add(fn); return () => plateListeners.delete(fn); },
         get live() { return !!st.live; }, get busy() { return st.busy; },
     };
 }

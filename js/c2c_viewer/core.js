@@ -538,7 +538,19 @@ export function fitRect(boxW, boxH, plateW, plateH) {
 
 // ── QC badges ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const QC_NAMES = { coverage: "Coverage", edge_detail: "Edge detail", flicker: "Flicker" };
+/** Share of the frame covered by a matte (alpha > threshold, 0..1), from an RGBA buffer. */
+export function alphaAreaShare(rgba, w, h, threshold = 127) {
+    if (!rgba || !w || !h) return null;
+    const n = Math.min(w * h, rgba.length >> 2);
+    if (!n) return null;
+    let on = 0;
+    for (let i = 0; i < n; i += 1) {
+        if (rgba[i * 4 + 3] > threshold) on += 1;
+    }
+    return on / n;
+}
+
+export const QC_NAMES = { coverage: "Matte fit", edge_detail: "Edge detail", flicker: "Flicker" };
 
 /** green / amber / red / n/a for one number with the thresholds the server sent (nodes/c2c_viewer/qc.py). */
 export function qcLevel(value, t) {
@@ -557,7 +569,7 @@ export function qcValueText(name, value) {
 /** The tooltip: what the number is, the thresholds, and where they come from. */
 export function qcTooltip(name, metric, t, qcSide = 640) {
     const what = {
-        coverage: "Share of the selection (the segmenter's mask) that the matte covers.",
+        coverage: "Matte fit: share of the segmenter's coarse mask kept by the final matte (not frame area — see Area % for frame share).",
         edge_detail: "Gradient energy of the matte in the edge band, divided by the coarse mask's. A smeared edge drops toward 0; hair strands raise it.",
         flicker: "Motion-compensated change of the matte in the edge band from one frame to the next (optical flow on the plate), in alpha units.",
     }[name] || "";

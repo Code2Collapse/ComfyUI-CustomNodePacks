@@ -704,7 +704,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const healthHdr = document.createElement("div");
     healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 10.5px var(--cu-font-mono); color:var(--cu-ink-soft);";
     const healthStatus = document.createElement("span");
-    healthStatus.textContent = "Track Health: run once to inspect per-frame stability";
+    healthStatus.textContent = "Track Health: no run yet";
     let selectedHealthFrame = Number(node.__c2cViewer?.getFrame?.() ?? getW("frame_annotation")?.value ?? 0);
     const addAnchorFromBarBtn = button(`+ Anchor @ Frame ${selectedHealthFrame}`, {
         onClick: () => addAnchorAt(selectedHealthFrame),
@@ -714,10 +714,10 @@ function openMaskOpsWindow(node, initialStep = null) {
         onSeek: (f) => {
             selectedHealthFrame = f;
             addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${f}`;
-            setW("frame_annotation", f);
+            if (!hasViewerPicks()) setW("frame_annotation", f);
             try { node.__c2cViewer?.setFrame?.(f); } catch (_e) { /* ignore */ }
             healthStrip.setCurrentFrame(f);
-            ed?.setStatus?.(`Selected frame ${f} — click '+ Anchor @ Frame ${f}' to re-anchor here`);
+            ed?.setStatus?.(`Selected frame ${f} — click '+ Anchor @ Frame ${f}' to add keyframe here`);
         },
     });
     // Sync viewer timeline scrubs -> Track Health + Anchor buttons + Anchor Frame slider!
@@ -733,6 +733,24 @@ function openMaskOpsWindow(node, initialStep = null) {
         }
     };
     const offViewerFrame = node.__c2cViewer?.onFrameChange?.(syncFrameFromViewer) || null;
+    const offViewerSelection = node.__c2cViewer?.onSelectionChange?.(() => {
+        try { renderAnchors(); } catch (_e) { /* ignore */ }
+    }) || null;
+    const offViewerPlate = node.__c2cViewer?.onPlateLoad?.((p) => {
+        const count = Number(p?.count || 0);
+        if (anchorFrameSliderInput && count > 1) {
+            anchorFrameSliderInput.max = String(count - 1);
+            if (anchorFrameSliderNum) anchorFrameSliderNum.max = String(count - 1);
+        }
+        // Reset stale Track Health when a new plate loads before any render runs for it
+        if (!node.__c2cViewer?.getResultMeta?.()) {
+            node.__c2cTrackHealthReady = false;
+            healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
+            healthStatus.textContent = count > 0
+                ? `Track Health: no run yet (${count}f plate)`
+                : "Track Health: no run yet";
+        }
+    }) || null;
     healthWrap.append(healthHdr, healthStrip.el);
     // L9.547 P0CUT contract telemetry strip: Seed IoU, Cut Tracking guards, start_frame_window & seed_edits_skipped
     const p0cutRow = document.createElement("div");
@@ -783,32 +801,66 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (onyx?.seed_edits_skipped) {
             p0cutRow.appendChild(mkPill("Seed edits skipped (fallback)", "#f59e0b", String(onyx.seed_edits_skipped)));
         }
+        const usedKfs = onyx?.keyframes_used || onyx?.anchors_used;
+        if (Array.isArray(usedKfs) && usedKfs.length) {
+            p0cutRow.appendChild(mkPill(`Keyframes: ${usedKfs.map((f) => `F${f}`).join(", ")}`, "#a855f7",
+                "Keyframes/anchors that re-prompted SAM 3.1 during this run."));
+        }
         p0cutRow.hidden = p0cutRow.childElementCount === 0;
     };
     healthWrap.appendChild(p0cutRow);
     centre.appendChild(healthWrap);
 
-    const loadTrackHealth = async () => {
+    const loadTrackHealth = async ({ fromRun = false } = {}) => {
         if (node?.id == null) return;
+        const plateCount = Number(node.__c2cViewer?.getFrameCount?.() || 0);
+        const resMeta = node.__c2cViewer?.getResultMeta?.() || null;
+        if (fromRun) node.__c2cTrackHealthReady = true;
+        // Never paint stale server-cached bars from a previous shot before this node has actually run!
+        if (!fromRun && !node.__c2cTrackHealthReady && !resMeta) {
+            healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
+            healthStatus.textContent = plateCount > 0
+                ? `Track Health: no run yet (${plateCount}f plate)`
+                : "Track Health: no run yet";
+            return;
+        }
         try {
             const root = app.rootGraph ?? app.graph;
             const execId = (root && executionIdOf(root, node)) || String(node.id);
             const resp = await api.fetchApi(`/c2c/maskops/track_health?id=${encodeURIComponent(execId)}`);
             const d = await resp.json();
-            if (!resp.ok || !Array.isArray(d?.area_per_frame)) {
-                healthStatus.textContent = d?.error || "Track Health: run once to populate";
+            if (!resp.ok || !Array.isArray(d?.area_per_frame) || !d.area_per_frame.length) {
+                healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
+                healthStatus.textContent = plateCount > 0
+                    ? `Track Health: no run yet (${plateCount}f plate)`
+                    : (d?.error || "Track Health: no run yet");
+                return;
+            }
+            const gotN = d.area_per_frame.length;
+            const expectedMatch = (plateCount > 0 && gotN === plateCount)
+                || (resMeta && gotN === resMeta.count);
+            if (!fromRun && plateCount > 0 && !expectedMatch) {
+                healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
+                healthStatus.textContent = `Track Health: no run yet for this ${plateCount}f shot`;
                 return;
             }
             healthStrip.update({ area_per_frame: d.area_per_frame, iou_to_prev: d.iou_to_prev || [] });
             healthStrip.setCurrentFrame(selectedHealthFrame);
             const bad = (d.iou_to_prev || []).filter((v, i) => i > 0 && Number(v) < 0.65).length;
             const anch = Array.isArray(d.anchors) && d.anchors.length ? ` · anchors: [${d.anchors.join(",")}]` : "";
-            healthStatus.textContent = `Track Health: ${d.area_per_frame.length}f · ${bad} jump(s)${anch}`;
+            const shotNote = plateCount > 0 && gotN < plateCount ? ` / ${plateCount}f` : "";
+            healthStatus.textContent = `Track Health: ${gotN}f${shotNote} · ${bad} jump(s)${anch}`;
         } catch (_e) { /* ignore */ }
     };
 
-    // Multi-keyframe anchor list helper (writes `anchors` JSON widget)
+    // Multi-keyframe anchor list helper:
+    // - When viewer picks are active (or no external_mask is wired), anchors live as real picks v2 keyframes
+    //   (objects[i].keyframes["N"] = { points, boxes }) so SAM 3.1 actually re-seeds on frame N!
+    // - Legacy `anchors` JSON with `mask_frame` is ONLY written when an `external_mask` input is wired and picks is empty.
     const anchorsW = getW("anchors");
+    const hasViewerPicks = () => !!String(getW("picks")?.value || "").trim();
+    const hasExternalMask = () => !!(node.inputs || []).find((i) => i?.name === "external_mask")?.link != null;
+    const usePicksKeyframes = () => hasViewerPicks() || !hasExternalMask();
     const parseAnchors = () => {
         try {
             const raw = String(anchorsW?.value || "").trim();
@@ -820,12 +872,46 @@ function openMaskOpsWindow(node, initialStep = null) {
     let anchorChipsWrap = null;
     const renderAnchors = () => {
         if (!anchorChipsWrap) return;
-        const list = parseAnchors();
         anchorChipsWrap.replaceChildren();
+        if (usePicksKeyframes()) {
+            const kf = node.__c2cViewer?.getKeyframes?.() || { seed: null, keyframes: [] };
+            if (kf.seed != null) {
+                const seedChip = document.createElement("button");
+                seedChip.type = "button";
+                seedChip.textContent = `F${kf.seed} (seed)`;
+                seedChip.title = `Primary pick/seed frame (F${kf.seed}). Click to jump here.`;
+                seedChip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 24%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+                seedChip.addEventListener("click", () => { try { node.__c2cViewer?.setFrame?.(kf.seed); } catch (_e) { /* ignore */ } });
+                anchorChipsWrap.appendChild(seedChip);
+            }
+            for (const frameNum of kf.keyframes || []) {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.textContent = `KF ${frameNum} ×`;
+                chip.title = `Keyframe anchor at frame ${frameNum} (picks v2). Click to remove.`;
+                chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-warn,#f3d288); background:color-mix(in srgb,var(--cu-warn,#f3d288) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+                chip.addEventListener("click", () => {
+                    node.__c2cViewer?.removeKeyframeAnchor?.(frameNum);
+                    renderAnchors();
+                    ed?.setDirty(true);
+                });
+                anchorChipsWrap.appendChild(chip);
+            }
+            if (!(kf.keyframes || []).length) {
+                const hint = document.createElement("span");
+                hint.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim);";
+                hint.textContent = kf.seed != null
+                    ? "Scrub to a drifted frame & click '+ Anchor' to add a keyframe."
+                    : "Pick a subject first, then add keyframe anchors on drifted frames.";
+                anchorChipsWrap.appendChild(hint);
+            }
+            return;
+        }
+        const list = parseAnchors();
         if (!list.length) {
             const empty = document.createElement("span");
             empty.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim);";
-            empty.textContent = "No re-anchors set (single start frame).";
+            empty.textContent = "No external-mask re-anchors set.";
             anchorChipsWrap.appendChild(empty);
             return;
         }
@@ -834,7 +920,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             const chip = document.createElement("button");
             chip.type = "button";
             chip.textContent = `F${item.frame ?? item.mask_frame ?? 0} ×`;
-            chip.title = "Click to remove this re-anchor keyframe";
+            chip.title = "Click to remove this external-mask re-anchor";
             chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
             chip.addEventListener("click", () => {
                 const next = parseAnchors().filter((_, j) => j !== idx);
@@ -845,15 +931,36 @@ function openMaskOpsWindow(node, initialStep = null) {
             anchorChipsWrap.appendChild(chip);
         }
     };
-    const addAnchorAt = (frameNum) => {
+    const addAnchorAt = async (frameNum) => {
         const curViewerFrame = node.__c2cViewer?.getFrame?.();
         const f = Math.max(0, Math.round(Number(frameNum ?? curViewerFrame) || 0));
-        // Always update frame_annotation + viewer anchor frame AND switch forward -> bidirectional when anchoring mid-clip!
-        setW("frame_annotation", f);
         if (f > 0 && String(getW("tracking_direction")?.value || "") === "forward") {
             setW("tracking_direction", "bidirectional");
         }
-        try { node.__c2cViewer?.setAnchorFrame?.(f); } catch (_e) { /* ignore */ }
+        if (usePicksKeyframes()) {
+            // Never write bogus mask_frame anchors when viewer picks are active or external_mask is unwired!
+            if (anchorsW && parseAnchors().some((x) => "mask_frame" in (x || {}) && !x.points && !x.boxes)) {
+                setW("anchors", "");
+            }
+            const res = await node.__c2cViewer?.addKeyframeAnchor?.(f);
+            if (anchorFrameSliderInput) anchorFrameSliderInput.value = String(f);
+            if (anchorFrameSliderNum) anchorFrameSliderNum.value = String(f);
+            renderAnchors();
+            if (res?.mode === "auto_from_result") {
+                ed?.setStatus?.(`Keyframe anchor added at frame ${f} (box + centre from matte, bidirectional)`);
+                ed?.setDirty(true);
+            } else if (res?.mode === "await_click") {
+                ed?.setStatus?.(`Frame ${f}: click the subject in the viewer (left=keep, right=cut) to seed keyframe ${f}`);
+            } else if (res?.mode === "seed") {
+                ed?.setStatus?.(`Frame ${f} is already the primary seed frame`);
+            } else {
+                ed?.setStatus?.(`Frame ${f}: pick the subject first`);
+            }
+            return;
+        }
+        // Legacy external_mask path (no viewer picks)
+        setW("frame_annotation", f);
+        try { node.__c2cViewer?.setFrame?.(f); } catch (_e) { /* ignore */ }
         if (anchorFrameSliderInput) anchorFrameSliderInput.value = String(f);
         if (anchorFrameSliderNum) anchorFrameSliderNum.value = String(f);
         if (anchorsW) {
@@ -862,7 +969,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             list.sort((a, b) => Number(a.frame ?? a.mask_frame ?? 0) - Number(b.frame ?? b.mask_frame ?? 0));
             setW("anchors", JSON.stringify(list));
             renderAnchors();
-            ed?.setStatus?.(`Anchored at frame ${f} (${list.length} anchor${list.length === 1 ? "" : "s"}, ${f > 0 ? "bidirectional" : "frame 0"})`);
+            ed?.setStatus?.(`External-mask anchor added at frame ${f} (${list.length} total)`);
         } else {
             ed?.setStatus?.(`Anchor frame set to ${f}`);
         }
@@ -1023,11 +1130,13 @@ function openMaskOpsWindow(node, initialStep = null) {
             const f = Math.max(0, Math.round(Number(v) || 0));
             selectedHealthFrame = f;
             addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${f}`;
-            setW("frame_annotation", f);
-            if (f > 0 && String(getW("tracking_direction")?.value || "") === "forward") {
-                setW("tracking_direction", "bidirectional");
+            if (!hasViewerPicks()) {
+                setW("frame_annotation", f);
+                if (f > 0 && String(getW("tracking_direction")?.value || "") === "forward") {
+                    setW("tracking_direction", "bidirectional");
+                }
             }
-            try { node.__c2cViewer?.setAnchorFrame?.(f); } catch (_e) { /* ignore */ }
+            try { node.__c2cViewer?.setFrame?.(f); } catch (_e) { /* ignore */ }
             healthStrip.setCurrentFrame(f);
             ed?.setDirty(true);
         },
@@ -1092,7 +1201,17 @@ function openMaskOpsWindow(node, initialStep = null) {
         anchorBtns.style.cssText = "display:grid; grid-template-columns:1fr auto; gap:4px;";
         anchorBtns.append(
             button("+ Add Anchor (Current)", { onClick: () => addAnchorAt(node.__c2cViewer?.getFrame?.() ?? selectedHealthFrame) }),
-            button("Clear", { onClick: () => { setW("anchors", ""); renderAnchors(); ed?.setDirty(true); } }),
+            button("Clear", {
+                onClick: () => {
+                    if (usePicksKeyframes()) {
+                        const kf = node.__c2cViewer?.getKeyframes?.()?.keyframes || [];
+                        for (const f of kf) node.__c2cViewer?.removeKeyframeAnchor?.(f);
+                    }
+                    setW("anchors", "");
+                    renderAnchors();
+                    ed?.setDirty(true);
+                },
+            }),
         );
         anchorsSection = section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns);
     }
@@ -1367,6 +1486,8 @@ function openMaskOpsWindow(node, initialStep = null) {
             delete node.__c2cStudioSetStep;
             api.removeEventListener("executed", onWinExecuted);
             try { offViewerFrame?.(); } catch (_e) { /* ignore */ }
+            try { offViewerSelection?.(); } catch (_e) { /* ignore */ }
+            try { offViewerPlate?.(); } catch (_e) { /* ignore */ }
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });
@@ -1386,11 +1507,11 @@ function openMaskOpsWindow(node, initialStep = null) {
             node.__c2cLastInfo = outInfo;
             renderP0CutTelemetry(outInfo);
         }
-        loadTrackHealth();
+        loadTrackHealth({ fromRun: true });
     };
     api.addEventListener("executed", onWinExecuted);
     renderP0CutTelemetry(node.__c2cLastInfo || node.properties?.c2c_last_info);
-    loadTrackHealth();
+    loadTrackHealth({ fromRun: false });
 }
 
 registerWindowEditor("MaskOpsMEC", openMaskOpsWindow);
