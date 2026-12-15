@@ -461,13 +461,30 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
                                       strength=float(rebuild["lightwrap_strength"])).cpu().to(out[9].dtype)
     src = out[8].detach().float().cpu() if _fits(8, 3) else plate
     if src is not None:
-        changed = torch.ones_like(a, dtype=torch.bool)[..., None] if respilled else \
-            (a != alpha_old.detach().float().cpu())[..., None]
-        remade = (src * a[..., None]).clamp(0, 1)
-        for i in ((2, 18) if bool(rebuild.get("premultiply", True)) else (18,)):
-            if _fits(i, 3):
-                t = out[i]
-                out[i] = torch.where(changed.to(t.device), remade.to(t.device, t.dtype), t)
+        # L9.553 (XCA2 review): frame by frame into one copy per output (was ~6 full-clip copies at once); 2 and 18
+        # stay ONE tensor when they were one (premultiply on); premultiply off + despill re-run: the preview (2) is
+        # the re-despilled image, as _execute_impl builds it
+        premult = bool(rebuild.get("premultiply", True))
+        old_a = alpha_old.detach().float().cpu()
+        shared = len(out) > 18 and out[18] is out[2]
+        done = {}
+        for i in ((2, 18) if premult else (18,)):
+            if not _fits(i, 3):
+                continue
+            if shared and i == 18 and 2 in done:
+                out[18] = done[2]
+                continue
+            t = out[i].clone()
+            for b in range(shape[0]):
+                ch = slice(None) if respilled else (a[b] != old_a[b])
+                rem = (src[b] * a[b][..., None]).clamp_(0, 1).to(t.device, t.dtype)
+                if respilled:
+                    t[b] = rem
+                else:
+                    t[b][ch] = rem[ch]
+            out[i] = done[i] = t
+        if not premult and respilled and _fits(2, 3):
+            out[2] = out[8].clamp(0, 1).to(out[2].dtype)
     if len(out) > 5 and isinstance(out[5], str):
         x0, y0, x1, y1 = bbox_from_mask(a[0].numpy())
         out[4], out[5] = [int(x0), int(y0), int(x1), int(y1)], bbox_to_json((x0, y0, x1, y1))
@@ -485,8 +502,19 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
             new = a.clamp(0, 1)                                   # one object: object_alphas IS the alpha
         else:                                                     # each plane scaled by the alpha's change
             O = int(obj.shape[0]) // B
-            ratio = torch.where(old > 1e-6, a / old.clamp_min(1e-6), torch.zeros_like(a))
-            new = (planes.view(O, B, *shape[1:]) * ratio[None]).clamp(0, 1).view_as(planes)
+            pv = planes.view(O, B, *shape[1:])
+            nv = torch.empty_like(pv)
+            for b in range(B):                                    # L9.553: frame by frame
+                ob, ab = old[b], a[b]
+                ratio = torch.where(ob > 1e-6, ab / ob.clamp_min(1e-6), torch.zeros_like(ab))
+                nv[:, b] = torch.minimum(pv[:, b] * ratio[None], ab[None]).clamp(0, 1)   # never above the alpha
+                hole = (ob <= 1e-6) & (ab > 0)                    # filled by anti-speck: the nearest object takes it
+                if bool(hole.any()):
+                    near = torch.nn.functional.max_pool2d(pv[:, b][None], 15, 1, 7)[0].argmax(0)
+                    for o in range(O):
+                        sel = hole & (near == o)
+                        nv[o, b][sel] = ab[sel]
+            new = nv.view_as(planes)
         out[17] = new.to(obj.dtype)
     return tuple(out)
 
