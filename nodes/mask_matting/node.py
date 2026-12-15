@@ -482,13 +482,19 @@ def _with_info_key(out, key, value):
     return tuple(out)
 
 
-def _with_track_health(out, unique_id, anchors_used):
+def _with_track_health(out, unique_id, anchors_used, image=None):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
     to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
     try:
         health = _anchors.track_health(out[1] if len(out) > 1 else None)
         if anchors_used:
             health["anchors"] = [int(a["frame"]) for a in anchors_used]
+        if image is not None:                         # L9.552: edge / colour quality per frame (diagnostic only)
+            try:
+                from . import _quality
+                health.update(_quality.frame_quality(out[1] if len(out) > 1 else None, image))
+            except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
+                logger.warning("[MaskOps] quality measures not computed: %s", exc)
         _anchors.remember(unique_id, health)
     except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
         logger.warning("[MaskOps] track health not computed: %s", exc)
@@ -1551,7 +1557,7 @@ class MaskOpsMEC:
                             (min_blob_px, keep_largest_n, max_hole_px),
                             (temporal_median, edge_snap, chroma_guard), image)        # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
-        out = _with_track_health(out, unique_id, _anc)
+        out = _with_track_health(out, unique_id, _anc, image)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
