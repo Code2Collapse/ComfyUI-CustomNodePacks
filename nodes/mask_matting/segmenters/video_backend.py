@@ -100,6 +100,23 @@ def _propagate_indices(B: int, ref: int, direction: str) -> List[int]:
     )
 
 
+def _propagate_passes(B: int, ref: int, direction: str) -> List[List[int]]:
+    """Frame orders, one per memory session (L9.547 S7, P0-11c).
+
+    ``bidirectional`` runs two sessions: forward from ``ref``, then a FRESH
+    session that re-seeds at ``ref`` and walks back to 0, so the backward
+    pass starts from the seed, not from the memory of frame B-1.
+    Other directions are one session, identical to ``_propagate_indices``.
+    """
+    if direction != "bidirectional":
+        return [_propagate_indices(B, ref, direction)]
+    r = max(0, min(B - 1, int(ref)))
+    passes = [list(range(r, B))]
+    if r > 0:
+        passes.append(list(range(r, -1, -1)))
+    return passes
+
+
 def _pack_output(
     masks_by_frame: Dict[int, torch.Tensor], B: int, H: int, W: int,
     score: float, info: Dict[str, Any],
@@ -187,33 +204,39 @@ class CutieSegmenter(BaseSegmenter):
                 device=torch.device(self.device),
             )
 
-            processor = self._InferenceCore(self._net, cfg=self._cfg)
-            if hasattr(processor, "max_internal_size"):
-                processor.max_internal_size = max(480, min(H, W))
-            # Memory configs that exist in Cutie's InferenceCore
-            for attr, val in (("max_mem_frames", mem_size),
-                              ("mem_every", max(1, mem_size // 2))):
-                if hasattr(processor, attr):
-                    setattr(processor, attr, val)
+            def _new_processor():
+                processor = self._InferenceCore(self._net, cfg=self._cfg)
+                if hasattr(processor, "max_internal_size"):
+                    processor.max_internal_size = max(480, min(H, W))
+                # Memory configs that exist in Cutie's InferenceCore
+                for attr, val in (("max_mem_frames", mem_size),
+                                  ("mem_every", max(1, mem_size // 2))):
+                    if hasattr(processor, attr):
+                        setattr(processor, attr, val)
+                return processor
 
-            order = _propagate_indices(B, ref, direction)
             out: Dict[int, torch.Tensor] = {}
             objects = [1]
-            ref_passed = False
-            for idx in interruptible_range(len(order), label="cutie"):
-                t = order[idx]
-                frame = img[t].permute(2, 0, 1).to(self.device, dtype=torch.float32)
-                if t == ref and not ref_passed:
-                    prob = processor.step(frame, mask=seed.to(self.device).long(),
-                                          objects=objects)
-                    ref_passed = True
-                else:
-                    prob = processor.step(frame)
-                # prob: (num_obj+1, H, W) — channel 1 = our object
-                if prob.ndim == 3 and prob.shape[0] >= 2:
-                    out[t] = prob[1].detach().cpu()
-                else:
-                    out[t] = (prob.argmax(0) == 1).float().detach().cpu()
+            # One fresh memory session per pass; each re-seeds at ref (S7).
+            for order in _propagate_passes(B, ref, direction):
+                processor = _new_processor()
+                ref_passed = False
+                for idx in interruptible_range(len(order), label="cutie"):
+                    t = order[idx]
+                    frame = img[t].permute(2, 0, 1).to(self.device, dtype=torch.float32)
+                    if t == ref and not ref_passed:
+                        prob = processor.step(frame, mask=seed.to(self.device).long(),
+                                              objects=objects)
+                        ref_passed = True
+                    else:
+                        prob = processor.step(frame)
+                    if t in out:
+                        continue  # ref already written by the forward pass
+                    # prob: (num_obj+1, H, W) — channel 1 = our object
+                    if prob.ndim == 3 and prob.shape[0] >= 2:
+                        out[t] = prob[1].detach().cpu()
+                    else:
+                        out[t] = (prob.argmax(0) == 1).float().detach().cpu()
             return _pack_output(out, B, H, W, score=0.85,
                                 info={"backend": "cutie",
                                       "ref_frame": ref,
@@ -311,26 +334,28 @@ class XMemSegmenter(BaseSegmenter):
             )
 
             cfg = dict(self._cfg, mem_every=max(1, mem_size // 2))
-            processor = self._InferenceCore(self._net, config=cfg)
-            processor.set_all_labels([1])
-
-            order = _propagate_indices(B, ref, direction)
             out: Dict[int, torch.Tensor] = {}
-            ref_passed = False
-            for k in interruptible_range(len(order), label="xmem"):
-                t = order[k]
-                frame = img[t].permute(2, 0, 1).to(self.device, dtype=torch.float32)
-                if t == ref and not ref_passed:
-                    prob = processor.step(frame, mask=seed.to(self.device).long(),
-                                          valid_labels=[1])
-                    ref_passed = True
-                else:
-                    prob = processor.step(frame)
-                # XMem prob shape: (num_obj+1, H, W)
-                if prob.ndim == 3 and prob.shape[0] >= 2:
-                    out[t] = prob[1].detach().cpu()
-                else:
-                    out[t] = (prob.argmax(0) == 1).float().detach().cpu()
+            # One fresh memory session per pass; each re-seeds at ref (S7).
+            for order in _propagate_passes(B, ref, direction):
+                processor = self._InferenceCore(self._net, config=cfg)
+                processor.set_all_labels([1])
+                ref_passed = False
+                for k in interruptible_range(len(order), label="xmem"):
+                    t = order[k]
+                    frame = img[t].permute(2, 0, 1).to(self.device, dtype=torch.float32)
+                    if t == ref and not ref_passed:
+                        prob = processor.step(frame, mask=seed.to(self.device).long(),
+                                              valid_labels=[1])
+                        ref_passed = True
+                    else:
+                        prob = processor.step(frame)
+                    if t in out:
+                        continue  # ref already written by the forward pass
+                    # XMem prob shape: (num_obj+1, H, W)
+                    if prob.ndim == 3 and prob.shape[0] >= 2:
+                        out[t] = prob[1].detach().cpu()
+                    else:
+                        out[t] = (prob.argmax(0) == 1).float().detach().cpu()
             return _pack_output(out, B, H, W, score=0.83,
                                 info={"backend": "xmem",
                                       "ref_frame": ref,
