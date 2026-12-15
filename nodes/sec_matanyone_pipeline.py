@@ -448,6 +448,9 @@ class SeCMatAnyonePipelineMEC:
             return name
         if not has_prompt or cls._model_installed(name.replace("[download] ", "")):
             return name
+        from ._download_policy import downloads_allowed
+        if downloads_allowed():        # allow_download=True: fetch and run the chosen model, as before NEONA
+            return name
         sec = next((n for n, reg in sorted(MODEL_REGISTRY.items()) if reg.get("family") == "sec"), None)
         if sec is None or not cls._model_installed(sec):
             return name
