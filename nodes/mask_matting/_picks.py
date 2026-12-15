@@ -261,6 +261,38 @@ def frame_range(p: Picks, frames: int) -> Tuple[int, int]:
     return start, stop
 
 
+def rebase_to_range(p: Picks, frames: int) -> Tuple[Picks, Optional[str]]:
+    """L9.547 (owner 2026-12-15, live test: "+ Anchor @ Frame 60" then Preview rendered frames 0-16, so the anchor
+    could not be seen): a preview window that does NOT contain the pick frame but does contain a keyframe runs from
+    its earliest keyframe - that keyframe's marks become the window's pick, the later keyframes stay keyframes. The
+    pick frame's hero mask and cut regions belong to the pick frame, so they are not used in such a window.
+    Unchanged (and no note) for v1, a run without a range, a window holding the pick frame, or a window with no
+    keyframe (frame_range then reports it as before)."""
+    if p.version != 2 or not p.has_range or frames < 1:
+        return p, None
+    start = min(int(p.range_start), frames - 1)
+    stop = min(frames, start + int(p.range_count or 1))
+    if start <= p.frame < stop:
+        return p, None
+    ks = sorted({f for o in p.objects if o.polarity == "pos" for f, m in o.keyframes.items()
+                 if start <= f < stop and _keep_marks(m)})
+    if not ks:
+        return p, None
+    import copy
+    k = ks[0]
+    q = copy.copy(p)
+    objs = []
+    for o in p.objects:
+        m = o.keyframes.get(k) or Marks()
+        objs.append(Obj(id=o.id, label=o.label, polarity=o.polarity, points=list(m.points), boxes=list(m.boxes),
+                        strokes=list(m.strokes), keyframes={f: v for f, v in o.keyframes.items() if f != k}))
+    q.objects = objs
+    q.frame = int(k)
+    q.hero_rle, q.cut_regions, q.seed_from_hero = None, [], False
+    return q, (f"the preview window {start}-{stop - 1} does not hold the pick frame {p.frame}: it runs from keyframe "
+               f"{k} (the pick frame's hero mask and cuts apply when the window holds frame {p.frame})")
+
+
 def slice_frames(t: Any, start: int, stop: int, frames: int):
     """A per-frame input cut to the rendered range; a one-frame (or other-length) input is left as it is."""
     try:
