@@ -964,7 +964,7 @@ _ONYX_IGNORED = ("segmenter", "subject_preset", "trimap_dilate", "trimap_erode",
                  "robust_reanchor_method", "robust_blend_alpha", "tta_flip", "multiscale")
 #: ONYX settings that shape alpha / binary_mask but never output 0 (mask = the tracker's coarse mask)
 _ONYX_MATTE_ONLY = ("matter", "matter_model", "band_scale", "matte_tile", "temporal_stabilise", "hard_edge_band",
-                    "post_refine", "refine_radius", "refine_iterations", "refine_mode", "edge_mode", "edge_feather")
+                    "colour_band_matte", "post_refine", "refine_radius", "refine_iterations", "refine_mode", "edge_mode", "edge_feather")
 _INPUT_DEFAULTS: Dict[type, Dict[str, Any]] = {}
 
 
@@ -1098,7 +1098,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
                       + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
-                      + ("hard_edge_band",)   # + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + ("hard_edge_band", "colour_band_matte")   # + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1606,6 +1606,14 @@ class MaskOpsMEC:
                     "tooltip": "ONYX: shrink the unknown trimap band to about 2 px on hard, static edges (crisp "
                                "skin / binary look); moving edges keep the full band. Off = as before.",
                 }),
+                # L9.550 (2026-12-16): appended last; False = exactly as before
+                "colour_band_matte": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "ONYX, experimental: inside the edge band, solve alpha from the subject's and the "
+                               "background's local colours (alpha = (C-B).(F-B)/|F-B|^2) - for motion-blurred or "
+                               "defocused edges. Measured on synthetic motion blur: edge error down 10-35 % vs "
+                               "ViTMatte; on a noisy plate with mild blur it can be ~7 % worse. Off = as before.",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1723,14 +1731,15 @@ class MaskOpsMEC:
                 pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0,
                 propagate_mode="off", interface_band_px=0, interface_feather_px=0.0,
                 min_blob_px=0, keep_largest_n=0, max_hole_px=0,
-                temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False):
+                temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
+                colour_band_matte=False):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band",)
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte")
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1743,6 +1752,7 @@ class MaskOpsMEC:
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         self._hard_edge = bool(hard_edge_band)                               # read by the ONYX call (L9.547 carry)
+        self._colour_band = bool(colour_band_matte)                          # read by the ONYX call (L9.550)
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
@@ -2597,6 +2607,7 @@ class MaskOpsMEC:
                     object_order=str(getattr(self, "_obj_order", _ONYX_OBJECT_ORDERS[0])),
                     seed_edits=(_viewer or {}).get("seed_edits"),
                     hard_edge_band=bool(getattr(self, "_hard_edge", False)),
+                    colour_band_matte=bool(getattr(self, "_colour_band", False)),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),

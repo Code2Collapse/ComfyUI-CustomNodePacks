@@ -1,0 +1,98 @@
+"""L9.550 (owner idea 2026-12-15): colour-model band matte for motion-blurred edges.
+
+A motion-blurred (or out-of-focus) edge pixel is a linear mix of the subject's colour F and the background's colour B:
+C = a*F + (1-a)*B. Where both colours are known nearby, the alpha is the projection
+
+    a = (C - B) . (F - B) / |F - B|^2            (clamped to 0..1)
+
+F and B are LOCAL means: the average colour of the confident subject pixels (alpha > FG_CONF, trimap foreground) and of
+the confident background pixels (alpha < BG_CONF, trimap background) near each band pixel, taken with a normalised box
+filter, so a subject with skin and gold ornaments gets the colour of the part next to each edge pixel. Each band pixel
+uses the SMALLEST window (RADII, up to ``radius``) holding MIN_COUNT known pixels of both: measured on synthetic
+motion blur with a true alpha, one large window blurred the colours of a mild edge (worse than the matter) and one
+small window could not reach across a wide band.
+
+The solve only replaces the matter's alpha inside the trimap's unknown band, and only where F and B differ enough to
+be told apart: the weight rises from 0 at |F - B| = MIN_SEP to 1 at 2 * MIN_SEP (RGB distance, 0..1 scale), so in a
+low-contrast edge the matter's alpha is kept. Off (the default) = the matter's alpha unchanged.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Tuple
+
+import torch
+import torch.nn.functional as F
+
+try:  # Stop button (no-op outside ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except Exception:  # noqa: BLE001
+    def _ic_check() -> None:
+        return None
+
+FG_CONF = 0.98          # alpha above this (in the trimap foreground) = a known subject colour
+BG_CONF = 0.02          # alpha below this (in the trimap background) = a known background colour
+MIN_SEP = 0.08          # |F - B| (RGB, 0..1) below this: colours too close, the matter's alpha is kept
+MIN_COUNT = 4.0         # known pixels needed inside the window to trust a local mean
+RADII = (4, 8, 16, 32, 64, 128)   # windows tried per band pixel, smallest first (capped at the radius argument)
+
+
+def _box_mean(x: torch.Tensor, w: torch.Tensor, r: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Normalised box filter: (sum of x*w, sum of w) over a (2r+1)^2 window. x (C,H,W), w (1,H,W)."""
+    k = 2 * r + 1
+    num = F.avg_pool2d((x * w)[None], k, stride=1, padding=r, count_include_pad=True)[0] * (k * k)
+    cnt = F.avg_pool2d(w[None], k, stride=1, padding=r, count_include_pad=True)[0] * (k * k)
+    return num, cnt
+
+
+def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int
+                ) -> Tuple[torch.Tensor, Dict[str, float]]:
+    """One frame of one object. img (H,W,3) 0..1, alpha (H,W), trimap (H,W) with 0 / 0.5 / 1. Returns the new alpha
+    and the share of band pixels that were solved."""
+    C = img_hw3[..., :3].permute(2, 0, 1).float()                     # (3,H,W)
+    a = alpha_hw.float()
+    unk = (trimap_hw > 0.25) & (trimap_hw < 0.75)
+    if not bool(unk.any()):
+        return alpha_hw, {"band_px": 0, "solved_share": 0.0}
+    fgk = ((a > FG_CONF) & (trimap_hw >= 0.75)).float()[None]
+    bgk = ((a < BG_CONF) & (trimap_hw <= 0.25)).float()[None]
+    rmax = max(1, int(radius))
+    radii = [r for r in RADII if r < rmax] + [rmax]
+    Fm = torch.zeros_like(C)
+    Bm = torch.zeros_like(C)
+    found = torch.zeros_like(a, dtype=torch.bool)
+    for r in radii:                                   # smallest window with enough known pixels of both, per pixel
+        f_num, f_cnt = _box_mean(C, fgk, r)
+        b_num, b_cnt = _box_mean(C, bgk, r)
+        ok = (f_cnt[0] >= MIN_COUNT) & (b_cnt[0] >= MIN_COUNT) & ~found & unk
+        if bool(ok.any()):
+            Fm = torch.where(ok[None], f_num / f_cnt.clamp_min(1e-6), Fm)
+            Bm = torch.where(ok[None], b_num / b_cnt.clamp_min(1e-6), Bm)
+            found |= ok
+        if bool((found | ~unk).all()):
+            break
+    d = Fm - Bm
+    den = (d * d).sum(0)
+    sep = den.sqrt()
+    w = ((sep - MIN_SEP) / MIN_SEP).clamp(0, 1) * (found & unk).float()
+    # the pixel's own colour, unsmoothed: a 3x3 mean helped a noisy 12 px blur but cost 3.6x on sharp edges (measured)
+    a_cm = (((C - Bm) * d).sum(0) / den.clamp_min(1e-8)).clamp(0, 1)
+    out = torch.where(w > 0, w * a_cm + (1 - w) * a, a).to(alpha_hw.dtype)
+    n_band = int(unk.sum())
+    return out, {"band_px": n_band, "solved_share": float((w > 0).sum()) / max(n_band, 1)}
+
+
+def colour_band_matte(img_bhwc: torch.Tensor, alpha_o: torch.Tensor, trimaps: torch.Tensor, radius: int
+                      ) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Per object (O,B,H,W) and frame: solve the band alpha from local subject / background colours (see the module
+    doc). Returns the new alpha (same shape and dtype) and a small report for info."""
+    O, B = int(alpha_o.shape[0]), int(alpha_o.shape[1])
+    out = alpha_o.clone()
+    shares = []
+    for o in range(O):
+        for t in range(B):
+            _ic_check()
+            img = img_bhwc[t].to(alpha_o.device)
+            out[o, t], st = solve_frame(img, alpha_o[o, t], trimaps[o, t].to(alpha_o.device), radius)
+            shares.append(st["solved_share"])
+    return out, {"radius_px": int(radius), "min_separation": MIN_SEP,
+                 "solved_share_mean": round(sum(shares) / max(len(shares), 1), 4)}

@@ -791,6 +791,8 @@ HARD_EDGE_BAND_PX = 2
 #: per-frame boundary jitter) as static - the frame-difference strip is eroded by this radius (a 3x3 min) before it
 #: is grown back, so a strip narrower than 3 px vanishes and real motion of 3 px per frame or more keeps the wide band
 HARD_EDGE_JITTER_PX = 1
+#: L9.550: the colour-band matte's largest window (px each side); each band pixel uses the smallest one that works
+COLOUR_BAND_MAX_RADIUS = 128
 
 
 #: L9.553: trimap_resaware works through the clip this many frames at a time (the morphology is per frame, so the
@@ -1505,6 +1507,7 @@ def run_onyx_pipeline(
     seed_edits: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None,
     seed_detect_fn: Optional[Callable] = None,
     hard_edge_band: bool = False,
+    colour_band_matte: bool = False,
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -1538,7 +1541,8 @@ def run_onyx_pipeline(
             bool(temporal_stabilise), str(post_refine), int(refine_radius), int(refine_iterations),
             _sc.fingerprint(external_trimap), "mb" if motion_blur_band else "",
             f"injected:{id(matter_instance)}" if matter_instance is not None else "",
-            *(["hard_edge_band"] if hard_edge_band else []))
+            *(["hard_edge_band"] if hard_edge_band else []),
+            *(["colour_band_matte"] if colour_band_matte else []))
         cached_edge = stage_cache.get(edge_key)
         if cached_edge is not None:
             pipeline_info.update(cached_edge["info"])
@@ -1556,7 +1560,8 @@ def run_onyx_pipeline(
                 auto_download=auto_download, band_scale=band_scale, matte_tile=matte_tile,
                 temporal_stabilise=temporal_stabilise, post_refine=post_refine, matter_instance=matter_instance,
                 external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
-                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
+                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band,
+                colour_band_matte=colour_band_matte)
             alpha_o, qc = seed_fidelity_gate(alpha_o, scene, cached_track.get("gate"), band_px(H, W, band_scale))
             if qc:
                 edge_info["qc"] = qc
@@ -1701,7 +1706,8 @@ def run_onyx_pipeline(
         band_scale=band_scale, matte_tile=matte_tile, temporal_stabilise=temporal_stabilise,
         post_refine=post_refine, matter_instance=matter_instance,
         external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
-                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
+                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band,
+                colour_band_matte=colour_band_matte)
     alpha_o, qc = seed_fidelity_gate(alpha_o, scene, gate_masks, band_px(H, W, band_scale))
     if qc:
         edge_info["qc"] = qc
@@ -1730,7 +1736,7 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,
                auto_download, band_scale, matte_tile, temporal_stabilise, post_refine, matter_instance,
                external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False,
-               hard_edge_band=False):
+               hard_edge_band=False, colour_band_matte=False):
     """The edge stage: per-object trimaps, the matter (tiled), temporal stabilising. Returns (alpha_o, trimaps,
     info); info carries the model-free matter note when the chosen matter is not installed."""
     info: Dict[str, Any] = {}
@@ -1784,6 +1790,9 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
     alpha_o = _post_refine(img_bhwc, alpha_o, post_refine, refine_radius, refine_iterations)
     if post_refine in ("guided", "crf", "crf+guided"):
         info["post_refine"] = {"mode": post_refine, "radius": int(refine_radius), "iterations": int(refine_iterations)}
+    if colour_band_matte:                             # L9.550 (experimental, opt-in): band alpha from local colours
+        from ._colour_band import colour_band_matte as _cbm
+        alpha_o, info["colour_band_matte"] = _cbm(img_bhwc, alpha_o, trimaps, COLOUR_BAND_MAX_RADIUS)
 
     alpha_o = stabilise_alpha_unknown(alpha_o, trimaps, enabled=bool(temporal_stabilise))
     return alpha_o, trimaps, info
