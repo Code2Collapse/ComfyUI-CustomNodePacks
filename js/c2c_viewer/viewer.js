@@ -746,9 +746,11 @@ export function createViewer(node, opts) {
         if (!hitTest(objs, x, y)) {
             const reg = await regionAt(x, y, "Finding the subject…");
             if (reg) {
-                reg.id = objs.length ? Math.max(...objs.map((o) => o.id)) + 1 : 0;
+                // Replace previous ad-hoc single-click objects instead of accumulating them as red 'x' excluded ghosts.
+                const baseObjs = objs.filter((o) => o.label !== "clicked");
+                reg.id = baseObjs.length ? Math.max(...baseObjs.map((o) => o.id)) + 1 : 0;
                 reg.label = "clicked";
-                pool = [...objs, reg];
+                pool = [...baseObjs, reg];
                 st.objects = pool;
                 st.detFrame = st.frame;
                 tintCache.clear();

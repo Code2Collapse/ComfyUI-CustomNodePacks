@@ -469,7 +469,10 @@ export function mountCard(node) {
             minWidth: typeOf(node) === "NumberLerpMEC" ? 260 : 300,
         });
         if (state) keepHelpInHeader(node, state);
-        if (state && vueNodesActive()) fitNode(node);
+        if (state && vueNodesActive()) {
+            vueSyncNodeWidgets(node);
+            if (!node.__c2cFromWorkflow) vueFitNodeHeight(node);
+        }
         return state;
     } catch (err) {
         __c2cReport("c2c_widget_cards", err);
@@ -612,6 +615,11 @@ export function installCardLifecycle(nodeType) {
         const node = this;
         queueMicrotask(() => { if (node.graph) mountCard(node); });
         return r;
+    };
+    const ownConfigure = P.onConfigure;
+    P.onConfigure = function (...a) {
+        this.__c2cFromWorkflow = true;
+        return ownConfigure?.apply(this, a);
     };
     const ownAdded = P.onAdded;
     P.onAdded = function (...a) {

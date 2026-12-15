@@ -157,10 +157,25 @@ export function vueSyncNodeWidgets(node) {
     }));
 }
 
+function _vueChromeHeight(el) {
+    const fallback = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+    if (!el) return fallback;
+    const headerH = el.querySelector?.(".lg-node-header")?.offsetHeight || 0;
+    let padBorder = 0;
+    try {
+        const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+        if (cs) {
+            padBorder = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+                + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        }
+    } catch (_) { /* ignore */ }
+    return headerH > 0 ? Math.round(headerH + padBorder) : fallback;
+}
+
 // Nodes 2.0 keeps a node at least as tall as its content. Measure the natural content height synchronously by
-// temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, restoring
-// style.height, and writing node.setSize([width, h]) ONCE — avoiding the 2-frame 1px collapse flicker and
-// jumping wires that setting [width, 1] caused.
+// temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, subtracting the
+// REAL rendered Vue header + border/padding (not hardcoded NODE_TITLE_HEIGHT=30, which caused +12-16px growth on
+// every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
 export function vueFitNodeHeight(node) {
     if (!node || !_vueNodesActive() || node.__mecVueFitPending) return;
     node.__mecVueFitPending = true;
@@ -173,7 +188,7 @@ export function vueFitNodeHeight(node) {
         if (!el || !node.graph) { done(); return; }
         const width = node.size[0];
         const before = node.size[1];
-        const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+        const chrome = _vueChromeHeight(el);
         let targetH = 0;
         try {
             const prevHeight = el.style.height;
@@ -183,13 +198,13 @@ export function vueFitNodeHeight(node) {
             const measured = el.offsetHeight || 0;
             el.style.height = prevHeight;
             el.style.minHeight = prevMinHeight;
-            if (measured > title) targetH = measured - title;
+            if (measured > chrome) targetH = measured - chrome;
         } catch (_) { /* fall back to computeSize below */ }
         done();
         try {
             if (!node.graph) return;
             const nextH = targetH > 0 ? targetH : before;
-            if (Math.abs(nextH - before) >= 1) {
+            if (Math.abs(nextH - before) >= 3) {
                 node.setSize([width, nextH]);
                 node.setDirtyCanvas?.(true, true);
             }

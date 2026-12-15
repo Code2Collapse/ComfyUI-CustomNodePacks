@@ -185,18 +185,44 @@ export function canvasBackingScale(cssW, cssH) {
 const _heightQueue = new Map();                              // node -> checks left
 let _heightTimer = 0;
 
+function _vueChromeHeight(el) {
+    const fallback = window.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+    if (!el) return fallback;
+    const headerH = el.querySelector?.(".lg-node-header")?.offsetHeight || 0;
+    let padBorder = 0;
+    try {
+        const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+        if (cs) {
+            padBorder = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+                + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        }
+    } catch (_e) { /* ignore */ }
+    return headerH > 0 ? Math.round(headerH + padBorder) : fallback;
+}
+
 function _heightPass() {
     _heightTimer = 0;
     const app = getApp();
-    const title = window.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
     const grow = [];
     for (const [node, left] of [..._heightQueue]) {
         if (left <= 1) _heightQueue.delete(node); else _heightQueue.set(node, left - 1);
         // only the graph on screen has elements, and ids repeat between graphs
-        if (!isVueNodes() || !node.graph || node.graph !== app?.canvas?.graph || node.flags?.collapsed) continue;
+        if (!isVueNodes() || !node.graph || node.graph !== app?.canvas?.graph || node.flags?.collapsed || node.__c2cFromWorkflow) continue;
         if (node.__mecVueFitPending) { _heightQueue.set(node, left); continue; }
-        const shown = document.querySelector(`.lg-node[data-node-id="${node.id}"]`)?.offsetHeight || 0;
-        if (shown - title > node.size[1] + 2) grow.push([node, shown - title]);
+        const el = document.querySelector(`.lg-node[data-node-id="${node.id}"]`);
+        if (!el) continue;
+        const chrome = _vueChromeHeight(el);
+        let naturalH = 0;
+        try {
+            const prevH = el.style.height, prevMinH = el.style.minHeight;
+            el.style.height = "auto";
+            el.style.minHeight = "0px";
+            naturalH = el.offsetHeight || 0;
+            el.style.height = prevH;
+            el.style.minHeight = prevMinH;
+        } catch (_e) { naturalH = el.offsetHeight || 0; }
+        const bodyH = naturalH - chrome;
+        if (bodyH > node.size[1] + 4) grow.push([node, bodyH]);
     }
     for (const [node, h] of grow) {
         try { node.setSize([node.size[0], h]); } catch (_e) { /* node may be mid-removal */ }
@@ -211,7 +237,7 @@ function _heightPass() {
  */
 export function keepShownHeight(node) {
     const app = getApp();
-    if (!node || app?.configuringGraph || _heightQueue.has(node)) return;
+    if (!node || app?.configuringGraph || node.__c2cFromWorkflow || _heightQueue.has(node)) return;
     _heightQueue.set(node, 6);
     if (!_heightTimer) _heightTimer = setTimeout(_heightPass, 250);
 }

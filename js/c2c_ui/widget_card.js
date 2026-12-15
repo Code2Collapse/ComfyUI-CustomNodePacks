@@ -626,13 +626,19 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             const change = first ? 0 : h - state.height;
             state.height = h;
             if (typeof fit === "function" && isVue()) {
-                try { fit(node); } catch (_e) { /* cosmetic */ }
+                // Never refit a workflow-loaded node on initial mount (prevents size drift on tab/workflow swap);
+                // only refit on interactive height changes or freshly added nodes.
+                if (!first || (!state.restoring && !node.__c2cFromWorkflow)) {
+                    try { fit(node); } catch (_e) { /* cosmetic */ }
+                }
             } else if (!state.restoring && node.size) {
-                try {
-                    const floor = node.computeSize()[1];
-                    const want = first ? Math.max(node.size[1], floor) : Math.max(floor, node.size[1] + change);
-                    node.setSize([Math.max(node.size[0], minWidth), want]);
-                } catch (_e) { /* cosmetic */ }
+                if (!first || !node.__c2cFromWorkflow) {
+                    try {
+                        const floor = node.computeSize()[1];
+                        const want = first ? Math.max(node.size[1], floor) : Math.max(floor, node.size[1] + change);
+                        node.setSize([Math.max(node.size[0], minWidth), want]);
+                    } catch (_e) { /* cosmetic */ }
+                }
             }
         }
         node._widgetSlotsDirty = true;
