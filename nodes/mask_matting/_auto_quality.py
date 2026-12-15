@@ -430,9 +430,13 @@ def temporal_alpha_median(alpha_bhw: torch.Tensor) -> torch.Tensor:
     if alpha_bhw.ndim != 3 or alpha_bhw.shape[0] < 3:
         return alpha_bhw
     a = alpha_bhw.float().clamp(0, 1)
-    prev = torch.cat([a[:1], a[:-1]], dim=0)
-    nxt  = torch.cat([a[1:], a[-1:]], dim=0)
-    stacked = torch.stack([prev, a, nxt], dim=0)  # (3,B,H,W)
-    return stacked.median(dim=0).values.clamp(0, 1)
+    # L9.553: median of 3 = max(min(p, c), min(max(p, c), n)) - a selection, so bit-identical to
+    # torch.stack([prev, a, nxt]).median(0).values, frame by frame (was a [3,B,H,W] stack + int64 indices: ~9 clips)
+    B = int(a.shape[0])
+    out = torch.empty_like(a)
+    for i in range(B):
+        p, c, n = a[max(i - 1, 0)], a[i], a[min(i + 1, B - 1)]
+        torch.maximum(torch.minimum(p, c), torch.minimum(torch.maximum(p, c), n), out=out[i])
+    return out.clamp_(0, 1)
 
 
