@@ -605,6 +605,9 @@ export function createViewer(node, opts) {
         const hasDet = !!(sel.subject && st.detFrame === (sel.frame | 0) && st.objects.length && st.objects[0]?.w && st.objects[0]?.h);
         const hasPaint = Array.isArray(sel.objects) && sel.objects.some((o) =>
             o.polarity !== "neg" && (o.strokes || []).some((sk) => sk.mode === "paint"));
+        const hasSeedEdits = Array.isArray(sel.objects) && sel.objects.some((o) =>
+            (o.strokes || []).some((sk) => sk.mode === "paint" || sk.mode === "erase")
+            || (o.boxes || []).some((b) => (o.polarity === "neg") || !b.label));
         if (!hasDet && !hasPaint) return {};
         const pw = st.plate?.width || 256, ph = st.plate?.height || 256;
         const scale = 256 / Math.max(1, pw, ph);
@@ -629,7 +632,15 @@ export function createViewer(node, opts) {
                 });
             }
         }
-        return { heroMask: { mask: hero, w: mw, h: mh }, ...(cutRegions.length ? { cutRegions } : {}) };
+        // L9.547 (0adfe92): emit explicit seed_from_hero: true ONLY when the artist used Color-K, pure Brush/Lasso
+        // roto, or seed-frame Brush/Erase/Lasso/NegBox edits (plain Pick/Point stays on golden SAM-point path).
+        const isColorSubject = sel.subject?.label === "color";
+        const seedFromHero = !!(isColorSubject || (!hasDet && hasPaint) || hasSeedEdits);
+        return {
+            heroMask: { mask: hero, w: mw, h: mh },
+            ...(cutRegions.length ? { cutRegions } : {}),
+            ...(seedFromHero ? { seedFromHero: true } : {}),
+        };
     }
 
     function writePicks() {
@@ -719,6 +730,7 @@ export function createViewer(node, opts) {
             showExposure(null);
             plateImgs.clear();
             st.frame = Math.min(Math.max(0, st.sel?.frame ?? st.frame), p.count - 1);
+            notifyFrame();
             setStatus(`Plate: ${p.width} × ${p.height}, ${p.count} frame${p.count === 1 ? "" : "s"}`
                 + (p.step > 1 ? ` (every ${p.step}th shown)` : "") + (st.wrapper ? ` · in subgraph ${st.wrapper}` : "")
                 + ". " + (pickStep() ? "Type what to find, or click the subject." : "Render when ready."), "ok");
@@ -754,7 +766,27 @@ export function createViewer(node, opts) {
     async function find() {
         const text = findBox.value.trim();
         if (!st.plate) { setStatus("Load the plate first.", "warn"); return; }
-        if (!text) { setStatus("Type what to find (for example: person), or click the subject on the frame.", "warn"); findBox.focus(); return; }
+        if (!text) {
+            // If user placed Point P dots on this frame and presses Find with empty text, run live SAM preview for those points!
+            const o1 = st.sel?.objects?.[0];
+            const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
+            if (m?.points?.length) {
+                try {
+                    const r = await detect({ points: m.points.map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 })) }, "Previewing points with SAM…");
+                    if (r.objects?.length) {
+                        st.objects = r.objects;
+                        st.detFrame = r.frame;
+                        tintCache.clear();
+                        setStatus(`SAM previewed ${m.points.length} point(s) on frame ${st.frame}.`, "ok");
+                        update();
+                        return;
+                    }
+                } catch (e) { setStatus(humanError(e), "danger"); update(); return; }
+            }
+            setStatus("Type what to find (for example: person), or click the subject on the frame.", "warn");
+            findBox.focus();
+            return;
+        }
         st.text = text;
         try {
             const r = await detect({ text }, "Finding…");
@@ -864,17 +896,17 @@ export function createViewer(node, opts) {
             selectionChanged();
             return;
         }
-        // a plain click: the subject
-        let pool = objs;
+        // a plain click: the subject. Only hit-test real Find/Scan candidates (not previous ad-hoc "clicked"/"color"
+        // masks), so clicking a new spot in Pick mode ALWAYS asks SAM for what is under your cursor!
+        const scanObjs = objs.filter((o) => o.label !== "clicked" && o.label !== "color");
+        let pool = scanObjs;
         let fromPoint = false;
-        if (!hitTest(objs, x, y)) {
+        if (!hitTest(scanObjs, x, y)) {
             const reg = await regionAt(x, y, "Finding the subject…");
             if (reg) {
-                // Replace previous ad-hoc single-click objects instead of accumulating them as red 'x' excluded ghosts.
-                const baseObjs = objs.filter((o) => o.label !== "clicked");
-                reg.id = baseObjs.length ? Math.max(...baseObjs.map((o) => o.id)) + 1 : 0;
+                reg.id = scanObjs.length ? Math.max(...scanObjs.map((o) => o.id)) + 1 : 0;
                 reg.label = "clicked";
-                pool = [...baseObjs, reg];
+                pool = [...scanObjs, reg];
                 st.objects = pool;
                 st.detFrame = st.frame;
                 tintCache.clear();
@@ -882,9 +914,18 @@ export function createViewer(node, opts) {
             }
         }
         const r = clickSubject(pool, x, y, st.frame);
-        // L9.428: the marks on the chips stay; the pick frame follows the subject click
-        st.sel = st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel;
-        setStatus(fromPoint ? "Subject set from the click. A single click finds the part SAM is surest of; type what it is and press Find for the whole object, or Shift-click to add parts."
+        // Clear stale Point-P dots on Object 1 when doing a fresh Pick so old negative points never silently poison Pick;
+        // preserve any additional user objects (objects.slice(1)) and brush/box marks cleanly.
+        if (st.sel?.objects) {
+            const o1 = st.sel.objects[0] ? { ...st.sel.objects[0], points: [] } : null;
+            const rest = st.sel.objects.slice(1);
+            const nextObjs = o1 ? [o1, ...rest] : rest;
+            const hasRestMarks = nextObjs.some((o) => (o.points?.length || o.boxes?.length || o.strokes?.length || Object.keys(o.keyframes || {}).length));
+            st.sel = hasRestMarks ? { ...r.sel, objects: nextObjs, active: Math.min(st.sel.active | 0, Math.max(0, nextObjs.length - 1)) } : r.sel;
+        } else {
+            st.sel = r.sel;
+        }
+        setStatus(fromPoint ? "Subject set from the click. Alt-click ornaments to cut, Shift-click to add parts, or press Find."
             : r.message, "ok");
         selectionChanged();
     }
@@ -1008,10 +1049,26 @@ export function createViewer(node, opts) {
     }
 
     // ── frames ──────────────────────────────────────────────────────────────────────────────────────────────────
+    const frameListeners = new Set();
+    function notifyFrame() {
+        for (const fn of frameListeners) { try { fn(st.frame, plateFrames()); } catch (_e) { /* cosmetic */ } }
+    }
     function setFrame(f) {
         const n = plateFrames();
         if (!n) return;
         st.frame = Math.min(n - 1, Math.max(0, Math.round(f)));
+        notifyFrame();
+        update();
+    }
+    /** Move the selection's anchor frame (used when Studio Window's Anchor Frame slider or + Anchor button changes it). */
+    function setAnchorFrame(f) {
+        const target = Math.max(0, Math.round(Number(f) || 0));
+        if (plateFrames()) st.frame = Math.min(plateFrames() - 1, target);
+        if (st.sel && st.sel.frame !== st.frame) {
+            st.sel = { ...st.sel, frame: st.frame };
+            writePicks();
+        }
+        notifyFrame();
         update();
     }
     findBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } });
@@ -2079,6 +2136,12 @@ export function createViewer(node, opts) {
     setStatus("");
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
-    return { root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
-        get live() { return !!st.live; }, get busy() { return st.busy; } };
+    return {
+        root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
+        setFrame, setAnchorFrame,
+        getFrame: () => st.frame,
+        getFrameCount: () => plateFrames(),
+        onFrameChange: (fn) => { frameListeners.add(fn); return () => frameListeners.delete(fn); },
+        get live() { return !!st.live; }, get busy() { return st.busy; },
+    };
 }

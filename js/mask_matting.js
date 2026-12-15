@@ -705,8 +705,8 @@ function openMaskOpsWindow(node, initialStep = null) {
     healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 10.5px var(--cu-font-mono); color:var(--cu-ink-soft);";
     const healthStatus = document.createElement("span");
     healthStatus.textContent = "Track Health: run once to inspect per-frame stability";
-    let selectedHealthFrame = Number(getW("frame_annotation")?.value || 0);
-    const addAnchorFromBarBtn = button("+ Anchor @ Frame 0", {
+    let selectedHealthFrame = Number(node.__c2cViewer?.getFrame?.() ?? getW("frame_annotation")?.value ?? 0);
+    const addAnchorFromBarBtn = button(`+ Anchor @ Frame ${selectedHealthFrame}`, {
         onClick: () => addAnchorAt(selectedHealthFrame),
     });
     healthHdr.append(healthStatus, addAnchorFromBarBtn);
@@ -720,6 +720,19 @@ function openMaskOpsWindow(node, initialStep = null) {
             ed?.setStatus?.(`Selected frame ${f} — click '+ Anchor @ Frame ${f}' to re-anchor here`);
         },
     });
+    // Sync viewer timeline scrubs -> Track Health + Anchor buttons + Anchor Frame slider!
+    let anchorFrameSliderInput = null;
+    let anchorFrameSliderNum = null;
+    const syncFrameFromViewer = (f, count) => {
+        selectedHealthFrame = Math.max(0, Math.round(Number(f) || 0));
+        addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${selectedHealthFrame}`;
+        healthStrip.setCurrentFrame(selectedHealthFrame);
+        if (anchorFrameSliderInput && count > 1) {
+            anchorFrameSliderInput.max = String(count - 1);
+            if (anchorFrameSliderNum) anchorFrameSliderNum.max = String(count - 1);
+        }
+    };
+    const offViewerFrame = node.__c2cViewer?.onFrameChange?.(syncFrameFromViewer) || null;
     healthWrap.append(healthHdr, healthStrip.el);
     // L9.547 P0CUT contract telemetry strip: Seed IoU, Cut Tracking guards, start_frame_window & seed_edits_skipped
     const p0cutRow = document.createElement("div");
@@ -833,18 +846,27 @@ function openMaskOpsWindow(node, initialStep = null) {
         }
     };
     const addAnchorAt = (frameNum) => {
-        if (!anchorsW) {
-            ed?.showError?.("This node doesn't expose the anchors widget yet — reload ComfyUI.");
-            return;
+        const curViewerFrame = node.__c2cViewer?.getFrame?.();
+        const f = Math.max(0, Math.round(Number(frameNum ?? curViewerFrame) || 0));
+        // Always update frame_annotation + viewer anchor frame AND switch forward -> bidirectional when anchoring mid-clip!
+        setW("frame_annotation", f);
+        if (f > 0 && String(getW("tracking_direction")?.value || "") === "forward") {
+            setW("tracking_direction", "bidirectional");
         }
-        const f = Math.max(0, Math.round(Number(frameNum) || 0));
-        const list = parseAnchors().filter((x) => Number(x?.frame ?? x?.mask_frame) !== f);
-        list.push({ frame: f, mask_frame: f });
-        list.sort((a, b) => Number(a.frame ?? a.mask_frame ?? 0) - Number(b.frame ?? b.mask_frame ?? 0));
-        setW("anchors", JSON.stringify(list));
-        renderAnchors();
+        try { node.__c2cViewer?.setAnchorFrame?.(f); } catch (_e) { /* ignore */ }
+        if (anchorFrameSliderInput) anchorFrameSliderInput.value = String(f);
+        if (anchorFrameSliderNum) anchorFrameSliderNum.value = String(f);
+        if (anchorsW) {
+            const list = parseAnchors().filter((x) => Number(x?.frame ?? x?.mask_frame) !== f);
+            list.push({ frame: f, mask_frame: f });
+            list.sort((a, b) => Number(a.frame ?? a.mask_frame ?? 0) - Number(b.frame ?? b.mask_frame ?? 0));
+            setW("anchors", JSON.stringify(list));
+            renderAnchors();
+            ed?.setStatus?.(`Anchored at frame ${f} (${list.length} anchor${list.length === 1 ? "" : "s"}, ${f > 0 ? "bidirectional" : "frame 0"})`);
+        } else {
+            ed?.setStatus?.(`Anchor frame set to ${f}`);
+        }
         ed?.setDirty(true);
-        ed?.setStatus?.(`Added re-anchor at frame ${f} (${list.length} total)`);
     };
 
     const viewState = createWindowViewState(node, { activeStep: "target", windowMode: "floating" });
@@ -993,9 +1015,28 @@ function openMaskOpsWindow(node, initialStep = null) {
     const pickTip = document.createElement("div");
     pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#a855f7);";
     pickTip.textContent = "Tip: Pick = SAM Smart Select (grabs whole object). Use Brush to paint an exact region only, or Alt-click / Erase to cut ornaments.";
+    const plateMaxF = Math.max(1, (node.__c2cViewer?.getFrameCount?.() || 1001) - 1);
+    const anchorFrameRow = sliderRow("Anchor Frame", {
+        min: 0, max: plateMaxF, step: 1,
+        value: Number(getW("frame_annotation")?.value ?? selectedHealthFrame ?? 0),
+        onChange: (v) => {
+            const f = Math.max(0, Math.round(Number(v) || 0));
+            selectedHealthFrame = f;
+            addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${f}`;
+            setW("frame_annotation", f);
+            if (f > 0 && String(getW("tracking_direction")?.value || "") === "forward") {
+                setW("tracking_direction", "bidirectional");
+            }
+            try { node.__c2cViewer?.setAnchorFrame?.(f); } catch (_e) { /* ignore */ }
+            healthStrip.setCurrentFrame(f);
+            ed?.setDirty(true);
+        },
+    });
+    anchorFrameSliderInput = anchorFrameRow?.querySelector?.('input[type="range"]') || null;
+    anchorFrameSliderNum = anchorFrameRow?.querySelector?.('input[type="number"]') || null;
     pTarget.appendChild(section("1. What to Mask (Target)",
         mkText("Target Prompt", "text_prompt", "e.g. skin, face, chest, person"),
-        mkSlider("Anchor Frame", "frame_annotation", 0, 10000, 1),
+        anchorFrameRow,
         pickTip,
     ));
     const picksW = getW("picks");
@@ -1050,7 +1091,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const anchorBtns = document.createElement("div");
         anchorBtns.style.cssText = "display:grid; grid-template-columns:1fr auto; gap:4px;";
         anchorBtns.append(
-            button("+ Add Anchor (Current)", { onClick: () => addAnchorAt(selectedHealthFrame) }),
+            button("+ Add Anchor (Current)", { onClick: () => addAnchorAt(node.__c2cViewer?.getFrame?.() ?? selectedHealthFrame) }),
             button("Clear", { onClick: () => { setW("anchors", ""); renderAnchors(); ed?.setDirty(true); } }),
         );
         anchorsSection = section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns);
@@ -1325,6 +1366,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         onClose: () => {
             delete node.__c2cStudioSetStep;
             api.removeEventListener("executed", onWinExecuted);
+            try { offViewerFrame?.(); } catch (_e) { /* ignore */ }
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });

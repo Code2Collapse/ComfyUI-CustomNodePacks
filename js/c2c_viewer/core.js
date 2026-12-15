@@ -428,7 +428,7 @@ export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 18, contiguous = tr
 const r5 = (v) => Math.round(v * 1e5) / 1e5;
 
 /** The selection as the node reads it. ``plate`` = {frames, w, h}; ``range`` only for the viewer's own preview. */
-export function toPicks(sel, { text = "", model = "", plate = null, range = null, heroMask = null, cutRegions = null } = {}) {
+export function toPicks(sel, { text = "", model = "", plate = null, range = null, heroMask = null, cutRegions = null, seedFromHero = false } = {}) {
     if (!sel?.subject) return "";
     const pt = (m, withBox) => {
         const o = { x: r5(m.x), y: r5(m.y) };
@@ -447,7 +447,10 @@ export function toPicks(sel, { text = "", model = "", plate = null, range = null
     if (range) p.range = { start: range.start | 0, count: range.count | 0 };
     if (heroMask?.mask && heroMask.w && heroMask.h) {
         const rle = encodeMaskRle(heroMask.mask, heroMask.w, heroMask.h);
-        if (rle) p.hero_mask = rle;
+        if (rle) {
+            p.hero_mask = rle;
+            if (seedFromHero === true) p.seed_from_hero = true;
+        }
     }
     if (Array.isArray(cutRegions) && cutRegions.length) p.cut_regions = cutRegions;
     return JSON.stringify(p);

@@ -316,10 +316,13 @@ export function serialisePicks(sel, meta = {}) {
     const subj = sel.objects?.[0] || subjectObject();
     // object 1 = the v1 subject (point, adds, cuts, box) + the Subject chip's marks
     const o1 = { id: 1, label: sel.subject?.label || subj.label || "", polarity: "pos", ...marksOut(subj) };
+    const hasCutRegions = Array.isArray(meta.cutRegions) && meta.cutRegions.length > 0;
     if (sel.subject) {
         const pts = [{ x: r5(sel.subject.x), y: r5(sel.subject.y), label: 1 },
             ...sel.add.map((m) => ({ x: r5(m.x), y: r5(m.y), label: 1 })),
-            ...sel.cut.map((m) => ({ x: r5(m.x), y: r5(m.y), label: 0 }))];
+            // When cut_regions are tracked as separate guarded Multiplex objects (P0CUT), never also dump them as
+            // Object-1 negative points (which collapsed SAM on Frame 0).
+            ...(hasCutRegions ? [] : sel.cut.map((m) => ({ x: r5(m.x), y: r5(m.y), label: 0 })))];
         o1.points = [...pts, ...(o1.points || [])];
         if (sel.subject.box) o1.boxes = [{ box: sel.subject.box.map(r5), label: 1 }, ...(o1.boxes || [])];
     }
@@ -345,9 +348,12 @@ export function serialisePicks(sel, meta = {}) {
     if (meta.range) p.range = { start: meta.range.start | 0, count: meta.range.count | 0 };
     if (meta.heroMask?.mask && meta.heroMask.w && meta.heroMask.h) {
         const rle = encodeMaskRle(meta.heroMask.mask, meta.heroMask.w, meta.heroMask.h);
-        if (rle) p.hero_mask = rle;
+        if (rle) {
+            p.hero_mask = rle;
+            if (meta.seedFromHero === true) p.seed_from_hero = true;
+        }
     }
-    if (Array.isArray(meta.cutRegions) && meta.cutRegions.length) p.cut_regions = meta.cutRegions;
+    if (hasCutRegions) p.cut_regions = meta.cutRegions;
     return JSON.stringify(p);
 }
 
