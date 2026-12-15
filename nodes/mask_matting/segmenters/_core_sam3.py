@@ -588,6 +588,37 @@ class CoreVideoTracker:
         state["seeds"][key] = m
         return m
 
+    def _refine_seed_frame(self, state, frames, idx, oids, res) -> Dict[int, np.ndarray]:
+        """L9.547 owner gpu96 test (2026-12-15): core's tracker does not run its mask decoder on the conditioning frame;
+        it hands the seed back after a 288 x 288 round trip, so the PICK frame came out blocky (stair-step edges,
+        speckle holes, a broken forearm on the owner's 1920 x 1920 shot) while every tracked frame was clean. A seed
+        made from clicks / a box (not a mask the user drew) is re-made like every other frame: tracked one step back
+        from the next frame. Mask seeds (hero mask, brush, cuts) keep the seed exactly. {} when nothing applies."""
+        if len(idx) < 2:
+            return {}
+        kf = state["kf"]
+        js = [j for j, oid in enumerate(oids) if kf.get(oid, {}).get(idx[0], ("mask",))[0] == "prompt"]
+        if not js:
+            return {}
+        try:
+            nxt = res.frame(1)                            # [n_obj, H, W] on the next frame in tracking order
+            keep = [j for j in js if float(nxt[j].sum()) > 0]
+            if not keep:
+                return {}
+            back = self.core.track(FrameView(frames, [idx[1], idx[0]]), nxt[keep])
+            fm = back.frame(1)
+        except Exception as exc:  # noqa: BLE001 - the plain seed frame is still a valid result
+            state.setdefault("notes", []).append(f"seed-frame refine skipped: {exc}")
+            return {}
+        out = {}
+        for k, j in enumerate(keep):
+            m = fm[k].numpy()
+            if m.sum() > 0:
+                out[j] = m
+        if out:
+            state.setdefault("refined_seed_frames", []).append(int(idx[0]))
+        return out
+
     def propagate_in_video(self, state, start_frame_idx: int = 0, max_frame_num_to_track: Optional[int] = None,
                            reverse: bool = False, **_kw) -> Iterator[Tuple[int, Dict[str, Any]]]:
         frames = state["frames"]
@@ -603,23 +634,23 @@ class CoreVideoTracker:
             for i, p0 in enumerate(ps):
                 p1 = ps[i + 1] if i + 1 < len(ps) else len(order)
                 groups.setdefault((p0, p1), []).append(oid)
-        runs = []                                         # (p0, p1, [oids], TrackResult)
+        runs = []                                         # (p0, p1, [oids], TrackResult, {j: refined seed frame})
         for (p0, p1), oids in sorted(groups.items()):
             idx = order[p0:p1]
             seeds = torch.from_numpy(np.stack([self._seed(state, oid, order[p0]) for oid in oids]))
             sub = FrameView(frames, idx)                  # the frames in tracking order (reversed for backward)
             res = self.core.track(sub, seeds)
-            runs.append((p0, p1, oids, res))
+            runs.append((p0, p1, oids, res, self._refine_seed_frame(state, frames, idx, oids, res)))
             state["calls"].append({"frames": [idx[0], idx[-1]], "objects": list(oids), "reverse": bool(reverse)})
         for p, f in enumerate(order):
             _ic_check()  # L9.547: Stop within one frame
             ids, masks, probs = [], [], []
-            for p0, p1, oids, res in runs:
+            for p0, p1, oids, res, refined in runs:
                 if p0 <= p < p1:
                     fm = res.frame(p - p0)
                     for j, oid in enumerate(oids):
                         ids.append(oid)
-                        masks.append(fm[j].numpy())
+                        masks.append(refined[j] if p == p0 and j in refined else fm[j].numpy())
                         probs.append(res.scores[j] if j < len(res.scores) else 1.0)
             if not ids:
                 continue
