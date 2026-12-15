@@ -12,8 +12,8 @@ const NODES = {
 
 function paint(el, text) {
     const t = String(text || "");
-    const err = /error|failed|mismatch|device-side/i.test(t);
-    const warn = /\[no \]|not usable|nothing to split|unsupported|one gpu|left in place|pass-through/i.test(t);
+    const err = /error|failed|mismatch|device-side|different devices/i.test(t);
+    const warn = /\[no \]|not usable|nothing to split|unsupported|one gpu|left in place|pass-through|nothing moved|stayed on|stays on|could not move/i.test(t);
     const col = err
         ? "var(--c2c-danger, #ff2a4b)"
         : warn
