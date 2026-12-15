@@ -434,8 +434,15 @@ function mountViewer(node) {
         },
         getBackend: () => String((node.widgets || []).find((w) => w.name === "backend")?.value ?? ""),
         onAdvanced: () => {
+            // Owner requirement (2026-12-15): keep ALL settings inside the Studio Window, never exploding onto the node.
+            if (node.properties) node.properties.c2c_viewer_advanced = false;
             node.__c2cReapplyVisibility?.();
             setTimeout(() => refreshVisibility(node), 0);
+            if (typeof node.__c2cStudioSetStep === "function") {
+                node.__c2cStudioSetStep("all");
+            } else {
+                openMaskOpsWindow(node, "all");
+            }
         },
         onLayout: () => requestAnimationFrame(() => fitHeight(node)),
     });
@@ -651,7 +658,7 @@ app.registerExtension({
     },
 });
 
-function openMaskOpsWindow(node) {
+function openMaskOpsWindow(node, initialStep = null) {
     const getW = (name) => (node.widgets || []).find((w) => w.name === name);
     const setW = (name, val) => {
         const w = getW(name);
@@ -888,17 +895,20 @@ function openMaskOpsWindow(node) {
         right.appendChild(section("Quick VFX Presets", presetBar));
     }
 
-    // 4-Step Pipeline Tabs (Target -> Protect (-) -> Matting -> Finish)
+    // 4-Step Pipeline Tabs + All Settings inside window (never exploding onto node)
     const STEPS = [
         { id: "target",  label: "1 Target" },
-        { id: "protect", label: "2 Protect −" },
-        { id: "matting", label: "3 Matting" },
+        { id: "protect", label: "2 Protect" },
+        { id: "matting", label: "3 Matte" },
         { id: "finish",  label: "4 Finish" },
+        { id: "all",     label: "All" },
     ];
-    let activeStep = STEPS.some((s) => s.id === savedView.activeStep) ? savedView.activeStep : "target";
+    let activeStep = STEPS.some((s) => s.id === initialStep)
+        ? initialStep
+        : (STEPS.some((s) => s.id === savedView.activeStep) ? savedView.activeStep : "target");
 
     const tabBar = document.createElement("div");
-    tabBar.style.cssText = "display:grid; grid-template-columns:repeat(4,1fr); gap:3px; padding:3px; border-radius:6px; background:var(--cu-ground); border:1px solid var(--cu-edge);";
+    tabBar.style.cssText = "display:grid; grid-template-columns:repeat(5,1fr); gap:3px; padding:3px; border-radius:6px; background:var(--cu-ground); border:1px solid var(--cu-edge);";
     const tabBtns = new Map();
     const panels = new Map();
 
@@ -1156,10 +1166,49 @@ function openMaskOpsWindow(node) {
     );
     if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
 
+    // Step 5: All Settings (searchable full widget list inside the window, never dumped onto the node)
+    const pAll = document.createElement("div");
+    pAll.style.cssText = "display:flex; flex-direction:column; gap:8px;";
+    const allFilter = document.createElement("input");
+    allFilter.type = "text";
+    allFilter.placeholder = "Filter all Mask + Matting settings…";
+    allFilter.style.cssText = "width:100%; padding:5px 8px; border-radius:5px; border:1px solid var(--cu-edge,#211936); background:var(--cu-ground,#030206); color:var(--cu-ink,#ece9f6); font:11.5px var(--cu-font-ui,sans-serif); box-sizing:border-box;";
+    const allList = document.createElement("div");
+    allList.style.cssText = "display:flex; flex-direction:column; gap:6px;";
+    const allRows = [];
+    const SKIP_ALL = new Set(["c2c_viewer", "c2c_status", "picks", "anchors", "scene_prompts"]);
+    for (const w of node.widgets || []) {
+        if (!w || !w.name || SKIP_ALL.has(w.name) || w.type === "button") continue;
+        const label = w.name.replace(/_/g, " ");
+        let row = null;
+        if (Array.isArray(w.options?.values) && w.options.values.length) {
+            row = mkSelect(label, w.name);
+        } else if (typeof w.value === "boolean" || w.type === "toggle") {
+            row = mkToggle(label, w.name);
+        } else if (typeof w.value === "number" || w.type === "number") {
+            const mn = Number.isFinite(w.options?.min) ? w.options.min : 0;
+            const mx = Number.isFinite(w.options?.max) ? w.options.max : 100;
+            const stp = Number.isFinite(w.options?.step) ? (w.options.step > 10 ? 1 : w.options.step / (w.type === "number" && w.options.step >= 1 ? 1 : 10)) : (Number.isInteger(w.value) ? 1 : 0.05);
+            row = mkSlider(label, w.name, mn, mx, Math.max(0.001, stp));
+        } else if (typeof w.value === "string") {
+            row = mkText(label, w.name, "");
+        }
+        if (row) {
+            allRows.push({ key: `${w.name} ${label}`.toLowerCase(), row });
+            allList.appendChild(row);
+        }
+    }
+    allFilter.addEventListener("input", () => {
+        const q = allFilter.value.trim().toLowerCase();
+        for (const item of allRows) item.row.hidden = !!q && !item.key.includes(q);
+    });
+    pAll.appendChild(section("All Settings (Inside Window)", allFilter, allList));
+
     panels.set("target", pTarget);
     panels.set("protect", pProtect);
     panels.set("matting", pMatting);
     panels.set("finish", pFinish);
+    panels.set("all", pAll);
 
     const setStep = (id) => {
         activeStep = id;
@@ -1172,6 +1221,7 @@ function openMaskOpsWindow(node) {
         }
         for (const [k, p] of panels) p.hidden = k !== id;
     };
+    node.__c2cStudioSetStep = setStep;
 
     for (const s of STEPS) {
         const b = document.createElement("button");
@@ -1183,7 +1233,7 @@ function openMaskOpsWindow(node) {
         tabBtns.set(s.id, b);
     }
 
-    stepContainer.append(pTarget, pProtect, pMatting, pFinish);
+    stepContainer.append(pTarget, pProtect, pMatting, pFinish, pAll);
     right.append(tabBar, stepContainer);
     setStep(activeStep);
 
@@ -1218,6 +1268,7 @@ function openMaskOpsWindow(node) {
             return true;
         },
         onClose: () => {
+            delete node.__c2cStudioSetStep;
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });
