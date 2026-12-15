@@ -350,6 +350,19 @@ _LEAD_FILL = {0: "zero", 1: "zero", 2: "preview", 3: "zero", 8: "plate", 9: "zer
 OUTPUT_MODES = ("soft", "hard", "both")
 
 
+def _run_plate(image, picks):
+    """L9.547 XCA #5: the plate of the frames a run rendered - a viewer selection with a preview range renders only
+    [start, stop) of the clip (``_picks.frame_range``), so S3 must read those frames, not the clip's first ones."""
+    if not isinstance(image, torch.Tensor) or image.ndim != 4 or not str(picks or "").strip():
+        return image
+    sel = _picks.parse(picks)
+    if sel is None:
+        return image
+    B = int(image.shape[0])
+    start, stop = _picks.frame_range(sel, B)
+    return _picks.slice_frames(image, start, stop, B)
+
+
 def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5):
     """Append binary_mask (alpha >= edge_threshold) and apply output_mode. "soft" / "both": the first 19 outputs
     are untouched; "hard": alpha becomes the binary mask as well."""
@@ -417,16 +430,82 @@ def _finish_pass(raw, four, edge_threshold=0.5, edge_feather=0.0):
     return tuple(raw)
 
 
+def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
+    """L9.547 XCA #4: after S2 / S3 changed the alpha, the outputs made from it are re-made from the cleaned alpha
+    with the builders _execute_impl uses: preview (2, when premultiplied) and foreground (18) where the alpha
+    changed, bbox / bbox_json (4 / 5), despilled (8, despill on), lightwrap_rgba (9, light wrap on), edge / inside /
+    outside (10-12, split_masks on) and object_alphas (17). ``rebuild`` holds the run's settings; None = unchanged."""
+    alpha = out[1] if len(out) > 1 else None
+    if rebuild is None or not isinstance(alpha, torch.Tensor) or alpha.ndim != 3 \
+            or not isinstance(alpha_old, torch.Tensor) or tuple(alpha_old.shape) != tuple(alpha.shape):
+        return out
+    out = list(out)
+    a = alpha.detach().float().cpu()
+    shape = tuple(a.shape)
+    plate = image[..., :3].detach().float().cpu() if isinstance(image, torch.Tensor) and image.ndim == 4 \
+        and tuple(image.shape[:3]) == shape else None
+
+    def _fits(i, last=None):
+        t = out[i] if i < len(out) else None
+        return isinstance(t, torch.Tensor) and t.ndim == 4 and tuple(t.shape[:3]) == shape and \
+            (last is None or int(t.shape[-1]) == last)
+
+    respilled = False
+    if plate is not None and _fits(8, 3) and str(rebuild.get("despill") or "off") != "off" \
+            and float(rebuild.get("despill_strength") or 0) > 0:
+        respilled = True                  # the despill reads the alpha everywhere: 2 / 18 re-made on every pixel
+        out[8] = _vfx.despill(plate, a, backing=str(rebuild["despill"]), strength=float(rebuild["despill_strength"]),
+                              preserve_skin=bool(rebuild.get("preserve_skin", True))).cpu().to(out[8].dtype)
+    if plate is not None and _fits(9, 4) and float(rebuild.get("lightwrap_strength") or 0) > 0:
+        out[9] = _vfx.lightwrap_layer(plate, a, bg_color=None, radius=int(rebuild.get("lightwrap_radius", 8)),
+                                      strength=float(rebuild["lightwrap_strength"])).cpu().to(out[9].dtype)
+    src = out[8].detach().float().cpu() if _fits(8, 3) else plate
+    if src is not None:
+        changed = torch.ones_like(a, dtype=torch.bool)[..., None] if respilled else \
+            (a != alpha_old.detach().float().cpu())[..., None]
+        remade = (src * a[..., None]).clamp(0, 1)
+        for i in ((2, 18) if bool(rebuild.get("premultiply", True)) else (18,)):
+            if _fits(i, 3):
+                t = out[i]
+                out[i] = torch.where(changed.to(t.device), remade.to(t.device, t.dtype), t)
+    if len(out) > 5 and isinstance(out[5], str):
+        x0, y0, x1, y1 = bbox_from_mask(a[0].numpy())
+        out[4], out[5] = [int(x0), int(y0), int(x1), int(y1)], bbox_to_json((x0, y0, x1, y1))
+    if bool(rebuild.get("split_masks", True)) and len(out) > 12 and all(
+            isinstance(out[i], torch.Tensor) and tuple(out[i].shape) == shape for i in (10, 11, 12)):
+        e, i_, o = _vfx.edge_inside_outside(a, edge_radius=int(rebuild.get("edge_band_radius", 4)))
+        out[10], out[11], out[12] = e.cpu(), i_.cpu(), o.cpu()
+    obj = out[17] if len(out) > 17 else None
+    B = shape[0]
+    if isinstance(obj, torch.Tensor) and obj.ndim == 3 and tuple(obj.shape[1:]) == shape[1:] and \
+            int(obj.shape[0]) % B == 0:
+        old = alpha_old.detach().float().cpu()
+        planes = obj.detach().float().cpu()
+        if int(obj.shape[0]) == B and torch.equal(planes, old.clamp(0, 1)):
+            new = a.clamp(0, 1)                                   # one object: object_alphas IS the alpha
+        else:                                                     # each plane scaled by the alpha's change
+            O = int(obj.shape[0]) // B
+            ratio = torch.where(old > 1e-6, a / old.clamp_min(1e-6), torch.zeros_like(a))
+            new = (planes.view(O, B, *shape[1:]) * ratio[None]).clamp(0, 1).view_as(planes)
+        out[17] = new.to(obj.dtype)
+    return tuple(out)
+
+
 def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
-                  antibleed=("off", 0.0, 0.0), image=None):
+                  antibleed=("off", 0.0, 0.0), image=None, rebuild=None):
     """L9.547 S2/S3: the one finishing function (MaskOpsMEC). Order:
     pass 4, then the S3 anti-bleed stack (chroma_guard -> edge_snap -> temporal_median, see _antibleed), then the
-    S2 anti-speck stack on mask / alpha (and the foreground gate), then binary_mask is made from the cleaned alpha;
-    comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck so the specks it creates or
-    leaves are removed afterwards. Defaults: every stage is a no-op (bit-identical)."""
+    S2 anti-speck stack on mask / alpha (and the foreground gate), then (XCA #4) the other alpha-derived outputs are
+    re-made from the cleaned alpha (``rebuild`` = the run's settings, see _rebuild_alpha_derived), then binary_mask
+    is made from the cleaned alpha; comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck
+    so the specks it creates or leaves are removed afterwards. ``image`` is the plate of the frames the run rendered
+    (the picks range, XCA #5). Defaults: every stage is a no-op (bit-identical)."""
     out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
+    before = out
     out = _antibleed.apply_to_outputs(out, image, *antibleed, threshold=edge_threshold)  # S3 (off = ``out`` itself)
     out = _cleanup.apply_to_outputs(out, *cleanup, threshold=edge_threshold)  # S2 (all 0 = ``out`` itself)
+    if out is not before:
+        out = _rebuild_alpha_derived(out, before[1] if len(before) > 1 else None, image, rebuild)
     return _finish_outputs(out, output_mode, edge_threshold)
 
 
@@ -1543,7 +1622,11 @@ class MaskOpsMEC:
             self._pre_grade_sig = None
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
                             (min_blob_px, keep_largest_n, max_hole_px),
-                            (temporal_median, edge_snap, chroma_guard), image)        # pass 4 + S3 + S2 (no-op at defaults)
+                            (temporal_median, edge_snap, chroma_guard), _run_plate(image, picks),
+                            dict(premultiply=premultiply, despill=despill, despill_strength=despill_strength,
+                                 preserve_skin=preserve_skin, lightwrap_strength=lightwrap_strength,
+                                 lightwrap_radius=lightwrap_radius, split_masks=split_masks,
+                                 edge_band_radius=edge_band_radius))   # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
@@ -2875,7 +2958,7 @@ class MaskOpsMEC:
                         _vstage["track"] = "ran"
                         _cache.put(_k1, {
                             "mask_t": mask_t, "score": score, "mode": mode, "seg_key": seg_key,
-                            "seg_out": {k: seg_out[k] for k in ("object_masks", "object_boxes") if k in seg_out},
+                            "seg_out": {k: seg_out[k] for k in ("object_masks", "object_boxes", "info") if k in seg_out},
                             "auto_q_info": auto_q_info, "luma_mask_t": luma_mask_t, "robust_info": robust_info,
                             "reasons": list(_auto_route_reasons[_n_reasons:]),
                             "trail": list(_cascade_trail[_n_trail:]),
@@ -3273,6 +3356,12 @@ class MaskOpsMEC:
                 info_obj["multi_object"] = _multi_note
             if _mask_notes:
                 info_obj["mask_inputs"] = _mask_notes
+            # L9.547 XCA #8: the cascade tracker's window left frames empty - said in info (only then: defaults
+            # keep the info unchanged)
+            _seg_info = (locals().get("seg_out") or {}).get("info")
+            _trk = _seg_info.get("tracking") if isinstance(_seg_info, dict) else None
+            if isinstance(_trk, dict) and _trk.get("warning"):
+                info_obj["tracking"] = _trk
             if _model_free:
                 info_obj["approximate"] = True
                 info_obj["model_free"] = _model_free
@@ -3284,6 +3373,9 @@ class MaskOpsMEC:
             # L7.114: what the viewer's selection did (only on viewer-driven runs)
             if _viewer is not None:
                 info_obj["viewer"] = {**_viewer.get("info", {}), "stage_cache": dict(_vstage)}
+                _cskip = (onyx_pipeline_info or {}).get("seed_cuts_skipped") if _use_onyx else None
+                if isinstance(_cskip, dict):            # L9.547 P0CUT review (2): the cuts did not reach the mask
+                    info_obj["viewer"]["notes"] = list(info_obj["viewer"].get("notes") or []) + [_cskip["why"]]
             # Output luma-key mask (zeros if not run).
             if luma_mask_t is None:
                 luma_out = torch.zeros_like(alpha_cpu)

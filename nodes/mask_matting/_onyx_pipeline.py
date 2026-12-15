@@ -1345,24 +1345,65 @@ def guard_cut_track(seq: torch.Tensor, seed: np.ndarray, frame: int, subject: to
 
 def subtract_cut_objects(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Sequence[Dict[str, Any]],
                          tracks: Dict[int, torch.Tensor]) -> Tuple[torch.Tensor, List[Dict[str, Any]]]:
-    """target[t] = subject[t] * (1 - max over its guarded cut objects[t]), on every frame."""
+    """target[t] = subject[t] * (1 - max over its guarded cut objects[t]), on every frame.
+
+    L9.547 P0CUT review (1), the per-frame union guard: guard_cut_track checks each cut object against the subject on
+    its own, so several cuts could still remove the subject together. On every frame where the UNION of a subject's
+    cuts covers CUT_SUBJECT_OVERLAP_MAX of the subject (subject >= CUT_SUBJECT_MIN_AREA px), the cut objects with the
+    largest overlap are dropped on that frame until the union covers less; each drop is listed in its cut object's
+    report row as ``union_dropped`` [[frame, union overlap before the drop], ...]."""
     if not cut_objs:
         return coarse, []
     idx = {o.id: i for i, o in enumerate(_enabled_objects(scene))}
     report = []
-    by_target: Dict[int, torch.Tensor] = {}
+    by_target: Dict[int, List[Tuple[torch.Tensor, Dict[str, Any]]]] = {}
     for c in cut_objs:
         if c["target"] not in idx:
             continue
         oi = idx[c["target"]]
         g, info = guard_cut_track(tracks[c["id"]], c["seed"], c["frame"], coarse[oi])
-        cur = by_target.get(oi)
-        by_target[oi] = g if cur is None else torch.maximum(cur, g)
-        report.append({"obj_id": c["id"], "target": c["target"], "cuts": list(c["cuts"]), **info})
+        row = {"obj_id": c["id"], "target": c["target"], "cuts": list(c["cuts"]), **info}
+        by_target.setdefault(oi, []).append((g, row))
+        report.append(row)
     out = coarse.clone()
-    for oi, cut in by_target.items():
+    for oi, items in by_target.items():
+        planes = [g for g, _ in items]
+        if len(planes) > 1:
+            _union_guard(planes, [r for _, r in items], coarse[oi])
+        cut = planes[0]
+        for g in planes[1:]:
+            cut = torch.maximum(cut, g)
         out[oi] = out[oi] * (1.0 - cut)
     return out, report
+
+
+def _union_guard(planes: List[torch.Tensor], rows: List[Dict[str, Any]], subject: torch.Tensor) -> None:
+    """In place: per frame, empty the cut planes with the largest subject overlap until the union of ``planes``
+    (each (B, H, W), binary) covers less than CUT_SUBJECT_OVERLAP_MAX of ``subject`` (B, H, W)."""
+    for t in range(int(subject.shape[0])):
+        sb = subject[t] >= 0.5
+        s_area = float(sb.sum())
+        if s_area < CUT_SUBJECT_MIN_AREA:
+            continue
+        live = [j for j, p in enumerate(planes) if bool((p[t] >= 0.5).any())]
+        if len(live) < 2:
+            continue                                       # one cut alone was already checked by guard_cut_track
+
+        def _cover() -> float:
+            u = torch.zeros_like(sb)
+            for j in live:
+                u |= planes[j][t] >= 0.5
+            return float((u & sb).sum()) / s_area
+
+        cov = _cover()
+        if cov < CUT_SUBJECT_OVERLAP_MAX:
+            continue
+        live.sort(key=lambda j: (-float(((planes[j][t] >= 0.5) & sb).sum()), j))
+        while live and cov >= CUT_SUBJECT_OVERLAP_MAX:
+            j = live.pop(0)
+            planes[j][t] = 0.0
+            rows[j].setdefault("union_dropped", []).append([t, round(cov, 3)])
+            cov = _cover()
 
 
 #: L9.547 P0CUT: the seed frame's alpha must overlap the viewer's seed at least this much (IoU), or the seed is enforced
@@ -1562,6 +1603,12 @@ def run_onyx_pipeline(
         if seed_edits and not seed_ok:
             pipeline_info["seed_edits_skipped"] = "the model-free tracker takes no seed mask; the viewer's edits are " \
                                                   "composited onto the finished matte only"
+            _n_cuts = sum(len(e.get("cuts") or []) for e in seed_edits.values())
+            if _n_cuts:                                    # L9.547 P0CUT review (2): never silently
+                pipeline_info["seed_cuts_skipped"] = {
+                    "cuts": int(_n_cuts),
+                    "why": "the model-free tracker cannot detect or track cut regions: the %d cut part(s) are NOT "
+                           "removed - the mask is the subject without them" % int(_n_cuts)}
         if seed_ok:                                        # L9.547 carry: the viewer's seed + its edits (R1 / R2)
             _det = seed_detect_fn or _seed_detector(seg_inst, seg_one_fn)
             cut_info: Dict[Tuple[int, int], Dict[str, Any]] = {}
@@ -1625,7 +1672,7 @@ def run_onyx_pipeline(
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
                                                 "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking",
-                                                "seed_edits_skipped", "start_frame_window",
+                                                "seed_edits_skipped", "seed_cuts_skipped", "start_frame_window",
                                                 "cut_tracking_rejected_at_seed")
                   if k in pipeline_info}
 

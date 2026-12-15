@@ -441,8 +441,13 @@ def tracking_info(B: int, seed_frame: int, start_frame: int = 0, end_frame: int 
     else:
         note = ("both directions from the seed frame: the cascade still covers the full clip window for "
                 "'%s' (owner decision OD-2 pending)" % d)
-    return {"direction": d, "seed_frame": k, "first_frame": lo, "last_frame": hi if d != "backward" else k,
-            "note": note}
+    last = hi if d != "backward" else k
+    info = {"direction": d, "seed_frame": k, "first_frame": lo, "last_frame": last, "note": note}
+    empty = int(B) - (last - lo + 1)
+    if empty > 0:                       # L9.547 XCA #8: say so when the window leaves frames empty (zeros)
+        info["warning"] = (f"{empty} of {int(B)} frames are left empty (mask 0): only frames {lo}-{last} are tracked "
+                           f"(start_frame / end_frame / max_frames_to_track / direction '{d}')")
+    return info
 
 
 def release() -> None:
