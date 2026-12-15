@@ -759,6 +759,69 @@ def scene_json(p: Picks, width: int, height: int, frame_offset: int, frames: int
     return scene, plan
 
 
+# ── L9.547 carry: a seed frame's paint / erase / negative boxes reach the TRACKER (not only the finished matte) ────
+
+def seed_edits(p: Picks, width: int, height: int, frame_offset: int, frames: int,
+               plan: Optional[Dict[int, List[int]]] = None) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    """{(scene object id, run-local frame): prompts + edits} for every seed frame of a positive object that carries
+    paint / erase strokes or negative boxes. Scene object ids are 1..N in ``plan`` order, as scene_json numbers them.
+    Seed frames without edits get no entry (their seeding is unchanged). Each positive box is kept on its own and
+    without BOX_MARGIN, as the viewer detects it (nodes/c2c_viewer/detect.py). Plain data only (fingerprintable)."""
+    out: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    if p.version != 2:
+        return out
+    if plan is None:
+        plan = object_frames(p, frame_offset, frame_offset + int(frames))
+    W, H = float(width), float(height)
+    by_id = {o.id: o for o in p.objects}
+    for n, (oid, fs) in enumerate(plan.items(), start=1):
+        for f in fs:
+            rf = int(f) - int(frame_offset)
+            pr = prompts(p, width, height, frame_offset, at_frame=f, object_ids=[oid])
+            if f == p.frame:
+                strokes, nboxes = list(pr.strokes), [list(b) for b in pr.neg_boxes]
+            else:
+                strokes = list(pr.frame_strokes.get(rf, []))
+                nboxes = [list(b) for b in pr.frame_neg_boxes.get(rf, [])]
+            if not (strokes or nboxes):
+                continue
+            m = _marks_on(by_id[oid], f, p.frame)
+            boxes = [[int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+                     for b, l in m.boxes if l == 1]
+            # the viewer's own clicks (no box-centre point added for a box-only object); find strokes -> pr.positive
+            own = [(min(W - 1.0, x * W), min(H - 1.0, y * H)) for x, y, l in m.points if l == 1]
+            pos = own if (own or boxes) else list(pr.positive)
+            out[(n, rf)] = {"pos": [[float(x), float(y)] for x, y in pos],
+                            "neg": [[float(x), float(y)] for x, y in pr.negative],
+                            "boxes": boxes,
+                            "strokes": [{"mode": s["mode"], "r": float(s["r"]), "soft": float(s["soft"]),
+                                         "pts": [[float(x), float(y)] for x, y in s["pts"]],
+                                         "closed": bool(s.get("closed"))} for s in strokes],
+                            "neg_boxes": nboxes}
+    return out
+
+
+def hero_mask(masks, entry: Dict[str, Any], height: int, width: int):
+    """The seed mask the tracker starts from: the union of ``masks`` (the detections the viewer showed), negative
+    boxes cut out, then the strokes in order (paint = max, erase = multiply by 1 - coverage). float32 (H, W)."""
+    import numpy as np
+    H, W = int(height), int(width)
+    a = np.zeros((H, W), np.float32)
+    for m in masks or []:
+        m = np.asarray(m, np.float32)
+        if m.shape == (H, W):
+            a = np.maximum(a, m)
+    for x0, y0, x1, y1 in entry.get("neg_boxes") or []:
+        x0, x1 = max(0, min(W, int(x0))), max(0, min(W, int(x1)))
+        y0, y1 = max(0, min(H, int(y0))), max(0, min(H, int(y1)))
+        if x1 > x0 and y1 > y0:
+            a[y0:y1, x0:x1] = 0
+    for s in entry.get("strokes") or []:
+        cov = stroke_coverage(s, H, W)
+        a = np.maximum(a, cov) if s["mode"] == "paint" else a * (1 - cov)
+    return np.clip(a, 0, 1).astype(np.float32)
+
+
 # ── strokes and negative boxes onto a matte (after segmentation) ──────────────────────────────────────────────────
 
 def stroke_coverage(stroke: Dict[str, Any], height: int, width: int):

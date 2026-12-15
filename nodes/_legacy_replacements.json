@@ -6216,5 +6216,107 @@
    }
   },
   "note": "D0.48 slice 5 (L7.66): Semantic Segment is Segment (C2C) target face parts (segformer_face) or clothes (segformer_clothes) with parse_mode 'classes together' - the same parser call, mask bit-exact. info (old slot 1) moves to Segment's info (3), which carries the old info under parser_info. Inert while SemanticSegmentMEC is still registered (removal = slice 8)."
+ },
+ {
+  "old_node_id": "MaskOpsStudioMEC",
+  "new_node_id": "MaskOpsMEC",
+  "old_widget_ids": [
+   "preset",
+   "subject_preset",
+   "quality_mode",
+   "exclude_text",
+   "picks",
+   "min_blob_px",
+   "keep_largest_n",
+   "max_hole_px",
+   "propagate_mode",
+   "temporal_median",
+   "edge_snap",
+   "chroma_guard"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "image",
+    "old_id": "image"
+   },
+   {
+    "new_id": "subject_preset",
+    "old_id": "subject_preset"
+   },
+   {
+    "new_id": "quality_mode",
+    "old_id": "quality_mode"
+   },
+   {
+    "new_id": "external_mask",
+    "old_id": "external_mask"
+   },
+   {
+    "new_id": "exclude_mask",
+    "old_id": "exclude_mask"
+   },
+   {
+    "new_id": "text_prompt",
+    "old_id": "text_prompt"
+   },
+   {
+    "new_id": "exclude_text",
+    "old_id": "exclude_text"
+   },
+   {
+    "new_id": "picks",
+    "old_id": "picks"
+   },
+   {
+    "new_id": "min_blob_px",
+    "old_id": "min_blob_px"
+   },
+   {
+    "new_id": "keep_largest_n",
+    "old_id": "keep_largest_n"
+   },
+   {
+    "new_id": "max_hole_px",
+    "old_id": "max_hole_px"
+   },
+   {
+    "new_id": "propagate_mode",
+    "old_id": "propagate_mode"
+   },
+   {
+    "new_id": "temporal_median",
+    "old_id": "temporal_median"
+   },
+   {
+    "new_id": "edge_snap",
+    "old_id": "edge_snap"
+   },
+   {
+    "new_id": "chroma_guard",
+    "old_id": "chroma_guard"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 19
+   },
+   {
+    "old_idx": 1,
+    "new_idx": 1
+   },
+   {
+    "old_idx": 2,
+    "new_idx": 20
+   },
+   {
+    "old_idx": 3,
+    "new_idx": 21
+   }
+  ],
+  "dropped": [
+   "preset"
+  ],
+  "note": "L9.547 S4 Mask + Matting Studio, removed by owner order 2026-12-15 (D-L9.547b): MaskOpsMEC with the same widget values; the preset choice is dropped (its quality / clean-up values are not re-applied)"
  }
 ]

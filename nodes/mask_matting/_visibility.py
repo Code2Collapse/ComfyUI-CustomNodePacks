@@ -92,6 +92,7 @@ FEATURE = (
     "precision", "attention", "offload",
     # the ONYX pipeline's own controls (gated on `pipeline` in TOGGLES)
     "scene_prompts", "band_scale", "matte_tile", "temporal_stabilise", "motion_blur_band",
+    "hard_edge_band",                 # L9.547 carry: ONYX's trimap only
     # L7.147: read only by the ONYX call (node.py -> run_onyx: tracking merge + object_alphas order)
     "bidirectional_merge", "object_order",
     # ViTMatte cascade tiling (gated on matter + pipeline in tiling_visible)
@@ -140,7 +141,7 @@ ONYX_KEEPS = (
     "video_cross_check",              # 2026-11-30 owner: ONYX runs SeC alongside and reports disagreement
 )
 _ONYX_ONLY = ("scene_prompts", "band_scale", "temporal_stabilise", "motion_blur_band",
-              "bidirectional_merge", "object_order")   # L7.147
+              "bidirectional_merge", "object_order", "hard_edge_band")   # L7.147; L9.547 carry
 
 #: The simple trimap pair belongs to the MATTER that builds a trimap: ViTMatte names both in its PARAMS, RVM
 #: and the salient matters name neither. Listing them in FEATURE (every pair) put them on screen for RVM,
@@ -212,6 +213,7 @@ TOGGLES: Dict[str, Any] = {
     # ONYX's own controls read nothing on the legacy cascade.
     "scene_prompts": ("pipeline", "cascade (legacy)"),
     "motion_blur_band": ("pipeline", "cascade (legacy)"),     # L9.381: ONYX's trimap only
+    "hard_edge_band": ("pipeline", "cascade (legacy)"),       # L9.547 carry: ONYX's trimap only
     "band_scale": ("pipeline", "cascade (legacy)"),
     "temporal_stabilise": ("pipeline", "cascade (legacy)"),
     # L7.147: only run_onyx reads these (the cascade never merges two passes or packs object_alphas). Not gated on
