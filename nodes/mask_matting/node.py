@@ -44,6 +44,7 @@ from . import _pre_grade              # L9.535: analysis-only pre-key grade (seg
 from . import _temporal_refine        # L9.530 a: temporal core mask -> band trimap -> matter on all frames
 from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
 from . import _cleanup                # L9.547 S2: anti-speck stack (min_blob_px / keep_largest_n / max_hole_px)
+from . import _antibleed              # L9.547 S3: anti-bleed stack (temporal_median / edge_snap / chroma_guard)
 
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
@@ -404,11 +405,15 @@ def _finish_pass(raw, four, edge_threshold=0.5, edge_feather=0.0):
     return tuple(raw)
 
 
-def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0)):
-    """L9.547 S2: the one finishing function (MaskOpsMEC and MaskOpsStudioMEC, which delegates to it): pass 4, then
-    the anti-speck stack on mask / alpha (and the foreground gate), then binary_mask is made from the cleaned alpha;
-    comp_mask is made later from the cleaned mask. Defaults: pass 4 and the cleanup are no-ops (bit-identical)."""
+def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
+                  antibleed=("off", 0.0, 0.0), image=None):
+    """L9.547 S2/S3: the one finishing function (MaskOpsMEC and MaskOpsStudioMEC, which delegates to it). Order:
+    pass 4, then the S3 anti-bleed stack (chroma_guard -> edge_snap -> temporal_median, see _antibleed), then the
+    S2 anti-speck stack on mask / alpha (and the foreground gate), then binary_mask is made from the cleaned alpha;
+    comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck so the specks it creates or
+    leaves are removed afterwards. Defaults: every stage is a no-op (bit-identical)."""
     out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
+    out = _antibleed.apply_to_outputs(out, image, *antibleed, threshold=edge_threshold)  # S3 (off = ``out`` itself)
     out = _cleanup.apply_to_outputs(out, *cleanup, threshold=edge_threshold)  # S2 (all 0 = ``out`` itself)
     return _finish_outputs(out, output_mode, edge_threshold)
 
@@ -813,7 +818,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
-                      + _propagate.NAMES + _cleanup.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2
+                      + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1313,6 +1318,8 @@ class MaskOpsMEC:
                 **_propagate.appended_inputs(),
                 # L9.547 S2 (2026-12-15): appended last; all 0 = exactly as before
                 **_cleanup.appended_inputs(),
+                # L9.547 S3 (2026-12-15): appended last; off / 0 = exactly as before
+                **_antibleed.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1429,14 +1436,15 @@ class MaskOpsMEC:
                 fg_decontam="off", fg_despill_strength=1.0,
                 pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0,
                 propagate_mode="off", interface_band_px=0, interface_feather_px=0.0,
-                min_blob_px=0, keep_largest_n=0, max_hole_px=0):
+                min_blob_px=0, keep_largest_n=0, max_hole_px=0,
+                temporal_median="off", edge_snap=0.0, chroma_guard=0.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1502,7 +1510,8 @@ class MaskOpsMEC:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
-                            (min_blob_px, keep_largest_n, max_hole_px))                 # pass 4 + S2 (no-op at defaults)
+                            (min_blob_px, keep_largest_n, max_hole_px),
+                            (temporal_median, edge_snap, chroma_guard), image)        # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))

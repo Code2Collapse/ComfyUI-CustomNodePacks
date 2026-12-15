@@ -8,6 +8,10 @@ time (8-connectivity):
     pixels are filled; larger cut-outs are kept.
 All three 0 = off: the input object is returned unchanged (no copy).
 
+Connectivity note: islands AND holes use 8-connectivity. So a background region that touches the border only
+through a diagonal gap of the mask is one component with the outside and is NOT filled; and a hole whose
+background pixels connect diagonally to another hole is counted as one (larger) hole against ``max_hole_px``.
+
 ``apply_to_outputs(out, ...)`` applies it to MaskOpsMEC's raw outputs before the binary_mask / comp_mask are made
 from them: mask (0) and alpha (1) are each thresholded, cleaned, gated by the 1 px dilation of the cleaned binary
 (removed specks -> 0) and set to 1 in filled holes. foreground (18) is gated the same way (removed specks -> 0).

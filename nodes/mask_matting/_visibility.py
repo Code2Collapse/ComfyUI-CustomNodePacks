@@ -109,6 +109,7 @@ FEATURE = (
     # L9.536: paint-once propagate + interface band (always shown until the front end watches them)
     "propagate_mode", "interface_band_px", "interface_feather_px",
     "min_blob_px", "keep_largest_n", "max_hole_px",   # L9.547 S2: anti-speck stack (every pipeline)
+    "temporal_median", "edge_snap", "chroma_guard",   # L9.547 S3: anti-bleed stack (every pipeline)
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap

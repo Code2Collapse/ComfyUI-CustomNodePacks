@@ -6,7 +6,8 @@ GET /c2c/maskops/track_health?id=<studio node id>) and calls MaskOpsMEC.execute.
 
 Outputs are mapped by NAME (design Revision 2, R1): mask <- binary_mask, alpha <- alpha, comp_mask <- comp_mask,
 foreground <- clean_foreground. No info output (owner decision D-L9.547a). Inputs exposed now: CONTRACT v1 minus the
-slices that are not built yet (S1 auto-negatives / strict edits, S3, S5, S8).
+slices that are not built yet (S1 auto-negatives / strict edits, S5, S8); S3 (temporal_median, edge_snap,
+chroma_guard) is exposed and set by the presets.
 """
 from __future__ import annotations
 
@@ -43,7 +44,8 @@ assert tuple(MaskOpsMEC.RETURN_TYPES[i] for i in STUDIO_INDEX) == ("MASK", "MASK
 # widgets taken from MaskOpsMEC's own spec (same type, options, default, tooltip)
 _REQUIRED_FROM_BASE = ("subject_preset", "quality_mode")
 _OPTIONAL_FROM_BASE = ("external_mask", "exclude_mask", "text_prompt", "exclude_text", "picks",
-                       "min_blob_px", "keep_largest_n", "max_hole_px", "propagate_mode")
+                       "min_blob_px", "keep_largest_n", "max_hole_px", "propagate_mode",
+                       "temporal_median", "edge_snap", "chroma_guard")   # + L9.547 S3 (appended)
 
 
 def _base_spec() -> Dict[str, Any]:
@@ -103,7 +105,8 @@ class MaskOpsStudioMEC:
     @staticmethod
     def _kwargs(image, preset, subject_preset, quality_mode, unique_id=None, **widgets) -> Dict[str, Any]:
         kw = base_defaults()
-        kw.update({k: v for k, v in widgets.items() if k in kw or k in ("external_mask", "exclude_mask")})
+        names = set(_base_spec())                       # every MaskOpsMEC input, with or without a default
+        kw.update({k: v for k, v in widgets.items() if k in names})
         kw.update(subject_preset=subject_preset, quality_mode=quality_mode)
         if str(preset) != "Custom":
             kw.update(_preset_kwargs(str(preset)))      # a preset wins over the widgets it sets
