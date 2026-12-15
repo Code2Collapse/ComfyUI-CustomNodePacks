@@ -2627,6 +2627,9 @@ class MaskOpsMEC:
                     mat_key = "guided_filter"
                     _model_free["matter"] = dict(onyx_pipeline_info["matter_fallback"])
                 onyx_objects_meta = onyx.objects_meta
+                # L9.553: the per-object coarse masks and trimaps (one clip-sized tensor each per object) are never read
+                # here; dropping the result frees them for the rest of the run
+                del onyx
                 # L9.376 (owner 2026-11-30): SeC on the same clip + prompts vs ONYX's SAM 3.1 mask - report only
                 if getattr(self, "_xcheck", "off") != "off" and B > 1:
                     from .cross_check import sec_against as _sec_against
