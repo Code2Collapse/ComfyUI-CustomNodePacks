@@ -49,8 +49,8 @@ _BACKEND_FOLDERS: Dict[str, str] = {
 # Each entry is (subfolder, filename_substrings_or_None). Only files matching one of the substrings are picked from
 # shared folders so unrelated weights (e.g. SeC inside models/sams/) never pollute SAM 3's list.
 _BACKEND_EXTRA_FOLDERS: Dict[str, Tuple[Tuple[str, Optional[Tuple[str, ...]]], ...]] = {
-    "sam3.1":      (("sam3", ("sam3",)), ("sams", ("sam3",))),
-    "sam3":        (("sam3.1", ("sam3",)), ("sams", ("sam3",))),
+    "sam3.1":      (("sam3", ("sam3",)), ("sams", ("sam3",)), ("checkpoints", ("sam3.1", "sam3"))),
+    "sam3":        (("sam3.1", ("sam3",)), ("sams", ("sam3",)), ("checkpoints", ("sam3.1", "sam3"))),
     "sec":         (("sams", ("sec",)),),
     "birefnet":    (("background_removal", ("birefnet",)),),
     "birefnet_hr": (("background_removal", ("birefnet",)),),
@@ -372,6 +372,15 @@ def list_backend_files(key: str) -> List[str]:
             seen.add(fname)
             out.append(fname)
     return out
+
+
+def rank_sam31_candidates(names: List[str]) -> List[str]:
+    """L9.547 P0-1: SAM 3.1 / multiplex files first (stable order otherwise), so "(auto)" does not pick a
+    plain ``sam3.safetensors`` (e.g. 1038lab's, which ComfyUI's SAM 3 cannot load) over an installed SAM 3.1."""
+    def _is31(n: str) -> bool:
+        low = os.path.basename(str(n)).lower()
+        return "sam3.1" in low or "multiplex" in low
+    return [n for n in names if _is31(n)] + [n for n in names if not _is31(n)]
 
 
 def resolve_backend_weight(key: str, name: str) -> Optional[str]:

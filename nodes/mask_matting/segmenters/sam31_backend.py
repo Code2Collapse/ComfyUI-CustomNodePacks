@@ -124,9 +124,9 @@ class SAM31Segmenter(BaseSegmenter):
         if ckpt is None or not os.path.isfile(ckpt):
             # Auto-discover any installed SAM 3.1 or SAM 3 checkpoint (models/sam3.1/ or models/sam3/) before failing
             # so ComfyUI's core SAM 3 runs real tracking instead of falling back to model-free GrabCut.
-            from ..utils import list_backend_files
+            from ..utils import list_backend_files, rank_sam31_candidates
             for alt_key in ("sam3.1", "sam3"):
-                for cand in list_backend_files(alt_key):
+                for cand in rank_sam31_candidates(list_backend_files(alt_key)):
                     p = resolve_backend_weight(alt_key, cand)
                     if p and os.path.isfile(p):
                         ckpt = p
@@ -148,7 +148,11 @@ class SAM31Segmenter(BaseSegmenter):
             )
 
         if use_core:
-            self._core = _core_sam3.get(f"{self.MODELS_KEY}/{os.path.basename(ckpt)}", ckpt)
+            try:
+                self._core = _core_sam3.get(f"{self.MODELS_KEY}/{os.path.basename(ckpt)}", ckpt)
+            except _core_sam3.IncompatibleWeight as exc:
+                # L9.547 P0-1: e.g. 1038lab's sam3.safetensors - try the next installed SAM 3.1 / SAM 3 file
+                self._core, ckpt = self._next_compatible(ckpt, exc)
             self._model = self._core
             logger.info("[SAM3.1] running on ComfyUI's own SAM 3 (%s)", ckpt)
             return
@@ -181,6 +185,25 @@ class SAM31Segmenter(BaseSegmenter):
         self._model = self._processor
 
     # ── helpers ─────────────────────────────────────────────────────────
+    def _next_compatible(self, bad: str, exc: Exception):
+        """The first other installed SAM 3.1 / SAM 3 file ComfyUI's SAM 3 accepts, as (handle, path); re-raise
+        ``exc`` when there is none."""
+        from ..utils import list_backend_files, rank_sam31_candidates
+        tried = {os.path.normcase(os.path.realpath(bad))}
+        for alt_key in ("sam3.1", "sam3"):
+            for cand in rank_sam31_candidates(list_backend_files(alt_key)):
+                p = resolve_backend_weight(alt_key, cand)
+                if not p or not os.path.isfile(p) or os.path.normcase(os.path.realpath(p)) in tried:
+                    continue
+                tried.add(os.path.normcase(os.path.realpath(p)))
+                try:
+                    h = _core_sam3.get(f"{alt_key}/{os.path.basename(p)}", p)
+                except _core_sam3.IncompatibleWeight:
+                    continue
+                logger.warning("[SAM3.1] %s - using the installed %s instead.", exc, p)
+                return h, p
+        raise exc
+
     @staticmethod
     def _to_pil(frame_hwc: np.ndarray):
         from PIL import Image
