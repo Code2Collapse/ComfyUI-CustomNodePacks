@@ -111,11 +111,25 @@ except Exception as _exc:  # pragma: no cover
                  group="mask_matting")
     _VW_MAPPINGS, _VW_DISPLAY = {}, {}
 
+# L9.547 S4: Mask + Matting Studio (delegates to MaskOpsMEC; owner-approved id 2026-12-15 11:34). Guarded.
+_ST_MAPPINGS, _ST_DISPLAY = {}, {}
+if _MO_MAPPINGS:
+    try:
+        from .studio_node import (
+            NODE_CLASS_MAPPINGS as _ST_MAPPINGS,
+            NODE_DISPLAY_NAME_MAPPINGS as _ST_DISPLAY,
+        )
+    except Exception as _exc:  # pragma: no cover
+        if _c2c_rec is not None:
+            _c2c_rec("MaskOpsStudioMEC", _exc, hint="The Studio front of MaskOpsMEC failed to import.",
+                     group="mask_matting")
+        _ST_MAPPINGS, _ST_DISPLAY = {}, {}
+
 NODE_CLASS_MAPPINGS = {
-    **_MO_MAPPINGS, **_MT_MAPPINGS, **_MR_MAPPINGS, **(_VW_MAPPINGS if _MO_MAPPINGS else {}),
+    **_MO_MAPPINGS, **_ST_MAPPINGS, **_MT_MAPPINGS, **_MR_MAPPINGS, **(_VW_MAPPINGS if _MO_MAPPINGS else {}),
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
-    **_MO_DISPLAY, **_MT_DISPLAY, **_MR_DISPLAY, **(_VW_DISPLAY if _MO_MAPPINGS else {}),
+    **_MO_DISPLAY, **_ST_DISPLAY, **_MT_DISPLAY, **_MR_DISPLAY, **(_VW_DISPLAY if _MO_MAPPINGS else {}),
 }
 
 __all__ = [
