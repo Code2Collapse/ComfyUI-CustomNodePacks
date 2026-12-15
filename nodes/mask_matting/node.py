@@ -359,6 +359,7 @@ def _run_plate(image, picks):
     if sel is None:
         return image
     B = int(image.shape[0])
+    sel, _ = _picks.rebase_to_range(sel, B)       # the same window _execute_picks renders (keyframe-started preview)
     start, stop = _picks.frame_range(sel, B)
     return _picks.slice_frames(image, start, stop, B)
 
