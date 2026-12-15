@@ -1795,10 +1795,16 @@ class MaskOpsMEC:
                 out = _temporal_smooth.apply_to_outputs(
                     out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
                     split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
-        except BaseException:
+        except BaseException as exc:
             # L9.535 / L9.547: the graded copy never outlives a run that fails (pass 1, refine or smooth)
             self._pre_graded = None
             self._pre_grade_sig = None
+            _dropped = [n_ for n_ in _anc_notes if "skipped" in n_ and "anchor on frame" in n_]
+            if _dropped and isinstance(exc, ValueError) and str(exc).startswith("No prompts found"):
+                # L9.547 owner triage #2 (gpu96 rerun i4): the dropped anchor WAS the only prompt - say that, with
+                # its fix, instead of the generic message (no dead ends)
+                raise ValueError("Nothing to track: " + " ".join(_dropped) + " Or click the subject in the "
+                                 "Mask + Matting window.") from exc
             raise
         self._protect_pair = None                                                # L9.536: (target alpha, protect)
         try:
