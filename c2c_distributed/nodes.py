@@ -155,12 +155,15 @@ class C2CSequenceParallel:
             "split_offload": (list(offload.AUX_CHOICES), {"default": "off", "tooltip": "Split-model offload: the "
                               "VAE, text encoder and SAM model connected below go to this GPU, the diffusion model "
                               "stays on its own. auto: the first GPU that is not the diffusion model's. No NCCL; "
-                              "works with mixed GPUs. With one GPU nothing moves (the plan says so)."}),
+                              "works with mixed GPUs. With one GPU nothing moves (the plan says so). SAM moves only when its "
+                              "loader has offload_to_cpu on; a VAE / text encoder whose loader cannot reload its "
+                              "weights stays put. The plan names what really moved."}),
             "vae": ("VAE", {"tooltip": "Split offload: this VAE comes out of the 'vae' output on the offload GPU."}),
             "clip": ("CLIP", {"tooltip": "Split offload: this text encoder comes out of the 'clip' output on the "
                               "offload GPU."}),
             "sam_model": ("SAM_MODEL", {"tooltip": "Split offload: this SAM model (SAM Model Loader) comes out of "
-                                        "the 'sam_model' output set to run on the offload GPU."}),
+                                        "the 'sam_model' output set to run on the offload GPU - only when it was loaded with "
+                                        "offload_to_cpu on; otherwise it stays on its own device (the plan says so)."}),
         }}, _SP_LAYOUT)
 
     RETURN_TYPES = ("MODEL", "STRING", "VAE", "CLIP", "SAM_MODEL")
@@ -169,7 +172,8 @@ class C2CSequenceParallel:
                        "The chosen mode, devices, memory per GPU and communication path, as text.",
                        "The connected VAE, on the split_offload GPU (unchanged when off; empty when not connected).",
                        "The connected text encoder, on the split_offload GPU (unchanged when off).",
-                       "The connected SAM model, set to run on the split_offload GPU (unchanged when off).")
+                       "The connected SAM model, set to run on the split_offload GPU when its loader has offload_to_cpu on "
+                       "(unchanged otherwise, and when off).")
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("Splits every model call over the GPUs of this machine. Any model: the call's batch items (cond "
