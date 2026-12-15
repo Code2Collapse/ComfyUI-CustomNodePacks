@@ -8,6 +8,7 @@ from . import enabled, kill_switch_reason
 from . import inventory as inv
 from . import usp
 from . import scheduling as sched
+from . import offload
 try:                                                       # A28 layout declarations (display only)
     from ..nodes._layout_decl import with_layout
 except ImportError:  # loaded as a plain file (tests): the same module by path, never an absolute import
@@ -108,6 +109,8 @@ class C2CGPUInventory:
 _SP_LAYOUT = {k: {"c2c_section": "Token split"} for k in ("min_tokens_per_gpu", "fast_link_gpus", "rank_backend")}
 _SP_LAYOUT.update({k: {"c2c_section": "Scheduling"} for k in ("memory_policy", "memory_headroom_gb",
                                                                  "preflight_workers")})
+_SP_LAYOUT.update({k: {"c2c_section": "Split-model offload"} for k in ("dit_device", "split_offload", "vae", "clip",
+                                                                       "sam_model")})
 
 
 class C2CSequenceParallel:
@@ -146,12 +149,28 @@ class C2CSequenceParallel:
                                   "matrix multiply on every GPU that would be used and compare it with the CPU. A "
                                   "failed GPU (no kernels, driver error, wrong result) is left out together with the "
                                   "GPUs after it; a failed model GPU stops with an error. Takes well under a second."}),
+            # L9.544 split-model offload, appended: defaults = the behaviour of every saved workflow
+            "dit_device": (list(offload.DIT_CHOICES), {"default": "default", "tooltip": "Which GPU the diffusion "
+                           "model runs on (core's Select Model Device). default: where its loader put it. A GPU "
+                           "this machine does not have leaves it in place, with a note in the plan."}),
+            "split_offload": (list(offload.AUX_CHOICES), {"default": "off", "tooltip": "Split-model offload: the "
+                              "VAE, text encoder and SAM model connected below go to this GPU, the diffusion model "
+                              "stays on its own. auto: the first GPU that is not the diffusion model's. No NCCL; "
+                              "works with mixed GPUs. With one GPU nothing moves (the plan says so)."}),
+            "vae": ("VAE", {"tooltip": "Split offload: this VAE comes out of the 'vae' output on the offload GPU."}),
+            "clip": ("CLIP", {"tooltip": "Split offload: this text encoder comes out of the 'clip' output on the "
+                              "offload GPU."}),
+            "sam_model": ("SAM_MODEL", {"tooltip": "Split offload: this SAM model (SAM Model Loader) comes out of "
+                                        "the 'sam_model' output set to run on the offload GPU."}),
         }}, _SP_LAYOUT)
 
-    RETURN_TYPES = ("MODEL", "STRING")
-    RETURN_NAMES = ("model", "plan")
+    RETURN_TYPES = ("MODEL", "STRING", "VAE", "CLIP", "SAM_MODEL")
+    RETURN_NAMES = ("model", "plan", "vae", "clip", "sam_model")
     OUTPUT_TOOLTIPS = ("The model with every call split over the GPUs (unchanged with one GPU).",
-                       "The chosen mode, devices, memory per GPU and communication path, as text.")
+                       "The chosen mode, devices, memory per GPU and communication path, as text.",
+                       "The connected VAE, on the split_offload GPU (unchanged when off; empty when not connected).",
+                       "The connected text encoder, on the split_offload GPU (unchanged when off).",
+                       "The connected SAM model, set to run on the split_offload GPU (unchanged when off).")
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("Splits every model call over the GPUs of this machine. Any model: the call's batch items (cond "
@@ -166,8 +185,10 @@ class C2CSequenceParallel:
                    "communication path before sampling starts.")
 
     def run(self, model, gpus, strategy, min_tokens_per_gpu, fast_link_gpus=0, rank_backend=None,
-            memory_policy="off", memory_headroom_gb=1.0, preflight_workers=False):
+            memory_policy="off", memory_headroom_gb=1.0, preflight_workers=False, dit_device="default",
+            split_offload="off", vae=None, clip=None, sam_model=None):
         _refuse_if_off()
+        model, vae, clip, sam_model, off_lines = offload.apply(model, dit_device, split_offload, vae, clip, sam_model)
         sched_lines = []
         if memory_policy != "off" or preflight_workers:
             gpus, sched_lines = sched.plan_devices(model, gpus, memory_policy, memory_headroom_gb,
@@ -178,8 +199,8 @@ class C2CSequenceParallel:
         else:
             m, report, _state = usp.apply(model, gpus=gpus, prefer=strategy, min_tokens_per_gpu=min_tokens_per_gpu,
                                           fast_domain=fast_link_gpus)
-        text = "\n".join(list(report) + sched_lines)
-        return {"ui": {"text": [text]}, "result": (m, text)}
+        text = "\n".join(list(report) + sched_lines + off_lines)
+        return {"ui": {"text": [text]}, "result": (m, text, vae, clip, sam_model)}
 
 
 class C2CParallelVAEDecode:
@@ -221,8 +242,14 @@ class C2CParallelVAEDecode:
         lat = samples["samples"]
         if getattr(lat, "is_nested", False):
             lat = lat.unbind()[0]
-        images, report = vp.decode(vae, lat, gpus=int(gpus), context=int(context_latents),
-                                   overlap=int(overlap_latents), blend=blend, band_overlap=int(band_overlap))
+        try:
+            images, report = vp.decode(vae, lat, gpus=int(gpus), context=int(context_latents),
+                                       overlap=int(overlap_latents), blend=blend, band_overlap=int(band_overlap))
+        except RuntimeError as exc:
+            plain = offload.explain_device_error(exc)
+            if plain is not None:
+                raise plain from exc
+            raise
         if images.dim() == 5:                               # as core VAEDecode: combine batches
             images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
         text = "\n".join(report)

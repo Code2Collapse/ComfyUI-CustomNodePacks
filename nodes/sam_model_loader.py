@@ -81,7 +81,7 @@ def move_to_inference_device(sam_wrapper):
     if sam_wrapper.get("offload_to_cpu"):
         # When offload is enabled, the resting place is CPU; we still
         # need to move it onto the inference device for the call.
-        target = inference_dev
+        target = sam_wrapper.get("inference_device") or inference_dev   # L9.544 split offload GPU
     else:
         target = device
     _model_to(sam_wrapper.get("model"), target)

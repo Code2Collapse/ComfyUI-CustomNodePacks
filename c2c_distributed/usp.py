@@ -1156,10 +1156,17 @@ def calc_cond_batch_wrapper(executor, model, conds, x_in, timestep, model_option
     to[RANKS_KEY] = ranks
     to[POOL_KEY] = model_options.get("multigpu_thread_pool")
     mo["transformer_options"] = to
-    groups = _cfg_group_count(model, conds, ranks)
-    if groups >= 2:
-        return _cfg_group_call(executor, model, conds, x_in, timestep, mo, ranks, groups, state)
-    return executor(model, conds, x_in, timestep, mo)
+    try:
+        groups = _cfg_group_count(model, conds, ranks)
+        if groups >= 2:
+            return _cfg_group_call(executor, model, conds, x_in, timestep, mo, ranks, groups, state)
+        return executor(model, conds, x_in, timestep, mo)
+    except RuntimeError as exc:             # L9.544: a raw device-mismatch error, said in words
+        from .offload import explain_device_error
+        plain = explain_device_error(exc)
+        if plain is not None:
+            raise plain from exc
+        raise
 
 
 # ── cond / uncond on separate GPU groups (models that take batch 1: MiniMax H3) ───────────────────────────────
