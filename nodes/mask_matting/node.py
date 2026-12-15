@@ -332,11 +332,20 @@ def _picks_model_path(name: str) -> Optional[str]:
     if not name or "/" not in name:
         return None
     key, _, file_name = str(name).partition("/")
+    path = None
     try:
         import folder_paths
         path = folder_paths.get_full_path(key, file_name)
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception:  # noqa: BLE001 - e.g. "sam3.1" is not a folder_paths key
+        path = None
+    if not (path and os.path.isfile(path)):
+        # L9.547 owner triage #15: the viewer resolves its model through the pack's backend roots
+        # (c2c_viewer/detect.sam_checkpoints); folder_paths has no "sam3.1" key, so info said "not on this machine"
+        try:
+            from .utils import resolve_backend_weight
+            path = resolve_backend_weight(key, file_name)
+        except Exception:  # noqa: BLE001
+            path = None
     return path if path and os.path.isfile(path) else None
 
 
@@ -372,7 +381,9 @@ def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5)
     out = list(out)
     alpha = out[1] if len(out) > 1 else None
     if isinstance(alpha, torch.Tensor):
-        binary = (alpha.float() >= float(edge_threshold)).to(alpha.dtype)
+        t = float(edge_threshold)
+        # L9.547 owner triage #13: at its allowed minimum 0.0, ">=" kept every pixel (100 % of each frame)
+        binary = ((alpha.float() > t) if t <= 0.0 else (alpha.float() >= t)).to(alpha.dtype)
     else:
         binary = alpha
     if mode == "hard" and isinstance(binary, torch.Tensor):
@@ -926,6 +937,110 @@ def _has_drawn_prompt(values) -> bool:
         elif v is not False:
             return True
     return False
+
+
+# ── L9.547 owner triage (gpu96, 2026-12-16): settings that silently did nothing are now said in info.wave2 ─────────
+#: inputs the ONYX pipeline does not read (they drive the cascade / SAM backends); a non-default value is named
+_ONYX_IGNORED = ("segmenter", "subject_preset", "trimap_dilate", "trimap_erode", "edge_radius", "enable_advanced_trimap",
+                 "trimap_inner_scale", "trimap_outer_scale", "trimap_smooth", "trimap_threshold", "memory_size",
+                 "object_id", "individual_objects", "matte_overlap", "matte_tile_batch", "auto_quality",
+                 "auto_disambiguate", "quality_mode", "robust_propagation", "robust_confidence_threshold",
+                 "robust_reanchor_method", "robust_blend_alpha", "tta_flip", "multiscale")
+#: ONYX settings that shape alpha / binary_mask but never output 0 (mask = the tracker's coarse mask)
+_ONYX_MATTE_ONLY = ("matter", "matter_model", "band_scale", "matte_tile", "temporal_stabilise", "hard_edge_band",
+                    "post_refine", "refine_radius", "refine_iterations", "refine_mode", "edge_mode", "edge_feather")
+_INPUT_DEFAULTS: Dict[type, Dict[str, Any]] = {}
+
+
+def _input_defaults(cls) -> Dict[str, Any]:
+    d = _INPUT_DEFAULTS.get(cls)
+    if d is None:
+        d = {}
+        try:
+            spec = cls.INPUT_TYPES()
+        except Exception:  # noqa: BLE001 - notes are best effort, never stop a run
+            spec = {}
+        for name, s in {**spec.get("required", {}), **spec.get("optional", {})}.items():
+            o = s[1] if len(s) > 1 and isinstance(s[1], dict) else {}
+            if "default" in o:
+                d[name] = o["default"]
+            elif isinstance(s[0], (list, tuple)) and s[0]:
+                d[name] = s[0][0]
+        _INPUT_DEFAULTS[cls] = d
+    return d
+
+
+def _changed(defaults: Dict[str, Any], L: Dict[str, Any], names) -> List[str]:
+    out = []
+    for n in names:
+        if n in L and n in defaults and L[n] is not None and L[n] != defaults[n]:
+            out.append(n)
+    return out
+
+
+def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
+    """L9.547 owner triage #6, #7, #8, #10, #11, #12, #14: one info line per setting that has no effect on this run
+    (outputs never change; nothing to say = no line, so default runs keep a byte-identical info)."""
+    notes: List[str] = []
+    try:
+        image = L.get("image")
+        B = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else 1
+        defaults = _input_defaults(type(node))
+        onyx = (str(L.get("backend") or _engines.NATIVE) == _engines.NATIVE
+                and str(L.get("pipeline", "")).strip().lower() == "onyx")
+        picks = str(L.get("picks") or "").strip()
+        afa = str(L.get("anchor_frame_auto") or "")
+        if B > 1 and afa and not afa.startswith("off") and _has_drawn_prompt((
+                L.get("positive_coords"), L.get("negative_coords"), L.get("pos_bbox"), L.get("normal_bbox"),
+                L.get("points_json"), L.get("bbox_json"), picks)):
+            src = "the viewer selection (picks)" if picks else "the drawn points / boxes"
+            notes.append(f"anchor_frame_auto ({afa}) not used: {src} keep their own frame. Add a keyframe in the "
+                         "viewer to re-seed on another frame.")
+        if onyx:
+            if bool(L.get("enable_luma_key")):
+                notes.append("luma key not applied: the ONYX pipeline does not run the luma key (it runs on "
+                             "pipeline = cascade (legacy)).")
+            ign = _changed(defaults, L, _ONYX_IGNORED)
+            if ign:
+                notes.append(f"not used by the ONYX pipeline (they drive pipeline = cascade (legacy)): "
+                             f"{', '.join(ign)}.")
+            mat = _changed(defaults, L, _ONYX_MATTE_ONLY)
+            mat += [n for n in ("external_trimap", "core_mask", "holdout_mask") if L.get(n) is not None]
+            if mat:
+                notes.append(f"output 0 (mask) is the tracker's coarse mask; {', '.join(mat)} shape alpha (output 1) "
+                             "and binary_mask, not mask. Wire alpha or binary_mask to see the matte.")
+        sf = int(L.get("start_frame") or 0)
+        if B > 1 and sf >= B:
+            notes.append(f"start_frame {sf} is past the last frame ({B - 1}): it is clamped to frame {B - 1}, so a "
+                         "forward track leaves the frames before it empty. Set start_frame inside 0.."
+                         f"{B - 1}.")
+        if picks:
+            sel = _picks.parse(picks)
+            if sel is not None and sel.version == 2:
+                for o in sel.objects:
+                    if o.polarity != "pos":
+                        continue
+                    for f, m in sorted(o.keyframes.items()):
+                        if f == sel.frame:
+                            continue
+                        keep = [p for p in m.points if p[2] == 1]
+                        if (len(keep) == 1 and not any(l == 1 for _b, l in m.boxes)
+                                and not any(st.mode == "find" for st in m.strokes)):
+                            notes.append(f"keyframe {f} of {o.label or 'object ' + str(o.id)} has one keep point "
+                                         "and no box: the tracker re-seeds the object there from that point alone "
+                                         "and may keep only that part. Add a box or 2-3 more keep points on the "
+                                         "subject at that keyframe.")
+                if B > 1 and onyx:
+                    n_neg = sum(1 for o in sel.objects if o.polarity == "pos"
+                                for _x, _y, l in o.points if l == 0)
+                    if n_neg:
+                        notes.append(f"{n_neg} take-away point(s) on the pick frame {sel.frame} steer the seed on "
+                                     "that frame only; the tracker does not keep them out later. For a region that "
+                                     "enters later (e.g. a face) use a cut (Alt-click), which is tracked and cut on "
+                                     "every frame, or add a keyframe with take-away points where it enters.")
+    except Exception as exc:  # noqa: BLE001 - notes never stop a run
+        logger.debug("[MaskOps] owner notes skipped: %s", exc)
+    return notes
 
 
 def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, drawn_prompts=(), roi=None):
@@ -1624,19 +1739,23 @@ class MaskOpsMEC:
             if _prop is not None:
                 external_mask = _prop
         _anc = None                                   # L9.530 d: "" never enters (bit-identical outputs)
+        _anc_notes = []
         if str(anchors or "").strip() and not str(picks or "").strip():
-            _anc = _anchors.parse(anchors, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
+            # L9.547 owner triage #2: a mask_frame anchor with no external_mask is dropped with a note, not an error
+            _anc_text, _anc_notes = _anchors.drop_unusable(anchors, external_mask)
+            _anc = _anchors.parse(_anc_text, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
                                   external_mask=external_mask)
             if _anc:
                 picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
-        _anc_notes = []
         if str(anchors or "").strip() and str(picks or "").strip() and _anc is None:   # L9.547: anchors + picks
-            picks, _anc, _anc_notes = _anchors.merge_into_picks(
+            picks, _anc, _anc_more = _anchors.merge_into_picks(
                 picks, anchors, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
                 external_mask=external_mask)
+            _anc_notes = _anc_notes + list(_anc_more)
+        _anc_notes = _anc_notes + _owner_notes(self, locals())         # L9.547 owner triage: silent no-ops said
         kw = {k: v for k, v in locals().items()
               if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "_anc_notes", "four",
-                           "_pg", "_pg_info", "_prop", "_prop_info") + w2_names}
+                           "_pg", "_pg_info", "_prop", "_prop_info", "_anc_text", "_anc_more") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": list(_anc_notes),
                     "licence": []}
@@ -2016,7 +2135,11 @@ class MaskOpsMEC:
                     if _cs["neg"] else ""
             # L9.547 carry (R4): paint / erase / negative boxes go through the scene so the tracker is seeded with them
             _edits = _onyx and not _segment and pr.has_edits
-            if _onyx and (kf_re or _edits):
+            # L9.547 owner triage #5: two or more positive objects were flattened into ONE tracker object (all points
+            # + the union box), so object 2's box was paired with object 1's point and the two merged / went empty.
+            # Each positive object is now its own tracker object (the scene), keyframes or not.
+            _multi = _onyx and not _segment and len(_picks.object_frames(sel, start, stop)) > 1
+            if _onyx and (kf_re or _edits or _multi):
                 # wave 3: one tracker session, each positive object re-seeded at every keyframe it is marked on
                 scene, plan = _picks.scene_json(
                     sel, W, H, start, stop - start, direction=str(args.get("tracking_direction") or "forward"),
@@ -2032,6 +2155,8 @@ class MaskOpsMEC:
                     notes.append(f"keyframe{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} re-prompt the "
                                  f"tracker (ONYX, {len(plan)} object{'s' if len(plan) != 1 else ''}; each object is "
                                  "tracked from each of its keyframes to the next)")
+                if _multi and not kf_re:
+                    notes.append(f"{len(plan)} objects are tracked one by one (ONYX, one tracker object each)")
                 if _edits:
                     _seed = _picks.seed_edits(sel, W, H, start, stop - start, plan)
                     if _seed:

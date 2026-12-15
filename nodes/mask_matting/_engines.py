@@ -200,7 +200,10 @@ def _prompt_bbox(kw: Dict[str, Any]):
 def _run_sam_vitmatte(image: torch.Tensor, kw: Dict[str, Any]) -> EngineResult:
     cls = _import_engine(SAM_VITMATTE, "sam_vitmatte_pipeline", "SAMViTMattePipelineMEC")
     if kw.get("sam_model") is None:
-        raise ValueError("SAM + ViTMatte needs a SAM model: connect a SAM Model Loader to sam_model.")
+        # L9.547 owner triage #16: name the in-place fix, not only the requirement (no dead-end block)
+        raise ValueError("SAM + ViTMatte needs a SAM model: connect a SAM Model Loader to sam_model. Fix in place: "
+                         f"add a SAM Model Loader node and wire its output to sam_model, or set backend to "
+                         f"\"{NATIVE}\" (pipeline onyx loads SAM 3.1 itself, no SAM model input needed).")
     refined, coarse, edge, preview, det_bbox, score, info = cls().execute(
         kw["sam_model"], image, kw["subject_preset"], kw["points_json"], kw["bbox_json"],
         kw["sam_iterations"], kw["sam_refine_method"], kw["sam_edge_radius"],

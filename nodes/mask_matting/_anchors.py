@@ -105,6 +105,42 @@ def parse(text: Any, frames: int, width: int, height: int, external_mask: Any = 
     return [out[k] for k in sorted(out)] or None
 
 
+def drop_unusable(text: Any, external_mask: Any = None):
+    """L9.547 owner triage #2: the viewer's "+ Anchor" button writes [{"frame": f, "mask_frame": f}] with no
+    external_mask connected, and parse() then stopped the whole run. Without external_mask an anchor's mask_frame is
+    dropped with a note (its points / box, if any, stay); an anchor left with nothing to start from is dropped.
+    Returns (anchors text, notes); the text is unchanged when external_mask is connected or nothing names
+    mask_frame (parse() reports every other problem as before)."""
+    s = str(text or "").strip()
+    if not s or isinstance(external_mask, torch.Tensor):
+        return text, []
+    try:
+        data = json.loads(s)
+    except Exception:  # noqa: BLE001 - parse() reports bad JSON
+        return text, []
+    single = isinstance(data, dict)
+    items = [data] if single else data
+    if not isinstance(items, list) or not any(isinstance(a, dict) and a.get("mask_frame") is not None
+                                              for a in items):
+        return text, []
+    notes: List[str] = []
+    kept = []
+    for a in items:
+        if not isinstance(a, dict) or a.get("mask_frame") is None:
+            kept.append(a)
+            continue
+        a = {k: v for k, v in a.items() if k != "mask_frame"}
+        if a.get("points") or a.get("box") not in (None, "", []):
+            notes.append(f"anchor on frame {a.get('frame')}: mask_frame ignored (external_mask is not connected); "
+                         "its points / box are used.")
+            kept.append(a)
+        else:
+            notes.append(f"anchor on frame {a.get('frame')} skipped: it names mask_frame but external_mask is not "
+                         "connected. Connect the mask, or give the anchor points / a box (or add a keyframe in "
+                         "the viewer).")
+    return (json.dumps(kept) if kept else ""), notes
+
+
 def to_picks(anchors: List[Dict], frames: int, width: int, height: int) -> str:
     """A picks v2 selection (one positive object; first anchor = pick frame, the rest = keyframes)."""
     first, rest = anchors[0], anchors[1:]
@@ -153,7 +189,11 @@ def merge_into_picks(picks: Any, text: Any, frames: int, width: int, height: int
             continue
         f = int(item["frame"])
         if f == pick_frame:
-            continue                                  # the pick itself; its marks stay as picked
+            # L9.547 owner triage #3: the saved owner node has anchors [{"frame": 0, "mask_frame": 0}] on the pick
+            # frame; it was skipped with no word, so the anchor looked applied. Same result, now said.
+            notes.append(f"anchor on frame {f} skipped: it is the pick frame, which the viewer's own marks seed "
+                         "(add the anchor on another frame to re-seed the tracker there).")
+            continue
         if str(f) in kfs:
             notes.append(f"anchor on frame {f} skipped: the selection already has a keyframe there.")
             continue
