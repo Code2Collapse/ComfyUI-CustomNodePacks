@@ -218,7 +218,8 @@ def finish(m: torch.Tensor, mode: str, edge_threshold=0.5, edge_feather=0.0) -> 
     if mode in ("auto", "soft_alpha"):
         return m
     if mode == "hard_binary":
-        return (m.float() >= float(edge_threshold)).to(m.dtype)
+        t = float(edge_threshold)                      # L9.547 owner triage #13: 0.0 kept 100 % with ">="
+        return ((m.float() > t) if t <= 0.0 else (m.float() >= t)).to(m.dtype)
     return gaussian_feather(m, max(float(edge_feather or 0.0), 2.0))
 
 
