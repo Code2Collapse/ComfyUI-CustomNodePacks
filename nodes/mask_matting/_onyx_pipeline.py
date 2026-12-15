@@ -463,8 +463,9 @@ def seed_all_objects(
         hero = seed_masks.get((int(obj_id), int(kf.frame))) if seed_masks else None
         if hero is not None and hasattr(model, "add_mask"):
             if int(np.sum(np.asarray(hero) > 0.5)) < 1:
-                raise ValueError(f"Object {obj_id}: the brush / erase edits leave nothing of the subject on frame "
-                                 f"{kf.frame}. Paint over the subject or remove an erase stroke in the viewer.")
+                raise ValueError(f"Object {obj_id}: the brush / erase edits or cut parts leave nothing of the subject "
+                                 f"on frame {kf.frame}. Paint over the subject, or remove an erase stroke or a cut, "
+                                 "in the viewer.")
             model.add_mask(state, frame_idx=int(kf.frame), mask=hero, obj_id=int(obj_id))
             calls.append({"obj_id": obj_id, "frame": int(kf.frame), "kind": "picks+edits→mask", "n_points": 0,
                           "labels": []})
@@ -1121,10 +1122,90 @@ def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], D
             continue
         _ic_check()
         frame = img_bhwc[int(f)].cpu().numpy()
-        masks = detect(frame, e.get("pos") or [], e.get("neg") or [], e.get("boxes") or []) \
-            if (e.get("pos") or e.get("boxes")) else []
+        if e.get("hero") is not None:                      # L9.547 P0CUT: the viewer's exact pick mask
+            masks = [_picks.decode_rle(e["hero"], H, W).astype(np.float32)]
+        else:
+            masks = detect(frame, e.get("pos") or [], e.get("neg") or [], e.get("boxes") or []) \
+                if (e.get("pos") or e.get("boxes")) else []
+            if e.get("cuts"):                              # legacy picks: subject minus each cut, as the viewer did
+                subject = np.zeros((H, W), np.float32)
+                for m in masks:
+                    m = np.asarray(m, np.float32)
+                    if m.shape == (H, W):
+                        subject = np.maximum(subject, m)
+                cut = np.zeros((H, W), np.float32)
+                for c in cut_masks(frame, e["cuts"], detect, H, W):
+                    cut = np.maximum(cut, c)
+                masks = [subject * (1.0 - (cut >= 0.5))]
         out[(int(oid), int(f))] = _picks.hero_mask(masks, e, H, W)
     return out
+
+
+def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W: int) -> List[np.ndarray]:
+    """L9.547 P0CUT: one HxW float mask per cut region - its RLE when the viewer sent one, else the cut point (and its
+    box) detected on its own, the way the viewer's Alt-click does (nodes/c2c_viewer/detect.py)."""
+    from . import _picks
+    out: List[np.ndarray] = []
+    for c in cuts or []:
+        if c.get("rle") is not None:
+            out.append(_picks.decode_rle(c["rle"], H, W).astype(np.float32))
+            continue
+        m = np.zeros((H, W), np.float32)
+        for d in detect(frame, [c["pt"]], [], [c["box"]] if c.get("box") else []) or []:
+            d = np.asarray(d, np.float32)
+            if d.shape == (H, W):
+                m = np.maximum(m, d)
+        out.append(m)
+    return out
+
+
+#: L9.547 P0CUT: the seed frame's alpha must overlap the viewer's seed at least this much (IoU), or the seed is enforced
+SEED_IOU_MIN = 0.70
+
+
+def seed_fidelity_gate(alpha_o: torch.Tensor, scene: SceneSpec, gate: Optional[Dict[Tuple[int, int], np.ndarray]],
+                       band: int) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """IoU of each gated object's matte on its seed frame with the seed. Below SEED_IOU_MIN the frame collapsed (the
+    owner's 'tiny chest triangle'): the seed is enforced there - the seed itself, except that inside a ``band``-px ring
+    around its edge the matte's soft alpha is kept wherever the matte has any (the matting boundary). Returns (alpha, qc). No gate = unchanged, empty qc."""
+    if not gate:
+        return alpha_o, {}
+    import torch.nn.functional as F
+    enabled = _enabled_objects(scene)
+    idx = {o.id: i for i, o in enumerate(enabled)}
+    B, H, W = int(alpha_o.shape[1]), int(alpha_o.shape[2]), int(alpha_o.shape[3])
+    seeds: List[Dict[str, Any]] = []
+    collapse = False
+    out = alpha_o
+    for (oid, f), hero in sorted(gate.items()):
+        if int(oid) not in idx or not (0 <= int(f) < B):
+            continue
+        h = torch.from_numpy((np.asarray(hero, np.float32) >= 0.5).astype(np.float32))
+        if tuple(h.shape) != (H, W):
+            h = (F.interpolate(h[None, None], size=(H, W), mode="nearest")[0, 0] >= 0.5).float()
+        oi = idx[int(oid)]
+        a = out[oi, int(f)].float()
+        ab = a >= 0.5
+        hb = h >= 0.5
+        uni = int((ab | hb).sum())
+        iou = float((ab & hb).sum()) / uni if uni else 1.0
+        row = {"obj_id": int(oid), "frame": int(f), "seed_iou": round(iou, 4)}
+        if iou < SEED_IOU_MIN:
+            collapse = True
+            r = max(1, int(band))
+            grow = F.max_pool2d(h[None, None], 2 * r + 1, stride=1, padding=r)[0, 0]
+            core = 1.0 - F.max_pool2d((1.0 - h)[None, None], 2 * r + 1, stride=1, padding=r)[0, 0]
+            if out is alpha_o:
+                out = alpha_o.clone()
+            ring = (grow - core) > 0.5
+            out[oi, int(f)] = torch.where(ring & (a > 0.02), a, h).to(out.dtype)
+            row["enforced"] = True
+        seeds.append(row)
+    if not seeds:
+        return alpha_o, {}
+    qc: Dict[str, Any] = {"seed_iou": min(r["seed_iou"] for r in seeds), "seed_collapse": collapse,
+                          "seed_iou_min": SEED_IOU_MIN, "seeds": seeds}
+    return out, qc
 
 
 def run_onyx_pipeline(
@@ -1212,6 +1293,9 @@ def run_onyx_pipeline(
                 temporal_stabilise=temporal_stabilise, post_refine=post_refine, matter_instance=matter_instance,
                 external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
                 motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
+            alpha_o, qc = seed_fidelity_gate(alpha_o, scene, cached_track.get("gate"), band_px(H, W, band_scale))
+            if qc:
+                edge_info["qc"] = qc
             pipeline_info.update(edge_info)
             stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
                                        "trimaps": trimaps, "alpha_o": alpha_o,
@@ -1262,11 +1346,14 @@ def run_onyx_pipeline(
         resource_path=pils,
         offload_video_to_cpu=(B >= 8),
     )
+    gate_masks: Dict[Tuple[int, int], np.ndarray] = {}
     try:
         seed_masks = None
         if seed_edits:                                     # L9.547 carry: the viewer's seed + its edits (R1 / R2)
             seed_masks = build_seed_masks(img_bhwc, seed_edits, seed_detect_fn or _seed_detector(seg_inst, seg_one_fn))
             pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
+            gate_masks = {k: seed_masks[k] for k, e in seed_edits.items()
+                          if (e.get("hero") is not None or e.get("cuts")) and k in seed_masks}
         seed_calls = seed_all_objects(
             model, state, scene,
             img_bhwc=img_bhwc,
@@ -1314,10 +1401,14 @@ def run_onyx_pipeline(
         post_refine=post_refine, matter_instance=matter_instance,
         external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
                 motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
+    alpha_o, qc = seed_fidelity_gate(alpha_o, scene, gate_masks, band_px(H, W, band_scale))
+    if qc:
+        edge_info["qc"] = qc
     pipeline_info.update(edge_info)
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
-        stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info})
+        stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info,
+                                    **({"gate": gate_masks} if gate_masks else {})})
         stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
                                    "alpha_o": alpha_o, "info": {**track_info, **edge_info}})
     return _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,

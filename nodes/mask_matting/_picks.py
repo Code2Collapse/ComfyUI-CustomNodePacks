@@ -92,6 +92,10 @@ class Picks:
     raw: str = ""
     version: int = 1
     objects: List["Obj"] = field(default_factory=list)
+    #: L9.547 P0CUT: the viewer's exact pick-frame mask ({w, h, runs}, core.js encodeMaskRle) and its cut regions
+    #: ([{x, y, box?, rle?}]). None / [] when the picks predate d86af27.
+    hero_rle: Optional[Dict[str, Any]] = None
+    cut_regions: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def has_range(self) -> bool:
@@ -214,6 +218,7 @@ def parse(text: Any) -> Optional[Picks]:
               text=str(data.get("text") or ""), model=str(data.get("model") or ""),
               plate={k: int(_num(plate[k], f"plate {k}")) for k in ("frames", "w", "h") if k in plate}
               if plate else None, raw=s)
+    _read_hero(p, data)
     rng = data.get("range")
     if isinstance(rng, dict):
         p.range_start = max(0, int(_num(rng.get("start", frame), "range start")))
@@ -451,6 +456,7 @@ def _parse_v2(data: Dict[str, Any], raw: str) -> Optional[Picks]:
               text=str(data.get("text") or ""), model=str(data.get("model") or ""),
               plate={k: int(_num(plate[k], f"plate {k}")) for k in ("frames", "w", "h") if k in plate}
               if plate else None, raw=raw, version=2, objects=objects)
+    _read_hero(p, data)
     rng = data.get("range")
     if isinstance(rng, dict):
         p.range_start = max(0, int(_num(rng.get("start", frame), "range start")))
@@ -757,6 +763,108 @@ def scene_json(p: Picks, width: int, height: int, frame_offset: int, frames: int
                                                           "start_frame": max(0, int(start_frame)),
                                                           "max_frames": max(0, int(max_frames))}}
     return scene, plan
+
+
+# ── L9.547 P0CUT: the viewer's hero mask + cut regions (picks.hero_mask / cut_regions, js/c2c_viewer core.js) ─────
+#: the largest RLE grid accepted (core.js sends at most 256 px on the long side)
+RLE_MAX_PIXELS = 4096 * 4096
+
+
+def _rle(raw: Any) -> Optional[Dict[str, Any]]:
+    """A {w, h, runs} RLE as core.js encodeMaskRle writes it, or None when it is missing or malformed (the picks are
+    then read as the older viewer wrote them)."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        w, h = int(raw.get("w")), int(raw.get("h"))
+        runs = [int(r) for r in raw.get("runs")]
+    except (TypeError, ValueError):
+        return None
+    if w < 1 or h < 1 or w * h > RLE_MAX_PIXELS or not runs or any(r < 0 for r in runs) or sum(runs) > w * h:
+        return None
+    return {"w": w, "h": h, "runs": runs}
+
+
+def _read_hero(p: Picks, data: Dict[str, Any]) -> None:
+    p.hero_rle = _rle(data.get("hero_mask"))
+    regions = []
+    raw_regions = data.get("cut_regions")
+    for r in raw_regions if isinstance(raw_regions, list) else []:
+        if not isinstance(r, dict):
+            continue
+        try:
+            x, y = _unit(r.get("x"), "cut region x"), _unit(r.get("y"), "cut region y")
+        except ValueError:
+            continue
+        box = r.get("box")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            try:
+                box = [min(1.0, max(0.0, float(b))) for b in box]
+            except (TypeError, ValueError):
+                box = None
+            if box is not None and not (box[2] > box[0] and box[3] > box[1]):
+                box = None
+        else:
+            box = None
+        regions.append({"x": x, "y": y, "box": box, "rle": _rle(r.get("rle"))})
+    p.cut_regions = regions
+
+
+def decode_rle(rle: Dict[str, Any], height: Optional[int] = None, width: Optional[int] = None):
+    """core.js decodeMaskRle: row-major runs that start with a run of zeros (0 when the first pixel is set) and
+    alternate. Resized nearest-neighbour to ``height`` x ``width`` (pixel centres, as core.js downsampleMask).
+    bool (H, W)."""
+    import numpy as np
+    w, h = int(rle["w"]), int(rle["h"])
+    flat = np.zeros(w * h, bool)
+    idx, val = 0, False
+    for run in rle["runs"]:
+        end = min(flat.size, idx + int(run))
+        if val:
+            flat[idx:end] = True
+        idx, val = end, not val
+    m = flat.reshape(h, w)
+    H, W = int(height or h), int(width or w)
+    if (H, W) == (h, w):
+        return m
+    ys = np.minimum(h - 1, np.floor((np.arange(H) + 0.5) * h / H).astype(np.int64))
+    xs = np.minimum(w - 1, np.floor((np.arange(W) + 0.5) * w / W).astype(np.int64))
+    return m[ys][:, xs]
+
+
+def has_cut_seed(p: Picks) -> bool:
+    """The selection carries the viewer's hero mask, or (v1) cut parts: ONYX then seeds object 1 with a mask."""
+    return bool(p.hero_rle is not None or (p.version == 1 and (p.cut or p.cut_regions)))
+
+
+def cut_seed(p: Picks, width: int, height: int, frame_offset: int = 0) -> Optional[Dict[str, Any]]:
+    """Object 1's seed on the pick frame when the selection has a hero mask or cut parts, else None (the run is as
+    before). Plain data (fingerprintable): ``hero`` = the viewer's exact mask (RLE) or None; without it the seed is
+    built like the viewer did (pos + subject box only, each cut detected on its own and subtracted). ``cuts`` = every
+    cut region (point, box in pixels, RLE or None) - also the objects tracked and subtracted on the other frames."""
+    if not has_cut_seed(p):
+        return None
+    W, H = float(width), float(height)
+
+    def px(x: float, y: float) -> List[float]:
+        return [float(min(W - 1.0, x * W)), float(min(H - 1.0, y * H))]
+
+    def bpx(b) -> List[int]:
+        return [int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+
+    if p.cut_regions:
+        cuts = [{"pt": px(r["x"], r["y"]), "box": bpx(r["box"]) if r.get("box") else None, "rle": r.get("rle")}
+                for r in p.cut_regions]
+    else:
+        cuts = [{"pt": px(m.x, m.y), "box": bpx(m.box) if m.box else None, "rle": None} for m in p.cut]
+    if p.version == 1:
+        pos = [px(p.subject.x, p.subject.y)] + [px(m.x, m.y) for m in p.add]
+        neg = [px(m.x, m.y) for m in p.excluded]
+        boxes = [bpx(p.subject.box)] if p.subject.box else []
+    else:
+        pos, neg, boxes = [], [], []
+    return {"hero": p.hero_rle, "pos": pos, "neg": neg, "boxes": boxes, "cuts": cuts,
+            "frame": max(0, int(p.frame) - int(frame_offset))}
 
 
 # ── L9.547 carry: a seed frame's paint / erase / negative boxes reach the TRACKER (not only the finished matte) ────
