@@ -100,6 +100,25 @@ def chroma_factor(alpha_hw: np.ndarray, rgb_u8: np.ndarray, strength: float) -> 
     d = (np.abs(lab - med) / scale).max(axis=-1)
     k = 3.0 / max(s, 1e-6)
     outlier = np.clip((d - k) / k, 0.0, 1.0)
+    # L9.547 S12 (P0-8): a second subject colour (shirt vs skin) is an outlier of the median model too. Never
+    # lower the confident eroded core, and only lower a pixel that is closer to the LOCAL background colour than
+    # to the LOCAL foreground-core colour (a box mean over a wide window; global median where no core is near).
+    H, W = alpha_hw.shape
+    ks = 2 * max(8, int(round(min(H, W) / 16.0))) + 1
+    box = lambda x: cv2.boxFilter(x, -1, (ks, ks), normalize=False, borderType=cv2.BORDER_REFLECT)  # noqa: E731
+    fgw = core.astype(np.float32)
+    bgw = (alpha_hw < 0.1).astype(np.float32)
+    nf, nb = box(fgw), box(bgw)
+    F = np.stack([box(lab[..., c] * fgw) for c in range(3)], -1) / np.maximum(nf, 1e-6)[..., None]
+    F = np.where((nf > 0.5)[..., None], F, med)
+    if not bgw.any():
+        return np.ones(alpha_hw.shape, np.float32)  # no background anywhere: nothing can be background-coloured
+    Bm = np.stack([box(lab[..., c] * bgw) for c in range(3)], -1) / np.maximum(nb, 1e-6)[..., None]
+    Bm = np.where((nb > 0.5)[..., None], Bm, np.median(lab[bgw.astype(bool)], axis=0))
+    d_f = np.linalg.norm(lab - F, axis=-1)
+    d_b = np.linalg.norm(lab - Bm, axis=-1)
+    gate = (d_b < d_f) & ~core.astype(bool)
+    outlier = np.where(gate, outlier, 0.0)
     return (1.0 - s * outlier).astype(np.float32)
 
 
