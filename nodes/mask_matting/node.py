@@ -1859,6 +1859,12 @@ class MaskOpsMEC:
                 args["external_mask"] = None             # ONYX reads external_mask as a mask PROMPT
                 ignored.append("external_mask")
             first = pr.frame
+            # L9.547 P0CUT: the viewer's hero mask / cut parts seed object 1 as a MASK; v1 cut points no longer reach
+            # the tracker as negative points (1 click ringed by 14 cuts collapsed SAM to the clicked island)
+            _cs = _picks.cut_seed(sel, W, H, start) if (_onyx and not _segment) else None
+            if _cs is not None and sel.version == 1:
+                args["negative_coords"] = json.dumps([[round(x, 2), round(y, 2)] for x, y in _cs["neg"]]) \
+                    if _cs["neg"] else ""
             # L9.547 carry (R4): paint / erase / negative boxes go through the scene so the tracker is seeded with them
             _edits = _onyx and not _segment and pr.has_edits
             if _onyx and (kf_re or _edits):
@@ -1884,6 +1890,16 @@ class MaskOpsMEC:
                         notes.append("the paint / erase strokes and negative boxes on the seed frame(s) "
                                      f"{', '.join(str(f + start) for f in sorted({k[1] for k in _seed}))} seed the "
                                      "tracker (the subject as the viewer showed it, with your edits)")
+            if _cs is not None:
+                _seed = dict(args.get("_seed_edits") or {})
+                key = (1, int(_cs["frame"]))
+                base = _seed.get(key) or {"pos": _cs["pos"], "neg": _cs["neg"], "boxes": _cs["boxes"],
+                                          "strokes": [], "neg_boxes": []}
+                _seed[key] = {**base, "hero": _cs["hero"], "cuts": _cs["cuts"]}
+                args["_seed_edits"] = _seed
+                notes.append("the subject is seeded from the viewer's own pick mask" if _cs["hero"] is not None else
+                             f"the subject is seeded as the viewer showed it: subject minus {len(_cs['cuts'])} cut "
+                             "part(s), each detected on its own")
             if first > 0 and str(args.get("tracking_direction")) == "forward":
                 args["tracking_direction"] = "bidirectional"
                 notes.append(f"tracking_direction forward -> bidirectional: the subject was picked on frame "
@@ -3233,6 +3249,8 @@ class MaskOpsMEC:
             }
             if _use_onyx:
                 info_obj["onyx"] = onyx_pipeline_info
+                if onyx_pipeline_info.get("qc"):          # L9.547 P0CUT: seed fidelity (and cut tracking) checks
+                    info_obj["qc"] = onyx_pipeline_info["qc"]
                 info_obj["objects"] = onyx_objects_meta
             if _plate_note:
                 info_obj["background_plate"] = _plate_note
