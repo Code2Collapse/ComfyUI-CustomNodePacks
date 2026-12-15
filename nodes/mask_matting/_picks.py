@@ -833,8 +833,13 @@ def decode_rle(rle: Dict[str, Any], height: Optional[int] = None, width: Optiona
 
 
 def has_cut_seed(p: Picks) -> bool:
-    """The selection carries the viewer's hero mask, or (v1) cut parts: ONYX then seeds object 1 with a mask."""
-    return bool(p.hero_rle is not None or (p.version == 1 and (p.cut or p.cut_regions)))
+    """The selection has cut parts: ONYX then seeds object 1 with a mask (the viewer's hero mask, else subject minus
+    each cut). Without cuts the run is as before, hero mask or not: the hero is at most 256 px on its long side, and
+    since 21cd2c4 a v2 hero without a detection holds only the strokes. v2 needs the hero and the cut regions (the
+    viewer sends both only when it had a detection)."""
+    if p.version == 1:
+        return bool(p.cut or p.cut_regions)
+    return bool(p.hero_rle is not None and p.cut_regions)
 
 
 def cut_seed(p: Picks, width: int, height: int, frame_offset: int = 0) -> Optional[Dict[str, Any]]:
