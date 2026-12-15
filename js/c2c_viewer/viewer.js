@@ -66,7 +66,7 @@ const VIEW_MAX = 640;
 const STYLE_ID = "c2c-viewer-v1";
 const CSS = `
 .c2cv { display:flex; flex-direction:column; gap:${GAP}px; padding:${PAD}px; height:100%; box-sizing:border-box;
-  min-width:0; user-select:none; }
+  min-width:0; min-height:0; overflow-y:auto; user-select:none; }
 .c2cv-host { display:flex; flex-direction:column; height:100%; min-width:0; box-sizing:border-box; }
 .c2cv-host > .c2cv { flex:1 1 auto; min-height:0; }
 .c2cv-head { display:flex; align-items:center; gap:6px; height:${ROWS[0]}px; min-width:0; flex:none; }
@@ -81,7 +81,7 @@ const CSS = `
 .c2cv-select { flex:1 1 auto; min-width:0; height:22px; border-radius:5px; border:1px solid var(--cu-edge-strong);
   background:var(--cu-sunken); color:var(--cu-ink); font:inherit; font-size:11px; padding:0 4px; }
 .c2cv-select--missing { border-color:var(--cu-warn); color:var(--cu-warn); }
-.c2cv-view { position:relative; flex:1 0 auto; min-height:${VIEW_MIN}px; border-radius:6px; overflow:hidden;
+.c2cv-view { position:relative; flex:1 1 0; min-height:${VIEW_MIN}px; border-radius:6px; overflow:hidden;
   background:var(--cu-sunken); border:1px solid var(--cu-edge); }
 .c2cv-view canvas { position:absolute; inset:0; width:100%; height:100%; display:block; outline:none; cursor:crosshair; }
 .c2cv-view canvas:focus-visible { box-shadow:inset 0 0 0 1px var(--cu-accent); }

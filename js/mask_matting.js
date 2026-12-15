@@ -677,8 +677,9 @@ function openMaskOpsWindow(node) {
         origParent.insertBefore(placeholder, origNext);
         popBtn = viewerRoot.querySelector(".c2cv-popout");
         if (popBtn) popBtn.style.display = "none";
-        viewerRoot.style.height = "100%";
-        viewerRoot.style.flex = "1 1 auto";
+        viewerRoot.style.height = "auto";
+        viewerRoot.style.flex = "1 1 0";
+        viewerRoot.style.minHeight = "0";
         centre.appendChild(viewerRoot);
     } else {
         const empty = document.createElement("div");
@@ -1116,6 +1117,7 @@ function openMaskOpsWindow(node) {
             if (popBtn) popBtn.style.display = "";
             viewerRoot.style.height = "";
             viewerRoot.style.flex = "";
+            viewerRoot.style.minHeight = "";
             if (placeholder && placeholder.parentNode === origParent) {
                 origParent.insertBefore(viewerRoot, placeholder);
                 placeholder.remove();
