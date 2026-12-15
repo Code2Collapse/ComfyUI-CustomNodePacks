@@ -114,6 +114,65 @@ def to_picks(anchors: List[Dict], frames: int, width: int, height: int) -> str:
                        "plate": {"frames": int(frames), "w": int(width), "h": int(height)}, "objects": [obj]})
 
 
+def merge_into_picks(picks: Any, text: Any, frames: int, width: int, height: int,
+                     external_mask: Any = None):
+    """L9.547 owner 2026-12-15: anchors used to be ignored whenever the viewer selection (picks) was set, so
+    "+ Anchor @ Frame N" did nothing. Now each anchor that carries marks becomes a keyframe of the selection's first
+    positive object on ITS OWN frame; the pick frame and its marks never move. Skipped, with a note: an anchor on the
+    pick frame, a frame that already has a keyframe (the viewer's own keyframe wins), an anchor with nothing to start
+    from (e.g. mask_frame with no external_mask) and a selection that is not picks v2.
+    Returns (picks, used anchors or None, notes)."""
+    notes: List[str] = []
+    try:
+        data = json.loads(str(picks))
+    except Exception:  # noqa: BLE001
+        return picks, None, ["anchors ignored: the viewer selection is not readable JSON."]
+    objs = data.get("objects") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or int(data.get("v", 1) or 1) != 2 or not isinstance(objs, list):
+        return picks, None, ["anchors ignored: they need a picks v2 selection (pick with Point / Box in the "
+                             "viewer), or add the marks as a keyframe in the viewer."]
+    obj = next((o for o in objs if isinstance(o, dict) and str(o.get("polarity", "pos")) == "pos"), None)
+    if obj is None:
+        return picks, None, ["anchors ignored: the selection has no object to keep."]
+    try:
+        raw = json.loads(str(text).strip())
+    except Exception as exc:  # noqa: BLE001
+        return picks, None, [f"anchors ignored: not valid JSON ({exc})."]
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return picks, None, ["anchors ignored: not a list."]
+    pick_frame = int(data.get("frame", 0) or 0)
+    kfs = obj.get("keyframes")
+    if not isinstance(kfs, dict):
+        kfs = {}
+    used: List[Dict] = []
+    for item in raw:
+        if not isinstance(item, dict) or "frame" not in item:
+            notes.append("anchor skipped: an item has no frame.")
+            continue
+        f = int(item["frame"])
+        if f == pick_frame:
+            continue                                  # the pick itself; its marks stay as picked
+        if str(f) in kfs:
+            notes.append(f"anchor on frame {f} skipped: the selection already has a keyframe there.")
+            continue
+        try:
+            parsed = parse(json.dumps([item]), frames, width, height, external_mask=external_mask)
+        except ValueError as exc:
+            notes.append(f"anchor on frame {f} skipped: {exc}")
+            continue
+        if not parsed:
+            continue
+        a = parsed[0]
+        kfs[str(f)] = {"points": a["points"], "boxes": a["boxes"]}
+        used.append(a)
+    if not used:
+        return picks, None, notes
+    obj["keyframes"] = kfs
+    return json.dumps(data), sorted(used, key=lambda a: a["frame"]), notes
+
+
 def track_health(alpha: Any, thresh: float = 0.5) -> Dict[str, List[float]]:
     """Per-frame area share and IoU with the previous frame (both 0..1)."""
     if not isinstance(alpha, torch.Tensor) or alpha.ndim < 2:
