@@ -220,9 +220,48 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
             worst = (d, t)
     if not vals:
         return {"value": None, "worst": None, "pairs": 0, "flow": "farneback" if have_flow else "none"}
-    return {"value": float(np.mean(vals)), "worst": {"value": worst[0], "frame": worst[1]}, "pairs": len(vals),
+    worst_d = {"value": worst[0], "frame": worst[1]}
+    if worst[1] is not None and worst[0] > 0:
+        try:                                          # L9.552: where the worst pair's change is, and why
+            worst_d.update(flicker_where(gray, a, band, int(worst[1]), have_flow))
+        except Exception:  # noqa: BLE001 - a report detail never fails the QC
+            pass
+    return {"value": float(np.mean(vals)), "worst": worst_d, "pairs": len(vals),
             "per_pair": per_pair,
             "flow": "farneback" if have_flow else "none (OpenCV missing: not motion-compensated)"}
+
+
+_CELL_NAMES = (("top-left", "top-centre", "top-right"), ("middle-left", "centre", "middle-right"),
+               ("bottom-left", "bottom-centre", "bottom-right"))
+#: L9.552: a band pixel is "hard to track" when the plate itself still differs there after the flow warp by more than
+#: this many 8-bit grey levels (fast cloth, motion blur, occlusion: the flow cannot follow, so the alpha change there
+#: is not proof the matte jitters)
+HARD_TRACK_GREY = 12.0
+
+
+def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, have_flow: bool) -> Dict[str, Any]:
+    """L9.552: for the pair (t-1, t), where the motion-compensated alpha change in the edge band sits (3x3 grid of
+    the frame, share of the change per cell) and what share of it lies where the plate's own flow warp fails
+    (HARD_TRACK_GREY). cause = 'fast motion' when at least half the change is at such pixels (the matte follows
+    content the flow cannot track - cloth, motion blur), else 'matte jitter' (the plate is steady, the matte moves)."""
+    bt = band[t].numpy()
+    fl = _flow(gray[t - 1], gray[t]) if have_flow else None
+    prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
+    diff = np.abs(a[t] - prev) * bt
+    total = float(diff.sum())
+    if total <= 0:
+        return {}
+    H, W = diff.shape
+    ys, xs = [0, H // 3, 2 * H // 3, H], [0, W // 3, 2 * W // 3, W]
+    cells = [[round(float(diff[ys[i]:ys[i + 1], xs[j]:xs[j + 1]].sum()) / total, 4) for j in range(3)]
+             for i in range(3)]
+    i, j = max(((i, j) for i in range(3) for j in range(3)), key=lambda ij: cells[ij[0]][ij[1]])
+    g0 = gray[t - 1].astype(np.float32)
+    resid = np.abs(gray[t].astype(np.float32) - (_warp(g0, fl) if have_flow else g0))
+    hard = float(diff[resid > HARD_TRACK_GREY].sum()) / total
+    return {"where": {"cell": _CELL_NAMES[i][j], "share": cells[i][j], "cells": cells},
+            "cause": {"name": "fast motion" if hard >= 0.5 else "matte jitter", "hard_to_track_share": round(hard, 4),
+                      "grey_threshold": HARD_TRACK_GREY}}
 
 
 def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Tensor] = None,
