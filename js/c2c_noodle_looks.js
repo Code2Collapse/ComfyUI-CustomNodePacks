@@ -859,6 +859,7 @@ function _halftoneStamp(ctx, x, y, radius, cell, color, alpha) {
 // particles. The glue batches every wire of the same [colour, width] into one Path2D and strokes
 // it once per frame (drag perf, L9.424). null colour = the link-type colour; "pack" = pack accent.
 export const LITE = Object.freeze({
+    "lone-wolf": ["#a855f7", 2.4], "lone-wolf-crimson": ["#e11d48", 2.4],
     "nightcall-clean": [null, 2.4], "nightcall-pack": ["pack", 2.4],
     "plasma-blade": [null, 3], "crimson-neon": ["#ff1e38", 3], "arc-discharge": ["#7fd4f2", 2],
     "chi-beam": ["#b494ff", 3], "proton-stream": ["#f1aa7b", 3], "hardlight-bridge": ["#7fd4f2", 2.6],
