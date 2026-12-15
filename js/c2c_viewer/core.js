@@ -423,6 +423,130 @@ export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 18, contiguous = tr
     return { mask, w, h, box: maskTightBox(mask, w, h), labMean: [Math.round(L0 * 10) / 10, Math.round(a0 * 10) / 10, Math.round(b0 * 10) / 10], count };
 }
 
+/** Human-readable VFX layer name from CIELAB (L 0..100, a, b) + approximate sRGB hex for Color K Cryptomatte chips. */
+export function nameLabColor(L, a, b) {
+    const chroma = Math.hypot(a, b);
+    let label = "Region";
+    if (chroma < 8) {
+        label = L < 22 ? "Shadow" : L > 80 ? "Highlight" : "Neutral";
+    } else {
+        const hue = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+        if (hue >= 18 && hue < 55 && L >= 28 && L <= 82 && chroma < 42) label = "Skin";
+        else if (hue >= 55 && hue < 98) label = L < 62 ? "Gold" : "Yellow";
+        else if (hue >= 18 && hue < 55) label = "Orange";
+        else if (hue >= 335 || hue < 18) label = "Crimson";
+        else if (hue >= 98 && hue < 165) label = "Green";
+        else if (hue >= 165 && hue < 215) label = "Teal";
+        else if (hue >= 215 && hue < 275) label = "Blue";
+        else label = "Violet";
+    }
+    // Approximate Lab -> sRGB hex for swatch display
+    const fy = (L + 16) / 116, fx = a / 500 + fy, fz = fy - b / 200;
+    const inv = (t) => (t * t * t > 0.008856 ? t * t * t : (t - 16 / 116) / 7.787);
+    const X = inv(fx) * 0.95047, Y = inv(fy), Z = inv(fz) * 1.08883;
+    const comp = (c) => {
+        const v = Math.min(1, Math.max(0, c));
+        return Math.round((v > 0.0031308 ? 1.055 * Math.pow(v, 1 / 2.4) - 0.055 : 12.92 * v) * 255);
+    };
+    const r = comp(3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z);
+    const g = comp(-0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z);
+    const bl = comp(0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z);
+    const hex = `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`;
+    return { label, hex };
+}
+
+/**
+ * Pure JS mirror of nodes/mask_matting/_pre_grade.py (L9.535) for live Before/After canvas split preview.
+ * Returns { data: Uint8ClampedArray, stats: { p1, p99, autoGammaPow, meanBefore, meanAfter } } or null for mode="off".
+ */
+export function applyPreGradeRGBA(rgba, w, h, { mode = "off", lift = 0, gamma = 1, gain = 1, saturation = 1 } = {}) {
+    const m = String(mode || "off");
+    if (!rgba || !w || !h || m === "off") return null;
+    const n = Math.min(w * h, rgba.length >> 2);
+    if (!n) return null;
+    const useAuto = m === "auto_clip_normalize" || m === "auto_plus_manual";
+    const useManual = m === "manual" || m === "auto_plus_manual";
+    let p1 = 0, p99 = 1, autoPow = 1, meanBefore = 0;
+    if (useAuto) {
+        const hist = new Uint32Array(256);
+        let sumY = 0;
+        for (let i = 0; i < n; i += 1) {
+            const o = i * 4;
+            const y = (0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2]) / 255;
+            sumY += y;
+            hist[Math.min(255, Math.max(0, Math.round(y * 255)))] += 1;
+        }
+        meanBefore = sumY / n;
+        const pct = (q) => {
+            const want = n * q;
+            let acc = 0;
+            for (let b = 0; b < 256; b += 1) { acc += hist[b]; if (acc >= want) return b / 255; }
+            return 1;
+        };
+        p1 = pct(0.01);
+        p99 = pct(0.99);
+        if (p99 - p1 < 1e-3) { p1 = 0; p99 = 1; }
+        let sumYn = 0;
+        const invSpan = 1 / (p99 - p1);
+        for (let i = 0; i < n; i += 1) {
+            const o = i * 4;
+            const y = (0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2]) / 255;
+            sumYn += Math.min(1, Math.max(0, (y - p1) * invSpan));
+        }
+        const meanN = sumYn / n;
+        if (meanN > 1e-3 && meanN < 0.999) {
+            autoPow = Math.max(0.4, Math.min(2.5, Math.log(0.45) / Math.log(meanN)));
+        }
+    }
+    const out = new Uint8ClampedArray(n * 4);
+    const invSpan = 1 / Math.max(1e-3, p99 - p1);
+    const invGamma = 1 / Math.max(1e-6, Number(gamma) || 1);
+    const lf = Number(lift) || 0;
+    const gn = Number(gain) || 1;
+    const sat = Number(saturation);
+    const useSat = Number.isFinite(sat) && sat !== 1;
+    const xform = (c) => {
+        let v = c;
+        if (useAuto) {
+            v = Math.min(1, Math.max(0, (v - p1) * invSpan));
+            if (autoPow !== 1) v = Math.pow(v, autoPow);
+        }
+        if (useManual) {
+            v = Math.max(0, gn * (v + lf));
+            v = Math.min(1, invGamma === 1 ? v : Math.pow(v, invGamma));
+        }
+        return v;
+    };
+    let sumAfter = 0;
+    for (let i = 0; i < n; i += 1) {
+        const o = i * 4;
+        let r = xform(rgba[o] / 255);
+        let g = xform(rgba[o + 1] / 255);
+        let b = xform(rgba[o + 2] / 255);
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (useSat) {
+            r = Math.min(1, Math.max(0, l + sat * (r - l)));
+            g = Math.min(1, Math.max(0, l + sat * (g - l)));
+            b = Math.min(1, Math.max(0, l + sat * (b - l)));
+        }
+        sumAfter += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        out[o] = Math.round(r * 255);
+        out[o + 1] = Math.round(g * 255);
+        out[o + 2] = Math.round(b * 255);
+        out[o + 3] = rgba[o + 3];
+    }
+    return {
+        data: out,
+        stats: {
+            p1: Math.round(p1 * 1000) / 1000,
+            p99: Math.round(p99 * 1000) / 1000,
+            autoGammaPow: Math.round(autoPow * 1000) / 1000,
+            meanBefore: Math.round(meanBefore * 1000) / 1000,
+            meanAfter: Math.round((sumAfter / n) * 1000) / 1000,
+        },
+    };
+}
+
 // ── picks JSON (the node's `picks` input) ───────────────────────────────────────────────────────────────────────
 
 const r5 = (v) => Math.round(v * 1e5) / 1e5;

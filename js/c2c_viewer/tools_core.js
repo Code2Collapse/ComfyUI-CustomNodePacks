@@ -215,6 +215,89 @@ export function removeKeyframe(sel, frame) {
     return { ...sel, objects };
 }
 
+/**
+ * Flat summary of every active Exclude / Cutout item in `sel` so Step 2 (Protect) can show one clear Exclude layer:
+ *   - v1 Alt-click cuts (sel.cut[])
+ *   - v2 negative objects (polarity === "neg")
+ *   - v2 negative boxes (label === 0) on positive objects (pick frame + keyframes)
+ */
+export function listExcludeEntries(sel) {
+    const out = [];
+    if (!sel) return out;
+    const seedF = sel.frame | 0;
+    (sel.cut || []).forEach((c, idx) => {
+        out.push({
+            kind: "cut",
+            frame: seedF,
+            index: idx,
+            label: `CUT #${idx + 1}`,
+            box: Array.isArray(c?.box) ? c.box.slice(0, 4) : null,
+            detail: c?.box ? "region + bbox" : "cut point",
+        });
+    });
+    (sel.objects || []).forEach((o, oi) => {
+        if (o.polarity === "neg") {
+            const pts = (o.points?.length || 0) + Object.values(o.keyframes || {}).reduce((a, m) => a + (m.points?.length || 0), 0);
+            const boxes = (o.boxes?.length || 0) + Object.values(o.keyframes || {}).reduce((a, m) => a + (m.boxes?.length || 0), 0);
+            const strokes = (o.strokes?.length || 0) + Object.values(o.keyframes || {}).reduce((a, m) => a + (m.strokes?.length || 0), 0);
+            const parts = [];
+            if (boxes) parts.push(`${boxes} box${boxes === 1 ? "" : "es"}`);
+            if (pts) parts.push(`${pts} pt${pts === 1 ? "" : "s"}`);
+            if (strokes) parts.push(`${strokes} stroke${strokes === 1 ? "" : "s"}`);
+            out.push({
+                kind: "neg_object",
+                frame: seedF,
+                objIndex: oi,
+                label: o.label || `Exclude #${o.id}`,
+                color: o.color || null,
+                box: o.boxes?.[0]?.box ? o.boxes[0].box.slice(0, 4) : null,
+                detail: parts.length ? parts.join(" · ") : "empty (− object)",
+            });
+            return;
+        }
+        const checkBoxes = (m, f) => {
+            (m?.boxes || []).forEach((b, bi) => {
+                if (b.label) return;
+                out.push({
+                    kind: "neg_box",
+                    frame: f,
+                    objIndex: oi,
+                    boxIndex: bi,
+                    label: `${o.label || "Subject"} Neg Box #${bi + 1}`,
+                    box: Array.isArray(b.box) ? b.box.slice(0, 4) : null,
+                    detail: `F${f} bbox`,
+                });
+            });
+        };
+        checkBoxes(o, seedF);
+        for (const [k, m] of Object.entries(o.keyframes || {})) {
+            const f = Number(k);
+            if (Number.isFinite(f)) checkBoxes(m, f | 0);
+        }
+    });
+    return out;
+}
+
+/** Remove one entry returned by listExcludeEntries(sel), returning a clean new selection. */
+export function removeExcludeEntry(sel, entry) {
+    if (!sel || !entry) return sel;
+    if (entry.kind === "cut") {
+        const cut = (sel.cut || []).filter((_, i) => i !== entry.index);
+        return { ...sel, cut };
+    }
+    if (entry.kind === "neg_object") {
+        return removeObject(sel, entry.objIndex);
+    }
+    if (entry.kind === "neg_box" && sel.objects?.[entry.objIndex]) {
+        const objects = sel.objects.map(cloneObj);
+        const o = objects[entry.objIndex];
+        const m = (entry.frame | 0) === (sel.frame | 0) ? o : o.keyframes?.[String(entry.frame | 0)];
+        if (m?.boxes) m.boxes.splice(entry.boxIndex, 1);
+        return { ...sel, objects };
+    }
+    return sel;
+}
+
 /** Remove the nearest point or box corner/centre of any object on ``frame`` within ``radius`` (plate units). */
 export function removeNearestMark(sel, frame, x, y, radius = 0.035, aspect = 1) {
     if (!sel?.objects) return { sel, removed: null };
@@ -341,7 +424,10 @@ export function serialisePicks(sel, meta = {}) {
     const objects = [];
     const subj = sel.objects?.[0] || subjectObject();
     // object 1 = the v1 subject (point, adds, cuts, box) + the Subject chip's marks
-    const o1 = { id: 1, label: sel.subject?.label || subj.label || "", polarity: "pos", ...marksOut(subj) };
+    const subjName = (sel.subject?.label && sel.subject.label !== "color" && sel.subject.label !== "clicked")
+        ? sel.subject.label
+        : (subj.label || sel.subject?.label || "");
+    const o1 = { id: 1, label: subjName, polarity: "pos", ...marksOut(subj) };
     const hasCutRegions = Array.isArray(meta.cutRegions) && meta.cutRegions.length > 0;
     if (sel.subject) {
         const pts = [{ x: r5(sel.subject.x), y: r5(sel.subject.y), label: 1 },

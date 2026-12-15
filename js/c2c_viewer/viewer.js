@@ -31,18 +31,18 @@ import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
 import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
-    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, clickSubject, colorKeyMask, cutPart, emptySelection,
-    encodeMaskRle, fitRect, frameLabel, fromPicks, hitTest, interiorPoint, maskFromRGBA, maskIoU, maskTightBox,
-    matteDiff, measurePlateLuma, nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip,
-    qcValueText, removeNearest, selectionMask, stepper,
+    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, applyPreGradeRGBA, clickSubject, colorKeyMask, cutPart,
+    emptySelection, encodeMaskRle, fitRect, frameLabel, fromPicks, hitTest, interiorPoint, maskFromRGBA, maskIoU,
+    maskTightBox, matteDiff, measurePlateLuma, nameLabColor, nearestFrame, previewRange, previousSample, qcLevel,
+    qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest, selectionMask, stepper,
 } from "./core.js";
 import { SnapshotHistory } from "../c2c_ui/history_core.js";
 import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrushSize, steppedSoft } from "../c2c_ui/brush_core.js";
 import {
-    addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, listKeyframes, lookMatte,
-    makeStroke, marksOn, panBy, pressAction, proxySize, removeKeyframe, removeNearestMark, removeObject, resizeBox,
-    serialisePicks, setActive, setBox, strokeRadius, togglePolarity, toolKey, viewRect, withMarks, zoomAt,
-    keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
+    addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, listExcludeEntries,
+    listKeyframes, lookMatte, makeStroke, marksOn, panBy, pressAction, proxySize, removeExcludeEntry, removeKeyframe,
+    removeNearestMark, removeObject, resizeBox, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
+    toolKey, viewRect, withMarks, zoomAt, keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
@@ -289,6 +289,7 @@ export function createViewer(node, opts) {
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
         colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
         keyframeMode: null,
+        preGrade: { enabled: false, split: 0.5, mode: "off", lift: 0, gamma: 1, gain: 1, saturation: 1 },
         lastSel: null,
     };
     const history = new SnapshotHistory(80);
@@ -436,11 +437,12 @@ export function createViewer(node, opts) {
             try { w.callback?.(val); } catch (_e) { /* cosmetic */ }
         };
         setW("pre_grade_mode", "manual");
-        setW("pre_grade_gamma", l.suggestedGamma);
-        setW("pre_grade_gain", l.suggestedGain);
+        setW("pre_gamma", l.suggestedGamma);
+        setW("pre_gain", l.suggestedGain);
+        setPreGradePreview({ enabled: true, mode: "manual", gamma: l.suggestedGamma, gain: l.suggestedGain });
         node?.__c2cCard?.refreshSoon?.();
         node?.setDirtyCanvas?.(true, true);
-        setStatus(`Analysis-only Auto-Lift applied (gamma ${l.suggestedGamma}, gain ${l.suggestedGain}) — output plate colours stay untouched.`, "ok");
+        setStatus(`Analysis-only Auto-Lift applied (gamma ${l.suggestedGamma}, gain ${l.suggestedGain}) — Before/After split active; output plate untouched.`, "ok");
     };
     expChip.chip.addEventListener("click", applyAutoLift);
     expChip.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyAutoLift(); } });
@@ -1187,7 +1189,14 @@ export function createViewer(node, opts) {
             pol.title = i === 0 ? "The subject is always kept" : "Keep (+) or take away (−) this object";
             pol.setAttribute("aria-label", `${o.label} polarity ${o.polarity === "neg" ? "take away" : "keep"}`);
             pol.addEventListener("click", (e) => { e.stopPropagation(); commit(togglePolarity(st.sel, i), `${o.label}: ${o.polarity === "neg" ? "kept" : "taken away"}.`); });
-            chip.append(pol, el("span", "", o.label));
+            chip.append(pol);
+            if (o.color) {
+                const sw = el("span", "c2cv-dot");
+                sw.style.background = o.color;
+                sw.style.border = "1px solid rgba(255,255,255,.35)";
+                chip.append(sw);
+            }
+            chip.append(el("span", "", o.label));
             if (i > 0) {
                 const x = el("button", "c2cv-x", "×");
                 x.type = "button";
@@ -1400,6 +1409,8 @@ export function createViewer(node, opts) {
         const rgba = og.getImageData(0, 0, w, h).data;
         const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous);
         if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (try raising ΔE with ]).", "warn"); return; }
+        const { label: colorName, hex } = nameLabColor(ck.labMean[0], ck.labMean[1], ck.labMean[2]);
+        const seedPt = interiorPoint(ck.mask, ck.w, ck.h) || { x: nx, y: ny };
         // Keep object dimensions aligned if an existing SAM detection is loaded on this frame
         const o0 = st.detFrame === st.frame && st.objects.length ? st.objects[0] : null;
         let regMask = ck.mask, rw = ck.w, rh = ck.h;
@@ -1414,13 +1425,26 @@ export function createViewer(node, opts) {
             }
             regMask = res; rw = o0.w; rh = o0.h;
         }
+        // Helper: create a named Cryptomatte v2 object chip for each colour pick (pos or neg)
+        const appendNamedColorObject = (baseSel, polarity) => {
+            const s0 = withMarks(baseSel, baseSel?.frame ?? st.frame);
+            const existingCount = (s0.objects || []).filter((o) => String(o.label || "").startsWith(colorName)).length;
+            const objLabel = existingCount ? `${colorName} #${existingCount + 1}` : colorName;
+            let s1 = addObject(s0, polarity, objLabel);
+            const idx = s1.active;
+            if (s1.objects[idx]) s1.objects[idx] = { ...s1.objects[idx], color: hex, labMean: ck.labMean };
+            s1 = addMark(s1, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 });
+            if (ck.box) s1 = addMark(s1, st.frame, "boxes", { box: ck.box, label: 1 });
+            return { sel: s1, objLabel };
+        };
         if (isCut) {
             if (!st.sel?.subject) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
             const r = cutPart(st.sel, nx, ny, regMask, ck.box);
             if (!r.ok) { setStatus(r.reason, "warn"); return; }
-            st.sel = r.sel;
+            const { sel: withObj, objLabel } = appendNamedColorObject(r.sel, "neg");
+            st.sel = withObj;
             tintCache.clear();
-            setStatus(`Colour cut (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
+            setStatus(`Excluded colour "${objLabel}" (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
             selectionChanged();
             return;
         }
@@ -1430,15 +1454,19 @@ export function createViewer(node, opts) {
             st.detFrame = st.frame;
             tintCache.clear();
             const r = clickSubject(st.objects, nx, ny, st.frame);
-            st.sel = st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel;
-            setStatus(`Subject selected by colour (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame). Alt-click ornaments to cut.`, "ok");
+            let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
+            // Tag Object 1 with the detected colour name & swatch for Cryptomatte ID clarity
+            nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
+            st.sel = nextSel;
+            setStatus(`Subject "${colorName}" selected by colour (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame). Click more colours for separate Cryptomatte IDs or Alt-click to cut.`, "ok");
             selectionChanged();
         } else {
             const r = addPart(st.sel, st.objects, nx, ny, regMask);
             if (!r.ok) { setStatus(r.reason, "warn"); return; }
-            st.sel = r.sel;
+            const { sel: withObj, objLabel } = appendNamedColorObject(r.sel, "pos");
+            st.sel = withObj;
             tintCache.clear();
-            setStatus(`Colour region added (ΔE ${st.colorTol}, Lab ${ck.labMean.join(",")}).`, "ok");
+            setStatus(`Added Cryptomatte colour object "${objLabel}" (ΔE ${st.colorTol}, Lab ${ck.labMean.join(",")}).`, "ok");
             selectionChanged();
         }
     }
@@ -1709,9 +1737,77 @@ export function createViewer(node, opts) {
         return img;
     }
 
+    const preGradeCache = new Map();
+    function setPreGradePreview(patch = {}) {
+        st.preGrade = { ...st.preGrade, ...patch };
+        if (st.preGrade.split != null) st.preGrade.split = Math.min(1, Math.max(0, Number(st.preGrade.split) || 0));
+        draw();
+    }
+    function preGradedCanvasFor(img, frameIdx) {
+        const pg = st.preGrade;
+        if (!img || !pg?.enabled || !pg.mode || pg.mode === "off") return null;
+        const key = `${frameIdx}|${pg.mode}|${pg.lift}|${pg.gamma}|${pg.gain}|${pg.saturation}`;
+        let c = preGradeCache.get(key);
+        if (c) return c;
+        const nw = img.naturalWidth || img.width || 0;
+        const nh = img.naturalHeight || img.height || 0;
+        if (!nw || !nh) return null;
+        const sc = Math.min(1, 512 / Math.max(nw, nh));
+        const w = Math.max(1, Math.round(nw * sc)), h = Math.max(1, Math.round(nh * sc));
+        c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        const cg = c.getContext("2d", { willReadFrequently: true });
+        cg.drawImage(img, 0, 0, w, h);
+        const id = cg.getImageData(0, 0, w, h);
+        const graded = applyPreGradeRGBA(id.data, w, h, pg);
+        if (!graded) return null;
+        id.data.set(graded.data);
+        cg.putImageData(id, 0, 0);
+        if (preGradeCache.size > 16) preGradeCache.clear();
+        preGradeCache.set(key, c);
+        return c;
+    }
+
     function paintPick(g, r, T) {
         const img = plateImageAt(st.frame);
-        if (img) g.drawImage(img, r.x, r.y, r.w, r.h);
+        if (img) {
+            const pgCanvas = preGradedCanvasFor(img, st.frame);
+            if (pgCanvas) {
+                const splitX = r.x + st.preGrade.split * r.w;
+                // Left side: original untouched plate
+                g.drawImage(img, r.x, r.y, r.w, r.h);
+                // Right side: analysis-only Pre-Key Grade copy (what SAM/matter sees)
+                g.save();
+                g.beginPath();
+                g.rect(splitX, r.y, r.x + r.w - splitX, r.h);
+                g.clip();
+                g.drawImage(pgCanvas, r.x, r.y, r.w, r.h);
+                g.restore();
+                // Crisp Lone-Wolf divider + labels
+                g.save();
+                g.strokeStyle = T.accent;
+                g.lineWidth = 1.6;
+                g.setLineDash([4, 3]);
+                g.beginPath();
+                g.moveTo(splitX, r.y);
+                g.lineTo(splitX, r.y + r.h);
+                g.stroke();
+                g.setLineDash([]);
+                g.font = "600 9.5px monospace";
+                const pill = (txt, px, py) => {
+                    const tw = g.measureText(txt).width + 10;
+                    g.fillStyle = "rgba(5,4,10,0.78)";
+                    g.fillRect(px, py, tw, 15);
+                    g.fillStyle = T.ink;
+                    g.fillText(txt, px + 5, py + 11);
+                };
+                if (splitX - r.x > 68) pill("ORIGINAL", r.x + 6, r.y + r.h - 21);
+                if (r.x + r.w - splitX > 96) pill("PRE-GRADE (SAM)", Math.max(splitX + 6, r.x + r.w - 112), r.y + r.h - 21);
+                g.restore();
+            } else {
+                g.drawImage(img, r.x, r.y, r.w, r.h);
+            }
+        }
         const onDet = st.detFrame === st.frame && st.objects.length;
         const sel = st.sel;
         if (onDet) {
@@ -2362,6 +2458,7 @@ export function createViewer(node, opts) {
         resultImgs.clear();
         diffCache.clear();                           // L9.398 M3: keyed by frame index
         areaCache.clear();
+        preGradeCache.clear();
         tintCache.clear();
     }
 
@@ -2424,6 +2521,16 @@ export function createViewer(node, opts) {
     return {
         root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
         setFrame, setAnchorFrame, addKeyframeAnchor, removeKeyframeAnchor, getKeyframes, previewPointsMask,
+        setPreGradePreview,
+        getPreGradePreview: () => ({ ...st.preGrade }),
+        setTool,
+        addNegObject: (label = "") => commit(addObject(st.sel, "neg", label), "New exclude (−) object: mark it with Box, Point, Brush or Color K."),
+        getExcludeEntries: () => listExcludeEntries(st.sel),
+        removeExclude: (entry) => {
+            if (!entry) return false;
+            commit(removeExcludeEntry(st.sel, entry), `Removed exclusion: ${entry.label}.`);
+            return true;
+        },
         getFrame: () => st.frame,
         getFrameCount: () => plateFrames(),
         getResultMeta: () => (st.result ? { start: st.result.start, count: st.result.count, preview: !!st.result.preview } : null),

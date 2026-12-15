@@ -735,6 +735,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const offViewerFrame = node.__c2cViewer?.onFrameChange?.(syncFrameFromViewer) || null;
     const offViewerSelection = node.__c2cViewer?.onSelectionChange?.(() => {
         try { renderAnchors(); } catch (_e) { /* ignore */ }
+        try { renderExcludeLayers(); } catch (_e) { /* ignore */ }
     }) || null;
     const offViewerPlate = node.__c2cViewer?.onPlateLoad?.((p) => {
         const count = Number(p?.count || 0);
@@ -1171,26 +1172,77 @@ function openMaskOpsWindow(node, initialStep = null) {
         pTarget.appendChild(section("Selection Source", info, clearBtn));
     }
 
-    // Live-hidden Pre-Key Grade drawer (hides Lift/Gamma/Gain/Sat unless manual/auto_plus_manual)
+    // Step 1: Dark-Shot Pre-Key Grade (Analysis-Only) with live Before/After Split Preview on the viewer canvas!
     const pgModeRow = mkSelect("Pre-Grade Mode", "pre_grade_mode");
     const pgLiftRow = mkSlider("Lift (Shadows)", "pre_lift", -0.5, 0.5, 0.01);
     const pgGammaRow = mkSlider("Gamma (Midtones)", "pre_gamma", 0.2, 4.0, 0.05);
     const pgGainRow = mkSlider("Gain (Highlights)", "pre_gain", 0.2, 4.0, 0.05);
     const pgSatRow = mkSlider("Saturation", "pre_saturation", 0.0, 3.0, 0.05);
+    let pgPreviewEnabled = String(getW("pre_grade_mode")?.value || "off") !== "off";
+    let pgSplitVal = 50;
+    const pushPreGradeToViewer = () => {
+        const mode = String(getW("pre_grade_mode")?.value || "off");
+        try {
+            node.__c2cViewer?.setPreGradePreview?.({
+                enabled: pgPreviewEnabled && mode !== "off",
+                split: pgSplitVal / 100,
+                mode,
+                lift: Number(getW("pre_lift")?.value ?? 0),
+                gamma: Number(getW("pre_gamma")?.value ?? 1),
+                gain: Number(getW("pre_gain")?.value ?? 1),
+                saturation: Number(getW("pre_saturation")?.value ?? 1),
+            });
+        } catch (_e) { /* ignore */ }
+    };
+    const pgSplitToggle = toggleRow("Before / After Split", {
+        value: pgPreviewEnabled,
+        onChange: (v) => {
+            pgPreviewEnabled = !!v;
+            if (pgSplitSlider) pgSplitSlider.hidden = !pgPreviewEnabled || String(getW("pre_grade_mode")?.value || "off") === "off";
+            pushPreGradeToViewer();
+        },
+    });
+    const pgSplitSlider = sliderRow("Split Wipe (%)", {
+        min: 0, max: 100, step: 1, value: pgSplitVal,
+        onChange: (v) => { pgSplitVal = Math.round(Number(v) || 0); pushPreGradeToViewer(); },
+    });
+    const pgNote = document.createElement("div");
+    pgNote.style.cssText = "font-size:10px; color:var(--cu-ink-dim); line-height:1.35;";
+    pgNote.textContent = "Analysis-only: feeds SAM & matter for dark/flat shots; output plate stays untouched.";
     const syncPgVis = () => {
         const m = String(getW("pre_grade_mode")?.value || "off");
+        const active = m !== "off";
         const showManual = m === "manual" || m === "auto_plus_manual";
         for (const row of [pgLiftRow, pgGammaRow, pgGainRow, pgSatRow]) {
             if (row) row.hidden = !showManual;
         }
+        if (pgSplitToggle) pgSplitToggle.hidden = !active;
+        if (pgSplitSlider) pgSplitSlider.hidden = !active || !pgPreviewEnabled;
+        pushPreGradeToViewer();
     };
     if (pgModeRow) {
         const sel = pgModeRow.querySelector("select");
-        if (sel) sel.addEventListener("change", syncPgVis);
+        if (sel) sel.addEventListener("change", () => {
+            if (String(sel.value) !== "off" && !pgPreviewEnabled) {
+                const sw = pgSplitToggle?.querySelector?.('[role="switch"]');
+                if (sw && sw.getAttribute("aria-checked") !== "true") sw.click();
+                else pgPreviewEnabled = true;
+            }
+            syncPgVis();
+        });
+    }
+    for (const row of [pgLiftRow, pgGammaRow, pgGainRow, pgSatRow]) {
+        for (const inp of row?.querySelectorAll?.("input") || []) {
+            inp.addEventListener("input", pushPreGradeToViewer);
+            inp.addEventListener("change", pushPreGradeToViewer);
+        }
     }
     syncPgVis();
-    const pgDrawer = mkDrawer("Pre-Key Grade (Low-Contrast Boost) ▸", pgModeRow, pgLiftRow, pgGammaRow, pgGainRow, pgSatRow);
-    if (pgDrawer) pTarget.appendChild(pgDrawer);
+    if (pgModeRow) {
+        pTarget.appendChild(section("Pre-Key Grade (Dark Shot Lift)",
+            pgModeRow, pgSplitToggle, pgSplitSlider, pgLiftRow, pgGammaRow, pgGainRow, pgSatRow, pgNote,
+        ));
+    }
 
     let anchorsSection = null;
     if (anchorsW) {
@@ -1261,6 +1313,66 @@ function openMaskOpsWindow(node, initialStep = null) {
     if (protectEssential.length > 1) {
         pProtect.appendChild(section("2. Keep / Subtract Out (−)", ...protectEssential));
     }
+    // Visible Exclude / Cutout Layers panel (lists every Alt-click CUT, − Object, and Neg Box with jump + remove)
+    const excludeListWrap = document.createElement("div");
+    excludeListWrap.style.cssText = "display:flex; flex-direction:column; gap:4px; max-height:160px; overflow-y:auto;";
+    const renderExcludeLayers = () => {
+        excludeListWrap.replaceChildren();
+        const items = node.__c2cViewer?.getExcludeEntries?.() || [];
+        if (!items.length) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+            empty.textContent = "No cutout boxes or (−) objects yet. Use Alt-click (Pick W), Neg Box (Box R), Color K Alt-click, or '+ − Object'.";
+            excludeListWrap.appendChild(empty);
+            return;
+        }
+        for (const item of items) {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex; align-items:center; gap:6px; padding:3px 6px; border-radius:5px; border:1px solid var(--cu-edge); background:var(--cu-ground); font:11px var(--cu-font-mono);";
+            const dot = document.createElement("span");
+            dot.style.cssText = `width:8px; height:8px; border-radius:50%; flex:none; background:${item.color || (item.kind === "cut" ? "#f59e0b" : "#f27a92")};`;
+            const lbl = document.createElement("button");
+            lbl.type = "button";
+            lbl.style.cssText = "flex:1; min-width:0; text-align:left; background:transparent; border:0; color:var(--cu-ink); font:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0;";
+            lbl.textContent = `${item.label} · F${item.frame}`;
+            lbl.title = `${item.detail}${item.box ? ` · box [${item.box.map((v) => v.toFixed(2)).join(", ")}]` : ""} — click to jump to frame ${item.frame}`;
+            lbl.addEventListener("click", () => { try { node.__c2cViewer?.setFrame?.(item.frame); } catch (_e) { /* ignore */ } });
+            const tag = document.createElement("span");
+            tag.style.cssText = "font-size:9.5px; color:var(--cu-ink-dim); flex:none;";
+            tag.textContent = item.detail;
+            const del = document.createElement("button");
+            del.type = "button";
+            del.textContent = "×";
+            del.title = `Remove ${item.label}`;
+            del.style.cssText = "border:0; background:transparent; color:var(--cu-danger,#f27a92); font:700 12px/1 sans-serif; cursor:pointer; padding:0 3px; flex:none;";
+            del.addEventListener("click", () => {
+                node.__c2cViewer?.removeExclude?.(item);
+                renderExcludeLayers();
+                ed?.setDirty(true);
+            });
+            row.append(dot, lbl, tag, del);
+            excludeListWrap.appendChild(row);
+        }
+    };
+    const excludeActions = document.createElement("div");
+    excludeActions.style.cssText = "display:grid; grid-template-columns:1fr 1fr; gap:4px;";
+    excludeActions.append(
+        button("+ Neg Box (R)", {
+            onClick: () => {
+                node.__c2cViewer?.setTool?.("box");
+                ed?.setStatus?.("Box R active — Alt-drag or right-drag on the viewer to draw an Exclude box");
+            },
+        }),
+        button("+ − Object", {
+            onClick: () => {
+                node.__c2cViewer?.addNegObject?.();
+                renderExcludeLayers();
+                ed?.setDirty(true);
+            },
+        }),
+    );
+    renderExcludeLayers();
+    pProtect.appendChild(section("Exclude Layer & Cutout Boxes", excludeListWrap, excludeActions));
     const ibBandRow = mkSlider("Hairline Band (px)", "interface_band_px", 0, 128, 1);
     const ibFeatherRow = mkSlider("Band Feather (px)", "interface_feather_px", 0, 64, 0.5);
     const syncIbVis = () => {
@@ -1484,6 +1596,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         },
         onClose: () => {
             delete node.__c2cStudioSetStep;
+            try { node.__c2cViewer?.setPreGradePreview?.({ enabled: false }); } catch (_e) { /* ignore */ }
             api.removeEventListener("executed", onWinExecuted);
             try { offViewerFrame?.(); } catch (_e) { /* ignore */ }
             try { offViewerSelection?.(); } catch (_e) { /* ignore */ }
