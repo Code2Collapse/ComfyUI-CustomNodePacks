@@ -1471,7 +1471,11 @@ class MaskOpsMEC:
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
         _prop_info = None                             # L9.536: "off" never enters (bit-identical outputs)
-        if str(propagate_mode or "off") != "off" and external_mask is not None:
+        if (str(propagate_mode or "off") != "off" and external_mask is not None
+                and str(pipeline).strip().lower() == "onyx" and str(backend) == _engines.NATIVE):
+            # L9.547 S9: ONYX tracks from its own seed and dropped the propagated mask; skip the duplicate track
+            _prop_info = {"skipped": "onyx_tracks_from_seed"}
+        elif str(propagate_mode or "off") != "off" and external_mask is not None:
             _prop, _prop_info = _propagate.propagate(
                 image, external_mask, str(propagate_mode), int(frame_annotation or 0),
                 dict(segmenter=segmenter, model=model, precision=precision, attention=attention, offload=offload,
@@ -1493,13 +1497,24 @@ class MaskOpsMEC:
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
                 self._w2["licence"].append(line)
+        _rng = None                                   # L9.547 S1: the picks range the run renders (None = all)
+        if _viewer is None and str(picks or "").strip():
+            _psel = _picks.parse(picks)
+            if _psel is not None:
+                _rng = tuple(int(v) for v in _picks.frame_range(_psel, int(image.shape[0])))
         try:
             out = self._execute_main(**kw)
+            image_run = image                         # L9.547 S1: every post-pass sees the frames that were rendered
+            if (_rng is not None and _rng != (0, int(image.shape[0])) and isinstance(out[1], torch.Tensor)
+                    and int(out[1].shape[0]) == _rng[1] - _rng[0]):
+                image_run = image[_rng[0]:_rng[1]]
+            else:
+                _rng = None
             if str(refine_mode or "off") != "off":      # L9.530 a: "off" never enters (bit-identical outputs)
                 fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
                                              auto_download=auto_download, matter_model=matter_model)
                 out = _temporal_refine.apply_to_outputs(
-                    out, image, str(refine_mode), int(trimap_band_px), fac,
+                    out, image_run, str(refine_mode), int(trimap_band_px), fac,
                     premultiply=bool(premultiply), split_masks=bool(split_masks),
                     edge_band_radius=int(edge_band_radius),
                     matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
@@ -1507,7 +1522,7 @@ class MaskOpsMEC:
                                   if str(refine_mode) == "trimap_vitmatte" else None))
             if str(temporal_smooth or "off") != "off":  # L9.530 b: "off" never enters (bit-identical outputs)
                 out = _temporal_smooth.apply_to_outputs(
-                    out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
+                    out, image_run, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
                     split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
         except BaseException:
             # L9.535 / L9.547: the graded copy never outlives a run that fails (pass 1, refine or smooth)
@@ -1516,16 +1531,16 @@ class MaskOpsMEC:
             raise
         self._protect_pair = None                                                # L9.536: (target alpha, protect)
         try:
-            out = self._protect_pass(out, kw, four)                              # pass 2 (skipped at defaults)
+            out = self._protect_pass(out, kw, four, _rng, image_run)             # pass 2 (skipped at defaults)
         finally:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
                             (min_blob_px, keep_largest_n, max_hole_px),
-                            (temporal_median, edge_snap, chroma_guard), image)        # pass 4 + S3 + S2 (no-op at defaults)
+                            (temporal_median, edge_snap, chroma_guard), image_run)    # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
-        out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
+        out, clean_fg = _fg_decontam.append_output(out, image_run, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
             _pg_info["applies_to"] = []
@@ -1556,11 +1571,16 @@ class MaskOpsMEC:
         return band, {"applied": True, "band_px": band_px, "feather_px": feather,
                       "coverage": round(float(band.mean()), 6)}
 
-    def _protect_pass(self, raw, kw, four):
+    def _protect_pass(self, raw, kw, four, rng=None, image_run=None):
         """Pass 2 (Neon 4-step spec): combine a protect mask with mask (output 0) and alpha (output 1). Skipped
         entirely (``raw`` returned as is) when exclude_text is empty and exclude_mask is not wired. The protect
         segmentation is a second run of the SAME segmenter / model (the registry keeps it loaded: no reload),
-        prompted by exclude_text only, with no matter."""
+        prompted by exclude_text only, with no matter.
+
+        L9.547 S1: ``rng`` = the picks range (start, stop) the run rendered: the protect run and a wired per-frame
+        exclude_mask are cut to it, start_frame / frame_annotation shifted by -start. S6: preview (2, premultiplied
+        only) and foreground (18) are re-made from the new alpha; info["exclude"] says whether exclude_threshold
+        acted."""
         text = str(four.get("exclude_text") or "").strip()
         wired = four.get("exclude_mask")
         if not text and wired is None:
@@ -1571,10 +1591,21 @@ class MaskOpsMEC:
         if not isinstance(target_a, torch.Tensor):
             return tuple(raw)
         B, H, W = target_a.shape[0], target_a.shape[-2], target_a.shape[-1]
+        Bf = int(kw["image"].shape[0]) if isinstance(kw.get("image"), torch.Tensor) else B
+        s0, s1 = rng if rng is not None else (0, Bf)
+        saved_pg = getattr(self, "_pre_graded", None)
         if wired is not None:
-            src, how = wired, "exclude_mask (wired)"
+            src, how = _picks.slice_frames(wired, s0, s1, Bf), "exclude_mask (wired)"
         else:
             k2 = dict(kw)
+            if (s0, s1) != (0, Bf):                  # L9.547 S1: the protect run renders the same frames as pass 1
+                for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
+                    k2[name] = _picks.slice_frames(k2.get(name), s0, s1, Bf)
+                k2["start_frame"] = max(0, int(k2.get("start_frame") or 0) - s0)
+                if int(k2.get("end_frame") if k2.get("end_frame") is not None else -1) >= 0:
+                    k2["end_frame"] = max(0, int(k2["end_frame"]) - s0)
+                k2["frame_annotation"] = min(max(0, int(k2.get("frame_annotation") or 0) - s0), s1 - s0 - 1)
+                self._pre_graded = _picks.slice_frames(saved_pg, s0, s1, Bf)
             k2.update(text_prompt=text, sec_text_prompt=text, positive_coords="", negative_coords="",
                       pos_points="", neg_points="", pos_bbox=None, neg_bbox=None, normal_bbox=None,
                       external_mask=None, external_trimap=None, holdout_mask=None, core_mask=None, picks="",
@@ -1590,9 +1621,11 @@ class MaskOpsMEC:
                                    f"(SAM 3.1 / SeC) or wire exclude_mask.") from exc
             finally:
                 self._w2 = saved
+                self._pre_graded = saved_pg
             idx = _four_step.parse_indices(four.get("exclude_indices"))
             src = _four_step.select_objects(ex[17] if len(ex) > 17 else None, ex[0], B, idx)
             how = f"text {text!r}" + (f" objects {idx}" if idx else "")
+        soft = bool(isinstance(src, torch.Tensor) and ((src > 0) & (src < 1)).any())
         excl = _four_step.prepare_exclusion(src, (H, W), B, four.get("exclude_threshold", 0.5),
                                             four.get("exclude_expand", 0), bool(four.get("exclude_fill_holes", True)))
         mode = str(four.get("exclude_mode") or "subtract")
@@ -1600,10 +1633,37 @@ class MaskOpsMEC:
         if isinstance(target_m, torch.Tensor) and tuple(target_m.shape[-2:]) == (H, W):
             raw[0] = _four_step.combine(target_m, excl.to(target_m.device), mode)
         raw[1] = _four_step.combine(target_a, excl.to(target_a.device), mode)
+        self._remake_fg(raw, image_run if image_run is not None else kw.get("image"), bool(kw.get("premultiply", True)))
         self._w2.setdefault("notes", []).append(
-            f"pass 2 protect: {mode} {how}, {float(excl.mean()) * 100:.1f}% of the frame (mask + alpha; preview "
-            f"and foreground keep the pass-1 matte)")
+            f"pass 2 protect: {mode} {how}, {float(excl.mean()) * 100:.1f}% of the frame (mask, alpha, preview "
+            f"and foreground)")
+        if len(raw) > 7 and isinstance(raw[7], str):     # L9.547 S6: exclude_threshold only acts on a soft mask
+            raw[7] = _with_info_key(tuple(raw), "exclude", {"threshold_effective": soft,
+                                                             "threshold": float(four.get("exclude_threshold", 0.5))})[7]
         return tuple(raw)
+
+    @staticmethod
+    def _remake_fg(raw, image, premultiply):
+        """L9.547 S6: preview (2, when premultiplied) and foreground (18) re-made from the protected alpha, the same
+        way _execute_impl makes them (despilled plate x alpha). ``raw`` is a list, changed in place."""
+        a = raw[1]
+        if not isinstance(a, torch.Tensor) or a.ndim != 3:
+            return
+        img = raw[8] if len(raw) > 8 and isinstance(raw[8], torch.Tensor) and raw[8].ndim == 4 \
+            and tuple(raw[8].shape[:3]) == tuple(a.shape) else None
+        if img is None and isinstance(image, torch.Tensor) and tuple(image.shape[:3]) == tuple(a.shape):
+            img = image
+        if img is None:
+            return
+        for i in ((2, 18) if premultiply else (18,)):
+            t = raw[i] if i < len(raw) else None
+            if not isinstance(t, torch.Tensor) or t.ndim != 4 or tuple(t.shape[:3]) != tuple(a.shape):
+                continue
+            fg = (img[..., :3].to(t.device, t.dtype) * a.to(t.device, t.dtype)[..., None]).clamp(0, 1)
+            if t.shape[-1] == 4:
+                fg = torch.cat([fg, a.to(t.device, t.dtype)[..., None]], -1)
+            if fg.shape == t.shape:
+                raw[i] = fg
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
                 precision, attention, offload, subject_preset,

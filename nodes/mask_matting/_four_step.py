@@ -37,7 +37,9 @@ def appended_inputs() -> dict:
             "tooltip": "Protect: comma-separated object indices to keep from the protect segmentation, e.g. "
                        "'0,1,2'. Empty = all objects found."}),
         "exclude_threshold": ("FLOAT", {**p, "default": 0.5, "min": 0.05, "max": 0.95, "step": 0.05,
-            "tooltip": "Protect: the protect mask is made 0/1 at this level before it is combined."}),
+            "tooltip": "Protect: the protect mask is made 0/1 at this level before it is combined. It only changes "
+                       "anything for a soft (non 0/1) mask, e.g. a wired soft exclude_mask; it does not set the "
+                       "SAM 3 detection score (info.exclude.threshold_effective says whether it acted)."}),
         "exclude_expand": ("INT", {**p, "default": 0, "min": -128, "max": 128, "step": 1,
             "tooltip": "Protect: grow (+) or shrink (-) the protect mask in pixels before it is combined."}),
         "exclude_fill_holes": ("BOOLEAN", {**p, "default": True,
@@ -185,7 +187,10 @@ def prepare_exclusion(m: torch.Tensor, hw, B: int, threshold=0.5, grow=0, holes=
     if tuple(x.shape[-2:]) != tuple(hw):
         x = F.interpolate(x.unsqueeze(1), size=tuple(hw), mode="bilinear", align_corners=False).squeeze(1)
     if x.shape[0] != B:
-        x = x[:1].expand(B, -1, -1) if x.shape[0] == 1 or x.shape[0] < B else x[:B]
+        if x.shape[0] != 1:  # L9.547 S1: a clip of another length never lines up frame by frame (was x[:B])
+            raise ValueError(f"MaskOpsMEC Protect: the protect mask has {x.shape[0]} frames but the run has {B}; "
+                             "wire a one-frame mask or one with a frame per rendered frame.")
+        x = x.expand(B, -1, -1)
     x = (x >= float(threshold)).float()
     if holes:
         x = fill_holes(x)
