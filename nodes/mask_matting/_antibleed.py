@@ -181,6 +181,13 @@ def _window(t: int, B: int, k: int, same_shot) -> List[int]:
                     lo -= 1
                 else:
                     down_ok = False
+    # L9.547 carry: a cut / clip edge can leave an even count; a median needs an odd one, so drop the end farthest
+    # from t (never t itself) down to the largest odd count
+    if (hi - lo + 1) % 2 == 0:
+        if (hi - t) >= (t - lo):
+            hi -= 1
+        else:
+            lo += 1
     return list(range(lo, hi + 1))
 
 

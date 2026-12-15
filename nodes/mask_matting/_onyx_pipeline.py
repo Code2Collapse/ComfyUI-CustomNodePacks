@@ -445,7 +445,10 @@ def seed_all_objects(
     img_bhwc: torch.Tensor,
     seg_one_fn: Callable,
     external_mask: Optional[torch.Tensor],
+    seed_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
 ) -> List[Dict[str, Any]]:
+    """L9.547 carry: ``seed_masks`` {(obj id, frame): HxW} = the viewer's seed with its paint / erase / negative boxes
+    (_picks.seed_edits + hero_mask); a tracker that takes masks is seeded with it there. None = as before."""
     B, H, W, _ = img_bhwc.shape
     calls: List[Dict[str, Any]] = []
     items: List[Tuple[int, KeyframeSpec]] = []
@@ -457,6 +460,15 @@ def seed_all_objects(
     items.sort(key=lambda t: (t[1].frame, t[0]))
     for obj_id, kf in items:
         _ic_check()  # L9.547: Stop within one frame
+        hero = seed_masks.get((int(obj_id), int(kf.frame))) if seed_masks else None
+        if hero is not None and hasattr(model, "add_mask"):
+            if int(np.sum(np.asarray(hero) > 0.5)) < 1:
+                raise ValueError(f"Object {obj_id}: the brush / erase edits leave nothing of the subject on frame "
+                                 f"{kf.frame}. Paint over the subject or remove an erase stroke in the viewer.")
+            model.add_mask(state, frame_idx=int(kf.frame), mask=hero, obj_id=int(obj_id))
+            calls.append({"obj_id": obj_id, "frame": int(kf.frame), "kind": "picks+edits→mask", "n_points": 0,
+                          "labels": []})
+            continue
         if kf.neg_box is not None and hasattr(model, "add_mask") and kf.mask_source != "input":
             # L9.156: the seed mask with the negative box subtracted (segment_union's neg_bbox), given to a tracker
             # that takes masks (core SAM 3); a points-only tracker has no counterpart for a negative box
@@ -562,6 +574,7 @@ def propagate_objects(
     H: int,
     W: int,
     merge_info: Optional[Dict[str, Any]] = None,
+    seed_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
 ) -> Tuple[torch.Tensor, Dict[int, float]]:
     enabled = _enabled_objects(scene)
     if not enabled:
@@ -571,8 +584,11 @@ def propagate_objects(
     coarse = torch.zeros((O, B, H, W), dtype=torch.float32)
     scores: Dict[int, float] = {o.id: 0.0 for o in enabled}
     earliest, latest = _keyframe_bounds(scene)
-    start_fwd = max(earliest, scene.tracking.start_frame)
-    start_fwd = _clamp_frame(start_fwd, B)
+    # L9.547 carry (R7): the forward pass starts on the earliest seed. A start_frame past it used to skip the seed
+    # frame, so the tracker had no prompt and tracked nothing (identical whenever start_frame <= earliest).
+    start_fwd = _clamp_frame(earliest, B)
+    if int(scene.tracking.start_frame) > earliest and isinstance(merge_info, dict):
+        merge_info["start_frame_clamped"] = [int(scene.tracking.start_frame), int(earliest)]
     start_bwd = _clamp_frame(latest, B)
     direction = scene.tracking.direction
     if direction == "auto":                                # L9.462: a mid-clip seed reaches frame 0 and the end
@@ -637,6 +653,16 @@ def propagate_objects(
     if direction == "both":
         coarse = merge_bidirectional(coarse, seen_fwd, target, seen, enabled,
                                      mode=getattr(scene.tracking, "merge", "nearest"), stats=merge_info)
+    if seed_masks:                                         # L9.547 carry (R5): the seed frame keeps the seed
+        for (oid, f), hero in seed_masks.items():
+            if int(oid) not in id_to_idx or not (0 <= int(f) < B):
+                continue
+            h = torch.from_numpy((np.asarray(hero, np.float32) >= 0.5).astype(np.float32))
+            if tuple(h.shape) != (H, W):
+                import torch.nn.functional as F
+                h = (F.interpolate(h[None, None], size=(H, W), mode="nearest")[0, 0] >= 0.5).float()
+            oi = id_to_idx[int(oid)]
+            coarse[oi, int(f)] = torch.maximum(coarse[oi, int(f)], h)
 
     return coarse, scores
 
@@ -724,13 +750,34 @@ def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tens
     return out
 
 
-def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float) -> torch.Tensor:
+#: L9.547 carry: the unknown band (px each side) on hard, static edges when hard_edge_band is on
+HARD_EDGE_BAND_PX = 2
+
+
+def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band: bool = False) -> torch.Tensor:
+    """Per-object trimaps: a band of band_px around the coarse edge is unknown. hard_edge_band (L9.547 carry, the
+    "Crisp Skin / Binary" toggle): where the coarse edge does not move between neighbouring frames (static; a single
+    frame counts as static) the band is HARD_EDGE_BAND_PX instead - the tracker's binary edges are hard by
+    construction, so a static one needs no wide matting band. Moving edges keep the full band. Off = as before."""
     O, B, H, W = coarse_obhw.shape
     band = band_px(H, W, band_scale)
     flat = (coarse_obhw > 0.5).float().reshape(O * B, 1, H, W)
     fg = morph_erode(flat, band).reshape(O, B, H, W)
     outer = morph_dilate(flat, band).reshape(O, B, H, W)
     unknown = (outer - fg).clamp(0, 1)
+    if hard_edge_band:
+        nb = min(band, HARD_EDGE_BAND_PX)
+        fg2 = morph_erode(flat, nb).reshape(O, B, H, W)
+        unk2 = (morph_dilate(flat, nb).reshape(O, B, H, W) - fg2).clamp(0, 1)
+        f4 = flat.reshape(O, B, H, W)
+        moved = torch.zeros_like(f4)
+        if B > 1:
+            d = (f4[:, 1:] != f4[:, :-1]).float()
+            moved[:, 1:] = torch.maximum(moved[:, 1:], d)
+            moved[:, :-1] = torch.maximum(moved[:, :-1], d)
+        moving = morph_dilate(moved.reshape(O * B, 1, H, W), band).reshape(O, B, H, W) > 0.5
+        fg = torch.where(moving, fg, fg2)
+        unknown = torch.where(moving, unknown, unk2)
     return (fg + unknown * 0.5).clamp(0, 1)
 
 
@@ -1035,6 +1082,51 @@ def ensure_sam31_video_model(
     return seg, seg._video_predictor.model
 
 
+def _seed_edits_fp(seed_edits: Dict[Tuple[int, int], Dict[str, Any]]) -> str:
+    """A stage-cache key part for the seed edits (a moved stroke = a new key)."""
+    import hashlib
+    import json
+    data = sorted([[int(k[0]), int(k[1]), v] for k, v in seed_edits.items()], key=lambda r: (r[0], r[1]))
+    return hashlib.sha1(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _seed_detector(seg_inst, seg_one_fn) -> Callable:
+    """detect(frame_hwc, pos, neg, boxes) -> [HxW masks] the way the viewer detects (nodes/c2c_viewer/detect.py:
+    every object core SAM 3 returns for the clicks + each box on its own; the viewer shows their union). Without
+    core SAM 3: the segmenter's one-mask call per box, unioned."""
+    core = getattr(seg_inst, "_core", None) if seg_inst is not None else None
+    if core is not None and hasattr(core, "detect"):
+        def _det(frame, pos, neg, boxes):
+            objs = core.detect(frame, "", [tuple(p) for p in pos], [tuple(p) for p in neg],
+                               [tuple(b) for b in boxes])
+            return [np.asarray(o["mask"], np.float32) for o in objs if np.asarray(o["mask"]).max() > 0.5]
+        return _det
+
+    def _one(frame, pos, neg, boxes):
+        pos = [(float(x), float(y)) for x, y in pos]
+        neg = [(float(x), float(y)) for x, y in neg]
+        return [np.asarray(seg_one_fn(frame, pos, neg, tuple(b) if b is not None else None, None, "")[0], np.float32)
+                for b in (boxes or [None])]
+    return _one
+
+
+def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], Dict[str, Any]],
+                     detect: Callable) -> Dict[Tuple[int, int], np.ndarray]:
+    """{(obj id, frame): hero mask} - the union of the viewer's detections with the paint / erase / negative boxes."""
+    from . import _picks
+    B, H, W, _ = img_bhwc.shape
+    out: Dict[Tuple[int, int], np.ndarray] = {}
+    for (oid, f), e in sorted(seed_edits.items()):
+        if not (0 <= int(f) < B):
+            continue
+        _ic_check()
+        frame = img_bhwc[int(f)].cpu().numpy()
+        masks = detect(frame, e.get("pos") or [], e.get("neg") or [], e.get("boxes") or []) \
+            if (e.get("pos") or e.get("boxes")) else []
+        out[(int(oid), int(f))] = _picks.hero_mask(masks, e, H, W)
+    return out
+
+
 def run_onyx_pipeline(
     img_bhwc: torch.Tensor,
     *,
@@ -1065,6 +1157,9 @@ def run_onyx_pipeline(
     motion_blur_band: bool = False,
     bidirectional_merge: str = "nearest",
     object_order: str = OBJECT_ORDERS[0],
+    seed_edits: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None,
+    seed_detect_fn: Optional[Callable] = None,
+    hard_edge_band: bool = False,
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -1089,14 +1184,16 @@ def run_onyx_pipeline(
             _sc.fingerprint(external_mask) if any(kf.mask_source for o in enabled for kf in o.keyframes) else "",
             str(sam31_model_name or ""), _sc.installed("sam3.1"), str(device), str(precision), str(attention),
             str(offload), f"injected:{id(video_model)}" if video_model is not None else "",
-            f"seg_one:{id(seg_one_fn)}" if seg_one_fn is not None else "")
+            f"seg_one:{id(seg_one_fn)}" if seg_one_fn is not None else "",
+            *([f"edits:{_seed_edits_fp(seed_edits)}"] if seed_edits else []))
         mat_tag = (matter_key or "none").split("  [")[0].strip()
         edge_key = _sc.make_key(
             "onyx.edge", track_key, mat_tag, str(matter_model or ""),
             _sc.installed(getattr(matter_cls, "MODELS_KEY", "") or ""), float(band_scale), int(matte_tile),
             bool(temporal_stabilise), str(post_refine), int(refine_radius), int(refine_iterations),
             _sc.fingerprint(external_trimap), "mb" if motion_blur_band else "",
-            f"injected:{id(matter_instance)}" if matter_instance is not None else "")
+            f"injected:{id(matter_instance)}" if matter_instance is not None else "",
+            *(["hard_edge_band"] if hard_edge_band else []))
         cached_edge = stage_cache.get(edge_key)
         if cached_edge is not None:
             pipeline_info.update(cached_edge["info"])
@@ -1114,7 +1211,7 @@ def run_onyx_pipeline(
                 auto_download=auto_download, band_scale=band_scale, matte_tile=matte_tile,
                 temporal_stabilise=temporal_stabilise, post_refine=post_refine, matter_instance=matter_instance,
                 external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
-                motion_blur_band=motion_blur_band)
+                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
             pipeline_info.update(edge_info)
             stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
                                        "trimaps": trimaps, "alpha_o": alpha_o,
@@ -1166,16 +1263,21 @@ def run_onyx_pipeline(
         offload_video_to_cpu=(B >= 8),
     )
     try:
+        seed_masks = None
+        if seed_edits:                                     # L9.547 carry: the viewer's seed + its edits (R1 / R2)
+            seed_masks = build_seed_masks(img_bhwc, seed_edits, seed_detect_fn or _seed_detector(seg_inst, seg_one_fn))
+            pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
         seed_calls = seed_all_objects(
             model, state, scene,
             img_bhwc=img_bhwc,
             seg_one_fn=seg_one_fn,
             external_mask=external_mask,
+            seed_masks=seed_masks,
         )
         pipeline_info["seed_calls"] = seed_calls
         merge_info: Dict[str, Any] = {}
         coarse, obj_scores = propagate_objects(
-            model, state, scene, B=B, H=H, W=W, merge_info=merge_info,
+            model, state, scene, B=B, H=H, W=W, merge_info=merge_info, seed_masks=seed_masks,
         )
         if merge_info:
             pipeline_info["bidirectional_merge"] = merge_info
@@ -1202,7 +1304,7 @@ def run_onyx_pipeline(
                     pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
-                                                "core_tracking", "bidirectional_merge")
+                                                "core_tracking", "bidirectional_merge", "seed_edits")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
@@ -1211,7 +1313,7 @@ def run_onyx_pipeline(
         band_scale=band_scale, matte_tile=matte_tile, temporal_stabilise=temporal_stabilise,
         post_refine=post_refine, matter_instance=matter_instance,
         external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
-                motion_blur_band=motion_blur_band)
+                motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band)
     pipeline_info.update(edge_info)
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
@@ -1235,11 +1337,15 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
 
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,
                auto_download, band_scale, matte_tile, temporal_stabilise, post_refine, matter_instance,
-               external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False):
+               external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False,
+               hard_edge_band=False):
     """The edge stage: per-object trimaps, the matter (tiled), temporal stabilising. Returns (alpha_o, trimaps,
     info); info carries the model-free matter note when the chosen matter is not installed."""
     info: Dict[str, Any] = {}
-    trimaps = trimap_resaware(coarse, band_scale)
+    trimaps = trimap_resaware(coarse, band_scale, hard_edge_band=hard_edge_band) if hard_edge_band else \
+        trimap_resaware(coarse, band_scale)
+    if hard_edge_band:
+        info["hard_edge_band"] = {"px": HARD_EDGE_BAND_PX}
     if motion_blur_band and B > 1:
         trimaps, info["motion_blur_band"] = widen_band_for_motion(trimaps, coarse, img_bhwc, band_scale)
     if external_trimap is not None:

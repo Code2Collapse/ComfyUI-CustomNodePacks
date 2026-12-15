@@ -407,7 +407,7 @@ def _finish_pass(raw, four, edge_threshold=0.5, edge_feather=0.0):
 
 def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
                   antibleed=("off", 0.0, 0.0), image=None):
-    """L9.547 S2/S3: the one finishing function (MaskOpsMEC and MaskOpsStudioMEC, which delegates to it). Order:
+    """L9.547 S2/S3: the one finishing function (MaskOpsMEC). Order:
     pass 4, then the S3 anti-bleed stack (chroma_guard -> edge_snap -> temporal_median, see _antibleed), then the
     S2 anti-speck stack on mask / alpha (and the foreground gate), then binary_mask is made from the cleaned alpha;
     comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck so the specks it creates or
@@ -818,7 +818,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "refine_mode", "trimap_band_px",                                              # + L9.530 a
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
-                      + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES   # + L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
+                      + ("hard_edge_band",)   # + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1320,6 +1321,12 @@ class MaskOpsMEC:
                 **_cleanup.appended_inputs(),
                 # L9.547 S3 (2026-12-15): appended last; off / 0 = exactly as before
                 **_antibleed.appended_inputs(),
+                # L9.547 carry (2026-12-15): appended last; False = exactly as before
+                "hard_edge_band": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "ONYX: shrink the unknown trimap band to about 2 px on hard, static edges (crisp "
+                               "skin / binary look); moving edges keep the full band. Off = as before.",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1437,14 +1444,14 @@ class MaskOpsMEC:
                 pre_grade_mode="off", pre_lift=0.0, pre_gamma=1.0, pre_gain=1.0, pre_saturation=1.0,
                 propagate_mode="off", interface_band_px=0, interface_feather_px=0.0,
                 min_blob_px=0, keep_largest_n=0, max_hole_px=0,
-                temporal_median="off", edge_snap=0.0, chroma_guard=0.0):
+                temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band",)
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1456,6 +1463,7 @@ class MaskOpsMEC:
         four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
         self._obj_order = str(object_order or _ONYX_OBJECT_ORDERS[0])        # read by the ONYX call (L9.463 P4)
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
+        self._hard_edge = bool(hard_edge_band)                               # read by the ONYX call (L9.547 carry)
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
@@ -1839,7 +1847,9 @@ class MaskOpsMEC:
                 args["external_mask"] = None             # ONYX reads external_mask as a mask PROMPT
                 ignored.append("external_mask")
             first = pr.frame
-            if _onyx and kf_re:
+            # L9.547 carry (R4): paint / erase / negative boxes go through the scene so the tracker is seeded with them
+            _edits = _onyx and not _segment and pr.has_edits
+            if _onyx and (kf_re or _edits):
                 # wave 3: one tracker session, each positive object re-seeded at every keyframe it is marked on
                 scene, plan = _picks.scene_json(
                     sel, W, H, start, stop - start, direction=str(args.get("tracking_direction") or "forward"),
@@ -1849,11 +1859,19 @@ class MaskOpsMEC:
                     scene["tracking"]["direction"] = "both"
                 args["scene_prompts"] = json.dumps(scene)
                 used = sorted({f for fs in plan.values() for f in fs if f != sel.frame})
-                kf_info = {"used": used, "how": "onyx: one tracker session, each object re-seeded at its keyframes",
-                           "objects": {str(k): v for k, v in plan.items()}}
-                notes.append(f"keyframe{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} re-prompt the "
-                             f"tracker (ONYX, {len(plan)} object{'s' if len(plan) != 1 else ''}; each object is "
-                             "tracked from each of its keyframes to the next)")
+                if kf_re:
+                    kf_info = {"used": used, "how": "onyx: one tracker session, each object re-seeded at its "
+                               "keyframes", "objects": {str(k): v for k, v in plan.items()}}
+                    notes.append(f"keyframe{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} re-prompt the "
+                                 f"tracker (ONYX, {len(plan)} object{'s' if len(plan) != 1 else ''}; each object is "
+                                 "tracked from each of its keyframes to the next)")
+                if _edits:
+                    _seed = _picks.seed_edits(sel, W, H, start, stop - start, plan)
+                    if _seed:
+                        args["_seed_edits"] = _seed
+                        notes.append("the paint / erase strokes and negative boxes on the seed frame(s) "
+                                     f"{', '.join(str(f + start) for f in sorted({k[1] for k in _seed}))} seed the "
+                                     "tracker (the subject as the viewer showed it, with your edits)")
             if first > 0 and str(args.get("tracking_direction")) == "forward":
                 args["tracking_direction"] = "bidirectional"
                 notes.append(f"tracking_direction forward -> bidirectional: the subject was picked on frame "
@@ -1888,6 +1906,7 @@ class MaskOpsMEC:
         if sel.model and not model_path:
             notes.append(f"the viewer's detection model {sel.model} is not on this machine - the node's own "
                          "model choice is used")
+        _seed_e = args.pop("_seed_edits", None)
         cache = _stage_cache.get_cache()
         viewer = {
             "cache": cache,
@@ -1902,6 +1921,8 @@ class MaskOpsMEC:
             notes.extend(pr.notes)                   # v2: negative boxes, strokes, keyframe edits
         if kf_info is not None:
             viewer["info"]["keyframes"] = kf_info
+        if _seed_e:
+            viewer["seed_edits"] = _seed_e
         edit = (lambda o: o) if _segment else (lambda o: _apply_pick_edits(o, pr, args["image"]))
         self._pre_graded = _pg
         try:
@@ -2241,6 +2262,8 @@ class MaskOpsMEC:
                     motion_blur_band=bool(getattr(self, "_motion_band", False)),
                     bidirectional_merge=str(getattr(self, "_bidir_merge", "nearest")),
                     object_order=str(getattr(self, "_obj_order", _ONYX_OBJECT_ORDERS[0])),
+                    seed_edits=(_viewer or {}).get("seed_edits"),
+                    hard_edge_band=bool(getattr(self, "_hard_edge", False)),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),
