@@ -259,3 +259,13 @@ Vendored third-party packages (under third_party/):
                 CC BY-NC 4.0 (Bria AI, non-commercial) and downloaded by the user by hand. The boundary-band fusion in
                 nodes/mask_matting/_wave2.py follows AusBoss's idea (matte only near the pick's edge) with its own
                 plain grow / shrink band; no AusBoss outline code is used.
+
+  * ComfyUI-FrameMaskEditor exclude-tracking guards (nodes/mask_matting/_onyx_pipeline.py group_cut_masks /
+    seed_cut_objects / guard_cut_track / subtract_cut_objects; L9.547 P0CUT)
+      Author:   Durjai Kandepi (dhhs05)
+      Source:   https://github.com/dhhs05/ComfyUI-FrameMaskEditor (nodes.py, negative distractor tracking with
+                runaway-area and positive-subject collision guards)
+      License:  MIT, Copyright (c) 2026 Durjai Kandepi
+      Usage:    Mask + Matting ONYX: every viewer cut region is tracked as its own object and subtracted from the
+                subject per frame; runaway / colliding frames are rejected and a cut that drifts on 30 % or more
+                of its frames is kept on its own frame only. Logic re-implemented on torch; no FME UI code used.

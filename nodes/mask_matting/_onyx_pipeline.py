@@ -576,8 +576,12 @@ def propagate_objects(
     W: int,
     merge_info: Optional[Dict[str, Any]] = None,
     seed_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+    extra: Optional[Dict[int, torch.Tensor]] = None,
 ) -> Tuple[torch.Tensor, Dict[int, float]]:
+    """``extra`` {tracker obj id: (B, H, W) zeros}: objects seeded outside the scene (L9.547 P0CUT cut objects); their
+    masks are written there (the first pass that reaches a frame wins), never into the scene's planes."""
     enabled = _enabled_objects(scene)
+    extra_seen: Dict[int, set] = {int(k): set() for k in (extra or {})}
     if not enabled:
         raise ValueError("No enabled objects to propagate.")
     O = len(enabled)
@@ -609,6 +613,17 @@ def propagate_objects(
             return
         for j, oid in enumerate(obj_ids):
             oid = int(oid)
+            if extra and oid in extra and oid not in id_to_idx:
+                if frame_idx in extra_seen[oid] or not (0 <= frame_idx < B):
+                    continue
+                m = torch.from_numpy(_output_mask_at(masks, j).astype(np.float32))
+                if tuple(m.shape) != (H, W):
+                    import torch.nn.functional as F
+                    m = (F.interpolate(m[None, None], size=(H, W), mode="bilinear",
+                                       align_corners=False)[0, 0] > 0.5).float()
+                extra[oid][frame_idx] = m
+                extra_seen[oid].add(frame_idx)
+                continue
             if oid not in id_to_idx:
                 continue
             oi = id_to_idx[oid]
@@ -1159,6 +1174,125 @@ def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W
     return out
 
 
+# ── L9.547 P0CUT: each cut region tracked as its own object and subtracted from its subject on every frame ─────────
+# PORTED FROM: https://github.com/dhhs05/ComfyUI-FrameMaskEditor (MIT, Copyright (c) 2026 Durjai Kandepi - see NOTICE)
+#   nodes.py "Negative Distractor Tracking with Runaway-Area & Positive-Subject Collision Guards": per-frame runaway
+#   area and subject-collision rejection, and the collapse to local-only when >= 30 % of the tracked frames are
+#   rejected. Thresholds here are the ones the owner set for P0CUT (3.5 x seed area, half the frame, 0.6 overlap).
+#: at most this many cut objects per subject in one tracker session; more cuts are grouped by position
+CUT_MAX_OBJECTS = 12
+CUT_GROW_MAX = 3.5
+CUT_FRAME_MAX = 0.5
+CUT_SUBJECT_OVERLAP_MAX = 0.6
+CUT_REJECT_LOCAL = 0.30
+#: a subject smaller than this (px) is not used for the collision guard (FME: 80)
+CUT_SUBJECT_MIN_AREA = 80
+
+
+def group_cut_masks(masks: Sequence[np.ndarray], limit: int = CUT_MAX_OBJECTS) -> List[Tuple[List[int], np.ndarray]]:
+    """[(cut indices, union mask)]: one group per non-empty cut, or, past ``limit``, ``limit`` groups of cuts next to
+    each other (sorted by centroid row, then column, cut into equal runs)."""
+    items = []
+    for i, m in enumerate(masks):
+        b = np.asarray(m, np.float32) >= 0.5
+        if b.any():
+            ys, xs = np.nonzero(b)
+            items.append((float(ys.mean()), float(xs.mean()), i, b))
+    if len(items) > limit:
+        items.sort(key=lambda t: (t[0], t[1]))
+    n = len(items)
+    groups = []
+    k = min(n, limit)
+    for g in range(k):
+        part = items[g * n // k:(g + 1) * n // k]
+        u = np.zeros_like(part[0][3])
+        for it in part:
+            u |= it[3]
+        groups.append(([it[2] for it in part], u.astype(np.float32)))
+    return groups
+
+
+def seed_cut_objects(model, state, scene: SceneSpec, img_bhwc: torch.Tensor,
+                     seed_edits: Dict[Tuple[int, int], Dict[str, Any]], detect: Callable) -> List[Dict[str, Any]]:
+    """Seed every cut region of a cut seed (seed_edits entries with ``cuts``) as its own tracker object, ids after the
+    scene's. [{"id", "target" (scene obj id), "frame", "seed" HxW, "cuts" [indices]}]; [] when the tracker takes no
+    masks."""
+    if not hasattr(model, "add_mask"):
+        return []
+    B, H, W, _ = img_bhwc.shape
+    ids = {o.id for o in scene.objects}
+    next_id = max(ids, default=0) + 1
+    out: List[Dict[str, Any]] = []
+    for (oid, f), e in sorted(seed_edits.items()):
+        if not e.get("cuts") or int(oid) not in ids or not (0 <= int(f) < B):
+            continue
+        frame = img_bhwc[int(f)].cpu().numpy()
+        for idxs, m in group_cut_masks(cut_masks(frame, e["cuts"], detect, H, W)):
+            model.add_mask(state, frame_idx=int(f), mask=m, obj_id=int(next_id))
+            out.append({"id": int(next_id), "target": int(oid), "frame": int(f), "seed": m, "cuts": idxs})
+            next_id += 1
+    return out
+
+
+def guard_cut_track(seq: torch.Tensor, seed: np.ndarray, frame: int, subject: torch.Tensor) -> Tuple[torch.Tensor,
+                                                                                                    Dict[str, Any]]:
+    """One tracked cut object (B, H, W) with its runaway / collision frames emptied, or local-only (its seed frame)
+    when CUT_REJECT_LOCAL of its tracked frames were rejected. ``subject`` (B, H, W) = the object it cuts from."""
+    B, H, W = seq.shape
+    sd = torch.from_numpy((np.asarray(seed, np.float32) >= 0.5).astype(np.float32))
+    seed_area = float(sd.sum())
+    frame_area = float(H * W)
+    out = (seq >= 0.5).float()
+    rejected, tracked = [], 0
+    for t in range(B):
+        if t == frame:
+            out[t] = sd
+            continue
+        eb = out[t] >= 0.5
+        area = float(eb.sum())
+        if area < 1.0:
+            continue
+        tracked += 1
+        why = None
+        if area > CUT_GROW_MAX * seed_area or area >= CUT_FRAME_MAX * frame_area:
+            why = "area"
+        else:
+            sb = subject[t] >= 0.5
+            s_area = float(sb.sum())
+            if s_area >= CUT_SUBJECT_MIN_AREA and float((eb & sb).sum()) / s_area >= CUT_SUBJECT_OVERLAP_MAX:
+                why = "subject"
+        if why:
+            out[t] = 0.0
+            rejected.append([t, why])
+    local = tracked > 0 and len(rejected) / tracked >= CUT_REJECT_LOCAL
+    if local:
+        out.zero_()
+        out[frame] = sd
+    return out, {"seed_area": int(seed_area), "tracked_frames": tracked, "rejected": rejected, "local_only": local}
+
+
+def subtract_cut_objects(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Sequence[Dict[str, Any]],
+                         tracks: Dict[int, torch.Tensor]) -> Tuple[torch.Tensor, List[Dict[str, Any]]]:
+    """target[t] = subject[t] * (1 - max over its guarded cut objects[t]), on every frame."""
+    if not cut_objs:
+        return coarse, []
+    idx = {o.id: i for i, o in enumerate(_enabled_objects(scene))}
+    report = []
+    by_target: Dict[int, torch.Tensor] = {}
+    for c in cut_objs:
+        if c["target"] not in idx:
+            continue
+        oi = idx[c["target"]]
+        g, info = guard_cut_track(tracks[c["id"]], c["seed"], c["frame"], coarse[oi])
+        cur = by_target.get(oi)
+        by_target[oi] = g if cur is None else torch.maximum(cur, g)
+        report.append({"obj_id": c["id"], "target": c["target"], "cuts": list(c["cuts"]), **info})
+    out = coarse.clone()
+    for oi, cut in by_target.items():
+        out[oi] = out[oi] * (1.0 - cut)
+    return out, report
+
+
 #: L9.547 P0CUT: the seed frame's alpha must overlap the viewer's seed at least this much (IoU), or the seed is enforced
 SEED_IOU_MIN = 0.70
 
@@ -1349,8 +1483,10 @@ def run_onyx_pipeline(
     gate_masks: Dict[Tuple[int, int], np.ndarray] = {}
     try:
         seed_masks = None
+        cut_objs: List[Dict[str, Any]] = []
         if seed_edits:                                     # L9.547 carry: the viewer's seed + its edits (R1 / R2)
-            seed_masks = build_seed_masks(img_bhwc, seed_edits, seed_detect_fn or _seed_detector(seg_inst, seg_one_fn))
+            _det = seed_detect_fn or _seed_detector(seg_inst, seg_one_fn)
+            seed_masks = build_seed_masks(img_bhwc, seed_edits, _det)
             pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
             gate_masks = {k: seed_masks[k] for k, e in seed_edits.items()
                           if (e.get("hero") is not None or e.get("cuts")) and k in seed_masks}
@@ -1362,10 +1498,17 @@ def run_onyx_pipeline(
             seed_masks=seed_masks,
         )
         pipeline_info["seed_calls"] = seed_calls
+        if seed_edits and any(e.get("cuts") for e in seed_edits.values()):
+            cut_objs = seed_cut_objects(model, state, scene, img_bhwc, seed_edits, _det)   # L9.547 P0CUT
+        cut_tracks = {c["id"]: torch.zeros((B, H, W), dtype=torch.float32) for c in cut_objs}
         merge_info: Dict[str, Any] = {}
         coarse, obj_scores = propagate_objects(
             model, state, scene, B=B, H=H, W=W, merge_info=merge_info, seed_masks=seed_masks,
+            **({"extra": cut_tracks} if cut_tracks else {}),
         )
+        if cut_objs:
+            coarse, cut_report = subtract_cut_objects(coarse, scene, cut_objs, cut_tracks)
+            pipeline_info["cut_tracking"] = cut_report
         if merge_info:
             pipeline_info["bidirectional_merge"] = merge_info
         from .segmenters._core_sam3 import CoreVideoTracker
@@ -1391,7 +1534,7 @@ def run_onyx_pipeline(
                     pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
-                                                "core_tracking", "bidirectional_merge", "seed_edits")
+                                                "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
