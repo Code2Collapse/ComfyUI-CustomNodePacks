@@ -705,11 +705,52 @@ function openMaskOpsWindow(node, initialStep = null) {
     healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 10.5px var(--cu-font-mono); color:var(--cu-ink-soft);";
     const healthStatus = document.createElement("span");
     healthStatus.textContent = "Track Health: no run yet";
+    // L9.552 selectable metric pills (Track IoU / Edge Align / Colour Sep) — only shown when real data has those arrays
+    let activeHealthMetric = "iou";
+    let lastHealthData = null;
+    const healthMetricBar = document.createElement("div");
+    healthMetricBar.style.cssText = "display:inline-flex; gap:3px; align-items:center;";
+    healthMetricBar.hidden = true;
+    const metricBtns = new Map();
+    const repaintHealthStrip = () => {
+        if (!lastHealthData) return;
+        healthStrip.update({
+            area_per_frame: lastHealthData.area_per_frame || [],
+            iou_to_prev: lastHealthData.iou_to_prev || [],
+            edge_align: lastHealthData.edge_align || [],
+            colour_sep: lastHealthData.colour_sep || [],
+            metric: activeHealthMetric,
+        });
+        healthStrip.setCurrentFrame(selectedHealthFrame);
+        for (const [k, b] of metricBtns) {
+            const on = k === activeHealthMetric;
+            b.setAttribute("aria-pressed", String(on));
+            b.style.background = on ? "var(--cu-accent)" : "transparent";
+            b.style.color = on ? "var(--cu-on-accent, #0a0b14)" : "var(--cu-ink-soft)";
+        }
+    };
+    for (const [key, label, tip] of [
+        ["iou", "Track", "Frame-to-frame continuity (IoU + area jumps)"],
+        ["edge_align", "Edge", "L9.552 edge alignment to image gradients (green >= 1.5, amber >= 1.0, red < 1.0)"],
+        ["colour_sep", "ColSep", "L9.552 FG/BG colour separation across outline (green >= 1.5, amber >= 0.7, red < 0.7)"],
+    ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.title = tip;
+        b.style.cssText = "padding:1px 6px; border-radius:4px; border:1px solid var(--cu-edge-strong); font:600 9.5px var(--cu-font-mono); cursor:pointer; background:transparent; color:var(--cu-ink-soft);";
+        b.addEventListener("click", () => { activeHealthMetric = key; repaintHealthStrip(); });
+        metricBtns.set(key, b);
+        healthMetricBar.appendChild(b);
+    }
     let selectedHealthFrame = Number(node.__c2cViewer?.getFrame?.() ?? getW("frame_annotation")?.value ?? 0);
     const addAnchorFromBarBtn = button(`+ Anchor @ Frame ${selectedHealthFrame}`, {
         onClick: () => addAnchorAt(selectedHealthFrame),
     });
-    healthHdr.append(healthStatus, addAnchorFromBarBtn);
+    const healthLeft = document.createElement("div");
+    healthLeft.style.cssText = "display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;";
+    healthLeft.append(healthStatus, healthMetricBar);
+    healthHdr.append(healthLeft, addAnchorFromBarBtn);
     const healthStrip = createTrackHealthStrip({
         onSeek: (f) => {
             selectedHealthFrame = f;
@@ -746,6 +787,8 @@ function openMaskOpsWindow(node, initialStep = null) {
         // Reset stale Track Health when a new plate loads before any render runs for it
         if (!node.__c2cViewer?.getResultMeta?.()) {
             node.__c2cTrackHealthReady = false;
+            lastHealthData = null;
+            healthMetricBar.hidden = true;
             healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
             healthStatus.textContent = count > 0
                 ? `Track Health: no run yet (${count}f plate)`
@@ -819,6 +862,8 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (fromRun) node.__c2cTrackHealthReady = true;
         // Never paint stale server-cached bars from a previous shot before this node has actually run!
         if (!fromRun && !node.__c2cTrackHealthReady && !resMeta) {
+            lastHealthData = null;
+            healthMetricBar.hidden = true;
             healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
             healthStatus.textContent = plateCount > 0
                 ? `Track Health: no run yet (${plateCount}f plate)`
@@ -831,6 +876,8 @@ function openMaskOpsWindow(node, initialStep = null) {
             const resp = await api.fetchApi(`/c2c/maskops/track_health?id=${encodeURIComponent(execId)}`);
             const d = await resp.json();
             if (!resp.ok || !Array.isArray(d?.area_per_frame) || !d.area_per_frame.length) {
+                lastHealthData = null;
+                healthMetricBar.hidden = true;
                 healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
                 healthStatus.textContent = plateCount > 0
                     ? `Track Health: no run yet (${plateCount}f plate)`
@@ -841,16 +888,29 @@ function openMaskOpsWindow(node, initialStep = null) {
             const expectedMatch = (plateCount > 0 && gotN === plateCount)
                 || (resMeta && gotN === resMeta.count);
             if (!fromRun && plateCount > 0 && !expectedMatch) {
+                lastHealthData = null;
+                healthMetricBar.hidden = true;
                 healthStrip.update({ area_per_frame: [], iou_to_prev: [] });
                 healthStatus.textContent = `Track Health: no run yet for this ${plateCount}f shot`;
                 return;
             }
-            healthStrip.update({ area_per_frame: d.area_per_frame, iou_to_prev: d.iou_to_prev || [] });
-            healthStrip.setCurrentFrame(selectedHealthFrame);
+            lastHealthData = d;
+            const hasExtra = (Array.isArray(d.edge_align) && d.edge_align.length > 0)
+                || (Array.isArray(d.colour_sep) && d.colour_sep.length > 0);
+            healthMetricBar.hidden = !hasExtra;
+            if (!hasExtra) activeHealthMetric = "iou";
+            repaintHealthStrip();
             const bad = (d.iou_to_prev || []).filter((v, i) => i > 0 && Number(v) < 0.65).length;
             const anch = Array.isArray(d.anchors) && d.anchors.length ? ` · anchors: [${d.anchors.join(",")}]` : "";
             const shotNote = plateCount > 0 && gotN < plateCount ? ` / ${plateCount}f` : "";
-            healthStatus.textContent = `Track Health: ${gotN}f${shotNote} · ${bad} jump(s)${anch}`;
+            const avg = (arr) => {
+                const xs = (arr || []).map(Number).filter((v) => Number.isFinite(v) && v > 0);
+                return xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(2) : null;
+            };
+            const eaAvg = avg(d.edge_align);
+            const csAvg = avg(d.colour_sep);
+            const qNote = `${eaAvg ? ` · edge ${eaAvg}` : ""}${csAvg ? ` · sep ${csAvg}` : ""}`;
+            healthStatus.textContent = `Track Health: ${gotN}f${shotNote} · ${bad} jump(s)${qNote}${anch}`;
         } catch (_e) { /* ignore */ }
     };
 
@@ -1178,7 +1238,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const pgGammaRow = mkSlider("Gamma (Midtones)", "pre_gamma", 0.2, 4.0, 0.05);
     const pgGainRow = mkSlider("Gain (Highlights)", "pre_gain", 0.2, 4.0, 0.05);
     const pgSatRow = mkSlider("Saturation", "pre_saturation", 0.0, 3.0, 0.05);
-    let pgPreviewEnabled = String(getW("pre_grade_mode")?.value || "off") !== "off";
+    let pgPreviewEnabled = false;
     let pgSplitVal = 50;
     const pushPreGradeToViewer = () => {
         const mode = String(getW("pre_grade_mode")?.value || "off");

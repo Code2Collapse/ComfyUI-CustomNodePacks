@@ -740,25 +740,38 @@ export function createTrackHealthStrip({ onSeek } = {}) {
     let cells = [];
     let currentFrame = -1;
 
-    const update = ({ area_per_frame = [], iou_to_prev = [] } = {}) => {
-        const n = Math.max(area_per_frame.length, iou_to_prev.length);
+    const update = ({ area_per_frame = [], iou_to_prev = [], edge_align = [], colour_sep = [], metric = "iou" } = {}) => {
+        const n = Math.max(area_per_frame.length, iou_to_prev.length, edge_align.length, colour_sep.length);
         root.replaceChildren();
         cells = [];
         for (let i = 0; i < n; i++) {
             const area = Number(area_per_frame[i] ?? 0);
             const prevArea = i > 0 ? Number(area_per_frame[i - 1] ?? area) : area;
             const iou = iou_to_prev[i] !== undefined && iou_to_prev[i] !== null ? Number(iou_to_prev[i]) : null;
+            const ea = edge_align[i] !== undefined && edge_align[i] !== null ? Number(edge_align[i]) : null;
+            const cs = colour_sep[i] !== undefined && colour_sep[i] !== null ? Number(colour_sep[i]) : null;
             const areaDelta = prevArea > 1e-6 ? Math.abs(area - prevArea) / prevArea : (area > 1e-6 ? 1 : 0);
             let cls = "is-good";
-            if (area <= 1e-6) cls = "is-empty";
-            else if ((iou !== null && iou < 0.65) || areaDelta > 0.35) cls = "is-bad";
-            else if ((iou !== null && iou < 0.85) || areaDelta > 0.15) cls = "is-warn";
+            if (area <= 1e-6) {
+                cls = "is-empty";
+            } else if (metric === "edge_align" && ea !== null) {
+                if (ea < 1.0) cls = "is-bad";
+                else if (ea < 1.5) cls = "is-warn";
+            } else if (metric === "colour_sep" && cs !== null) {
+                if (cs < 0.7) cls = "is-bad";
+                else if (cs < 1.5) cls = "is-warn";
+            } else {
+                if ((iou !== null && iou < 0.65) || areaDelta > 0.35) cls = "is-bad";
+                else if ((iou !== null && iou < 0.85) || areaDelta > 0.15) cls = "is-warn";
+            }
 
             const cell = document.createElement("div");
             cell.className = `c2c-ui-health__cell ${cls}${i === currentFrame ? " is-cur" : ""}`;
             const pctArea = (area * 100).toFixed(1);
             const iouTxt = iou !== null ? ` · IoU ${iou.toFixed(2)}` : "";
-            cell.title = `Frame ${i}: mask ${pctArea}%${iouTxt}`;
+            const eaTxt = ea !== null ? ` · Edge ${ea.toFixed(2)}` : "";
+            const csTxt = cs !== null ? ` · ColSep ${cs.toFixed(2)}` : "";
+            cell.title = `Frame ${i}: mask ${pctArea}%${iouTxt}${eaTxt}${csTxt}`;
             cell.addEventListener("click", (e) => {
                 e.stopPropagation();
                 onSeek?.(i);

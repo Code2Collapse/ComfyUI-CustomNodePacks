@@ -280,6 +280,14 @@ export function createViewer(node, opts) {
     const { app, api } = opts;
     const qcMode = opts.mode === "qc";
     const runner = createRunner(api);
+    const autoRunner = createRunner(api);        // background runner for auto-preview: NEVER sets st.busy or blocks clicks
+    let autoPreviewGen = 0;
+    let busyEndedAt = 0;                         // 350ms Cancel-to-Action guard so a late Cancel click never starts a render
+    let coolTimer = null;
+    function cancelAutoPreview() {
+        autoPreviewGen += 1;
+        if (autoRunner.busy) { try { autoRunner.cancel(); } catch (_e) { /* ignore */ } }
+    }
 
     const st = {
         plate: null, frame: 0, objects: [], detFrame: null, sel: null, text: "", model: "", models: [], missing: null,
@@ -765,15 +773,46 @@ export function createViewer(node, opts) {
         }
     }
 
-    /** Run a 1-frame SAM preview for saved Point P dots on the current frame so artists see what their dots select. */
+    /** Run a 1-frame SAM preview for saved Point P dots on the current frame so artists see what their dots select.
+     *  When `auto: true`, runs on the dedicated background `autoRunner` WITHOUT setting `st.busy`, so canvas clicks,
+     *  Point/Pick/Box/Anchor, and Preview are NEVER blocked while ComfyUI's queue is busy! */
     async function previewPointsMask({ auto = false } = {}) {
-        if (!st.plate || !pickStep() || st.busy) return false;
+        if (!st.plate || !pickStep()) return false;
+        if (!auto && st.busy) { setStatus("Busy — wait for the active job or press Cancel first.", "warn"); return false; }
         const o1 = st.sel?.objects?.[0];
         const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
         const pts = (m?.points || []).map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 }));
         if (!pts.length) return false;
+        if (auto) {
+            cancelAutoPreview();
+            const gen = autoPreviewGen;
+            const targetFrame = st.frame;
+            const targetVer = st.selVer;
+            try {
+                await loadModels();
+                checkModel();
+                const p = await bgJob("detect", { frame: targetFrame, model: st.model, points: pts });
+                if (gen !== autoPreviewGen || st.frame !== targetFrame || st.selVer !== targetVer || st.busy) return false;
+                const [pw, ph] = p.proxy || [];
+                const ob = p.objects?.[0];
+                if (ob && pw && ph) {
+                    const hm = await hitMapOf(viewUrl(api, ob.mask), pw, ph);
+                    if (gen !== autoPreviewGen || st.frame !== targetFrame || st.selVer !== targetVer) return false;
+                    const reg = { ...ob, ...hm, label: "points_preview" };
+                    st.objects = [reg];
+                    st.detFrame = p.frame;
+                    tintCache.clear();
+                    const pct = reg.w && reg.h ? ((reg.count / (reg.w * reg.h)) * 100).toFixed(1) : "?";
+                    setStatus(`Mask preview for ${pts.length} saved point(s) on frame ${targetFrame} (${pct}% of frame).`, "ok");
+                    update();
+                    return true;
+                }
+            } catch (_e) { /* background preview is best-effort; never interrupt or warn the user */ }
+            return false;
+        }
+        cancelAutoPreview();
         try {
-            const r = await detect({ points: pts }, auto ? "Previewing saved points…" : "Previewing points with SAM…");
+            const r = await detect({ points: pts }, "Previewing points with SAM…");
             if (r.objects?.length) {
                 const reg = { ...r.objects[0], label: "points_preview" };
                 st.objects = [reg];
@@ -785,7 +824,7 @@ export function createViewer(node, opts) {
                 return true;
             }
         } catch (e) {
-            if (!auto) setStatus(humanError(e), "danger");
+            setStatus(humanError(e), "danger");
             update();
         }
         return false;
@@ -834,7 +873,7 @@ export function createViewer(node, opts) {
     });
 
     // ── jobs ────────────────────────────────────────────────────────────────────────────────────────────────────
-    async function job(kind, o, label) {
+    async function buildHelperPrompt(kind, o) {
         const graph = await app.graphToPrompt();
         const prompt = graph?.output || {};
         const rootGraph = app.rootGraph ?? app.graph;
@@ -847,7 +886,18 @@ export function createViewer(node, opts) {
             const first = rootGraph?.getNodeById?.(execId.split(":")[0]);
             st.wrapper = first ? `${first.title || first.type} #${first.id}` : `#${execId.split(":")[0]}`;
         }
-        const { prompt: hp, helperId } = helperPrompt(prompt, id, kind, o);
+        return helperPrompt(prompt, id, kind, o);
+    }
+
+    /** Background job (used only for automatic saved-point preview): NEVER sets st.busy or locks the UI. */
+    async function bgJob(kind, o) {
+        const { prompt: hp, helperId } = await buildHelperPrompt(kind, o);
+        return await autoRunner.run(hp, helperId);
+    }
+
+    async function job(kind, o, label) {
+        cancelAutoPreview();
+        const { prompt: hp, helperId } = await buildHelperPrompt(kind, o);
         st.busy = true;
         setStatus(label);
         update();
@@ -855,6 +905,9 @@ export function createViewer(node, opts) {
             return await runner.run(hp, helperId, (_s, text) => setStatus(`${label} ${text}`.trim()));
         } finally {
             st.busy = false;
+            busyEndedAt = Date.now();
+            if (coolTimer) clearTimeout(coolTimer);
+            coolTimer = setTimeout(() => { coolTimer = null; update(); }, 360);
         }
     }
 
@@ -997,7 +1050,12 @@ export function createViewer(node, opts) {
     }
 
     async function onPick(x, y, mods) {
-        if (!st.plate || !pickStep() || st.busy) return;
+        if (!st.plate || !pickStep()) return;
+        if (st.busy) {
+            setStatus("Busy (another job is running) — press Cancel or wait before placing marks.", "warn");
+            return;
+        }
+        cancelAutoPreview();
         const onDetFrame = st.detFrame === st.frame;
         const objs = onDetFrame ? st.objects : [];
         if (mods.ctrl) {
@@ -1096,7 +1154,11 @@ export function createViewer(node, opts) {
         if (pickStep() && !hasSelection(st.sel)) { setStatus("Click the subject (or mark it with a point, box or brush) first.", "warn"); return; }
         const p = st.plate;
         const plate = { frames: p.count, w: p.width, h: p.height };
-        const range = preview ? previewRange(st.sel?.frame ?? st.frame, p.count, previewN()) : null;
+        // When playhead sits on a keyframe (or in KF N mode), Preview starts at that keyframe so anchors can be previewed!
+        const kfs = listKeyframes(st.sel);
+        const onKf = hasSelection(st.sel) && (st.keyframeMode === st.frame || kfs.includes(st.frame));
+        const previewStart = onKf ? st.frame : (st.sel?.frame ?? st.frame);
+        const range = preview ? previewRange(previewStart, p.count, previewN()) : null;
         const sel = hasSelection(st.sel) ? st.sel : { ...emptySelection(st.frame), subject: { x: 0.5, y: 0.5, id: null } };
         const heroMeta = buildHeroMeta(sel);
         const picks = serialisePicks(sel, { text: st.text, model: st.model, plate, range, ...heroMeta });
@@ -1104,7 +1166,7 @@ export function createViewer(node, opts) {
         st.seedIoU = null;
         try {
             const res = await job("render", { picks, start: range ? range.start : 0 },
-                preview ? `Rendering the preview (${range.count} frames)…` : "Rendering the full shot…");
+                preview ? `Rendering the preview (${range.count} frames from F${range.start})…` : "Rendering the full shot…");
             st.result = { ...res, preview: !!preview };
             st.resultStale = false;
             st.frameArea = null;
@@ -1114,8 +1176,9 @@ export function createViewer(node, opts) {
             if (preview) st.previewDone = true;
             st.tab = "result";
             if (st.frame < res.start || st.frame >= res.start + res.count) st.frame = res.start;
-            // Live Seed-Frame Collapse Guard: compare rendered pick-frame alpha vs Pick tab's hero_mask
-            if (heroMeta.heroMask?.mask && res?.frames?.length) {
+            // Live Seed-Frame Collapse Guard: compare rendered pick-frame alpha vs Pick tab's hero_mask (only when pick frame is in range)
+            const pickInRange = (sel.frame | 0) >= res.start && (sel.frame | 0) < res.start + res.count;
+            if (pickInRange && heroMeta.heroMask?.mask && res?.frames?.length) {
                 const sf = nearestFrame(res.frames, sel.frame | 0);
                 if (sf?.alpha) {
                     hitMapOf(viewUrl(api, sf.alpha), heroMeta.heroMask.w, heroMeta.heroMask.h)
@@ -1167,6 +1230,8 @@ export function createViewer(node, opts) {
     let secondaryAction = null;
     function runAction(id) {
         if (id === "wait") { runner.cancel(); return; }
+        // 350ms cooldown after a job ends so a Cancel click landing as the label flips never accidentally starts a render!
+        if (busyEndedAt && Date.now() - busyEndedAt < 350) return;
         if (id === "load") loadPlate();
         else if (id === "find") find();
         else if (id === "preview") render(true);
@@ -1500,7 +1565,12 @@ export function createViewer(node, opts) {
             draw();
             return;
         }
-        if (!st.plate || !pickStep() || st.busy) return;
+        if (!st.plate || !pickStep()) return;
+        if (st.busy) {
+            setStatus("Busy (another job is running) — press Cancel or wait before placing marks.", "warn");
+            return;
+        }
+        cancelAutoPreview();
         const r = curRect();
         const tol = 7 / Math.max(1, r.w);
         const h = st.tool === "box" ? handleAt(st.sel, st.frame, pt.x, pt.y, tol) : null;
@@ -2179,8 +2249,16 @@ export function createViewer(node, opts) {
         for (const o of st.sel?.objects || []) {           // L9.428: keyframes (L9.429 wave 3: re-prompt the tracker)
             for (const k of Object.keys(o.keyframes || {})) {
                 const x = xOf(Number(k));
+                g.save();
                 g.fillStyle = T.warn;
-                g.beginPath(); g.moveTo(x, 3); g.lineTo(x + 3, 6); g.lineTo(x, 9); g.lineTo(x - 3, 6); g.closePath(); g.fill();
+                g.strokeStyle = T.ground;
+                g.lineWidth = 1.4;
+                // High-contrast 9px amber diamond + top cap so KF markers stay clearly visible even under the playhead
+                g.fillRect(x - 3, 0, 6, 2.5);
+                g.beginPath(); g.moveTo(x, 2.5); g.lineTo(x + 4.5, 7); g.lineTo(x, 11.5); g.lineTo(x - 4.5, 7); g.closePath();
+                g.fill();
+                g.stroke();
+                g.restore();
             }
         }
         if (hasSelection(st.sel)) {                        // the pick frame
@@ -2313,7 +2391,8 @@ export function createViewer(node, opts) {
         primary.lastChild.textContent = st.busy ? "Cancel" : sp.action.label;
         primary.classList.toggle("c2c-ui-btn--danger", st.busy);
         primary.classList.toggle("c2c-ui-btn--primary", !st.busy);
-        primary.disabled = false;
+        const coolingDown = !st.busy && busyEndedAt > 0 && (Date.now() - busyEndedAt < 350);
+        primary.disabled = coolingDown;
         primary.title = "";
         if (sp.action.id === "find") {
             // the Find button sits next to the box: the prominent button shows what comes next, once there is a subject
@@ -2450,7 +2529,9 @@ export function createViewer(node, opts) {
 
     function destroy() {
         try { setFullscreen(false); } catch (_e) { /* ignore */ }
+        try { cancelAutoPreview(); } catch (_e) { /* ignore */ }
         try { runner.cancel(); } catch (_e) { /* ignore */ }
+        if (coolTimer) { clearTimeout(coolTimer); coolTimer = null; }
         try { offZoom(); } catch (_e) { /* ignore */ }
         try { ro?.disconnect(); } catch (_e) { /* ignore */ }
         if (rafId) cancelAnimationFrame(rafId);
