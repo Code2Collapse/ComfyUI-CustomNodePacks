@@ -489,10 +489,21 @@ def _with_track_health(out, unique_id, anchors_used, image=None):
         health = _anchors.track_health(out[1] if len(out) > 1 else None)
         if anchors_used:
             health["anchors"] = [int(a["frame"]) for a in anchors_used]
-        if image is not None:                         # L9.552: edge / colour quality per frame (diagnostic only)
+        if image is not None:                         # L9.552: per-frame quality (diagnostic only)
             try:
                 from . import _quality
-                health.update(_quality.frame_quality(out[1] if len(out) > 1 else None, image))
+                # edge alignment + global colour coherence: the run's own score_quality frames (info.quality), not
+                # computed twice; the local colour separation across the outline is _quality's (nothing else has it)
+                qf = []
+                if len(out) > 7 and isinstance(out[7], str):
+                    try:
+                        qf = ((json.loads(out[7]) or {}).get("quality") or {}).get("frames") or []
+                    except Exception:  # noqa: BLE001
+                        qf = []
+                if qf:
+                    health["edge_align"] = [round(float(f.get("edge_align", 0.0)), 4) for f in qf]
+                    health["coherence"] = [round(float(f.get("coherence", 0.0)), 4) for f in qf]
+                health["colour_sep"] = _quality.colour_separation(out[1] if len(out) > 1 else None, image)
             except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
                 logger.warning("[MaskOps] quality measures not computed: %s", exc)
         _anchors.remember(unique_id, health)
@@ -3189,11 +3200,11 @@ class MaskOpsMEC:
             # Preview = image * alpha (premultiplied) or straight alpha.
             alpha_cpu = alpha_t.cpu()
             if bool(premultiply):
-                preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp(0, 1)
+                preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)   # L9.553: in place (same values)
             else:
                 preview = despilled.clamp(0, 1)
             # L7.65 P05: the premultiplied foreground; with premultiply on it IS the preview (no second copy)
-            foreground = preview if bool(premultiply) else (despilled * alpha_cpu.unsqueeze(-1)).clamp(0, 1)
+            foreground = preview if bool(premultiply) else (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)
 
             # Bbox from alpha (first frame)
             x0, y0, x1, y1 = bbox_from_mask(alpha_cpu[0].numpy())
@@ -3206,7 +3217,7 @@ class MaskOpsMEC:
 
             # 7. NEW: failure diagnostics.
             explanation_str = ""
-            problem_heatmap = torch.zeros_like(alpha_cpu)
+            problem_heatmap = _engines._empty(tuple(alpha_cpu.shape))   # L9.553: replaced (never written) below
             severity_val = 0.0
             suggested = ""
             if bool(enable_diagnose):
