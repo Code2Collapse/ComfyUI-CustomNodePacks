@@ -793,32 +793,49 @@ HARD_EDGE_BAND_PX = 2
 HARD_EDGE_JITTER_PX = 1
 
 
+#: L9.553: trimap_resaware works through the clip this many frames at a time (the morphology is per frame, so the
+#: result is bit-identical); the whole-clip version held ~5 full float copies of the clip at once
+TRIMAP_CHUNK = 16
+
+
 def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band: bool = False) -> torch.Tensor:
     """Per-object trimaps: a band of band_px around the coarse edge is unknown. hard_edge_band (L9.547 carry, the
     "Crisp Skin / Binary" toggle): where the coarse edge does not move between neighbouring frames (static; a single
     frame counts as static) the band is HARD_EDGE_BAND_PX instead - the tracker's binary edges are hard by
-    construction, so a static one needs no wide matting band. Moving edges keep the full band. Off = as before."""
+    construction, so a static one needs no wide matting band. Moving edges keep the full band. Off = as before.
+    L9.553: computed TRIMAP_CHUNK frames at a time into one output (the frame-difference test reads one frame either
+    side of the chunk), so the peak is one output plus a chunk's temporaries."""
     O, B, H, W = coarse_obhw.shape
     band = band_px(H, W, band_scale)
-    flat = (coarse_obhw > 0.5).float().reshape(O * B, 1, H, W)
-    fg = morph_erode(flat, band).reshape(O, B, H, W)
-    outer = morph_dilate(flat, band).reshape(O, B, H, W)
-    unknown = (outer - fg).clamp(0, 1)
-    if hard_edge_band:
-        nb = min(band, HARD_EDGE_BAND_PX)
-        fg2 = morph_erode(flat, nb).reshape(O, B, H, W)
-        unk2 = (morph_dilate(flat, nb).reshape(O, B, H, W) - fg2).clamp(0, 1)
-        f4 = flat.reshape(O, B, H, W)
-        moved = torch.zeros_like(f4)
-        if B > 1:
-            d = (f4[:, 1:] != f4[:, :-1]).float()
-            moved[:, 1:] = torch.maximum(moved[:, 1:], d)
-            moved[:, :-1] = torch.maximum(moved[:, :-1], d)
-        moving = morph_dilate(morph_erode(moved.reshape(O * B, 1, H, W), HARD_EDGE_JITTER_PX),
-                              band + HARD_EDGE_JITTER_PX).reshape(O, B, H, W) > 0.5
-        fg = torch.where(moving, fg, fg2)
-        unknown = torch.where(moving, unknown, unk2)
-    return (fg + unknown * 0.5).clamp(0, 1)
+    out = torch.empty((O, B, H, W), dtype=torch.float32, device=coarse_obhw.device)
+    for s in range(0, B, TRIMAP_CHUNK):
+        _ic_check()  # Stop within one chunk
+        e = min(B, s + TRIMAP_CHUNK)
+        n = e - s
+        flat = (coarse_obhw[:, s:e] > 0.5).float().reshape(O * n, 1, H, W)
+        fg = morph_erode(flat, band).reshape(O, n, H, W)
+        unknown = (morph_dilate(flat, band).reshape(O, n, H, W) - fg).clamp(0, 1)
+        if hard_edge_band:
+            nb = min(band, HARD_EDGE_BAND_PX)
+            fg2 = morph_erode(flat, nb).reshape(O, n, H, W)
+            unk2 = (morph_dilate(flat, nb).reshape(O, n, H, W) - fg2).clamp(0, 1)
+            lo, hi = max(0, s - 1), min(B, e + 1)
+            f4 = (coarse_obhw[:, lo:hi] > 0.5).float()
+            moved = torch.zeros_like(f4)
+            if hi - lo > 1:
+                d = (f4[:, 1:] != f4[:, :-1]).float()
+                moved[:, 1:] = torch.maximum(moved[:, 1:], d)
+                moved[:, :-1] = torch.maximum(moved[:, :-1], d)
+            moved = moved[:, s - lo:s - lo + n].reshape(O * n, 1, H, W)
+            moving = morph_dilate(morph_erode(moved, HARD_EDGE_JITTER_PX),
+                                  band + HARD_EDGE_JITTER_PX).reshape(O, n, H, W) > 0.5
+            del f4, moved
+            fg = torch.where(moving, fg, fg2)
+            unknown = torch.where(moving, unknown, unk2)
+            del fg2, unk2, moving
+        out[:, s:e] = (fg + unknown * 0.5).clamp(0, 1)
+        del flat, fg, unknown
+    return out
 
 
 def frame_motion_px(img_bhwc: torch.Tensor) -> List[np.ndarray]:
