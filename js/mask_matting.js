@@ -897,30 +897,33 @@ function openMaskOpsWindow(node) {
     const stepContainer = document.createElement("div");
     stepContainer.style.cssText = "display:flex; flex-direction:column; gap:10px;";
 
-    // Step 1: Target (Include)
+    // Collapsible Lone-Wolf drawer helper so power-user knobs stay 1 click away without cluttering the 4 steps
+    const mkDrawer = (title, ...children) => {
+        const items = children.filter(Boolean);
+        if (!items.length) return null;
+        const det = document.createElement("details");
+        det.style.cssText = "border:1px solid var(--cu-edge,#211936); border-radius:6px; background:var(--cu-sunken,#05040a); padding:5px 8px;";
+        const sum = document.createElement("summary");
+        sum.textContent = title;
+        sum.style.cssText = "cursor:pointer; user-select:none; font:600 10.5px/1.3 var(--cu-font-ui,sans-serif); letter-spacing:.04em; text-transform:uppercase; color:var(--cu-ink-soft,#b4acc9); list-style:none;";
+        const body = document.createElement("div");
+        body.style.cssText = "display:flex; flex-direction:column; gap:7px; margin-top:8px;";
+        body.append(...items);
+        det.append(sum, body);
+        return det;
+    };
+
+    // Step 1: Target (Include) — Simple-first layout
     const pTarget = document.createElement("div");
     pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
-    pTarget.appendChild(section("Target Subject (Include)",
-        mkSelect("Pipeline", "pipeline"),
-        mkSelect("Segmenter", "segmenter"),
-        mkText("Target Text", "text_prompt", "e.g. body, skin, person"),
-        mkText("Object Indices", "object_indices", "e.g. 0 or 0,1"),
-        mkSelect("Direction", "tracking_direction"),
+    const pickTip = document.createElement("div");
+    pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#a855f7);";
+    pickTip.textContent = "Tip: Pick = SAM Smart Select (grabs whole object). Use Brush to paint an exact region only, or Alt-click / Erase to cut ornaments.";
+    pTarget.appendChild(section("1. What to Mask (Target)",
+        mkText("Target Prompt", "text_prompt", "e.g. skin, face, chest, person"),
         mkSlider("Anchor Frame", "frame_annotation", 0, 10000, 1),
-        mkSelect("Auto Anchor", "anchor_frame_auto"),
-        mkSelect("Paint-Once Propagate", "propagate_mode"),
-        mkSelect("Offload VRAM", "offload"),
+        pickTip,
     ));
-    const preGradeControls = [
-        mkSelect("Pre-Grade Mode", "pre_grade_mode"),
-        mkSlider("Lift (Shadows)", "pre_lift", -0.5, 0.5, 0.01),
-        mkSlider("Gamma (Midtones)", "pre_gamma", 0.2, 4.0, 0.05),
-        mkSlider("Gain (Highlights)", "pre_gain", 0.2, 4.0, 0.05),
-        mkSlider("Saturation", "pre_saturation", 0.0, 3.0, 0.05),
-    ].filter(Boolean);
-    if (preGradeControls.length) {
-        pTarget.appendChild(section("Pre-Key Grade (Analysis Only)", ...preGradeControls));
-    }
     const picksW = getW("picks");
     if (picksW) {
         const info = document.createElement("div");
@@ -929,7 +932,7 @@ function openMaskOpsWindow(node) {
             const has = !!String(picksW.value || "").trim();
             info.textContent = has
                 ? "Viewer picks active (overrides wired point/box/text)."
-                : "Using wired inputs (positive_coords, bbox, text_prompt, external_mask).";
+                : "No viewer picks — using Target Prompt or wired inputs.";
         };
         updatePicksInfo();
         const clearBtn = button("Clear Viewer Picks", {
@@ -941,8 +944,31 @@ function openMaskOpsWindow(node) {
                 ed?.setDirty(true);
             },
         });
-        pTarget.appendChild(section("Prompt Source", info, clearBtn));
+        pTarget.appendChild(section("Selection Source", info, clearBtn));
     }
+
+    // Live-hidden Pre-Key Grade drawer (hides Lift/Gamma/Gain/Sat unless manual/auto_plus_manual)
+    const pgModeRow = mkSelect("Pre-Grade Mode", "pre_grade_mode");
+    const pgLiftRow = mkSlider("Lift (Shadows)", "pre_lift", -0.5, 0.5, 0.01);
+    const pgGammaRow = mkSlider("Gamma (Midtones)", "pre_gamma", 0.2, 4.0, 0.05);
+    const pgGainRow = mkSlider("Gain (Highlights)", "pre_gain", 0.2, 4.0, 0.05);
+    const pgSatRow = mkSlider("Saturation", "pre_saturation", 0.0, 3.0, 0.05);
+    const syncPgVis = () => {
+        const m = String(getW("pre_grade_mode")?.value || "off");
+        const showManual = m === "manual" || m === "auto_plus_manual";
+        for (const row of [pgLiftRow, pgGammaRow, pgGainRow, pgSatRow]) {
+            if (row) row.hidden = !showManual;
+        }
+    };
+    if (pgModeRow) {
+        const sel = pgModeRow.querySelector("select");
+        if (sel) sel.addEventListener("change", syncPgVis);
+    }
+    syncPgVis();
+    const pgDrawer = mkDrawer("Pre-Key Grade (Low-Contrast Boost) ▸", pgModeRow, pgLiftRow, pgGammaRow, pgGainRow, pgSatRow);
+    if (pgDrawer) pTarget.appendChild(pgDrawer);
+
+    let anchorsSection = null;
     if (anchorsW) {
         anchorChipsWrap = document.createElement("div");
         anchorChipsWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px; min-height:22px; align-items:center;";
@@ -953,16 +979,27 @@ function openMaskOpsWindow(node) {
             button("+ Add Anchor (Current)", { onClick: () => addAnchorAt(selectedHealthFrame) }),
             button("Clear", { onClick: () => { setW("anchors", ""); renderAnchors(); ed?.setDirty(true); } }),
         );
-        pTarget.appendChild(section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns));
+        anchorsSection = section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns);
     }
+    const advTargetDrawer = mkDrawer("Engine & Tracking Options ▸",
+        mkSelect("Pipeline", "pipeline"),
+        mkSelect("Segmenter", "segmenter"),
+        mkText("Object Indices", "object_indices", "e.g. 0 or 0,1"),
+        mkSelect("Direction", "tracking_direction"),
+        mkSelect("Auto Anchor", "anchor_frame_auto"),
+        mkSelect("Paint-Once Propagate", "propagate_mode"),
+        mkSelect("Offload VRAM", "offload"),
+        anchorsSection,
+    );
+    if (advTargetDrawer) pTarget.appendChild(advTargetDrawer);
 
     // Step 2: Protect / Exclude (− Subtract ornaments, face, hands, etc.)
     const pProtect = document.createElement("div");
     pProtect.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const secWarn = document.createElement("div");
-    secWarn.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:7px 9px; border-radius:6px; border:1px solid rgba(242,184,75,.65); background:rgba(242,184,75,.12); color:#ffd580; font-size:11px; line-height:1.35;";
+    secWarn.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:7px 9px; border-radius:6px; border:1px solid rgba(217,169,98,.65); background:rgba(217,169,98,.12); color:#edd8b4; font-size:11px; line-height:1.35;";
     const secWarnTxt = document.createElement("span");
-    secWarnTxt.textContent = "SeC-4B needs a point/box and cannot run Protect from text alone. Wire the exclude_mask socket or switch Segmenter to SAM 3.1.";
+    secWarnTxt.textContent = "SeC-4B needs a point/box and cannot run Protect from text alone. Wire exclude_mask or switch Segmenter to SAM 3.1.";
     const switchSamBtn = button("Switch Segmenter to SAM 3.1", {
         onClick: () => {
             const segW = getW("segmenter");
@@ -981,22 +1018,14 @@ function openMaskOpsWindow(node) {
     };
     syncSecWarn();
 
-    const protectControls = [
+    const protectEssential = [
         secWarn,
-        mkText("Exclude Text", "exclude_text", "e.g. ornaments, jewelry, face, hands"),
+        mkText("Protect / Subtract", "exclude_text", "e.g. necklace, ornaments, jewelry, hands"),
         mkSelect("Combine Mode", "exclude_mode"),
-        mkText("Exclude Indices", "exclude_indices", "e.g. 0,1,2"),
-        mkSlider("Detect Thresh", "exclude_threshold", 0.05, 0.95, 0.05),
-        mkSlider("Exclude Expand", "exclude_expand", -128, 128, 1),
-        mkToggle("Fill Holes", "exclude_fill_holes"),
+        mkSlider("Cutout Expand (px)", "exclude_expand", -128, 128, 1),
     ].filter(Boolean);
-    if (protectControls.length > 1) {
-        pProtect.appendChild(section("Protect / Subtract Pass", ...protectControls));
-    } else {
-        const note = document.createElement("div");
-        note.style.cssText = "font-size:11.5px; color:var(--cu-ink-soft); line-height:1.45; padding:8px; border-radius:6px; border:1px dashed var(--cu-edge); background:var(--cu-ground);";
-        note.textContent = "Target − Protect pass (subtract ornaments / jewelry / face / hands directly inside MaskOpsMEC) is queued in backend — controls will appear here automatically once the backend inputs land.";
-        pProtect.appendChild(section("Protect / Subtract Pass", note));
+    if (protectEssential.length > 1) {
+        pProtect.appendChild(section("2. Keep / Subtract Out (−)", ...protectEssential));
     }
     const ibBandRow = mkSlider("Hairline Band (px)", "interface_band_px", 0, 128, 1);
     const ibFeatherRow = mkSlider("Band Feather (px)", "interface_feather_px", 0, 64, 0.5);
@@ -1009,25 +1038,34 @@ function openMaskOpsWindow(node) {
         if (inp) inp.addEventListener("input", syncIbVis);
     }
     syncIbVis();
-    const ibControls = [ibBandRow, ibFeatherRow].filter(Boolean);
-    if (ibControls.length) {
-        pProtect.appendChild(section("Hairline / Interface Band (EXP)", ...ibControls));
-    }
+    const protectAdvDrawer = mkDrawer("Protect Fine-Tune & Hairline Band ▸",
+        mkText("Exclude Indices", "exclude_indices", "e.g. 0,1,2"),
+        mkSlider("Detect Thresh", "exclude_threshold", 0.05, 0.95, 0.05),
+        mkToggle("Fill Holes", "exclude_fill_holes"),
+        ibBandRow,
+        ibFeatherRow,
+    );
+    if (protectAdvDrawer) pProtect.appendChild(protectAdvDrawer);
 
-    // Step 3: Edge Matting & Temporal (includes L9.530 a temporal-guided refine)
+    // Step 3: Edge Matting & Temporal
     const pMatting = document.createElement("div");
     pMatting.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const refineRow = mkSelect("Temporal Refine (EXP)", "refine_mode");
     const bandRow = mkSlider("Trimap Band (px)", "trimap_band_px", 1, 256, 1);
-    const syncBandVis = () => {
-        const rm = String(getW("refine_mode")?.value || "off");
-        if (bandRow) bandRow.hidden = rm === "off";
+    const tsRow = mkSelect("Temporal Smooth (EXP)", "temporal_smooth");
+    const tsStrengthRow = mkSlider("Smooth Strength", "smooth_strength", 0, 1, 0.05);
+    const fgRow = mkSelect("Clean FG (EXP)", "fg_decontam");
+    const fgStrengthRow = mkSlider("FG Despill Strength", "fg_despill_strength", 0, 1, 0.05);
+    const syncMattingExpVis = () => {
+        if (bandRow) bandRow.hidden = String(getW("refine_mode")?.value || "off") === "off";
+        if (tsStrengthRow) tsStrengthRow.hidden = String(getW("temporal_smooth")?.value || "off") === "off";
+        if (fgStrengthRow) fgStrengthRow.hidden = String(getW("fg_decontam")?.value || "off") === "off";
     };
-    if (refineRow) {
-        const sel = refineRow.querySelector("select");
-        if (sel) sel.addEventListener("change", syncBandVis);
+    for (const r of [refineRow, tsRow, fgRow]) {
+        const sel = r?.querySelector?.("select");
+        if (sel) sel.addEventListener("change", syncMattingExpVis);
     }
-    syncBandVis();
+    syncMattingExpVis();
     const trInfo = document.createElement("div");
     trInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
     const tsInfo = document.createElement("div");
@@ -1046,40 +1084,46 @@ function openMaskOpsWindow(node) {
         const fg = parsed?.fg_decontam;
         if (fg?.mode && fg.mode !== "off") fgInfo.textContent = `Clean FG (EXP): ${fg.mode}${fg.backing ? ` (${fg.backing})` : ""} · strength ${fg.despill_strength ?? 1}`;
     } catch (_e) { /* ignore */ }
-    pMatting.appendChild(section("Edge Matting & Temporal",
-        refineRow,
-        bandRow,
-        trInfo.textContent ? trInfo : null,
-        mkSelect("Temporal Smooth (EXP)", "temporal_smooth"),
-        mkSlider("Smooth Strength", "smooth_strength", 0, 1, 0.05),
-        tsInfo.textContent ? tsInfo : null,
-        mkSelect("Clean FG (EXP)", "fg_decontam"),
-        mkSlider("FG Despill Strength", "fg_despill_strength", 0, 1, 0.05),
-        fgInfo.textContent ? fgInfo : null,
+    pMatting.appendChild(section("3. Edge Refinement (Matting)",
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
         mkSelect("Despill", "despill"),
+    ));
+    const mattingExpDrawer = mkDrawer("Experimental Temporal & Clean FG ▸",
+        refineRow,
+        bandRow,
+        trInfo.textContent ? trInfo : null,
+        tsRow,
+        tsStrengthRow,
+        tsInfo.textContent ? tsInfo : null,
+        fgRow,
+        fgStrengthRow,
+        fgInfo.textContent ? fgInfo : null,
         mkToggle("Auto Quality", "auto_quality"),
         mkToggle("Auto Download", "auto_download"),
-    ));
+    );
+    if (mattingExpDrawer) pMatting.appendChild(mattingExpDrawer);
 
     // Step 4: Output Finish & Directional Extend
     const pFinish = document.createElement("div");
     pFinish.style.cssText = "display:flex; flex-direction:column; gap:10px;";
-    pFinish.appendChild(section("Output Finish & Comp Mask",
+    pFinish.appendChild(section("4. Output Style & Comp Mask",
         mkSelect("Finish Mode", "finish_mode"),
-        mkSelect("Output Mode", "output_mode"),
         mkSelect("Edge Mode", "edge_mode"),
         mkSlider("Threshold", "edge_threshold", 0, 1, 0.01),
         mkSlider("Feather (px)", "edge_feather", 0, 64, 0.5),
+        mkSlider("Comp Expand", "comp_mask_expand", -128, 128, 1),
+        mkSlider("Comp Feather", "comp_mask_feather", 0, 64, 0.5),
+    ));
+    const finishAdvDrawer = mkDrawer("Directional Extend & Output Mode ▸",
+        mkSelect("Output Mode", "output_mode"),
         mkSlider("Extend Left", "extend_left", -128, 256, 1),
         mkSlider("Extend Right", "extend_right", -128, 256, 1),
         mkSlider("Extend Up", "extend_up", -128, 256, 1),
         mkSlider("Extend Down", "extend_down", -128, 256, 1),
-        mkSlider("Comp Expand", "comp_mask_expand", -128, 128, 1),
-        mkSlider("Comp Feather", "comp_mask_feather", 0, 64, 0.5),
-    ));
+    );
+    if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
 
     panels.set("target", pTarget);
     panels.set("protect", pProtect);
