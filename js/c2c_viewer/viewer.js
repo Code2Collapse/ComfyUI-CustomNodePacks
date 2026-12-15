@@ -604,7 +604,8 @@ export function createViewer(node, opts) {
         const prompt = graph?.output || {};
         const rootGraph = app.rootGraph ?? app.graph;
         const execId = executionIdOf(rootGraph, node);
-        const id = findNodeId(prompt, MATTE_CLASS, execId, node.id);
+        const cls = node?.comfyClass || node?.type || MATTE_CLASS;
+        const id = findNodeId(prompt, cls, execId, node.id);
         if (!id) throw new Error("This Mask + Matting node is not in the graph that would run (is it muted or bypassed?).");
         st.wrapper = "";
         if (execId && execId.includes(":")) {

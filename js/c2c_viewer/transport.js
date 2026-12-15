@@ -96,9 +96,14 @@ export function helperPrompt(prompt, matteId, kind, opts = {}) {
         ids.add(String(matteId));
         const out = pick(prompt, ids);
         out[String(matteId)].inputs.picks = String(opts.picks || "");
-        out[helperId] = { class_type: HELPERS.result, inputs: {
-            image, alpha: [String(matteId), 1], coarse: [String(matteId), 0], info: [String(matteId), 7], start: opts.start | 0,
-            max_side: opts.maxSide ?? 960, max_frames: opts.maxFrames ?? 120 } };
+        const resultInputs = {
+            image, alpha: [String(matteId), 1], coarse: [String(matteId), 0], start: opts.start | 0,
+            max_side: opts.maxSide ?? 960, max_frames: opts.maxFrames ?? 120,
+        };
+        if (matte.class_type !== "MaskOpsStudioMEC") {
+            resultInputs.info = [String(matteId), 7];
+        }
+        out[helperId] = { class_type: HELPERS.result, inputs: resultInputs };
         return { prompt: out, helperId };
     }
     throw new Error(`Unknown viewer step '${kind}'.`);
