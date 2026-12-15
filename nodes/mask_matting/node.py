@@ -3249,8 +3249,11 @@ class MaskOpsMEC:
             }
             if _use_onyx:
                 info_obj["onyx"] = onyx_pipeline_info
-                if onyx_pipeline_info.get("qc"):          # L9.547 P0CUT: seed fidelity (and cut tracking) checks
-                    info_obj["qc"] = onyx_pipeline_info["qc"]
+                _qc = dict(onyx_pipeline_info.get("qc") or {})  # L9.547 P0CUT: seed fidelity + cut tracking checks
+                if onyx_pipeline_info.get("cut_tracking"):
+                    _qc["cut_tracking"] = onyx_pipeline_info["cut_tracking"]
+                if _qc:
+                    info_obj["qc"] = _qc
                 info_obj["objects"] = onyx_objects_meta
             if _plate_note:
                 info_obj["background_plate"] = _plate_note
