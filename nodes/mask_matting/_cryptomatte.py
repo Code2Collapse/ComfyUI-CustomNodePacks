@@ -90,15 +90,15 @@ def manifest(names: Sequence[str]) -> Dict[str, str]:
 
 def unique_names(names: Sequence[str]) -> List[str]:
     """Object names made unique (equal names would share one ID, which the spec allows but hides objects)."""
-    seen: Dict[str, int] = {}
-    out = []
-    for i, n in enumerate(names):
-        n = str(n or "").strip() or f"object{i + 1}"
-        if n in seen:
-            seen[n] += 1
-            n = f"{n}_{seen[n]}"
-        else:
-            seen[n] = 1
+    base = [str(n or "").strip() or f"object{i + 1}" for i, n in enumerate(names)]
+    used, out = set(), []
+    for n in base:
+        if n in used:                                      # suffix until free of every name given or made so far
+            k = 2
+            while f"{n}_{k}" in used or f"{n}_{k}" in base:
+                k += 1
+            n = f"{n}_{k}"
+        used.add(n)
         out.append(n)
     return out
 

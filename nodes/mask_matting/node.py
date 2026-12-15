@@ -510,11 +510,17 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
                 ratio = torch.where(ob > 1e-6, ab / ob.clamp_min(1e-6), torch.zeros_like(ab))
                 nv[:, b] = torch.minimum(pv[:, b] * ratio[None], ab[None]).clamp(0, 1)   # never above the alpha
                 hole = (ob <= 1e-6) & (ab > 0)                    # filled by anti-speck: the nearest object takes it
-                if bool(hole.any()):
-                    near = torch.nn.functional.max_pool2d(pv[:, b][None], 15, 1, 7)[0].argmax(0)
+                grow = pv[:, b]
+                for _ in range(64):                               # grow every plane 7 px a step until each hole
+                    if not bool(hole.any()) or not bool((grow > 0).any()):   # pixel is reached (never object 0
+                        break                                     # by default: an unreached pixel stays empty)
+                    grow = torch.nn.functional.max_pool2d(grow[None], 15, 1, 7)[0]
+                    best, near = grow.max(0)
+                    got = hole & (best > 0)
                     for o in range(O):
-                        sel = hole & (near == o)
+                        sel = got & (near == o)
                         nv[o, b][sel] = ab[sel]
+                    hole = hole & ~got
             new = nv.view_as(planes)
         out[17] = new.to(obj.dtype)
     return tuple(out)
@@ -1672,15 +1678,16 @@ class MaskOpsMEC:
         finally:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
+        _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
                             (min_blob_px, keep_largest_n, max_hole_px),
-                            (temporal_median, edge_snap, chroma_guard), _run_plate(image, picks),
+                            (temporal_median, edge_snap, chroma_guard), _plate_run,
                             dict(premultiply=premultiply, despill=despill, despill_strength=despill_strength,
                                  preserve_skin=preserve_skin, lightwrap_strength=lightwrap_strength,
                                  lightwrap_radius=lightwrap_radius, split_masks=split_masks,
                                  edge_band_radius=edge_band_radius))   # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
-        out = _with_track_health(out, unique_id, _anc, image)
+        out = _with_track_health(out, unique_id, _anc, _plate_run)   # colour_sep on the rendered frames
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
