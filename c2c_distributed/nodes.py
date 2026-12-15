@@ -109,8 +109,7 @@ class C2CGPUInventory:
 _SP_LAYOUT = {k: {"c2c_section": "Token split"} for k in ("min_tokens_per_gpu", "fast_link_gpus", "rank_backend")}
 _SP_LAYOUT.update({k: {"c2c_section": "Scheduling"} for k in ("memory_policy", "memory_headroom_gb",
                                                                  "preflight_workers")})
-_SP_LAYOUT.update({k: {"c2c_section": "Split-model offload"} for k in ("dit_device", "split_offload", "vae", "clip",
-                                                                       "sam_model")})
+_SP_LAYOUT.update({k: {"c2c_section": "Split-model offload"} for k in ("dit_device", "split_offload")})
 
 
 class C2CSequenceParallel:
