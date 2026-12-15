@@ -1792,7 +1792,8 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
         info["post_refine"] = {"mode": post_refine, "radius": int(refine_radius), "iterations": int(refine_iterations)}
     if colour_band_matte:                             # L9.550 (experimental, opt-in): band alpha from local colours
         from ._colour_band import colour_band_matte as _cbm
-        alpha_o, info["colour_band_matte"] = _cbm(img_bhwc, alpha_o, trimaps, COLOUR_BAND_MAX_RADIUS)
+        alpha_o, info["colour_band_matte"] = _cbm(img_bhwc, alpha_o, trimaps, COLOUR_BAND_MAX_RADIUS,
+                                                    motion=frame_motion_px(img_bhwc) if B > 1 else None)
 
     alpha_o = stabilise_alpha_unknown(alpha_o, trimaps, enabled=bool(temporal_stabilise))
     return alpha_o, trimaps, info

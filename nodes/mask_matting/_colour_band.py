@@ -14,7 +14,12 @@ small window could not reach across a wide band.
 
 The solve only replaces the matter's alpha inside the trimap's unknown band, and only where F and B differ enough to
 be told apart: the weight rises from 0 at |F - B| = MIN_SEP to 1 at 2 * MIN_SEP (RGB distance, 0..1 scale), so in a
-low-contrast edge the matter's alpha is kept. Off (the default) = the matter's alpha unchanged.
+low-contrast edge the matter's alpha is kept.
+
+MOTION GATE: on a clip the weight is also scaled by the plate's local motion (DIS optical flow, px per frame): 0 below
+MOTION_LO, 1 above MOTION_HI. Measured on the owner shot (2026-12-16): ungated, the solve made a near-static chest
+edge (brown beads on brown skin) dotted and jagged - the projection follows texture where nothing is blurred. A single
+still has no motion to measure and is solved ungated. Off (the default) = the matter's alpha unchanged.
 """
 from __future__ import annotations
 
@@ -33,6 +38,9 @@ FG_CONF = 0.98          # alpha above this (in the trimap foreground) = a known 
 BG_CONF = 0.02          # alpha below this (in the trimap background) = a known background colour
 MIN_SEP = 0.08          # |F - B| (RGB, 0..1) below this: colours too close, the matter's alpha is kept
 MIN_COUNT = 4.0         # known pixels needed inside the window to trust a local mean
+MOTION_LO = 1.5         # px / frame: below this an edge is treated as still (no solve)
+MOTION_HI = 3.0         # px / frame: from this the solve has full weight
+MOTION_SPREAD = 4       # px: the moving region is grown by this much (a blurred edge pixel can sit beside the flow)
 RADII = (4, 8, 16, 32, 64, 128)   # windows tried per band pixel, smallest first (capped at the radius argument)
 
 
@@ -44,8 +52,15 @@ def _box_mean(x: torch.Tensor, w: torch.Tensor, r: int) -> Tuple[torch.Tensor, t
     return num, cnt
 
 
-def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int
-                ) -> Tuple[torch.Tensor, Dict[str, float]]:
+def motion_weight(mag_hw: torch.Tensor) -> torch.Tensor:
+    """0..1 per pixel from the flow magnitude (px / frame), grown by MOTION_SPREAD."""
+    k = 2 * MOTION_SPREAD + 1
+    m = F.max_pool2d(mag_hw.float()[None, None], k, stride=1, padding=MOTION_SPREAD)[0, 0]
+    return ((m - MOTION_LO) / (MOTION_HI - MOTION_LO)).clamp(0, 1)
+
+
+def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int,
+                gate_hw: "torch.Tensor | None" = None) -> Tuple[torch.Tensor, Dict[str, float]]:
     """One frame of one object. img (H,W,3) 0..1, alpha (H,W), trimap (H,W) with 0 / 0.5 / 1. Returns the new alpha
     and the share of band pixels that were solved."""
     C = img_hw3[..., :3].permute(2, 0, 1).float()                     # (3,H,W)
@@ -74,6 +89,8 @@ def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.
     den = (d * d).sum(0)
     sep = den.sqrt()
     w = ((sep - MIN_SEP) / MIN_SEP).clamp(0, 1) * (found & unk).float()
+    if gate_hw is not None:
+        w = w * gate_hw.to(w.device)
     # the pixel's own colour, unsmoothed: a 3x3 mean helped a noisy 12 px blur but cost 3.6x on sharp edges (measured)
     a_cm = (((C - Bm) * d).sum(0) / den.clamp_min(1e-8)).clamp(0, 1)
     out = torch.where(w > 0, w * a_cm + (1 - w) * a, a).to(alpha_hw.dtype)
@@ -81,18 +98,22 @@ def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.
     return out, {"band_px": n_band, "solved_share": float((w > 0).sum()) / max(n_band, 1)}
 
 
-def colour_band_matte(img_bhwc: torch.Tensor, alpha_o: torch.Tensor, trimaps: torch.Tensor, radius: int
-                      ) -> Tuple[torch.Tensor, Dict[str, Any]]:
+def colour_band_matte(img_bhwc: torch.Tensor, alpha_o: torch.Tensor, trimaps: torch.Tensor, radius: int,
+                      motion=None) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Per object (O,B,H,W) and frame: solve the band alpha from local subject / background colours (see the module
     doc). Returns the new alpha (same shape and dtype) and a small report for info."""
     O, B = int(alpha_o.shape[0]), int(alpha_o.shape[1])
     out = alpha_o.clone()
     shares = []
+    gates = [motion_weight(torch.as_tensor(m)) for m in motion] if motion is not None else None
     for o in range(O):
         for t in range(B):
             _ic_check()
             img = img_bhwc[t].to(alpha_o.device)
-            out[o, t], st = solve_frame(img, alpha_o[o, t], trimaps[o, t].to(alpha_o.device), radius)
+            out[o, t], st = solve_frame(img, alpha_o[o, t], trimaps[o, t].to(alpha_o.device), radius,
+                                        gates[t] if gates is not None else None)
             shares.append(st["solved_share"])
     return out, {"radius_px": int(radius), "min_separation": MIN_SEP,
+                 "motion_gate": ({"lo_px": MOTION_LO, "hi_px": MOTION_HI} if motion is not None else
+                                 "off (single frame: no motion to measure)"),
                  "solved_share_mean": round(sum(shares) / max(len(shares), 1), 4)}
