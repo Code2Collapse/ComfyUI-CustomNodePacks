@@ -320,27 +320,42 @@ _SKIP_FRAGMENTS = (".cache", "/cache/", "\\cache\\", ".metadata", ".lock",
 def _scan_extra_files(key: str) -> List[Tuple[str, str]]:
     """Scan shared/alternate ComfyUI folders for backend `key`. Returns [(display_name, abs_path), ...]."""
     root = _models_root()
-    if not root:
-        return []
     found: List[Tuple[str, str]] = []
     for sub, needles in _BACKEND_EXTRA_FOLDERS.get(key, ()):
-        base = os.path.join(root, sub)
-        if not os.path.isdir(base):
-            continue
-        try:
-            entries = sorted(os.listdir(base))
-        except OSError:
-            continue
-        for fname in entries:
-            low = fname.lower()
-            if any(s in low for s in _SKIP_FRAGMENTS) or not low.endswith(_WEIGHT_EXTS):
+        for base in _extra_folder_bases(root, sub):
+            try:
+                entries = sorted(os.listdir(base))
+            except OSError:
                 continue
-            if needles and not any(nd in low for nd in needles):
-                continue
-            full = os.path.join(base, fname)
-            if os.path.isfile(full):
-                found.append((fname, full))
+            for fname in entries:
+                low = fname.lower()
+                if any(s in low for s in _SKIP_FRAGMENTS) or not low.endswith(_WEIGHT_EXTS):
+                    continue
+                if needles and not any(nd in low for nd in needles):
+                    continue
+                full = os.path.join(base, fname)
+                if os.path.isfile(full):
+                    found.append((fname, full))
     return found
+
+
+def _extra_folder_bases(root: Optional[str], sub: str) -> List[str]:
+    """Folders to scan for shared folder ``sub``: <models>/<sub> plus, for checkpoints, every folder ComfyUI
+    registered (extra_model_paths.yaml). L9.547 gpu96: a checkpoints dir outside models/ was missed."""
+    bases: List[str] = [os.path.join(root, sub)] if root else []
+    if sub == "checkpoints":
+        try:
+            bases.extend(str(p) for p in (folder_paths.get_folder_paths("checkpoints") or []))
+        except Exception:  # noqa: BLE001 - folder_paths stubbed or missing in tests
+            pass
+    out: List[str] = []
+    seen: set = set()
+    for b in bases:
+        k = os.path.normcase(os.path.abspath(b))
+        if k not in seen and os.path.isdir(b):
+            seen.add(k)
+            out.append(b)
+    return out
 
 
 def list_backend_files(key: str) -> List[str]:
