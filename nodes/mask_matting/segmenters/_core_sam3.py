@@ -579,18 +579,72 @@ class CoreVideoTracker:
                                   align_corners=False)[0, 0].numpy()
             m = (m > 0.5).astype(np.float32)
         else:
-            _, pts, lbls, rel = entry
-            sx, sy = (W, H) if rel else (1.0, 1.0)
-            px = [(p[0] * sx, p[1] * sy) for p in pts]
-            pos = [p for p, l in zip(px, lbls) if l == 1]
-            neg = [p for p, l in zip(px, lbls) if l == 0]
-            corners = [p for p, l in zip(px, lbls) if l in (2, 3)]
-            box = None
-            if len(corners) >= 2:
-                xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-                box = (min(xs), min(ys), max(xs), max(ys))
+            pos, neg, box = self._prompt_parts(entry, W, H)
             m, _s = self.core.mask_from_prompts(frames[f].numpy(), pos, neg, box)
         state["seeds"][key] = m
+        return m
+
+    @staticmethod
+    def _prompt_parts(entry, W: int, H: int):
+        """(positive points, negative points, box or None) of a "prompt" keyframe entry, in pixels."""
+        _, pts, lbls, rel = entry
+        sx, sy = (W, H) if rel else (1.0, 1.0)
+        px = [(p[0] * sx, p[1] * sy) for p in pts]
+        pos = [p for p, l in zip(px, lbls) if l == 1]
+        neg = [p for p, l in zip(px, lbls) if l == 0]
+        corners = [p for p, l in zip(px, lbls) if l in (2, 3)]
+        box = None
+        if len(corners) >= 2:
+            xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+            box = (min(xs), min(ys), max(xs), max(ys))
+        return pos, neg, box
+
+    #: a keyframe seed from points only that covers less than this share of the object's tracked mask on the frame
+    #: before is read as "SAM took one part" and re-made with that tracked mask's box (owner triage #7)
+    KEYFRAME_PART_SHARE = 0.5
+
+    def _widen_part_seed(self, state, oid: int, f: int, seed: np.ndarray, prev: Optional[np.ndarray]) -> np.ndarray:
+        """L9.547 owner triage #7 (gpu96 2026-12-16, live kf100_face): a keyframe re-pick with one keep point and no
+        box re-seeded the object from that point alone, so SAM returned one PART (the chest: 0.67 % of the frame
+        against ~12 % tracked) and every frame after it kept only that part. When a point-only keyframe seed covers
+        less than KEYFRAME_PART_SHARE of the object's tracked mask on the frame before it, the seed is re-made from the
+        same points plus that tracked mask's box. A keyframe with a box, a mask keyframe, or an object with no track
+        to compare with is left exactly as it was."""
+        entry = state["kf"][oid][f]
+        if entry[0] != "prompt" or prev is None:
+            return seed
+        frames = state["frames"]
+        H, W = int(frames.shape[1]), int(frames.shape[2])
+        pos, neg, box = self._prompt_parts(entry, W, H)
+        area_prev = float((prev > 0.5).sum())
+        if box is not None or not pos or area_prev <= 0 or float((seed > 0.5).sum()) >= self.KEYFRAME_PART_SHARE * area_prev:
+            return seed
+        ys, xs = np.nonzero(prev > 0.5)
+        x0, x1, y0, y1 = float(xs.min()), float(xs.max()) + 1, float(ys.min()), float(ys.max()) + 1
+        mx, my = 0.04 * (x1 - x0), 0.04 * (y1 - y0)       # the drift of one frame, as the picks' detection box margin
+        wide = (max(0.0, x0 - mx), max(0.0, y0 - my), min(float(W), x1 + mx), min(float(H), y1 + my))
+        frame = frames[f].numpy()
+        m, _s = self.core.mask_from_prompts(frame, pos, neg, wide)
+        if float((m > 0.5).sum()) <= float((seed > 0.5).sum()):
+            return seed
+        m = (m > 0.5).astype(np.float32)
+        # a take-away click keeps its meaning inside the wider seed (measured: the box outweighs one negative point,
+        # so the face the user cut came back): the part it lands on is carved out, as segment_union carves a negative
+        # click out of a word match - never more than half the seed, so one click cannot erase the subject
+        carved = 0
+        for x, y in neg:
+            xi, yi = int(min(W - 1, max(0, x))), int(min(H - 1, max(0, y)))
+            if m[yi, xi] <= 0.5:
+                continue
+            part, _ps = self.core.mask_from_prompts(frame, [(x, y)], [], None)
+            part = (np.asarray(part) > 0.5) & (m > 0.5)
+            if 0 < float(part.sum()) < 0.5 * float(m.sum()):
+                m[part] = 0.0
+                carved += 1
+        state["seeds"][(oid, f)] = m
+        state.setdefault("widened_keyframes", []).append(
+            {"object": int(oid), "frame": int(f), "seed_share": round(float((seed > 0.5).sum()) / area_prev, 3),
+             "widened_share": round(float(m.sum()) / area_prev, 3), "cut_parts": carved})
         return m
 
     def _refine_seed_frame(self, state, frames, idx, oids, res) -> Dict[int, np.ndarray]:
@@ -624,6 +678,16 @@ class CoreVideoTracker:
             state.setdefault("refined_seed_frames", []).append(int(idx[0]))
         return out
 
+    @staticmethod
+    def _tracked_before(runs, oid: int, p: int) -> Optional[np.ndarray]:
+        """The object's tracked mask on the position just before ``p`` (tracking order), or None."""
+        q = p - 1
+        for q0, q1, oids, res, refined in runs:
+            if q0 <= q < q1 and oid in oids:
+                j = oids.index(oid)
+                return refined[j] if q == q0 and j in refined else res.frame(q - q0)[j].numpy()
+        return None
+
     def propagate_in_video(self, state, start_frame_idx: int = 0, max_frame_num_to_track: Optional[int] = None,
                            reverse: bool = False, **_kw) -> Iterator[Tuple[int, Dict[str, Any]]]:
         frames = state["frames"]
@@ -642,7 +706,10 @@ class CoreVideoTracker:
         runs = []                                         # (p0, p1, [oids], TrackResult, {j: refined seed frame})
         for (p0, p1), oids in sorted(groups.items()):
             idx = order[p0:p1]
-            seeds = torch.from_numpy(np.stack([self._seed(state, oid, order[p0]) for oid in oids]))
+            seeds = torch.from_numpy(np.stack([self._widen_part_seed(state, oid, order[p0],
+                                                                     self._seed(state, oid, order[p0]),
+                                                                     self._tracked_before(runs, oid, p0))
+                                               for oid in oids]))
             sub = FrameView(frames, idx)                  # the frames in tracking order (reversed for backward)
             res = self.core.track(sub, seeds)
             runs.append((p0, p1, oids, res, self._refine_seed_frame(state, frames, idx, oids, res)))

@@ -1652,6 +1652,8 @@ def run_onyx_pipeline(
         if isinstance(model, CoreVideoTracker):           # L7.125: say which tracker ran, and its runs
             pipeline_info["tracker"] = "ComfyUI SAM 3 (core)"
             pipeline_info["core_tracking"] = list(state.get("calls") or [])
+            if state.get("widened_keyframes"):           # L9.547 triage #7: a one-part keyframe seed was re-made
+                pipeline_info["keyframes_widened"] = list(state["widened_keyframes"])
     finally:
         try:
             model.reset_state(state)
