@@ -446,9 +446,11 @@ def seed_all_objects(
     seg_one_fn: Callable,
     external_mask: Optional[torch.Tensor],
     seed_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+    text_match_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
 ) -> List[Dict[str, Any]]:
     """L9.547 carry: ``seed_masks`` {(obj id, frame): HxW} = the viewer's seed with its paint / erase / negative boxes
-    (_picks.seed_edits + hero_mask); a tracker that takes masks is seeded with it there. None = as before."""
+    (_picks.seed_edits + hero_mask); a tracker that takes masks is seeded with it there. None = as before.
+    L9.547 S11: ``text_match_masks`` {(obj id, frame): HxW} = one text match per object (split_text_matches)."""
     B, H, W, _ = img_bhwc.shape
     calls: List[Dict[str, Any]] = []
     items: List[Tuple[int, KeyframeSpec]] = []
@@ -467,6 +469,12 @@ def seed_all_objects(
                                  f"{kf.frame}. Paint over the subject or remove an erase stroke in the viewer.")
             model.add_mask(state, frame_idx=int(kf.frame), mask=hero, obj_id=int(obj_id))
             calls.append({"obj_id": obj_id, "frame": int(kf.frame), "kind": "picks+edits→mask", "n_points": 0,
+                          "labels": []})
+            continue
+        tm = text_match_masks.get((int(obj_id), int(kf.frame))) if text_match_masks else None
+        if tm is not None and hasattr(model, "add_mask"):     # L9.547 S11: this object is one text match
+            model.add_mask(state, frame_idx=int(kf.frame), mask=tm, obj_id=int(obj_id))
+            calls.append({"obj_id": obj_id, "frame": int(kf.frame), "kind": "text match→mask", "n_points": 0,
                           "labels": []})
             continue
         if kf.neg_box is not None and hasattr(model, "add_mask") and kf.mask_source != "input":
@@ -1110,6 +1118,64 @@ def _seed_detector(seg_inst, seg_one_fn) -> Callable:
     return _one
 
 
+def _text_detector(seg_inst) -> Optional[Callable]:
+    """L9.547 S11: detect(frame_hwc, text) -> [HxW masks], one per text match (core SAM 3's detector); None when the
+    segmenter has no per-match detector (then text keyframes stay one object, as before)."""
+    core = getattr(seg_inst, "_core", None) if seg_inst is not None else None
+    if core is None or not hasattr(core, "detect"):
+        return None
+
+    def _det(frame, text):
+        objs = core.detect(frame, str(text), [], [], [])
+        return [np.asarray(o["mask"], np.float32) for o in objs if np.asarray(o["mask"]).max() > 0.5]
+    return _det
+
+
+def split_text_matches(scene: SceneSpec, img_bhwc: torch.Tensor, detect: Callable,
+                       seed_masks: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+                       ) -> Tuple[SceneSpec, Dict[Tuple[int, int], np.ndarray], List[Dict[str, Any]]]:
+    """L9.547 S11 (P0-4, opt-in text_multi_object): an enabled object seeded by words only (one keyframe, no click,
+    box, negative box, input mask or viewer seed to pick among the matches) whose words match several things becomes
+    one object per match: the first keeps its id, the others get new ids after the scene's highest id (legacy
+    prompts: ids 1..N). Returns (scene, {(obj id, frame): match mask}, report). One match or none = unchanged."""
+    B = int(img_bhwc.shape[0])
+    next_id = max((int(o.id) for o in scene.objects), default=0) + 1
+    room = MAX_OBJECTS - len(scene.objects)
+    objects: List[ObjectSpec] = []
+    masks: Dict[Tuple[int, int], np.ndarray] = {}
+    report: List[Dict[str, Any]] = []
+    for obj in scene.objects:
+        objects.append(obj)
+        if not obj.enabled or len(obj.keyframes) != 1:
+            continue
+        kf = obj.keyframes[0]
+        if (not (kf.text or "").strip() or kf.points_pos or kf.points_neg or kf.box is not None
+                or kf.neg_box is not None or kf.mask_source or not (0 <= int(kf.frame) < B)
+                or (seed_masks and (int(obj.id), int(kf.frame)) in seed_masks)):
+            continue
+        _ic_check()
+        found = [m for m in detect(img_bhwc[int(kf.frame)].cpu().numpy(), str(kf.text).strip())
+                 if int(np.sum(np.asarray(m) > 0.5)) > 0]
+        if len(found) < 2:
+            continue
+        found = found[:1 + max(0, room)]
+        ids = [int(obj.id)]
+        masks[(int(obj.id), int(kf.frame))] = np.asarray(found[0], np.float32)
+        for m in found[1:]:
+            new = ObjectSpec(id=next_id, label=(f"{obj.label} {len(ids) + 1}" if obj.label else ""),
+                             color=obj.color, enabled=True, opacity=obj.opacity,
+                             keyframes=[KeyframeSpec(frame=int(kf.frame), text=kf.text)])
+            objects.append(new)
+            masks[(next_id, int(kf.frame))] = np.asarray(m, np.float32)
+            ids.append(next_id)
+            next_id += 1
+            room -= 1
+        report.append({"obj_id": int(obj.id), "frame": int(kf.frame), "text": str(kf.text), "object_ids": ids})
+    if not report:
+        return scene, {}, []
+    return SceneSpec(version=scene.version, objects=objects, tracking=scene.tracking), masks, report
+
+
 def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], Dict[str, Any]],
                      detect: Callable) -> Dict[Tuple[int, int], np.ndarray]:
     """{(obj id, frame): hero mask} - the union of the viewer's detections with the paint / erase / negative boxes."""
@@ -1160,6 +1226,8 @@ def run_onyx_pipeline(
     seed_edits: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None,
     seed_detect_fn: Optional[Callable] = None,
     hard_edge_band: bool = False,
+    text_multi_object: bool = False,
+    text_detect_fn: Optional[Callable] = None,
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -1185,7 +1253,8 @@ def run_onyx_pipeline(
             str(sam31_model_name or ""), _sc.installed("sam3.1"), str(device), str(precision), str(attention),
             str(offload), f"injected:{id(video_model)}" if video_model is not None else "",
             f"seg_one:{id(seg_one_fn)}" if seg_one_fn is not None else "",
-            *([f"edits:{_seed_edits_fp(seed_edits)}"] if seed_edits else []))
+            *([f"edits:{_seed_edits_fp(seed_edits)}"] if seed_edits else []),
+            *(["text_multi_object"] if text_multi_object else []))
         mat_tag = (matter_key or "none").split("  [")[0].strip()
         edge_key = _sc.make_key(
             "onyx.edge", track_key, mat_tag, str(matter_model or ""),
@@ -1198,6 +1267,7 @@ def run_onyx_pipeline(
         if cached_edge is not None:
             pipeline_info.update(cached_edge["info"])
             pipeline_info["stage_cache"] = {"track": "reused", "edge": "reused"}
+            scene = cached_edge.get("scene", scene)        # L9.547 S11: the split scene (one object per match)
             return _onyx_finish(img_bhwc, scene, cached_edge["coarse"], cached_edge["obj_scores"],
                                 cached_edge["trimaps"], cached_edge["alpha_o"], band_scale, external_trimap,
                                 pipeline_info, object_order=object_order)
@@ -1205,6 +1275,7 @@ def run_onyx_pipeline(
         if cached_track is not None:
             pipeline_info.update(cached_track["info"])
             pipeline_info["stage_cache"] = {"track": "reused", "edge": "ran"}
+            scene = cached_track.get("scene", scene)       # L9.547 S11
             alpha_o, trimaps, edge_info = _onyx_edge(
                 img_bhwc, cached_track["coarse"], B=B, matter_key=matter_key, matter_model=matter_model,
                 matter_cls=matter_cls, device=device, precision=precision, attention=attention, offload=offload,
@@ -1215,6 +1286,7 @@ def run_onyx_pipeline(
             pipeline_info.update(edge_info)
             stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
                                        "trimaps": trimaps, "alpha_o": alpha_o,
+                                       **({"scene": cached_track["scene"]} if "scene" in cached_track else {}),
                                        "info": {**cached_track["info"], **edge_info}})
             return _onyx_finish(img_bhwc, scene, cached_track["coarse"], cached_track["obj_scores"], trimaps,
                                 alpha_o, band_scale, external_trimap, pipeline_info, object_order=object_order)
@@ -1267,12 +1339,22 @@ def run_onyx_pipeline(
         if seed_edits:                                     # L9.547 carry: the viewer's seed + its edits (R1 / R2)
             seed_masks = build_seed_masks(img_bhwc, seed_edits, seed_detect_fn or _seed_detector(seg_inst, seg_one_fn))
             pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
+        text_match_masks = None
+        if text_multi_object:                              # L9.547 S11: off = exactly as before
+            det = text_detect_fn or _text_detector(seg_inst)
+            if det is None or not hasattr(model, "add_mask"):
+                pipeline_info["text_multi_object"] = {"split": [], "note": "no per-match detector or mask-seeded "
+                                                      "tracker here: text keyframes stay one object"}
+            else:
+                scene, text_match_masks, split = split_text_matches(scene, img_bhwc, det, seed_masks)
+                pipeline_info["text_multi_object"] = {"split": split}
         seed_calls = seed_all_objects(
             model, state, scene,
             img_bhwc=img_bhwc,
             seg_one_fn=seg_one_fn,
             external_mask=external_mask,
             seed_masks=seed_masks,
+            **({"text_match_masks": text_match_masks} if text_match_masks else {}),
         )
         pipeline_info["seed_calls"] = seed_calls
         merge_info: Dict[str, Any] = {}
@@ -1304,7 +1386,8 @@ def run_onyx_pipeline(
                     pass
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
-                                                "core_tracking", "bidirectional_merge", "seed_edits")
+                                                "core_tracking", "bidirectional_merge", "seed_edits",
+                                                "text_multi_object")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
@@ -1317,8 +1400,9 @@ def run_onyx_pipeline(
     pipeline_info.update(edge_info)
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
-        stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info})
-        stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
+        _split = {"scene": scene} if "text_multi_object" in pipeline_info else {}     # L9.547 S11
+        stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info, **_split})
+        stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps, **_split,
                                    "alpha_o": alpha_o, "info": {**track_info, **edge_info}})
     return _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
                         pipeline_info, object_order=object_order)

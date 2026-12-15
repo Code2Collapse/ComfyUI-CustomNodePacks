@@ -93,6 +93,7 @@ FEATURE = (
     # the ONYX pipeline's own controls (gated on `pipeline` in TOGGLES)
     "scene_prompts", "band_scale", "matte_tile", "temporal_stabilise", "motion_blur_band",
     "hard_edge_band",                 # L9.547 carry: ONYX's trimap only
+    "text_multi_object",              # L9.547 S11: ONYX + the SAM 3.1 cascade (text keyframes)
     # L7.147: read only by the ONYX call (node.py -> run_onyx: tracking merge + object_alphas order)
     "bidirectional_merge", "object_order",
     # ViTMatte cascade tiling (gated on matter + pipeline in tiling_visible)

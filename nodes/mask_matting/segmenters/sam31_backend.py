@@ -373,6 +373,21 @@ class SAM31Segmenter(BaseSegmenter):
         seed = torch.from_numpy(np.asarray(m, dtype=np.float32))
         if float(seed.sum()) <= 0:
             return None
+        if (getattr(self, "text_multi_object", False) and text_prompt and str(text_prompt).strip()
+                and not positive_points and not negative_points and bbox is None and neg_bbox is None):
+            # L9.547 S11 (opt-in): several text matches and nothing to pick among them - each match is tracked as its
+            # own object and the MASK is their union (one merged seed lets the tracker drop or blend them)
+            frame = image_bhwc[k].cpu().numpy()
+            objs = [np.asarray(o["mask"], np.float32) for o in self._core.detect(frame, str(text_prompt).strip(),
+                                                                                  [], [], [])]
+            objs = [o for o in objs if float((o > 0.5).sum()) > 0]
+            if len(objs) > 1:
+                mask_t = None
+                for o in objs:
+                    t = _core_sam3.track_clip(self._core, image_bhwc, torch.from_numpy(o), k).float()
+                    mask_t = t if mask_t is None else torch.maximum(mask_t, t)
+                return {"mask": mask_t, "score": float(s),
+                        "info": {"backend": self.KEY, "tracked": True, "seed_frame": k, "text_objects": len(objs)}}
         mask_t = _core_sam3.track_clip(self._core, image_bhwc, seed, k)
         return {"mask": mask_t.float(), "score": float(s),
                 "info": {"backend": self.KEY, "tracked": True, "seed_frame": k}}
