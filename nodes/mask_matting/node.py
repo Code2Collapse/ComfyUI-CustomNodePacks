@@ -1584,11 +1584,17 @@ class MaskOpsMEC:
                                   external_mask=external_mask)
             if _anc:
                 picks = _anchors.to_picks(_anc, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]))
+        _anc_notes = []
+        if str(anchors or "").strip() and str(picks or "").strip() and _anc is None:   # L9.547: anchors + picks
+            picks, _anc, _anc_notes = _anchors.merge_into_picks(
+                picks, anchors, int(image.shape[0]), int(image.shape[2]), int(image.shape[1]),
+                external_mask=external_mask)
         kw = {k: v for k, v in locals().items()
-              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "four", "_pg",
-                           "_pg_info", "_prop", "_prop_info") + w2_names}
+              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "_anc_notes", "four",
+                           "_pg", "_pg_info", "_prop", "_prop_info") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
-                    "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": [], "licence": []}
+                    "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": list(_anc_notes),
+                    "licence": []}
         for kind, val, reg in (("segmenter", segmenter, all_segmenters()), ("matter", matter, all_matters())):
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
