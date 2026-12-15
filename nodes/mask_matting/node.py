@@ -2121,7 +2121,12 @@ class MaskOpsMEC:
                 # SAM3 supersedes it on every axis this pack uses, including the
                 # text prompts SAM2 never had.
                 _is_clip = int(getattr(image, "shape", [1])[0]) > 1
-                if _is_clip and "sec" in _avail0:
+                # L9.547 T7a: SeC tracks from a point, box or mask on one frame - never from text alone. A
+                # text-only clip goes to SAM 3.1 / SAM 3 (as when SeC was not installed) instead of raising.
+                _text_only = bool(str(text_prompt or "").strip()) and not (
+                    parse_points(pos_points)[0] or any(parse_points(neg_points))
+                    or parse_bbox(pos_bbox) or parse_bbox(normal_bbox))
+                if _is_clip and "sec" in _avail0 and not _text_only:
                     seg_key = "sec"
                 elif "sam3.1" in _avail0:
                     seg_key = "sam3.1"
