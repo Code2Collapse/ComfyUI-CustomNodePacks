@@ -277,6 +277,7 @@ def compute_integrity(mask_bhw: torch.Tensor,
     prev_cy: Optional[float] = None
     prev_mask: Optional[torch.Tensor] = None
     for i in range(B):
+        _ic_check()  # L9.547: Stop within one frame
         area, (cx, cy) = _mask_stats(mask_bhw[i])
         rec: Dict[str, Any] = {"i": i, "area": round(area, 5),
                                 "cx": round(cx, 4), "cy": round(cy, 4)}

@@ -20,6 +20,12 @@ import torch
 
 from .utils import mask_to_trimap
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 REFINE_MODES = ("off", "trimap_vitmatte", "trimap_birefnet_hr")
 MATTER_FOR_MODE = {"trimap_vitmatte": "vitmatte", "trimap_birefnet_hr": "birefnet_hr"}
 
@@ -55,6 +61,7 @@ def refine_alpha(image_bhwc: torch.Tensor, core_bhw: torch.Tensor, mode: str, ba
         raise ValueError(f"refine_mode: the image has {img.shape[0]} frames but the core mask {B}.")
     coarse = (core_bhw.float() > 0.5).float()
     kw = dict(matte_kwargs or {})
+    _ic_check()  # L9.547: Stop before the matter batch (the matter checks per frame itself)
     out = matter.matte(img, coarse, trimap=tri, **kw)
     alpha = out["alpha"].float().cpu()
     if alpha.ndim == 4:

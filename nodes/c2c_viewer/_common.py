@@ -15,6 +15,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as ic_check
+except ImportError:  # imported stand-alone
+    def ic_check() -> None:
+        return None
+
 SUBFOLDER = "c2c_viewer"
 MAX_SIDE = 960
 MAX_FRAMES = 240

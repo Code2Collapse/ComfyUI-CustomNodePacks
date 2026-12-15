@@ -28,6 +28,12 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from ..._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 logger = logging.getLogger("C2C.CoreSAM3")
 
 SIDE = 1008                     # SAM 3's input size (core resizes every frame to it)
@@ -395,10 +401,12 @@ def track_clip(core, frames_bhwc: torch.Tensor, seed_hw: torch.Tensor, seed_fram
     if k < B - 1:
         fwd = core.track(frames_bhwc[k:], init)
         for j in range(1, B - k):
+            _ic_check()  # L9.547: Stop within one frame
             out[k + j] = fwd.frame(j)[0]
     if k > 0:
         bwd = core.track(FrameView(frames_bhwc, range(k, -1, -1)), init)
         for j in range(1, k + 1):
+            _ic_check()  # L9.547: Stop within one frame
             out[k - j] = bwd.frame(j)[0]
     return out
 
@@ -531,6 +539,7 @@ class CoreVideoTracker:
             runs.append((p0, p1, oids, res))
             state["calls"].append({"frames": [idx[0], idx[-1]], "objects": list(oids), "reverse": bool(reverse)})
         for p, f in enumerate(order):
+            _ic_check()  # L9.547: Stop within one frame
             ids, masks, probs = [], [], []
             for p0, p1, oids, res in runs:
                 if p0 <= p < p1:

@@ -136,6 +136,13 @@ def gaussian_feather(m: torch.Tensor, px: float) -> torch.Tensor:
     return x.squeeze(1).clamp(0.0, 1.0).to(m.dtype)
 
 
+def _filled(a):
+    from .._interrupt_check import check as _ic
+    _ic()  # L9.547: Stop within one frame (pass 2 Protect)
+    from scipy.ndimage import binary_fill_holes
+    return torch.from_numpy(binary_fill_holes(a))
+
+
 def fill_holes(m: torch.Tensor) -> torch.Tensor:
     """Binary hole fill per frame (scipy when present; otherwise unchanged)."""
     try:
@@ -143,7 +150,7 @@ def fill_holes(m: torch.Tensor) -> torch.Tensor:
     except Exception:                       # pragma: no cover - scipy ships with ComfyUI's deps
         return m
     arr = (m.detach().cpu().numpy() >= 0.5)
-    out = torch.stack([torch.from_numpy(binary_fill_holes(a)) for a in arr]).to(m.device, m.dtype)
+    out = torch.stack([_filled(a) for a in arr]).to(m.device, m.dtype)
     return out
 
 

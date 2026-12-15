@@ -1429,6 +1429,7 @@ class MaskOpsMEC:
         if _pg_info is not None and str(backend) != _engines.NATIVE:
             _pg_info["note"] = f"backend {backend} runs its own node on the original plate: pre-key grade not used"
         self._pre_graded = _pg
+        self._pre_grade_miss = []                     # L9.547: runs where the graded copy could not match the plate
         self._pre_grade_sig = (_pre_grade.signature(pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
                                if _pg is not None else None)
         four = {k: v for k, v in locals().items() if k in _FOUR_STEP_NAMES}
@@ -1462,23 +1463,25 @@ class MaskOpsMEC:
                 self._w2["licence"].append(line)
         try:
             out = self._execute_main(**kw)
+            if str(refine_mode or "off") != "off":      # L9.530 a: "off" never enters (bit-identical outputs)
+                fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
+                                             auto_download=auto_download, matter_model=matter_model)
+                out = _temporal_refine.apply_to_outputs(
+                    out, image, str(refine_mode), int(trimap_band_px), fac,
+                    premultiply=bool(premultiply), split_masks=bool(split_masks),
+                    edge_band_radius=int(edge_band_radius),
+                    matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
+                                                        getattr(fac, "device", "cpu"))
+                                  if str(refine_mode) == "trimap_vitmatte" else None))
+            if str(temporal_smooth or "off") != "off":  # L9.530 b: "off" never enters (bit-identical outputs)
+                out = _temporal_smooth.apply_to_outputs(
+                    out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
+                    split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
         except BaseException:
-            self._pre_graded = None                                              # L9.535: never outlives the run
+            # L9.535 / L9.547: the graded copy never outlives a run that fails (pass 1, refine or smooth)
+            self._pre_graded = None
             self._pre_grade_sig = None
             raise
-        if str(refine_mode or "off") != "off":          # L9.530 a: "off" never enters (bit-identical outputs)
-            fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
-                                         auto_download=auto_download, matter_model=matter_model)
-            out = _temporal_refine.apply_to_outputs(
-                out, image, str(refine_mode), int(trimap_band_px), fac,
-                premultiply=bool(premultiply), split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius),
-                matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
-                                                    getattr(fac, "device", "cpu"))
-                              if str(refine_mode) == "trimap_vitmatte" else None))
-        if str(temporal_smooth or "off") != "off":      # L9.530 b: "off" never enters (bit-identical outputs)
-            out = _temporal_smooth.apply_to_outputs(
-                out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
-                split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
         self._protect_pair = None                                                # L9.536: (target alpha, protect)
         try:
             out = self._protect_pass(out, kw, four)                              # pass 2 (skipped at defaults)
@@ -1490,6 +1493,12 @@ class MaskOpsMEC:
         out = _with_wave2_info(out, self._w2)
         out = _with_track_health(out, unique_id, _anc)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
+        _miss = getattr(self, "_pre_grade_miss", None) or []
+        if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
+            _pg_info["applies_to"] = []
+            _pg_info["not_applied"] = (f"the graded copy did not match the plate ({_miss[0]}): the ungraded plate "
+                                       "was keyed")
+        self._pre_grade_miss = []
         out = _with_pre_grade_info(out, _pg_info)                                # L9.535 (None = unchanged)
         out = _with_info_key(out, "propagate", _prop_info)                       # L9.536 (None = unchanged)
         band, band_info = self._interface_band(out, int(interface_band_px or 0), float(interface_feather_px or 0.0))
@@ -1523,6 +1532,7 @@ class MaskOpsMEC:
         wired = four.get("exclude_mask")
         if not text and wired is None:
             return raw
+        _ic_check()  # L9.547: Stop before pass 2 (its segmenter run checks per frame)
         raw = list(raw)
         target_m, target_a = raw[0], raw[1]
         if not isinstance(target_a, torch.Tensor):
@@ -1762,11 +1772,16 @@ class MaskOpsMEC:
         backend = str(args.get("backend") or _engines.NATIVE)
         _onyx = backend == _engines.NATIVE and str(args.get("pipeline", "")).strip().lower() == "onyx"
         kf_re = [] if _segment else _picks.reprompt_frames(sel, start, stop)
+        # L9.547: the pre-key grade copy (L9.535) is trimmed exactly as the plate is, or _execute_impl's shape check
+        # silently dropped the grade on every trimmed / SeC-lead run
+        _pg_full = getattr(self, "_pre_graded", None)
+        _pg = _pg_full
         if kf_re and not _onyx and backend != _engines.REMOVE_BG:
             return self._execute_keyframe_segments(sel, args, kf_re, start, stop, notes)
         if (start, stop) != (0, B):
             for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
                 args[name] = _picks.slice_frames(args.get(name), start, stop, B)
+            _pg = _picks.slice_frames(_pg, start, stop, B)
             args["start_frame"] = max(0, int(args["start_frame"]) - start)
             if int(args["end_frame"]) >= 0:
                 args["end_frame"] = max(0, int(args["end_frame"]) - start)
@@ -1834,6 +1849,7 @@ class MaskOpsMEC:
                 lead_plate = args["image"][:lead]
                 for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
                     args[name] = _picks.slice_frames(args.get(name), lead, rendered, rendered)
+                _pg = _picks.slice_frames(_pg, lead, rendered, rendered)
                 args["start_frame"] = max(0, int(args["start_frame"]) - lead)
                 if int(args["end_frame"]) >= 0:
                     args["end_frame"] = max(0, int(args["end_frame"]) - lead)
@@ -1865,10 +1881,14 @@ class MaskOpsMEC:
         if kf_info is not None:
             viewer["info"]["keyframes"] = kf_info
         edit = (lambda o: o) if _segment else (lambda o: _apply_pick_edits(o, pr, args["image"]))
-        if lead_plate is None:
-            return edit(self._execute_main(**args, picks="", _viewer=viewer))
-        viewer["info"]["empty_frames"] = [start, start + int(lead_plate.shape[0])]
-        out = edit(self._execute_main(**args, picks="", _viewer=viewer))
+        self._pre_graded = _pg
+        try:
+            if lead_plate is None:
+                return edit(self._execute_main(**args, picks="", _viewer=viewer))
+            viewer["info"]["empty_frames"] = [start, start + int(lead_plate.shape[0])]
+            out = edit(self._execute_main(**args, picks="", _viewer=viewer))
+        finally:
+            self._pre_graded = _pg_full          # keyframe segments each trim the full-length copy again
         return _pad_front(out, lead_plate, premultiply=bool(args.get("premultiply", True)))
 
     def _execute_keyframe_segments(self, sel, args, kf_re, start, stop, notes):
@@ -2161,6 +2181,8 @@ class MaskOpsMEC:
             _pgc = getattr(self, "_pre_graded", None)
             key_bhwc = to_bhwc(_pgc) if isinstance(_pgc, torch.Tensor) and tuple(_pgc.shape[:3]) == \
                 tuple(image.shape[:3]) else img_bhwc
+            if isinstance(_pgc, torch.Tensor) and key_bhwc is img_bhwc:   # L9.547: reported in info.pre_grade
+                getattr(self, "_pre_grade_miss", []).append(f"{tuple(_pgc.shape[:3])} vs {tuple(image.shape[:3])}")
             object_alphas_out: Optional[torch.Tensor] = None
             onyx_pipeline_info: Dict[str, Any] = {}
             onyx_objects_meta: List[Dict[str, Any]] = []

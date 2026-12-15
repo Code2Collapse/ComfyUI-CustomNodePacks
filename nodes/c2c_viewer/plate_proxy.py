@@ -49,6 +49,7 @@ class C2CViewerPlateProxy:
         d = C.out_dir(tag)
         frames = []
         for i in idx:
+            C.ic_check()  # L9.547: Stop within one frame
             name = f"f{i:06d}.jpg"
             path = os.path.join(d, name)
             if not os.path.isfile(path):                 # the same plate again: the files are already there

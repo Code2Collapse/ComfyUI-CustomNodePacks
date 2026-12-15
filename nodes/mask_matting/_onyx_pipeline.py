@@ -456,6 +456,7 @@ def seed_all_objects(
             items.append((obj.id, kf))
     items.sort(key=lambda t: (t[1].frame, t[0]))
     for obj_id, kf in items:
+        _ic_check()  # L9.547: Stop within one frame
         if kf.neg_box is not None and hasattr(model, "add_mask") and kf.mask_source != "input":
             # L9.156: the seed mask with the negative box subtracted (segment_union's neg_bbox), given to a tracker
             # that takes masks (core SAM 3); a points-only tracker has no counterpart for a negative box
@@ -616,6 +617,7 @@ def propagate_objects(
             max_frame_num_to_track=mf,
             reverse=False,
         ):
+            _ic_check()  # L9.547: Stop within one frame
             _ingest(int(fi), outputs if isinstance(outputs, dict) else {})
 
     seen_fwd = seen.clone()
@@ -630,6 +632,7 @@ def propagate_objects(
             max_frame_num_to_track=mb,
             reverse=True,
         ):
+            _ic_check()  # L9.547: Stop within one frame
             _ingest(int(fi), outputs if isinstance(outputs, dict) else {})
     if direction == "both":
         coarse = merge_bidirectional(coarse, seen_fwd, target, seen, enabled,
@@ -701,6 +704,7 @@ def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tens
     H, W = f.shape[-2], f.shape[-1]
     chunk = max(1, int(2e8 // max(1, H * W * 24)))         # ~200 MB of distance maps at a time
     for s0 in range(0, len(oi), chunk):                    # chunks of frames (not one Python step per frame)
+        _ic_check()  # L9.547: Stop within one frame
         o_c, b_c = oi[s0:s0 + chunk], bi[s0:s0 + chunk]
         fc, gc = f[o_c, b_c], g[o_c, b_c]
         any_px = (fc | gc).any(0)
@@ -739,6 +743,7 @@ def frame_motion_px(img_bhwc: torch.Tensor) -> List[np.ndarray]:
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
     mags = []
     for t in range(T):
+        _ic_check()  # L9.547: Stop within one frame
         m = np.zeros(gray.shape[1:], np.float32)
         for s in (t - 1, t + 1):
             if 0 <= s < T:
@@ -762,6 +767,7 @@ def widen_band_for_motion(trimaps: torch.Tensor, coarse_obhw: torch.Tensor, img_
     out = trimaps.clone()
     widened = []
     for b in range(B):
+        _ic_check()  # L9.547: Stop within one frame
         mag = torch.from_numpy(mags[b])
         extra = int(min(cap, round(float(torch.quantile(mag.flatten(), 0.95)) * 0.5)))
         if extra < 1:
@@ -871,6 +877,7 @@ def refine_frame_tiled(
     step = max(1, tile - tile_overlap)
     for y in range(0, crop_h, step):
         for x in range(0, crop_w, step):
+            _ic_check()  # L9.547: Stop within one frame
             ty0, tx0 = y, x
             ty1 = min(crop_h, ty0 + tile)
             tx1 = min(crop_w, tx0 + tile)
@@ -908,6 +915,7 @@ def refine_object_tiled(
     out = torch.zeros_like(coarse_obhw)
     for o in range(O):
         for b in range(B):
+            _ic_check()  # L9.547: Stop within one frame
             out[o, b] = refine_frame_tiled(
                 matter,
                 img_bhwc[b],

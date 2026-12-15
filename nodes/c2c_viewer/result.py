@@ -78,6 +78,7 @@ class C2CViewerResult:
         d = C.out_dir(tag)
         frames = []
         for i in idx:
+            C.ic_check()  # L9.547: Stop within one frame
             pn, an = f"p{i:06d}.jpg", f"a{i:06d}.png"
             if not os.path.isfile(os.path.join(d, pn)):
                 C.save_jpeg(C.resize_image(plate[i], (pw, ph)), os.path.join(d, pn))
@@ -176,6 +177,7 @@ def node_payload(image, alpha, coarse=None, *, source: str, max_side: int = C.NO
         h = hashlib.sha1(f"{source}|{n}|{W}x{H}|{pw}x{ph}|{step}".encode())
         arrays = []
         for i in idx:
+            C.ic_check()  # L9.547: Stop within one frame
             pa = C.resize_image(_frame(image, i), (pw, ph))
             aa = C.resize_mask(_frame(a, i), (pw, ph))
             h.update(pa.tobytes())
@@ -185,6 +187,7 @@ def node_payload(image, alpha, coarse=None, *, source: str, max_side: int = C.NO
     d = C.out_dir(tag)
     frames = []
     for i, pa, aa in arrays:
+        C.ic_check()  # L9.547: Stop within one frame
         pn, an = f"p{i:06d}.jpg", f"a{i:06d}.png"
         if not os.path.isfile(os.path.join(d, pn)):     # the same result again: the files are already there
             C.save_jpeg(pa, os.path.join(d, pn))

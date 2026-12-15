@@ -226,7 +226,8 @@ TOGGLES: Dict[str, Any] = {
     "smooth_strength": ("temporal_smooth", "off"),        # L9.530 b: the EMA weight matters once smoothing is on
     "fg_despill_strength": ("fg_decontam", "off"),        # L9.530 c: shown once decontamination is on
     # L9.535: lift/gamma/gain/saturation are read by manual + auto_plus_manual (shown once a grade mode is on)
-    **dict.fromkeys(("pre_lift", "pre_gamma", "pre_gain", "pre_saturation"), ("pre_grade_mode", "off")),
+    **dict.fromkeys(("pre_lift", "pre_gamma", "pre_gain", "pre_saturation"),
+                     ("pre_grade_mode", ["off", "auto_clip_normalize"])),   # L9.547: auto ignores them
     "sam_box_crop_pad": ("sam_box_crop", "off"),          # L9.429
     "band_fusion_width": ("band_fusion", "off"),          # L9.429
 }

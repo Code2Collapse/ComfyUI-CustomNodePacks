@@ -13,6 +13,12 @@ import torch
 from . import BaseSegmenter, register
 from .. import _classic
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from ..._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 
 @register
 class ClassicSegmenter(BaseSegmenter):
@@ -77,6 +83,7 @@ class ClassicSegmenter(BaseSegmenter):
             runs = [False, True] if d.startswith("bi") else [d.startswith("back")]
             for reverse in runs:
                 for fi, out in tr.propagate_in_video(state, key, n, reverse):
+                    _ic_check()  # L9.547: Stop within one frame
                     masks[fi] = out["out_binary_masks"][0].astype(np.float32)
                     scores.append(float(out["out_probs"][0]))
             tr.reset_state(state)

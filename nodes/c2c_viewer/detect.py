@@ -258,6 +258,7 @@ class C2CViewerDetect:
             det = get_detector(tag, path)
             with torch.no_grad():
                 for term in terms:
+                    C.ic_check()  # L9.547: Stop within one frame
                     for o in det.detect(frame_np, term, [], [], []):
                         objects.append({**o, "label": term})
                 if pos or neg or bxs:

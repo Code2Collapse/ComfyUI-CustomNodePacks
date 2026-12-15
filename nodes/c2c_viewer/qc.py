@@ -25,6 +25,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as ic_check
+except ImportError:  # imported stand-alone
+    def ic_check() -> None:
+        return None
+
 QC_SIDE = 640
 BAND_FRACTION = 0.01
 #: Pairs of consecutive frames the flicker number is averaged over on a long clip (spread evenly).
@@ -194,6 +200,7 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
     a = alpha.numpy().astype(np.float32)
     vals, worst, per_pair = [], (0.0, None), []
     for t in ts:
+        ic_check()  # L9.547: Stop within one frame
         bt = band[t].numpy()
         if not bt.any():
             continue

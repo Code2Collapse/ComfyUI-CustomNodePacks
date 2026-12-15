@@ -14,6 +14,12 @@ Kill switch: C2C_MODEL_FALLBACK=off makes the callers raise the original error i
 """
 from __future__ import annotations
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import os
 import re
@@ -281,6 +287,7 @@ class ClassicVideoTracker:
         prev_masks: Dict[int, Optional[np.ndarray]] = {o: None for o in obj_ids}
         prev_fi: Optional[int] = None
         for fi in order:
+            _ic_check()  # L9.547: Stop within one frame
             masks, probs = [], []
             for o in obj_ids:
                 if fi in keys[o]:

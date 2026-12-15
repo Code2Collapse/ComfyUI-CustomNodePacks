@@ -26,6 +26,12 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 logger = logging.getLogger("MEC.MaskOps")
 
 PROPAGATE_MODES = ("off", "sam", "flow", "sam_plus_flow")
@@ -93,14 +99,15 @@ def flow_propagate(image: torch.Tensor, seed_hw: torch.Tensor, k: int) -> torch.
     out[k] = _fit(seed_hw, H, W)
 
     def chain(targets, sources):
-        if not targets:
-            return
-        # flow target -> source: target(x) ~ source(x + flow(x)); sampling source's mask at x + flow puts it on
-        # the target grid (flow-warp-direction: never the source -> target flow here)
-        flow, _w, _c = compute_flow(img[targets], img[sources], backend="opencv_dis")[:3]
-        flow = flow.detach().float().cpu().permute(0, 3, 1, 2)          # (n, 2, H, W)
-        for j, (t, s) in enumerate(zip(targets, sources)):
-            grid = _grid_from_flow(flow[j:j + 1])
+        # L9.547: one flow pair at a time (was: every pair's flow + warp for the whole clip at once). DIS runs per
+        # pair anyway, so the result is bit-identical; peak RAM is one pair instead of the clip.
+        for t, s in zip(targets, sources):
+            _ic_check()  # L9.547: Stop within one frame
+            # flow target -> source: target(x) ~ source(x + flow(x)); sampling source's mask at x + flow puts it on
+            # the target grid (flow-warp-direction: never the source -> target flow here)
+            flow = compute_flow(img[t:t + 1], img[s:s + 1], backend="opencv_dis")[0]
+            flow = flow.detach().float().cpu().permute(0, 3, 1, 2)          # (1, 2, H, W)
+            grid = _grid_from_flow(flow)
             out[t] = F.grid_sample(out[s][None, None], grid.to(out.dtype), mode="bilinear",
                                    padding_mode="zeros", align_corners=True)[0, 0].clamp(0, 1)
 

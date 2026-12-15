@@ -48,6 +48,12 @@ import torch
 import torch.nn.functional as F
 
 from .._is_changed_util import hash_args_and_kwargs
+
+try:  # L9.547: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
 from . import _anchor_scale                          # L9.429 wave 3: foot-anchored scale + occluder subtract
 
 #: L9.429 wave 3 inputs (appended last, see APPENDED_AFTER_A28)
@@ -510,12 +516,14 @@ def _temporal_smooth(stack: torch.Tensor, alpha_ema: float = 0.7,
         return weight[t1]
     fwd = stack.clone()
     for t in range(1, stack.shape[0]):
+        _ic_check()  # L9.547: Stop within one frame
         g = _gate(t - 1, t)
         fwd[t] = g * fwd[t - 1] + (1.0 - g) * stack[t]
     if not bidirectional:
         return fwd.clamp(0.0, 1.0)
     bwd = stack.clone()
     for t in range(stack.shape[0] - 2, -1, -1):
+        _ic_check()  # L9.547: Stop within one frame
         g = _gate(t + 1, t)
         bwd[t] = g * bwd[t + 1] + (1.0 - g) * stack[t]
     return ((fwd + bwd) * 0.5).clamp(0.0, 1.0)
@@ -545,12 +553,14 @@ def _temporal_smooth_flow(stack, a, bidirectional, warp, occl_err: float = 0.08)
     weights = [weight_at(t) for t in range(T)]
     fwd = stack.clone()
     for t in range(1, T):
+        _ic_check()  # L9.547: Stop within one frame
         prev_w, _ = warp(fwd[t - 1], t, t - 1)
         fwd[t] = weights[t] * prev_w + (1.0 - weights[t]) * stack[t]
     if not bidirectional:
         return fwd.clamp(0.0, 1.0)
     bwd = stack.clone()
     for t in range(T - 2, -1, -1):
+        _ic_check()  # L9.547: Stop within one frame
         nxt_w, _ = warp(bwd[t + 1], t, t + 1)
         bwd[t] = weights[t] * nxt_w + (1.0 - weights[t]) * stack[t]
     return ((fwd + bwd) * 0.5).clamp(0.0, 1.0)
@@ -609,6 +619,7 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
         return {"frames": B, "note": "temporal QC needs a clip (2+ frames)"}
     rows = []
     for t in range(1, B):
+        _ic_check()  # L9.547: Stop within one frame
         p, c = a[t - 1], a[t]
         diff = np.abs(c - p)
         live = np.maximum(c, p) > 0.01
@@ -1163,6 +1174,7 @@ class MaskRefineMEC:
         n = image.shape[0]
         out = []
         for i in range(n):
+            _ic_check()  # L9.547: Stop within one frame
             ai = a[min(i, a.shape[0] - 1)].detach().float().cpu().numpy()
             out.append(torch.from_numpy(_est(image[i, ..., :3].detach().float().cpu().numpy(), ai)))
         fg = torch.stack(out).to(image.dtype)
@@ -1448,6 +1460,7 @@ class MaskRefineMEC:
                              int(cfg["chroma_lock_band"]), int(uncertainty_band_px), 8)
         recorded = False
         for b in range(B):
+            _ic_check()  # L9.547: Stop within one frame
             rgb = img_t[b].cpu().numpy()
             m = m_t[b].cpu().numpy()
             if not band_mode:
