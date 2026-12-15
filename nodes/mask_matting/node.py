@@ -359,9 +359,15 @@ def _run_plate(image, picks):
     if sel is None:
         return image
     B = int(image.shape[0])
-    sel, _ = _picks.rebase_to_range(sel, B)       # the same window _execute_picks renders (keyframe-started preview)
-    start, stop = _picks.frame_range(sel, B)
+    start, stop = _run_window(sel, B)
     return _picks.slice_frames(image, start, stop, B)
+
+
+def _run_window(sel, frames):
+    """[start, stop) of the clip a selection renders - the same window _execute_picks renders (keyframe-started
+    preview included)."""
+    sel, _ = _picks.rebase_to_range(sel, int(frames))
+    return _picks.frame_range(sel, int(frames))
 
 
 def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5):
@@ -596,13 +602,16 @@ def _with_info_key(out, key, value):
     return tuple(out)
 
 
-def _with_track_health(out, unique_id, anchors_used, image=None):
+def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
     to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
     try:
         health = _anchors.track_health(out[1] if len(out) > 1 else None)
         if anchors_used:
             health["anchors"] = [int(a["frame"]) for a in anchors_used]
+        health["start"] = int(start)                  # clip frame of the record's index 0 (a preview window)
+        if clip_frames is not None:
+            health["clip_frames"] = int(clip_frames)
         if image is not None:                         # L9.552: per-frame quality (diagnostic only)
             try:
                 from . import _quality
@@ -1687,7 +1696,10 @@ class MaskOpsMEC:
                                  lightwrap_radius=lightwrap_radius, split_masks=split_masks,
                                  edge_band_radius=edge_band_radius))   # pass 4 + S3 + S2 (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
-        out = _with_track_health(out, unique_id, _anc, _plate_run)   # colour_sep on the rendered frames
+        _clip_n = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else None
+        _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
+        _start = _run_window(_sel, _clip_n)[0] if _sel is not None else 0
+        out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n)
         out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
