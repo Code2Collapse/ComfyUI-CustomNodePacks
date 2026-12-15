@@ -252,6 +252,12 @@ class SeCMatAnyonePipelineMEC:
         B, H, W, C = image.shape
         is_video = B > 1
         device = "cuda" if torch.cuda.is_available() else "cpu"
+        self._vitmatte_alternate = None
+        # L9.547 NEONA: the list's first entry (the widget default, alphabetical: a SAM 2.1 model) prefers an
+        # installed SeC-4B when it is not installed itself and there is a point / box to start from
+        requested_model = segmentation_model
+        segmentation_model = self._prefer_installed_sec(segmentation_model, points_json, positive_coords,
+                                                        bbox_json, bbox)
 
         # ── Stage 1: Coarse Segmentation ──────────────────────────────
         # MANUAL bug-fix (Apr 2026): the legacy import targeted
@@ -380,6 +386,10 @@ class SeCMatAnyonePipelineMEC:
         from ._download_policy import model_status  # owner D7.91 status line
         info = json.dumps({
             "segmentation_model": segmentation_model,
+            **({"segmentation_model_requested": requested_model,
+                "segmentation_model_note": f"{requested_model} is not installed; the installed {segmentation_model} "
+                                           "ran instead"} if segmentation_model != requested_model else {}),
+            **({"matting_model": self._vitmatte_alternate} if self._vitmatte_alternate else {}),
             "matting_backend": actual_backend,
             "is_video": is_video,
             "frames": B,
@@ -401,6 +411,48 @@ class SeCMatAnyonePipelineMEC:
         return (rgb, alpha_mask, coarse_masks, preview, info)
 
     # ── model-free stand-ins (L7.97) ──────────────────────────────────
+
+    @staticmethod
+    def _default_seg_model() -> str:
+        """The segmentation list's first entry - the widget default (INPUT_TYPES, _engines.sec_model_choices)."""
+        names = [n for n, reg in sorted(MODEL_REGISTRY.items()) if reg.get("family") in ("sec", "sam2", "sam3")]
+        return names[0] if names else "sec_4b"
+
+    @staticmethod
+    def _model_installed(name: str) -> bool:
+        """``name``'s weights are on disk (never downloads)."""
+        from ._download_policy import allow_downloads
+        from .model_manager import get_model_path
+        try:
+            with allow_downloads(False):
+                return bool(get_model_path(name))
+        except Exception:  # noqa: BLE001 - ModelNotDownloaded / unknown name = not installed
+            return False
+
+    @classmethod
+    def _prefer_installed_sec(cls, name, points_json, positive_coords, bbox_json, bbox) -> str:
+        """L9.547 NEONA: the default (alphabetical) choice ``sam2.1_hiera_base_plus`` on a machine that has only
+        SeC-4B went to the model-free segmenter. The default runs on an installed SeC-4B instead when the default is
+        not installed and a point or box is given (SeC cannot start from text alone). Anything else, and a machine
+        with neither model, keep ``name``."""
+        name = str(name)
+        if name.replace("[download] ", "") != cls._default_seg_model() or cls._is_sec_model(name):
+            return name
+        from .mask_matting.utils import parse_points
+        from .utils import parse_bbox_input
+        try:
+            pos, _neg = parse_points(points_json or "")
+            pos = list(pos) + list(parse_points(positive_coords or "")[0])
+            has_prompt = bool(pos) or parse_bbox_input(bbox_json, bbox) is not None
+        except Exception:  # noqa: BLE001 - an unreadable prompt: leave the choice alone
+            return name
+        if not has_prompt or cls._model_installed(name.replace("[download] ", "")):
+            return name
+        sec = next((n for n, reg in sorted(MODEL_REGISTRY.items()) if reg.get("family") == "sec"), None)
+        if sec is None or not cls._model_installed(sec):
+            return name
+        logger.info("[MEC] SeC pipeline: %s is not installed - using the installed %s.", name, sec)
+        return sec
 
     @staticmethod
     def _is_sec_model(name) -> bool:
@@ -526,7 +578,19 @@ class SeCMatAnyonePipelineMEC:
         """ViTMatte per-frame alpha matting."""
         from PIL import Image as PILImage
 
-        loaded = get_or_load_model(variant, precision="fp32", device=device)
+        try:
+            loaded = get_or_load_model(variant, precision="fp32", device=device)
+        except Exception as exc:
+            # L9.547 NEONA: the registry knows only the distinctions-646 checkpoints; an installed composition-1k one
+            # (e.g. hustvl/vitmatte-base-composition-1k in the HF cache) stands in before the guided-filter fallback
+            from .mask_matting import _classic
+            from .model_manager import load_vitmatte_alternate
+            if not _classic.is_missing_model_error(exc):
+                raise
+            loaded = load_vitmatte_alternate(str(variant), device=device)
+            if loaded is None:
+                raise
+            self._vitmatte_alternate = {"wanted": str(variant), "used": loaded["repo"], "path": loaded["path"]}
         if isinstance(loaded, dict):
             model, processor = loaded["model"], loaded["processor"]
         else:

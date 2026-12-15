@@ -365,7 +365,7 @@ def get_model_path(name: str) -> str:
             _found(found)
             return found
         if reg.get("family") == "sec":   # L9.547 P0-12: a single-file SeC-4B*.safetensors in models/sams/
-            single = _sec_single_files(os.path.join(_MODELS_DIR, "sams"))
+            single = _sec_single_files_all()   # L9.547 NEONA: and in every extra "sams" folder ComfyUI knows
             if single:
                 _found(single[0])
                 return single[0]
@@ -436,17 +436,44 @@ def _find_file_model_elsewhere(fname: str) -> Optional[str]:
     return None
 
 
+def _sec_file_rank(f: str) -> int:
+    """fp16 / bf16 first, fp32 last, anything else between."""
+    low = os.path.basename(f).lower()
+    return 0 if ("fp16" in low or "bf16" in low) else 2 if "fp32" in low else 1
+
+
 def _sec_single_files(sams_dir: str) -> list:
     """Single-file SeC-4B*.safetensors in ``sams_dir``, fp16 / bf16 before the others and fp32 last."""
     if not os.path.isdir(sams_dir):
         return []
     names = sorted(f for f in os.listdir(sams_dir) if f.startswith("SeC-4B") and f.endswith(".safetensors"))
-
-    def rank(f: str) -> int:
-        low = f.lower()
-        return 0 if ("fp16" in low or "bf16" in low) else 2 if "fp32" in low else 1
-    return [os.path.join(sams_dir, f) for f in sorted(names, key=rank)
+    return [os.path.join(sams_dir, f) for f in sorted(names, key=_sec_file_rank)
             if os.path.isfile(os.path.join(sams_dir, f))]
+
+
+def _sams_roots(base: Optional[str] = None) -> list:
+    """L9.547 NEONA: ``base`` (default models/sams) plus every "sams" folder ComfyUI knows (extra_model_paths.yaml),
+    without duplicates. Core registers no "sams" key, so the extra folders are read only when one is registered -
+    folder_paths.get_folder_paths raises KeyError for an unknown key."""
+    roots = [base or os.path.join(_MODELS_DIR, "sams")]
+    if folder_paths is not None and "sams" in (getattr(folder_paths, "folder_names_and_paths", None) or {}):
+        try:
+            roots += list(folder_paths.get_folder_paths("sams"))
+        except Exception:  # noqa: BLE001 - a broken registration must not hide models/sams
+            pass
+    out, seen = [], set()
+    for r in roots:
+        key = os.path.normcase(os.path.abspath(str(r)))
+        if key not in seen:
+            seen.add(key)
+            out.append(str(r))
+    return out
+
+
+def _sec_single_files_all() -> list:
+    """Single-file SeC-4B*.safetensors in every sams root, ranked across all of them (an fp16 copy in an extra folder
+    beats an fp32 one in models/sams); the same rank keeps the root order, then the name order."""
+    return sorted((p for r in _sams_roots() for p in _sec_single_files(r)), key=_sec_file_rank)
 
 
 def _find_dir_model_elsewhere(repo_id: str, ok=None) -> Optional[str]:
@@ -809,15 +836,17 @@ def scan_model_dir(family: Optional[str] = None) -> list[str]:
 
             # For SeC: also check for SeC-4B-*.safetensors or SeC-4B/ directory
             if not located and reg.get("family") == "sec":
-                sams_dir = os.path.join(_MODELS_DIR, model_dir)
-                if os.path.isdir(sams_dir):
-                    for f in os.listdir(sams_dir):
-                        if f.startswith("SeC-4B") and (
-                            f.endswith(".safetensors") or
-                            os.path.isdir(os.path.join(sams_dir, f))
-                        ):
-                            located = True
-                            break
+                for sams_dir in _sams_roots(os.path.join(_MODELS_DIR, model_dir)):   # L9.547 NEONA: every root
+                    if os.path.isdir(sams_dir):
+                        for f in os.listdir(sams_dir):
+                            if f.startswith("SeC-4B") and (
+                                f.endswith(".safetensors") or
+                                os.path.isdir(os.path.join(sams_dir, f))
+                            ):
+                                located = True
+                                break
+                    if located:
+                        break
 
         if located:
             found.append(name)
@@ -937,6 +966,53 @@ def _load_vitmatte(path: str, reg: dict, device: str):
     model.eval().to(device)
     logger.info("[MEC] ViTMatte ready (%s)", reg.get("version", "unknown"))
     return {"model": model, "processor": processor}
+
+
+#: L9.547 NEONA: the ViTMatte checkpoints of the other training set, used when the registry's distinctions-646 one is
+#: not installed - same size first, then the other size
+VITMATTE_INSTALLED_ALTERNATES = {
+    "vitmatte_small": ("hustvl/vitmatte-small-composition-1k", "hustvl/vitmatte-base-composition-1k"),
+    "vitmatte_base": ("hustvl/vitmatte-base-composition-1k", "hustvl/vitmatte-small-composition-1k"),
+}
+
+
+def installed_vitmatte_alternate(name: str) -> Optional[tuple]:
+    """(repo id, folder) of an INSTALLED composition-1k ViTMatte for registry ``name`` - models/vitmatte/<repo name>,
+    another pack's models/*/<repo name>, or the Hugging Face cache. Never downloads; None when none is installed."""
+    from ._download_policy import hf_cached_snapshot
+    for repo in VITMATTE_INSTALLED_ALTERNATES.get(name, ()):
+        local_dir = os.path.abspath(os.path.join(_MODELS_DIR, "vitmatte", repo.split("/")[-1]))
+        for found in (local_dir, _find_dir_model_elsewhere(repo, ok=_complete_hf_folder), hf_cached_snapshot(repo)):
+            if found and _complete_hf_folder(found):
+                return repo, found
+    return None
+
+
+def load_vitmatte_alternate(name: str, device: str = "cuda") -> Optional[dict]:
+    """The installed composition-1k ViTMatte standing in for a missing registry ``name``: loaded from the resolved
+    snapshot folder itself (VitMatteForImageMatting.from_pretrained(<folder>), never a repo id, so nothing is fetched),
+    cached under its own key. {"model", "processor", "repo", "path"}; None when none is installed."""
+    alt = installed_vitmatte_alternate(name)
+    if alt is None:
+        return None
+    repo, path = alt
+    key = ("vitmatte_alternate:" + repo, "fp32")
+    cached = _MODEL_CACHE.get(key)
+    if cached is not None:
+        loaded = cached["model"]
+        if cached.get("device") != device:
+            loaded["model"].to(device)
+            cached["device"] = device
+        return loaded
+    from transformers import VitMatteForImageMatting, VitMatteImageProcessor
+    from ._download_policy import note_found
+    note_found(path)
+    model = VitMatteForImageMatting.from_pretrained(path, local_files_only=True)
+    model.eval().to(device)
+    loaded = {"model": model, "processor": VitMatteImageProcessor(), "repo": repo, "path": path}
+    _MODEL_CACHE[key] = {"model": loaded, "device": device}
+    logger.info("[MEC] ViTMatte %s not installed - using the installed %s (%s)", name, repo, path)
+    return loaded
 
 
 def _load_matanyone2(path: str, reg: dict, dtype: torch.dtype, device: str):

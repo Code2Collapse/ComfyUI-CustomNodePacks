@@ -787,6 +787,10 @@ def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tens
 
 #: L9.547 carry: the unknown band (px each side) on hard, static edges when hard_edge_band is on
 HARD_EDGE_BAND_PX = 2
+#: L9.547 NEONA: hard_edge_band treats an edge that moved by at most 2 px between neighbouring frames (the tracker's
+#: per-frame boundary jitter) as static - the frame-difference strip is eroded by this radius (a 3x3 min) before it
+#: is grown back, so a strip narrower than 3 px vanishes and real motion of 3 px per frame or more keeps the wide band
+HARD_EDGE_JITTER_PX = 1
 
 
 def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band: bool = False) -> torch.Tensor:
@@ -810,7 +814,8 @@ def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band
             d = (f4[:, 1:] != f4[:, :-1]).float()
             moved[:, 1:] = torch.maximum(moved[:, 1:], d)
             moved[:, :-1] = torch.maximum(moved[:, :-1], d)
-        moving = morph_dilate(moved.reshape(O * B, 1, H, W), band).reshape(O, B, H, W) > 0.5
+        moving = morph_dilate(morph_erode(moved.reshape(O * B, 1, H, W), HARD_EDGE_JITTER_PX),
+                              band + HARD_EDGE_JITTER_PX).reshape(O, B, H, W) > 0.5
         fg = torch.where(moving, fg, fg2)
         unknown = torch.where(moving, unknown, unk2)
     return (fg + unknown * 0.5).clamp(0, 1)
@@ -1146,8 +1151,12 @@ def _seed_detector(seg_inst, seg_one_fn) -> Callable:
 
 
 def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], Dict[str, Any]],
-                     detect: Callable) -> Dict[Tuple[int, int], np.ndarray]:
-    """{(obj id, frame): hero mask} - the union of the viewer's detections with the paint / erase / negative boxes."""
+                     detect: Callable,
+                     cut_info: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None
+                     ) -> Dict[Tuple[int, int], np.ndarray]:
+    """{(obj id, frame): hero mask} - the union of the viewer's detections with the paint / erase / negative boxes.
+    ``cut_info`` (L9.547 NEONA): filled with {(obj id, frame): {"masks": the guarded cut masks, "rejected": [...]}}
+    for every legacy (point-only) cut seed, so seed_cut_objects tracks exactly the cuts subtracted here."""
     from . import _picks
     B, H, W, _ = img_bhwc.shape
     out: Dict[Tuple[int, int], np.ndarray] = {}
@@ -1168,19 +1177,36 @@ def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], D
                     if m.shape == (H, W):
                         subject = np.maximum(subject, m)
                 cut = np.zeros((H, W), np.float32)
-                for c in cut_masks(frame, e["cuts"], detect, H, W):
+                rejected: List[Dict[str, Any]] = []
+                cms = cut_masks(frame, e["cuts"], detect, H, W, subject=subject, rejected=rejected)
+                if cut_info is not None:
+                    cut_info[(int(oid), int(f))] = {"masks": cms, "rejected": rejected}
+                for c in cms:
                     cut = np.maximum(cut, c)
                 masks = [subject * (1.0 - (cut >= 0.5))]
         out[(int(oid), int(f))] = _picks.hero_mask(masks, e, H, W)
     return out
 
 
-def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W: int) -> List[np.ndarray]:
+def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W: int,
+              subject: Optional[np.ndarray] = None,
+              rejected: Optional[List[Dict[str, Any]]] = None) -> List[np.ndarray]:
     """L9.547 P0CUT: one HxW float mask per cut region - its RLE when the viewer sent one, else the cut point (and its
-    box) detected on its own, the way the viewer's Alt-click does (nodes/c2c_viewer/detect.py)."""
+    box) detected on its own, the way the viewer's Alt-click does (nodes/c2c_viewer/detect.py).
+
+    ``subject`` (L9.547 NEONA, the raw subject before any cut): a point-only cut is one positive point with no
+    negatives, which SAM may decode as the whole subject (Neon's cut #11 = 42 % of the frame) and the seed collapses
+    to nothing. Such a cut is dropped (an empty mask, so the indices stay aligned) when it covers
+    CUT_SUBJECT_OVERLAP_MAX of the subject on its own, and then the largest remaining point-only cuts are dropped
+    until all the cuts together cover less than that. Each drop is appended to ``rejected``. RLE cuts (what the
+    viewer showed) are never dropped. No ``subject`` = unchanged."""
     from . import _picks
+    s = None if subject is None else np.asarray(subject, np.float32) >= 0.5
+    s_area = 0.0 if s is None else float(s.sum())
+    guard = s is not None and s_area >= CUT_SUBJECT_MIN_AREA
     out: List[np.ndarray] = []
-    for c in cuts or []:
+    legacy: List[int] = []
+    for i, c in enumerate(cuts or []):
         if c.get("rle") is not None:
             out.append(_picks.decode_rle(c["rle"], H, W).astype(np.float32))
             continue
@@ -1189,7 +1215,30 @@ def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W
             d = np.asarray(d, np.float32)
             if d.shape == (H, W):
                 m = np.maximum(m, d)
+        if guard:
+            ov = float(((m >= 0.5) & s).sum()) / s_area
+            if ov >= CUT_SUBJECT_OVERLAP_MAX:
+                if rejected is not None:
+                    rejected.append({"cut": i, "overlap": round(ov, 3), "rule": "cut"})
+                m = np.zeros((H, W), np.float32)
+            elif m.max() >= 0.5:
+                legacy.append(i)
         out.append(m)
+    if guard and legacy:                                   # the union rule: several medium cuts can collapse it too
+        def _cover() -> float:
+            u = np.zeros((H, W), bool)
+            for m in out:
+                u |= m >= 0.5
+            return float((u & s).sum()) / s_area
+        legacy.sort(key=lambda j: (-int((out[j] >= 0.5).sum()), j))
+        for j in legacy:
+            cov = _cover()
+            if cov < CUT_SUBJECT_OVERLAP_MAX:
+                break
+            if rejected is not None:
+                rejected.append({"cut": j, "overlap": round(float(((out[j] >= 0.5) & s).sum()) / s_area, 3),
+                                 "rule": "union", "union_overlap": round(cov, 3)})
+            out[j] = np.zeros((H, W), np.float32)
     return out
 
 
@@ -1232,10 +1281,12 @@ def group_cut_masks(masks: Sequence[np.ndarray], limit: int = CUT_MAX_OBJECTS) -
 
 
 def seed_cut_objects(model, state, scene: SceneSpec, img_bhwc: torch.Tensor,
-                     seed_edits: Dict[Tuple[int, int], Dict[str, Any]], detect: Callable) -> List[Dict[str, Any]]:
+                     seed_edits: Dict[Tuple[int, int], Dict[str, Any]], detect: Callable,
+                     cut_info: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Seed every cut region of a cut seed (seed_edits entries with ``cuts``) as its own tracker object, ids after the
     scene's. [{"id", "target" (scene obj id), "frame", "seed" HxW, "cuts" [indices]}]; [] when the tracker takes no
-    masks."""
+    masks. ``cut_info`` (from build_seed_masks): its guarded cut masks are used as they are - no second decode, and
+    a cut dropped from the seed is not tracked either."""
     if not hasattr(model, "add_mask"):
         return []
     B, H, W, _ = img_bhwc.shape
@@ -1246,7 +1297,9 @@ def seed_cut_objects(model, state, scene: SceneSpec, img_bhwc: torch.Tensor,
         if not e.get("cuts") or int(oid) not in ids or not (0 <= int(f) < B):
             continue
         frame = img_bhwc[int(f)].cpu().numpy()
-        for idxs, m in group_cut_masks(cut_masks(frame, e["cuts"], detect, H, W)):
+        known = (cut_info or {}).get((int(oid), int(f)))
+        cms = known["masks"] if known is not None else cut_masks(frame, e["cuts"], detect, H, W)
+        for idxs, m in group_cut_masks(cms):
             model.add_mask(state, frame_idx=int(f), mask=m, obj_id=int(next_id))
             out.append({"id": int(next_id), "target": int(oid), "frame": int(f), "seed": m, "cuts": idxs})
             next_id += 1
@@ -1511,7 +1564,12 @@ def run_onyx_pipeline(
                                                   "composited onto the finished matte only"
         if seed_ok:                                        # L9.547 carry: the viewer's seed + its edits (R1 / R2)
             _det = seed_detect_fn or _seed_detector(seg_inst, seg_one_fn)
-            seed_masks = build_seed_masks(img_bhwc, seed_edits, _det)
+            cut_info: Dict[Tuple[int, int], Dict[str, Any]] = {}
+            seed_masks = build_seed_masks(img_bhwc, seed_edits, _det, cut_info=cut_info)
+            _rej = [{"obj_id": int(o), "frame": int(f), **r} for (o, f), v in sorted(cut_info.items())
+                    for r in v["rejected"]]
+            if _rej:                                       # L9.547 NEONA: legacy point-only cuts that ate the subject
+                pipeline_info["cut_tracking_rejected_at_seed"] = _rej
             pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
             gate_masks = {k: seed_masks[k] for k, e in seed_edits.items()
                           if (e.get("hero") is not None or e.get("cuts")) and k in seed_masks}
@@ -1524,7 +1582,8 @@ def run_onyx_pipeline(
         )
         pipeline_info["seed_calls"] = seed_calls
         if seed_ok and any(e.get("cuts") for e in seed_edits.values()):
-            cut_objs = seed_cut_objects(model, state, scene, img_bhwc, seed_edits, _det)   # L9.547 P0CUT
+            cut_objs = seed_cut_objects(model, state, scene, img_bhwc, seed_edits, _det,   # L9.547 P0CUT
+                                        cut_info=cut_info)
         cut_tracks = {c["id"]: torch.zeros((B, H, W), dtype=torch.float32) for c in cut_objs}
         merge_info: Dict[str, Any] = {}
         coarse, obj_scores = propagate_objects(
@@ -1566,7 +1625,8 @@ def run_onyx_pipeline(
         free_vram()
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
                                                 "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking",
-                                                "seed_edits_skipped", "start_frame_window")
+                                                "seed_edits_skipped", "start_frame_window",
+                                                "cut_tracking_rejected_at_seed")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
