@@ -1613,7 +1613,9 @@ class MaskOpsMEC:
                                "band alpha from the subject's and the background's local colours (alpha = "
                                "(C-B).(F-B)/|F-B|^2) - for motion-blurred edges. Measured on synthetic motion blur: "
                                "edge error down 10-35 % vs ViTMatte; a noisy plate with mild blur can be ~7 % worse; "
-                               "still edges are left to the matter. Off = as before.",
+                               "still edges are left to the matter. On real footage where subject and nearby objects share a colour "
+                               "(e.g. wooden beads on skin) it can speckle and dot the edge - compare before using. "
+                               "Off = as before.",
                 }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
