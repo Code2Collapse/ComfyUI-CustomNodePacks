@@ -601,24 +601,35 @@ export function createViewer(node, opts) {
     }
 
     function buildHeroMeta(sel) {
-        if (!sel?.subject || st.detFrame !== (sel.frame | 0) || !st.objects.length) return {};
-        const o0 = st.objects[0];
-        if (!o0?.w || !o0?.h) return {};
-        const hero = selectionMask(st.objects, sel, o0.w, o0.h);
+        if (!sel) return {};
+        const hasDet = !!(sel.subject && st.detFrame === (sel.frame | 0) && st.objects.length && st.objects[0]?.w && st.objects[0]?.h);
+        const hasPaint = Array.isArray(sel.objects) && sel.objects.some((o) =>
+            o.polarity !== "neg" && (o.strokes || []).some((sk) => sk.mode === "paint"));
+        if (!hasDet && !hasPaint) return {};
+        const pw = st.plate?.width || 256, ph = st.plate?.height || 256;
+        const scale = 256 / Math.max(1, pw, ph);
+        const mw = hasDet ? st.objects[0].w : Math.max(1, Math.round(pw * scale));
+        const mh = hasDet ? st.objects[0].h : Math.max(1, Math.round(ph * scale));
+        const hero = selectionMask(hasDet ? st.objects : [], sel, mw, mh);
+        let anyOn = false;
+        for (let i = 0; i < hero.length; i += 1) { if (hero[i]) { anyOn = true; break; } }
+        if (!anyOn) return {};
         const cutRegions = [];
-        for (const c of sel.cut || []) {
-            if (!c?.region || c.region.length !== o0.w * o0.h) continue;
-            const rle = encodeMaskRle(c.region, o0.w, o0.h, 256);
-            if (!rle) continue;
-            const box = c.box || maskTightBox(c.region, o0.w, o0.h);
-            cutRegions.push({
-                x: Math.round(c.x * 1e5) / 1e5,
-                y: Math.round(c.y * 1e5) / 1e5,
-                ...(box ? { box: box.map((v) => Math.round(v * 1e5) / 1e5) } : {}),
-                rle,
-            });
+        if (hasDet) {
+            for (const c of sel.cut || []) {
+                if (!c?.region || c.region.length !== mw * mh) continue;
+                const rle = encodeMaskRle(c.region, mw, mh, 256);
+                if (!rle) continue;
+                const box = c.box || maskTightBox(c.region, mw, mh);
+                cutRegions.push({
+                    x: Math.round(c.x * 1e5) / 1e5,
+                    y: Math.round(c.y * 1e5) / 1e5,
+                    ...(box ? { box: box.map((v) => Math.round(v * 1e5) / 1e5) } : {}),
+                    rle,
+                });
+            }
         }
-        return { heroMask: { mask: hero, w: o0.w, h: o0.h }, ...(cutRegions.length ? { cutRegions } : {}) };
+        return { heroMask: { mask: hero, w: mw, h: mh }, ...(cutRegions.length ? { cutRegions } : {}) };
     }
 
     function writePicks() {
@@ -788,6 +799,40 @@ export function createViewer(node, opts) {
             setStatus(humanError(e), "warn");
             return null;
         }
+    }
+
+    /** Pick-drag: sample up to 5 points along the stroke, run SAM detect live so the user sees the exact mask immediately,
+     *  and store the subject + stroke so Render carries the exact dragged region. */
+    async function onPickDrag(pts) {
+        if (!st.plate || !pickStep() || st.busy || !pts?.length) return;
+        const n = Math.min(5, pts.length);
+        const sampled = [];
+        for (let i = 0; i < n; i += 1) {
+            const idx = n === 1 ? 0 : Math.round((i * (pts.length - 1)) / (n - 1));
+            sampled.push({ x: pts[idx][0], y: pts[idx][1], label: 1 });
+        }
+        try {
+            const r = await detect({ points: sampled }, "Finding along stroke…");
+            const reg = r.objects?.[0] || null;
+            if (reg) {
+                const objs = st.detFrame === st.frame ? st.objects : [];
+                const baseObjs = objs.filter((o) => o.label !== "clicked");
+                reg.id = baseObjs.length ? Math.max(...baseObjs.map((o) => o.id)) + 1 : 0;
+                reg.label = "clicked";
+                st.objects = [...baseObjs, reg];
+                st.detFrame = st.frame;
+                tintCache.clear();
+                const mid = sampled[Math.floor(sampled.length / 2)];
+                const cs = clickSubject(st.objects, mid.x, mid.y, st.frame);
+                let nextSel = st.sel?.objects ? { ...cs.sel, objects: st.sel.objects, active: st.sel.active } : cs.sel;
+                nextSel = addMark(nextSel, st.frame, "strokes", makeStroke("find", pts));
+                commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click ornaments to cut.`);
+                return;
+            }
+        } catch (e) {
+            setStatus(humanError(e), "warn");
+        }
+        commit(addMark(st.sel, st.frame, "strokes", makeStroke("find", pts)), "Find stroke added: SAM gets points along it.");
     }
 
     async function onPick(x, y, mods) {
@@ -1192,7 +1237,7 @@ export function createViewer(node, opts) {
             const r = curRect();
             const len = d.pts.reduce((acc, q, i) => i ? acc + Math.hypot((q[0] - d.pts[i - 1][0]) * r.w, (q[1] - d.pts[i - 1][1]) * r.h) : 0, 0);
             if (len < 6 || d.mods.shift || d.mods.alt || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
-            commit(addMark(st.sel, st.frame, "strokes", makeStroke("find", d.pts)), "Find stroke added: SAM gets points along it.");
+            onPickDrag(d.pts);
             return;
         }
         if (d.kind === "box") {

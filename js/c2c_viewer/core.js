@@ -149,17 +149,102 @@ export function removeNearest(sel, x, y, aspect = 1) {
     return { sel: next, removed: best.kind };
 }
 
-/** The preview of what will be matted on the pick frame: subject + its parts + added regions - cut regions. */
+/** The preview of what will be matted on the pick frame: subject + its parts + added regions - cut regions,
+ *  with any v2 paint / erase strokes, lassos and negative boxes on that frame baked in so Pick preview & hero_mask match 1:1. */
 export function selectionMask(objects, sel, w, h) {
     const out = new Uint8Array(w * h);
-    if (!sel?.subject) return out;
+    if (!sel) return out;
     const byId = new Map((objects || []).map((o) => [o.id, o]));
     const orIn = (m) => { if (m && m.length === out.length) for (let i = 0; i < out.length; i += 1) if (m[i]) out[i] = 1; };
-    orIn(byId.get(sel.subject.id)?.mask);
-    for (const id of sel.parts) orIn(byId.get(id)?.mask);
-    for (const a of sel.add) orIn(a.region);
-    for (const c of sel.cut) {
-        if (c.region && c.region.length === out.length) for (let i = 0; i < out.length; i += 1) if (c.region[i]) out[i] = 0;
+    if (sel.subject) {
+        orIn(byId.get(sel.subject.id)?.mask);
+        for (const id of sel.parts || []) orIn(byId.get(id)?.mask);
+        for (const a of sel.add || []) orIn(a.region);
+        for (const c of sel.cut || []) {
+            if (c.region && c.region.length === out.length) for (let i = 0; i < out.length; i += 1) if (c.region[i]) out[i] = 0;
+        }
+    }
+    applyMarksToMask(out, w, h, sel, sel.frame | 0);
+    return out;
+}
+
+/** Rasterize v2 brush paint/erase strokes, closed lassos, and negative boxes on `frame` directly into `out`. */
+export function applyMarksToMask(out, w, h, sel, frame) {
+    if (!out || !w || !h || !Array.isArray(sel?.objects)) return out;
+    const short = Math.min(w, h);
+    const stampDisk = (cx, cy, rad, val) => {
+        const r2 = rad * rad;
+        const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(w - 1, Math.ceil(cx + rad));
+        const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(h - 1, Math.ceil(cy + rad));
+        for (let y = y0; y <= y1; y += 1) {
+            const dy = y - cy;
+            const row = y * w;
+            for (let x = x0; x <= x1; x += 1) {
+                const dx = x - cx;
+                if (dx * dx + dy * dy <= r2) out[row + x] = val;
+            }
+        }
+    };
+    const fillPoly = (pts, val) => {
+        if (!pts || pts.length < 3) return;
+        let minY = h, maxY = -1;
+        const px = pts.map(([x, y]) => {
+            const py = y * h;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+            return [x * w, py];
+        });
+        const y0 = Math.max(0, Math.floor(minY)), y1 = Math.min(h - 1, Math.ceil(maxY));
+        for (let y = y0; y <= y1; y += 1) {
+            const sy = y + 0.5;
+            const xs = [];
+            for (let i = 0, j = px.length - 1; i < px.length; j = i++) {
+                const [xi, yi] = px[i], [xj, yj] = px[j];
+                if ((yi > sy) !== (yj > sy)) xs.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
+            }
+            xs.sort((a, b) => a - b);
+            const row = y * w;
+            for (let k = 0; k + 1 < xs.length; k += 2) {
+                const xa = Math.max(0, Math.floor(xs[k])), xb = Math.min(w - 1, Math.ceil(xs[k + 1]));
+                for (let x = xa; x <= xb; x += 1) out[row + x] = val;
+            }
+        }
+    };
+    for (const o of sel.objects) {
+        const pos = o.polarity !== "neg";
+        const m = (frame | 0) === (sel.frame | 0) ? o : (o.keyframes?.[String(frame | 0)] || null);
+        if (!m) continue;
+        for (const sk of m.strokes || []) {
+            if (!sk?.pts?.length || sk.mode === "find") continue;
+            const val = ((sk.mode === "paint") === pos) ? 1 : 0;
+            if (sk.closed) {
+                fillPoly(sk.pts, val);
+            } else {
+                const rad = Math.max(1, (sk.r || 0) * short);
+                for (let i = 0; i < sk.pts.length; i += 1) {
+                    const [x1, y1] = [sk.pts[i][0] * w, sk.pts[i][1] * h];
+                    if (i === 0) { stampDisk(x1, y1, rad, val); continue; }
+                    const [x0, y0] = [sk.pts[i - 1][0] * w, sk.pts[i - 1][1] * h];
+                    const dist = Math.hypot(x1 - x0, y1 - y0);
+                    const steps = Math.max(1, Math.ceil(dist / Math.max(1, rad * 0.4)));
+                    for (let s = 1; s <= steps; s += 1) {
+                        const t = s / steps;
+                        stampDisk(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, rad, val);
+                    }
+                }
+            }
+        }
+        for (const b of m.boxes || []) {
+            const keep = pos ? !!b.label : false;
+            if (keep) continue; // positive box is a SAM prompt, not a solid filled rectangle
+            const [bx0, by0, bx1, by1] = b.box;
+            const x0 = Math.max(0, Math.floor(bx0 * w)), x1 = Math.min(w - 1, Math.ceil(bx1 * w));
+            const y0 = Math.max(0, Math.floor(by0 * h)), y1 = Math.min(h - 1, Math.ceil(by1 * h));
+            for (let y = y0; y <= y1; y += 1) {
+                const row = y * w;
+                for (let x = x0; x <= x1; x += 1) out[row + x] = 0;
+            }
+        }
     }
     return out;
 }

@@ -852,31 +852,40 @@ function openMaskOpsWindow(node, initialStep = null) {
         return wrap;
     };
 
-    // Quick VFX workflow presets (1 click configures the whole pipeline cleanly)
+    // Quick VFX workflow presets (1 click configures the whole pipeline cleanly + fast bf16 without 7x MaskFailure slowdown)
     const applyPreset = (kind) => {
         if (kind === "h3_binary") {
+            setW("precision", "bf16");
             setW("matter", "none");
             setW("edge_mode", "hard");
             setW("edge_feather", 0);
             setW("finish_mode", "hard_binary");
             setW("hard_edge_band", true);
-            ed?.setStatus?.("Preset applied: H3 Hard Binary (0/1, 2px Hard Edge Band)");
+            setW("enable_diagnose", false);
+            setW("auto_quality", false);
+            ed?.setStatus?.("Preset applied: H3 Hard Binary (bf16, 0/1, fast — no slow 7× diagnostics)");
         } else if (kind === "hair_comp") {
             const mW = getW("matter");
             const vals = Array.isArray(mW?.options?.values) ? mW.options.values : [];
             const pick = vals.find((v) => /vitmatte|birefnet|matanyone/i.test(String(v))) || "auto";
+            setW("precision", "bf16");
             setW("matter", pick);
             setW("edge_mode", "soft");
             setW("finish_mode", "soft_alpha");
             setW("despill", "auto");
             setW("temporal_stabilise", true);
-            ed?.setStatus?.(`Preset applied: Hair & Soft Comp (${pick})`);
+            setW("enable_diagnose", false);
+            setW("auto_quality", false);
+            ed?.setStatus?.(`Preset applied: Hair & Soft Comp (${pick}, bf16 — 5× faster)`);
         } else if (kind === "fast_roto") {
+            setW("precision", "bf16");
             setW("matter", "none");
             setW("temporal_stabilise", true);
             setW("finish_mode", "feathered_blend");
             setW("edge_feather", 2);
-            ed?.setStatus?.("Preset applied: Fast Clean Roto");
+            setW("enable_diagnose", false);
+            setW("auto_quality", false);
+            ed?.setStatus?.("Preset applied: Fast Clean Roto (bf16)");
         }
         ed?.setDirty(true);
     };
@@ -1099,9 +1108,11 @@ function openMaskOpsWindow(node, initialStep = null) {
     } catch (_e) { /* ignore */ }
     pMatting.appendChild(section("3. Edge Refinement (Matting)",
         mkSelect("Matter Engine", "matter"),
+        mkSelect("Precision (bf16 = Fast)", "precision"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Hard Edge Band (2px ONYX)", "hard_edge_band"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
+        mkToggle("Slow Frame Diagnostics (7×)", "enable_diagnose"),
         mkSelect("Despill", "despill"),
     ));
     const mattingExpDrawer = mkDrawer("Experimental Temporal & Clean FG ▸",
