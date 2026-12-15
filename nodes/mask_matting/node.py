@@ -1916,7 +1916,10 @@ class MaskOpsMEC:
         from . import _stage_cache
         image = args["image"]
         B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        sel, _rebased = _picks.rebase_to_range(sel, B)     # L9.547: a preview window that starts at a keyframe
         notes = _picks.check_plate(sel, B, W, H)
+        if _rebased:
+            notes.append(_rebased)
         start, stop = _picks.frame_range(sel, B)
         backend = str(args.get("backend") or _engines.NATIVE)
         _onyx = backend == _engines.NATIVE and str(args.get("pipeline", "")).strip().lower() == "onyx"
