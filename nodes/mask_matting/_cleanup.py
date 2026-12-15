@@ -13,8 +13,9 @@ through a diagonal gap of the mask is one component with the outside and is NOT 
 background pixels connect diagonally to another hole is counted as one (larger) hole against ``max_hole_px``.
 
 ``apply_to_outputs(out, ...)`` applies it to MaskOpsMEC's raw outputs before the binary_mask / comp_mask are made
-from them: mask (0) and alpha (1) are each thresholded, cleaned, gated by the 1 px dilation of the cleaned binary
-(removed specks -> 0) and set to 1 in filled holes. foreground (18) is gated the same way (removed specks -> 0).
+from them: mask (0) and alpha (1) are each thresholded and cleaned per frame; only the removed components and their
+connected soft fringe go to 0 and filled holes to 1 - kept components keep their soft edge exactly (L9.547 XCA #2).
+foreground (18) is zeroed where the alpha was. MaskOpsMEC then rebuilds the other alpha-derived outputs.
 """
 from __future__ import annotations
 
@@ -105,19 +106,49 @@ def clean_binary(m_bhw: Any, min_blob_px=0, keep_largest_n=0, max_hole_px=0):
     return torch.from_numpy(res).to(t.device)
 
 
-def _dilate1(b_bhw: torch.Tensor) -> torch.Tensor:
-    f = b_bhw.float()[:, None]
-    return (torch.nn.functional.max_pool2d(f, 3, stride=1, padding=1)[:, 0] > 0)
+def _soft_zero_frame(a: np.ndarray, binary: np.ndarray, cleaned: np.ndarray) -> np.ndarray:
+    """L9.547 XCA #2: the pixels of one soft frame ``a`` [H,W] to set to 0 - only the removed components, grown over
+    their connected soft region (a > 0). A soft region that does not touch a kept component (or its 1 px ring, built
+    in uint8 with cv2.dilate) is cleared whole; one that does is split by distance: a pixel goes with the nearer of
+    the removed and the kept pixels. Kept components and their own fringe are never zeroed."""
+    import cv2
+    removed = binary & ~cleaned
+    if not removed.any():
+        return removed
+    k3 = np.ones((3, 3), np.uint8)
+    kept_ring = cv2.dilate(cleaned.astype(np.uint8), k3).astype(bool)
+    soft = ((a > 0) | removed) & ~cleaned
+    _, lab = cv2.connectedComponents(soft.astype(np.uint8), connectivity=8)
+    hit = np.unique(lab[removed])
+    hit = hit[hit > 0]
+    shared = np.intersect1d(hit, np.unique(lab[kept_ring & soft]))
+    zero = np.isin(lab, np.setdiff1d(hit, shared)) | removed
+    if shared.size:
+        d_rem = cv2.distanceTransform((~removed).astype(np.uint8), cv2.DIST_L2, 3)
+        d_kep = cv2.distanceTransform((~cleaned).astype(np.uint8), cv2.DIST_L2, 3)
+        zero |= np.isin(lab, shared) & (d_rem < d_kep) & ~kept_ring
+    return zero
 
 
 def _clean_soft(t: torch.Tensor, thr: float, mb: int, kn: int, mh: int):
-    """(cleaned soft mask, keep gate [B,H,W] bool) for a [B,H,W] soft mask."""
-    binary = t.float() >= float(thr)
-    cleaned = clean_binary(binary, mb, kn, mh).to(t.device)
-    gate = _dilate1(cleaned)
-    filled = cleaned & ~binary
-    res = t * gate.to(t.dtype)
-    res = torch.where(filled, torch.ones_like(res), res)
+    """(cleaned soft mask, keep gate [B,H,W] bool) for a [B,H,W] soft mask. Per frame (L9.547 XCA #6: no whole-clip
+    float copies): the removed components and their soft fringe become 0 (``_soft_zero_frame``), filled holes 1;
+    every other pixel keeps its value. The gate is False exactly where pixels were zeroed."""
+    res = t.clone()
+    gate = torch.ones(tuple(t.shape), dtype=torch.bool, device=t.device)
+    for i in range(int(t.shape[0])):
+        _ic_check()                      # Stop at the next frame boundary
+        a = t[i].detach().float().cpu().numpy()
+        binary = a >= float(thr)
+        cleaned = _clean_frame(binary, mb, kn, mh)
+        zero = _soft_zero_frame(a, binary, cleaned)
+        filled = cleaned & ~binary
+        if zero.any():
+            z = torch.from_numpy(zero).to(t.device)
+            res[i] = res[i].masked_fill(z, 0)
+            gate[i] = ~z
+        if filled.any():
+            res[i] = res[i].masked_fill(torch.from_numpy(filled).to(t.device), 1)
     return res, gate
 
 
