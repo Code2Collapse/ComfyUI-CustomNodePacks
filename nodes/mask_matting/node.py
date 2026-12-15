@@ -292,6 +292,15 @@ def _resolve_model_choice(choice: str, expected_key: str,
     return choice
 
 
+def _model_file_name(choice: str, key: str) -> str:
+    """Basename of the weight file ``choice`` resolves to for backend ``key`` (no download); "" if none."""
+    try:
+        name = _resolve_model_choice(str(choice or ""), str(key or ""), auto_download=False)
+    except Exception:  # noqa: BLE001 - a preset not on disk, or no backend
+        return ""
+    return os.path.basename(str(name or ""))
+
+
 #: What the shared finishing stage reads (_engines.finish): never part of an engine's stage-cache key.
 _FINISH_ONLY = frozenset({
     "edge_mode", "edge_threshold", "edge_feather", "despill", "despill_strength", "preserve_skin",
@@ -3174,6 +3183,7 @@ class MaskOpsMEC:
                 "pipeline": "onyx" if _use_onyx else "cascade (legacy)",
                 "segmenter": seg_key,
                 "matter": mat_key,
+                "model_file": _model_file_name(model, seg_key),  # L9.547: the weight file actually picked
                 # L9.156: when text grounding produced the mask, say so (segmenter names what was routed to)
                 **({"text_grounding": _text_grounding} if _text_grounding else {}),
                 "auto_route": {
