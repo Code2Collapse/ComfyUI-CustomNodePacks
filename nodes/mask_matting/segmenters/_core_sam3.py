@@ -435,6 +435,44 @@ def _guard_release() -> None:
         h.unload()
 
 
+class IncompatibleWeight(RuntimeError):
+    """L9.547 P0-1: a .safetensors whose SAM 3 text projection has the wrong shape (e.g. 1038lab's sam3.safetensors);
+    ComfyUI's SAM 3 cannot load it. Callers may try the next installed candidate."""
+
+
+# ComfyUI's SAM 3 text encoder is a CLIPTextModel (comfy/clip_model.py) whose text_projection is
+# Linear(hidden_size, hidden_size) with hidden_size 1024 (comfy/text_encoders/sam3_clip.py). A bare
+# ``text_projection`` key is transposed on load, so both spellings must be square 1024 x 1024; the original SAM 3
+# layout (1024 -> 256, as in 1038lab's sam3.safetensors) fails the load with a size mismatch.
+_TEXT_PROJ_SHAPE = [1024, 1024]
+
+
+def _probe_header(tag: str, path: str) -> None:
+    """Read only the safetensors header; raise IncompatibleWeight on a text_projection shape mismatch. Files that are
+    not safetensors, cannot be read, or carry no text_projection key pass unchanged (no verdict)."""
+    if not str(path).lower().endswith(".safetensors"):
+        return
+    try:
+        import json
+        import struct
+        with open(path, "rb") as f:
+            (n,) = struct.unpack("<Q", f.read(8))
+            if n <= 0 or n > 100 * 1024 * 1024:
+                return
+            header = json.loads(f.read(n))
+    except Exception:  # noqa: BLE001 - not a readable header: leave the verdict to the real load
+        return
+    for key, meta in header.items():
+        if not isinstance(meta, dict) or ("language_backbone" not in key and not key.startswith("text_projection")):
+            continue
+        if key.endswith(("text_projection", "text_projection.weight")):
+            shape = list(meta.get("shape") or [])
+            if shape != _TEXT_PROJ_SHAPE:
+                raise IncompatibleWeight(
+                    f"{tag} is not a checkpoint ComfyUI's SAM 3 can load: {key} has shape {shape}, expected "
+                    f"{_TEXT_PROJ_SHAPE}. {_hint()}")
+
+
 def get(tag: str, path: str) -> CoreSAM3:
     """The loaded checkpoint at ``path`` (loading it, and releasing another one, when needed)."""
     real = os.path.normcase(os.path.realpath(path))
@@ -442,6 +480,7 @@ def get(tag: str, path: str) -> CoreSAM3:
         h = _current.get("handle")
         if h is not None and _current.get("path") == real:
             return h
+    _probe_header(tag, path)
     release()
     h = CoreSAM3(tag, path)
     with _lock:

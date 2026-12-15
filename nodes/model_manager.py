@@ -364,6 +364,11 @@ def get_model_path(name: str) -> str:
             logger.info("[MEC] model %s: found at %s", name, found)
             _found(found)
             return found
+        if reg.get("family") == "sec":   # L9.547 P0-12: a single-file SeC-4B*.safetensors in models/sams/
+            single = _sec_single_files(os.path.join(_MODELS_DIR, "sams"))
+            if single:
+                _found(single[0])
+                return single[0]
         if not downloads_allowed():
             raise ModelNotDownloaded(name, target=os.path.abspath(local_dir),
                                      source=f"https://huggingface.co/{reg['repo_id']}")
@@ -429,6 +434,19 @@ def _find_file_model_elsewhere(fname: str) -> Optional[str]:
         except Exception:
             continue
     return None
+
+
+def _sec_single_files(sams_dir: str) -> list:
+    """Single-file SeC-4B*.safetensors in ``sams_dir``, fp16 / bf16 before the others and fp32 last."""
+    if not os.path.isdir(sams_dir):
+        return []
+    names = sorted(f for f in os.listdir(sams_dir) if f.startswith("SeC-4B") and f.endswith(".safetensors"))
+
+    def rank(f: str) -> int:
+        low = f.lower()
+        return 0 if ("fp16" in low or "bf16" in low) else 2 if "fp32" in low else 1
+    return [os.path.join(sams_dir, f) for f in sorted(names, key=rank)
+            if os.path.isfile(os.path.join(sams_dir, f))]
 
 
 def _find_dir_model_elsewhere(repo_id: str, ok=None) -> Optional[str]:
@@ -988,9 +1006,7 @@ def _load_sec(path: str, reg: dict, dtype: torch.dtype, device: str):
         sams_dir = os.path.join(_MODELS_DIR, "sams")
         candidates = []
         if os.path.isdir(sams_dir):
-            for f in os.listdir(sams_dir):
-                if f.startswith("SeC-4B") and f.endswith(".safetensors"):
-                    candidates.append(os.path.join(sams_dir, f))
+            candidates.extend(_sec_single_files(sams_dir))
             # Also check for sharded directory
             sec_dir = os.path.join(sams_dir, "SeC-4B")
             if os.path.isdir(sec_dir):

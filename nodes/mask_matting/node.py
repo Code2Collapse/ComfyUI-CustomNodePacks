@@ -271,6 +271,9 @@ def _resolve_model_choice(choice: str, expected_key: str,
 
     if choice == "(auto)" or not choice:
         avail = list_backend_files(expected_key)
+        if expected_key in ("sam3.1", "sam3"):  # L9.547 P0-1: an installed SAM 3.1 before a plain sam3 file
+            from .utils import rank_sam31_candidates
+            avail = rank_sam31_candidates(avail)
         if avail:
             return avail[0]
         # No local weight — auto-download the first preset if allowed.
