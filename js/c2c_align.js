@@ -94,6 +94,31 @@ async function takeOverGuides() {
     syncCoreGuides();
 }
 
+let _swapKeyHeld = false;
+function isTypingTarget(t) {
+    const tag = String(t?.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!t?.isContentEditable;
+}
+function onSwapKeyDown(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+    if (String(e.key || "").toLowerCase() === "s") {
+        _swapKeyHeld = true;
+        if (_drag) {
+            _drag.swapHeld = true;
+            _drag.last = null;
+            if (_writeRaf) { cancelAnimationFrame(_writeRaf); _writeRaf = 0; _pendingWrite = null; }
+            if (_guides.length) {
+                _guides = [];
+                try { app.canvas?.setDirty?.(true, true); } catch { /* ignore */ }
+            }
+        }
+    }
+}
+function onSwapKeyUp(e) {
+    if (!e || String(e.key || "").toLowerCase() === "s") _swapKeyHeld = false;
+}
+function onSwapBlur() { _swapKeyHeld = false; }
+
 /** Attach or detach the drag work to match the options, then refresh the pill and an open card. */
 function applyConfig() {
     const want = dragWorkActive(_cfg);
@@ -103,8 +128,11 @@ function applyConfig() {
         window[set]("pointermove", onPointerMove, { passive: true });
         window[set]("pointerup", onPointerUp, { passive: true });
         window[set]("pointercancel", onPointerUp, { passive: true });
+        window[set]("keydown", onSwapKeyDown, { capture: true, passive: true });
+        window[set]("keyup", onSwapKeyUp, { capture: true, passive: true });
+        window[set]("blur", onSwapBlur, { passive: true });
         _listening = want;
-        if (!want) abandonDrag();
+        if (!want) { _swapKeyHeld = false; abandonDrag(); }
     }
     if (want) hookDraw(); else unhookDraw();
     syncPill();
@@ -421,7 +449,7 @@ function clearDrag() {
 
 /** The feature was switched off in the middle of a drag: close the undo step and forget the drag. */
 function abandonDrag() {
-    if (_drag?.beforeChangeDone) { try { app.graph?.afterChange?.(); } catch { /* ignore */ } }
+    if (_drag?.beforeChangeDone) { try { (_drag.graph ?? app.canvas?.graph ?? app.graph)?.afterChange?.(); } catch { /* ignore */ } }
     if (_drag || _guides.length) clearDrag();
 }
 
@@ -468,6 +496,7 @@ function onPointerDown(e) {
     if (linesActive(_cfg)) checkDraw();
     const p = pointerToGraph(e);
     _drag = {
+        graph: (app.canvas?.graph ?? app.graph),
         snapshot: snapshotPositions(),
         downItem: itemUnderPointer(e, p),
         pointerId: e.pointerId,
@@ -481,6 +510,7 @@ function onPointerDown(e) {
         // Alt+drag is core's duplicate: core drags the CLONE. The node under the pointer is the original and
         // must stay where it is (A9: "alt duplicate getting stuck onto the og node").
         alt: !!e.altKey,
+        swapHeld: _swapKeyHeld,
         moved: false,
         beforeChangeDone: false,
     };
@@ -524,7 +554,7 @@ function ensureDragStarted(totalDx, totalDy) {
     _drag.targets = collectTargetRects(_drag.units);
     if (!_drag.beforeChangeDone && snapActive(_cfg)) {
         _drag.beforeChangeDone = true;
-        try { app.graph?.beforeChange?.(); } catch { /* ignore */ }
+        try { (_drag.graph ?? app.canvas?.graph ?? app.graph)?.beforeChange?.(); } catch { /* ignore */ }
     }
 }
 
@@ -558,7 +588,8 @@ function downNodeMoved() {
 function onPointerMove(e) {
     if (!_drag || e.pointerId !== _drag.pointerId) return;
 
-    if (bypassHeld(_cfg, e)) {
+    if (_swapKeyHeld || _drag.swapHeld || bypassHeld(_cfg, e)) {
+        if (_swapKeyHeld) _drag.swapHeld = true;
         releaseSnap(e);
         if (_guides.length) {
             _guides = [];
@@ -658,14 +689,33 @@ let _pendingWrite = null;
 function onPointerUp(e) {
     if (!_drag || e.pointerId !== _drag.pointerId) return;
     const last = _drag.last;
+    const dragGraph = _drag.graph ?? (app.canvas?.graph ?? app.graph);
+    const swapHeld = _swapKeyHeld || _drag.swapHeld;
     const vue = !!window.LiteGraph?.vueNodesMode;
-    if (vue && last && !bypassHeld(_cfg, e)) {
+    if (vue && last && !swapHeld && !bypassHeld(_cfg, e)) {
         // Vue commits its own (unsnapped) final position on release; put the
         // snapped one back after it, then close the undo step.
+        // Guard against external node-swap/replace (e.g. KJNodes hold-'s' swap)
+        // or subgraph navigation so we never stomp swapped positions.
         const began = _drag.beforeChangeDone;
+        const releasePos = new Map(last.map(([u]) => [u, rectOf(u.ref)]));
         setTimeout(() => requestAnimationFrame(() => {
-            for (const [u, x, y] of last) setUnitAbsolute(u, x, y);
-            if (began) { try { app.graph?.afterChange?.(); } catch { /* ignore */ } }
+            if (_swapKeyHeld || (app.canvas?.graph ?? app.graph) !== dragGraph) {
+                if (began) { try { dragGraph?.afterChange?.(); } catch { /* ignore */ } }
+                return;
+            }
+            for (const [u, x, y] of last) {
+                const item = u.ref;
+                const alive = isGroup(item)
+                    ? (dragGraph?._groups ?? []).includes(item)
+                    : (dragGraph?._nodes ?? []).includes(item);
+                if (!alive) continue;
+                const cur = rectOf(item);
+                const rel = releasePos.get(u);
+                if (rel && Math.hypot(cur.x - rel.x, cur.y - rel.y) > 24) continue;
+                setUnitAbsolute(u, x, y);
+            }
+            if (began) { try { dragGraph?.afterChange?.(); } catch { /* ignore */ } }
             try { changeTracker()?.captureCanvasState?.(); } catch { /* ignore */ }
             try { app.canvas?.setDirty?.(true, true); } catch { /* ignore */ }
         }), 0);
@@ -673,7 +723,7 @@ function onPointerUp(e) {
         return;
     }
     if (_drag.beforeChangeDone) {
-        try { app.graph?.afterChange?.(); } catch { /* ignore */ }
+        try { dragGraph?.afterChange?.(); } catch { /* ignore */ }
     }
     clearDrag();
 }
