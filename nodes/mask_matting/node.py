@@ -3162,7 +3162,7 @@ class MaskOpsMEC:
                     backing=despill, strength=float(despill_strength),
                     preserve_skin=bool(preserve_skin)).cpu()
             else:
-                despilled = img_bhwc.cpu().clone()
+                despilled = img_bhwc.cpu()   # L9.553: img_bhwc is already a private copy (to_bhwc); no 2nd clip copy
             # 4. Light wrap layer.
             if float(lightwrap_strength) > 0:
                 lightwrap = _vfx.lightwrap_layer(
@@ -3170,8 +3170,7 @@ class MaskOpsMEC:
                     bg_color=None, radius=int(lightwrap_radius),
                     strength=float(lightwrap_strength)).cpu()
             else:
-                lightwrap = torch.zeros((*alpha_t.shape, 4),
-                                         dtype=img_bhwc.dtype)
+                lightwrap = _engines._empty((*alpha_t.shape, 4))   # L9.553: zero view, as the engine path does
             # 5. Edge / inside / outside masks.
             if bool(split_masks):
                 edge_m, inside_m, outside_m = _vfx.edge_inside_outside(
