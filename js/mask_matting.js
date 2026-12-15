@@ -505,7 +505,7 @@ function mountViewer(node) {
 app.registerExtension({
     name: "MEC.MaskMatting.DynamicWidgets",
     async beforeRegisterNodeDef(nodeType, nodeData, _appRef) {
-        if (nodeData?.name !== "MaskOpsMEC" && nodeData?.name !== "MaskOpsStudioMEC") return;
+        if (nodeData?.name !== "MaskOpsMEC") return;
         // kill switch C2C_VIEWER=0: the server marks the picks option, the node keeps its plain widgets
         const picksSpec = nodeData?.input?.optional?.picks;
         const viewerOn = !!picksSpec && picksSpec?.[1]?.c2c_viewer !== false;
@@ -854,10 +854,11 @@ function openMaskOpsWindow(node, initialStep = null) {
     const applyPreset = (kind) => {
         if (kind === "h3_binary") {
             setW("matter", "none");
-            setW("edge_mode", "binary");
+            setW("edge_mode", "hard");
             setW("edge_feather", 0);
             setW("finish_mode", "hard_binary");
-            ed?.setStatus?.("Preset applied: H3 Hard Binary (0/1, zero feather)");
+            setW("hard_edge_band", true);
+            ed?.setStatus?.("Preset applied: H3 Hard Binary (0/1, 2px Hard Edge Band)");
         } else if (kind === "hair_comp") {
             const mW = getW("matter");
             const vals = Array.isArray(mW?.options?.values) ? mW.options.values : [];
@@ -878,22 +879,14 @@ function openMaskOpsWindow(node, initialStep = null) {
         ed?.setDirty(true);
     };
 
-    const presetW = getW("preset");
-    if (presetW) {
-        right.appendChild(section("Studio Preset & Quality",
-            mkSelect("Preset", "preset"),
-            mkSelect("Quality Mode", "quality_mode"),
-        ));
-    } else {
-        const presetBar = document.createElement("div");
-        presetBar.style.cssText = "display:grid; grid-template-columns:repeat(3,1fr); gap:4px;";
-        presetBar.append(
-            button("H3 Binary", { onClick: () => applyPreset("h3_binary") }),
-            button("Hair Comp", { onClick: () => applyPreset("hair_comp") }),
-            button("Fast Roto", { onClick: () => applyPreset("fast_roto") }),
-        );
-        right.appendChild(section("Quick VFX Presets", presetBar));
-    }
+    const presetBar = document.createElement("div");
+    presetBar.style.cssText = "display:grid; grid-template-columns:repeat(3,1fr); gap:4px;";
+    presetBar.append(
+        button("H3 Binary", { onClick: () => applyPreset("h3_binary") }),
+        button("Hair Comp", { onClick: () => applyPreset("hair_comp") }),
+        button("Fast Roto", { onClick: () => applyPreset("fast_roto") }),
+    );
+    right.appendChild(section("Quick VFX Presets", presetBar));
 
     // 4-Step Pipeline Tabs + All Settings inside window (never exploding onto node)
     const STEPS = [
@@ -1105,6 +1098,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     pMatting.appendChild(section("3. Edge Refinement (Matting)",
         mkSelect("Matter Engine", "matter"),
         mkSelect("Subject Preset", "subject_preset"),
+        mkToggle("Hard Edge Band (2px ONYX)", "hard_edge_band"),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
         mkSelect("Despill", "despill"),
     ));
@@ -1123,27 +1117,23 @@ function openMaskOpsWindow(node, initialStep = null) {
     );
     if (mattingExpDrawer) pMatting.appendChild(mattingExpDrawer);
 
-    // Step 4: Output Finish, Anti-Speck Cleanup & Directional Extend
+    // Step 4: Output Finish, Anti-Bleed (S3), Anti-Speck (S2) & Directional Extend
     const pFinish = document.createElement("div");
     pFinish.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    const antibleedRows = [
+        mkSelect("Temporal Median", "temporal_median"),
+        mkSlider("Edge Snap", "edge_snap", 0, 1, 0.05),
+        mkSlider("Chroma Guard", "chroma_guard", 0, 1, 0.05),
+    ].filter(Boolean);
+    if (antibleedRows.length) {
+        pFinish.appendChild(section("Anti-Bleed (Zero-Flicker / Edge Snap)", ...antibleedRows));
+    }
     const cleanupRows = [
         mkSlider("Min Blob (px)", "min_blob_px", 0, 10000, 10),
         mkSlider("Keep Largest N", "keep_largest_n", 0, 16, 1),
         mkSlider("Fill Holes (px)", "max_hole_px", 0, 10000, 10),
     ].filter(Boolean);
     if (cleanupRows.length) {
-        if (presetW) {
-            for (const row of cleanupRows) {
-                for (const inp of row.querySelectorAll("input")) {
-                    inp.addEventListener("change", () => {
-                        if (String(presetW.value) !== "Custom") {
-                            setW("preset", "Custom");
-                            ed?.setStatus?.("Switched Studio Preset to Custom so anti-speck overrides apply.");
-                        }
-                    });
-                }
-            }
-        }
         pFinish.appendChild(section("Anti-Speck & Cleanup (Zero-Blob)", ...cleanupRows));
     }
     const finishEssential = [
@@ -1281,4 +1271,3 @@ function openMaskOpsWindow(node, initialStep = null) {
 }
 
 registerWindowEditor("MaskOpsMEC", openMaskOpsWindow);
-registerWindowEditor("MaskOpsStudioMEC", openMaskOpsWindow);

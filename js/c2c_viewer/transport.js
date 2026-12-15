@@ -99,10 +99,8 @@ export function helperPrompt(prompt, matteId, kind, opts = {}) {
         const resultInputs = {
             image, alpha: [String(matteId), 1], coarse: [String(matteId), 0], start: opts.start | 0,
             max_side: opts.maxSide ?? 960, max_frames: opts.maxFrames ?? 120,
+            info: [String(matteId), 7],
         };
-        if (matte.class_type !== "MaskOpsStudioMEC") {
-            resultInputs.info = [String(matteId), 7];
-        }
         out[helperId] = { class_type: HELPERS.result, inputs: resultInputs };
         return { prompt: out, helperId };
     }
