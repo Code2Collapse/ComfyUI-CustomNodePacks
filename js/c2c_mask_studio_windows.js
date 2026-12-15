@@ -53,11 +53,15 @@ const POPOUT_SPECS = {
 };
 
 function findDomElement(node, widgetNames) {
+    if (node.__c2cViewer?.panel) return { widget: null, el: node.__c2cViewer.panel };
     for (const name of widgetNames) {
         const w = (node.widgets || []).find((x) => x?.name === name);
-        if (w?.element) return { widget: w, el: w.element };
+        if (w?.element) {
+            const inner = w.element.querySelector?.(":scope > .c2cv") || w.element;
+            return { widget: w, el: inner };
+        }
     }
-    if (node.__c2cViewer?.root) return { widget: null, el: node.__c2cViewer.root };
+    if (node.__c2cViewer?.root) return { widget: null, el: node.__c2cViewer.root.querySelector?.(".c2cv") || node.__c2cViewer.root };
     return null;
 }
 

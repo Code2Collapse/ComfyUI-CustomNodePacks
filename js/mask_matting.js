@@ -671,7 +671,9 @@ function openMaskOpsWindow(node, initialStep = null) {
     const centre = document.createElement("div");
     centre.style.cssText = "display:flex; flex-direction:column; width:100%; height:100%; padding:8px; box-sizing:border-box; min-height:0;";
 
-    let viewerRoot = node.__c2cViewer?.root || null;
+    // Move ONLY the inner .c2cv panel (never the outer .c2cv-host DOM widget element):
+    // Nodes 2.0 re-mounts widget.element back into the node on every update/run, which yanked host out of the Studio Window.
+    let viewerRoot = node.__c2cViewer?.panel || node.__c2cViewer?.root?.querySelector?.(".c2cv") || node.__c2cViewer?.root || null;
     let origParent = viewerRoot?.parentNode || null;
     let origNext = viewerRoot?.nextSibling || null;
     let placeholder = null;

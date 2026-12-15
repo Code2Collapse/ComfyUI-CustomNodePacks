@@ -2034,6 +2034,6 @@ export function createViewer(node, opts) {
     setStatus("");
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
-    return { root: host, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
+    return { root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
         get live() { return !!st.live; }, get busy() { return st.busy; } };
 }
