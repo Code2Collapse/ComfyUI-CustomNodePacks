@@ -12,7 +12,9 @@ run in chunks of 4 crops, soft-maxed over the 29 classes, sliced back to the pas
 Measured before this item: whole-frame inference misses small background people, a tight per-subject crop finds them.
 L9.568: a subject plane holding several separated figures (8-connected components; specks under 2 % of the
 largest merge into the nearest figure; at most 16 figures) is cropped per figure, so each figure gets its own
-resolution and its own depth range; one figure = the old single crop.
+resolution; one figure = the old single crop. Depth: the figures are linked across frames into tracks (box
+centres, greedy), each track normalised over the whole clip; a frame where that object is one blob joins the nearest
+track. An object that never splits keeps the old per-subject clip range.
 
 Layer for class c (1..28) = subject_alpha * p_c; ``<label>/Other`` = subject_alpha * p_0 (what the model does not call
 a body part) plus the subject's alpha outside the crop - so one subject's layers sum to its alpha (Cryptomatte
@@ -102,6 +104,16 @@ MEM_LIMIT_BYTES = 6 * 1024 ** 3
 # merge into the nearest kept one). One figure = the old single crop (bit-identical).
 FIG_MIN_FRAC = 0.02
 FIG_MAX = 16
+# L9.568 tracks: a figure continues a track when its box centre lies within TRACK_MAX_D x the mean half-diagonal of
+# the two boxes (greedy, nearest pair first); else it starts a new track.
+TRACK_MAX_D = 1.0
+#: float32-plane equivalents per subject and frame the split bookkeeping can hold besides the guards' planes: figure
+#: masks (bool, inside their margin-grown boxes: <= (1 + 2 * MARGIN)^2 x the figures' areas, typically under
+#: 2 bytes / px) + ``outside`` (bool, 1 byte / px) -> <= 4 bytes / px = 1 plane in the common case. Not a hard bound:
+#: FIG_MAX heavily overlapping margin boxes can hold more. _figure_split's one-frame temporaries (labels int32,
+#: nearest-index int64 x 2, distances float64 of the object's bbox) add FIG_FRAME_PLANES once, not per frame.
+FIG_PLANES = 1
+FIG_FRAME_PLANES = 9
 
 
 def appended_inputs():
@@ -330,8 +342,10 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
     return planes, _cryptomatte.unique_names(labels)
 
 
-def _check_memory(n_layers: int, B: int, H: int, W: int) -> None:
-    need = int(n_layers) * int(B) * int(H) * int(W) * 4
+def _check_memory(n_layers: int, B: int, H: int, W: int, S: int = 0) -> None:
+    """Estimate of the parts pass: the n_layers float32 planes per frame + (L9.568) FIG_PLANES per subject and frame
+    for the figure split's masks / ``outside`` and its one-frame temporaries (see FIG_PLANES: an estimate)."""
+    need = (int(n_layers) + FIG_PLANES * int(S)) * int(B) * int(H) * int(W) * 4 + FIG_FRAME_PLANES * int(H) * int(W) * 4
     if need > MEM_LIMIT_BYTES:
         raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
                          f"{need / 1024 ** 3:.1f} GiB (limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow "
@@ -548,7 +562,7 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
     S, B, H, W = (int(x) for x in planes.shape)
     cls_keep = list(sel_ids) + ([0] if keep_other else [])        # class 0 = the Other layer
     K = len(cls_keep)
-    _check_memory(S * K, B, H, W)
+    _check_memory(S * K, B, H, W, S)
     layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
     k_other = K - 1 if keep_other else None
     jobs = []
@@ -839,7 +853,10 @@ def _load_geo_model(task: str, repo: str, device, dtype):
 
 
 def _check_geo_memory(B: int, H: int, W: int, S: int = 1, n_tasks: int = 2) -> None:
-    need = (2 * int(S) + 3 * int(n_tasks) + GEO_PLANES) * int(B) * int(H) * int(W) * 4  # 2 S: masked copy
+    """Estimate: 2 S subject planes (masked copy) + 3 per task + GEO_PLANES + (L9.568) FIG_PLANES per subject for the
+    figure masks kept in the jobs / tracks, plus the split's one-frame temporaries (FIG_FRAME_PLANES)."""
+    need = ((2 + FIG_PLANES) * int(S) + 3 * int(n_tasks) + GEO_PLANES) * int(B) * int(H) * int(W) * 4 \
+        + FIG_FRAME_PLANES * int(H) * int(W) * 4
     if need > MEM_LIMIT_BYTES:
         raise ValueError(f"geometry_layers: {B} frames x {H}x{W} would need about {need / 1024 ** 3:.1f} GiB "
                          f"(limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow the frame range (start_frame / "
@@ -848,14 +865,17 @@ def _check_geo_memory(B: int, H: int, W: int, S: int = 1, n_tasks: int = 2) -> N
 
 def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=None,
                  keep_model_loaded=True):
-    """The public 6-tuple (see _run_geometry; the figure jobs it adds feed geometry_outputs in process_geometry)."""
+    """The public 6-tuple (see _run_geometry). Its info reports the figure split (crops) only: depth normalisation
+    is geometry_outputs' (per subject over the clip; per tracked figure when given the tracks, as process_geometry
+    does)."""
     return _run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=device,
                          keep_model_loaded=keep_model_loaded)[:6]
 
 
 def _run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=None,
                   keep_model_loaded=True):
-    """L9.568: run_geometry's 6-tuple + the split figure jobs [(b, s, box, mask)] (empty when no plane split).
+    """L9.568: run_geometry's 6-tuple + the figure tracks of the split subjects (see _track_figures; empty when no
+    plane split in any frame).
     run_geometry: -> (normals [B,H,W,3] raw unit vectors, xyz [B,H,W,3] metric, alpha_union [B,H,W], covered [B,H,W] bool,
     info, owner [B,H,W] int64 subject index). Same subjects and crops as ``run``; where subjects overlap the higher alpha wins per pixel (first subject
     on a tie). Pixels no crop covers (faint <= 0.02 leftovers) are 0 and not covered. ``normals`` / ``xyz`` are None
@@ -929,10 +949,82 @@ def _run_geometry(image, alpha, object_alphas, object_labels, layers_choice, siz
     info = {"model": z, "layers": str(layers_choice), "repos": repos, "licence": LICENCE, "subjects": labels,
             "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
             "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
-    _split_info(info, split, labels, "; a split figure's depth is normalised within its own crop, per frame "
-                                     "(figures are not tracked across frames)")
-    figures = [j for j in jobs if len(j) > 3]
-    return maps["normals"], maps["pointmap"], union, covered, info, owner, figures
+    _split_info(info, split, labels, "")
+    tracks = _track_figures(jobs)
+    return maps["normals"], maps["pointmap"], union, covered, info, owner, tracks
+
+
+def _box_d(a, b) -> float:
+    """Box-centre distance over the mean half-diagonal of the two boxes (y0, y1, x0, x1)."""
+    cy = 0.5 * (a[0] + a[1] - b[0] - b[1])
+    cx = 0.5 * (a[2] + a[3] - b[2] - b[3])
+    da = ((a[1] - a[0]) ** 2 + (a[3] - a[2]) ** 2) ** 0.5
+    db = ((b[1] - b[0]) ** 2 + (b[3] - b[2]) ** 2) ** 0.5
+    return float((cy * cy + cx * cx) ** 0.5 / max(0.25 * (da + db), 1e-6))
+
+
+def _track_figures(jobs) -> list:
+    """L9.568: link the figures of every subject that splits in ANY frame into tracks over the clip.
+    -> [(b, s, box, mask or None, track)] covering every job of those subjects (``mask`` None = the whole subject in
+    that box: a frame where it is one blob); ``track`` = (s, k), k from 0 in order of first appearance. Pass 1 links
+    the split frames' figures frame by frame (greedy, nearest pair of figure box / track's last box first, ties by
+    figure then track order; d > TRACK_MAX_D starts a new track). Pass 2 gives each unsplit frame's whole blob to
+    the nearest track (its box in the temporally nearest frame the track has, earlier frame on a tie), or its own
+    track when none is within TRACK_MAX_D. Cheap: boxes only. Subjects that never split are absent."""
+    split_s = sorted({j[1] for j in jobs if len(j) > 3})
+    out = []
+    for s in split_s:
+        sj = [j for j in jobs if j[1] == s]
+        frames = sorted({j[0] for j in sj})
+        figs = {b: [j for j in sj if j[0] == b] for b in frames}
+        tr_last: List[tuple] = []                                 # per track: its last box
+        tr_hist: List[Dict[int, tuple]] = []                      # per track: frame -> box
+        assigned: Dict[int, List[int]] = {}
+        for b in frames:
+            fj = figs[b]
+            if len(fj[0]) < 4:                                   # unsplit frame: pass 2
+                continue
+            pairs = sorted((_box_d(fj[i][2], tr_last[t]), i, t) for i in range(len(fj)) for t in range(len(tr_last)))
+            ti: List[Optional[int]] = [None] * len(fj)
+            used = set()
+            for d, i, t in pairs:
+                if d > TRACK_MAX_D:
+                    break
+                if ti[i] is None and t not in used:
+                    ti[i] = t
+                    used.add(t)
+            for i in range(len(fj)):
+                if ti[i] is None:
+                    tr_last.append(fj[i][2])
+                    tr_hist.append({})
+                    ti[i] = len(tr_last) - 1
+                tr_last[ti[i]] = fj[i][2]
+                tr_hist[ti[i]][b] = fj[i][2]
+            assigned[b] = ti                                      # type: ignore[assignment]
+        for b in frames:
+            fj = figs[b]
+            if len(fj[0]) >= 4:
+                continue
+            best = None
+            for t, hist in enumerate(tr_hist):
+                fb = min(hist, key=lambda f: (abs(f - b), f))
+                d = _box_d(fj[0][2], hist[fb])
+                if d <= TRACK_MAX_D and (best is None or d < best[0]):
+                    best = (d, t)
+            if best is None:
+                tr_hist.append({b: fj[0][2]})
+                t = len(tr_hist) - 1
+            else:
+                t = best[1]
+            assigned[b] = [t]
+        order: Dict[int, int] = {}                                # renumber by first appearance (frame, figure)
+        for b in frames:
+            for t in assigned[b]:
+                order.setdefault(t, len(order))
+        for b in frames:
+            for j, t in zip(figs[b], assigned[b]):
+                out.append((b, s, j[2], j[3] if len(j) > 3 else None, (s, order[t])))
+    return out
 
 
 def _depth_range(z, sel, present):
@@ -941,14 +1033,28 @@ def _depth_range(z, sel, present):
     return float(zc.min()), float(zc.max())
 
 
+def _ranges_over(z, present, parts):
+    """(min, max) Z over several (b, box, sel) regions with _depth_range's presence rule applied to their union."""
+    zp, za = [], []
+    for b, (y0, y1, x0, x1), sel in parts:
+        zc = z[b, y0:y1, x0:x1]
+        pc = sel & present[b, y0:y1, x0:x1]
+        za.append(zc[sel])
+        if bool(pc.any()):
+            zp.append(zc[pc])
+    zc = torch.cat(zp) if zp else torch.cat(za)
+    return float(zc.min()), float(zc.max())
+
+
 def geometry_outputs(normals, xyz, union, covered, info, owner=None, figures=None):
     """(raw maps) -> (normals IMAGE, pointmap IMAGE, depth MASK) composited by the subject alpha; fills
     info z_min_m / z_max_m (all subjects) and z_range_m (per subject label). normals rgb = alpha * (n * 0.5 + 0.5);
     pointmap = alpha * XYZ (metric, not 0..1); depth = Z normalised over the whole clip PER SUBJECT (``owner``
     [B,H,W] subject index; None = one subject), near = 1, 0 outside: Sapiens2 Z is not comparable across subjects.
-    A task that did not run gives zeros. L9.568: ``figures`` = split figure jobs [(b, s, box, mask)]; each figure's
-    depth is normalised within itself in its frame, the subject's clip range covers its unsplit pixels only
-    (z_range_m still reports the whole subject). None / empty = the old result bit for bit."""
+    A task that did not run gives zeros. L9.568: ``figures`` = figure tracks [(b, s, box, mask or None, track)] of
+    the subjects that split (_track_figures); such a subject's depth is normalised per TRACK, each track's near..far
+    taken over the whole clip (same presence rule); z_range_m still reports the whole subject and info gains
+    figure_tracks. None / empty = the old result bit for bit."""
     B, H, W = (int(x) for x in union.shape)
     a = (union * covered.float())[..., None]
     n_img = a * (normals * 0.5 + 0.5) if normals is not None else torch.zeros((B, H, W, 3))
@@ -962,29 +1068,35 @@ def geometry_outputs(normals, xyz, union, covered, info, owner=None, figures=Non
         own = torch.zeros_like(covered, dtype=torch.long) if owner is None else owner.long()
         names = list(info.get("subjects") or [])
         ranges = {}
-        fig_px = None
-        if figures:                                            # L9.568: pixels a split figure normalises itself
-            fig_px = torch.zeros((B, H, W), dtype=torch.bool)
-            for b, s, (y0, y1, x0, x1), fm in figures:
-                fig_px[b, y0:y1, x0:x1] |= fm & (own[b, y0:y1, x0:x1] == s)
+        tracked = {f[1] for f in (figures or ())}
         for s in torch.unique(own[covered]).tolist():          # one near..far range per subject, over the clip
             sel = covered & (own == s)
             s0, s1 = _depth_range(z, sel, present)
             ranges[names[s] if s < len(names) else f"obj{s + 1}"] = [round(s0, 6), round(s1, 6)]
-            if fig_px is not None:
-                sel = sel & ~fig_px
-                if not bool(sel.any()):
-                    continue
-                s0, s1 = _depth_range(z, sel, present)
-            depth[sel] = ((s1 - z[sel]) / (s1 - s0)).clamp(0, 1) if s1 > s0 else 1.0
-        for b, s, (y0, y1, x0, x1), fm in (figures or ()):    # one near..far range per figure, in its frame
-            sel = covered[b, y0:y1, x0:x1] & (own[b, y0:y1, x0:x1] == s) & fm
-            if not bool(sel.any()):
+            if s in tracked:                                   # L9.568: normalised per track below
                 continue
-            zc = z[b, y0:y1, x0:x1]
-            f0, f1 = _depth_range(zc, sel, present[b, y0:y1, x0:x1])
-            d = depth[b, y0:y1, x0:x1]                         # a view: written in place
-            d[sel] = ((f1 - zc[sel]) / (f1 - f0)).clamp(0, 1) if f1 > f0 else 1.0
+            depth[sel] = ((s1 - z[sel]) / (s1 - s0)).clamp(0, 1) if s1 > s0 else 1.0
+        if figures:
+            groups: Dict[tuple, list] = {}
+            for b, s, (y0, y1, x0, x1), fm, t in figures:
+                sel = covered[b, y0:y1, x0:x1] & (own[b, y0:y1, x0:x1] == s)
+                if fm is not None:
+                    sel &= fm
+                if bool(sel.any()):
+                    groups.setdefault(t, []).append((b, (y0, y1, x0, x1), sel))
+            for t in sorted(groups):                           # one near..far range per track, over the clip
+                f0, f1 = _ranges_over(z, present, groups[t])
+                for b, (y0, y1, x0, x1), sel in groups[t]:
+                    zc = z[b, y0:y1, x0:x1]
+                    d = depth[b, y0:y1, x0:x1]                 # a view: written in place
+                    d[sel] = ((f1 - zc[sel]) / (f1 - f0)).clamp(0, 1) if f1 > f0 else 1.0
+            ntr: Dict[int, int] = {}
+            for s, _k in {f[4] for f in figures}:
+                ntr[s] = ntr.get(s, 0) + 1
+            info["figure_tracks"] = {names[s] if s < len(names) else f"obj{s + 1}": n for s, n in sorted(ntr.items())}
+            info["note"] = (f"{info.get('note', '')}; depth of a split object is normalised per tracked figure over "
+                            f"the clip (figures linked across frames by box centre; a frame where the object is one "
+                            f"blob joins the nearest track); z_range_m reports the whole object")
         info["z_range_m"] = ranges
     return n_img.float(), p_img.float(), depth
 
@@ -1038,10 +1150,10 @@ def process_geometry(image, alpha, object_alphas, object_labels, layers_choice, 
     """The node's geometry pass: validate (choice, size, path, OpenImageIO) before any inference, run, write the
     geo EXRs. -> (normals IMAGE, pointmap IMAGE, depth MASK, info)."""
     prefix = check_geometry_args(layers_choice, size, cryptomatte_path, output_root)
-    normals, xyz, union, covered, info, owner, figures = _run_geometry(image, alpha, object_alphas, object_labels,
+    normals, xyz, union, covered, info, owner, tracks = _run_geometry(image, alpha, object_alphas, object_labels,
                                                                       layers_choice, size, device=device,
                                                                       keep_model_loaded=keep_model_loaded)
-    n_img, p_img, depth = geometry_outputs(normals, xyz, union, covered, info, owner, figures)
+    n_img, p_img, depth = geometry_outputs(normals, xyz, union, covered, info, owner, tracks)
     if prefix is not None:
         info["exr"] = write_geometry_exr(prefix, normals, xyz, union, covered)
     return n_img, p_img, depth, info
