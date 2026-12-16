@@ -74,6 +74,8 @@ CANVAS_H, CANVAS_W = 1024, 768
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 PRESENCE = 0.02                 # a subject pixel counts for its bbox above this alpha
+MIN_DOMINANT_PX = 32            # a class is kept for a subject only where it is the TOP class on >= this many of the
+                                # subject's pixels (all frames); the floor alone kept 58/58 layers on a real frame
 PROB_FLOOR = 0.01               # class probabilities below this are dropped (then renormalised): a softmax is never
                                 # exactly 0, so without it every one of the 29 classes survived as a faint ghost layer
                                 # (measured on a real frame, 2026-12-16: 58 layers for 2 subjects). 1/29 > floor, so
@@ -419,6 +421,7 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
             jobs.append((b, s, box))
     dev, dtype = _dev_dtype(device)
     sel_idx = torch.tensor(cls_keep, dtype=torch.long)
+    dom = torch.zeros((S, K), dtype=torch.long)                   # top-class pixel counts per subject and layer
 
     def _forward(model, x):
         return model(pixel_values=x).logits
@@ -429,6 +432,10 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
         prob = _floor_probs(prob)
         sub = planes[s, b]
+        top = prob.argmax(0)
+        inside = sub[y0:y1, x0:x1] > PRESENCE
+        for k, c in enumerate(cls_keep):
+            dom[s, k] += int(((top == c) & inside).sum())
         layers[s, :, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1][None] * prob.index_select(0, sel_idx)
         if k_other is not None:                               # subject alpha outside the crop: the Other layer
             outside = sub.clone()
@@ -437,6 +444,7 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
 
     _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
               _forward, _consume)
+    dropped = _drop_ghost_layers(layers, dom, k_other)
     names, keep = [], []
     for s in range(S):
         for k, c in enumerate(cls_keep):
@@ -457,8 +465,40 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         part = torch.zeros((0, H, W), dtype=torch.float32)
     del layers
     info = {"model": choice, "repo": repo, "licence": LICENCE, "subjects": labels, "layers": names, "frames": B,
-            "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [], "note": NOTE}
+            "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [], "note": NOTE,
+            "ghost_layers_dropped": {labels[si]: [OTHER if cls_keep[k] == 0 else CLASSES[cls_keep[k]] for k in ks]
+                                     for si, ks in dropped.items() if ks}}
     return part, names, info
+
+
+def _drop_ghost_layers(layers: torch.Tensor, dom: torch.Tensor, k_other, min_px: int = MIN_DOMINANT_PX):
+    """In place on layers [S,K,B,H,W]: a layer whose class is the top class on fewer than ``min_px`` of its subject's
+    pixels is a ghost (soft probability spill, never a real part; Other is never dropped); its mass moves to the subject's kept layers in
+    proportion (pixels where no kept layer has mass go to Other when kept, else to the most dominant kept layer), so
+    each pixel's total is unchanged. A subject keeps at least its most dominant layer. -> {subject: [dropped k]}."""
+    S, K = int(layers.shape[0]), int(layers.shape[1])
+    dropped = {}
+    for s in range(S):
+        if not bool(dom[s].any()):
+            dropped[s] = []
+            continue
+        # Other is the bucket for alpha the model never saw (faint pixels outside the crop): never a ghost
+        alive = [k for k in range(K) if int(dom[s, k]) >= min_px or k == k_other] or [int(dom[s].argmax())]
+        dead = [k for k in range(K) if k not in alive]
+        dropped[s] = dead
+        if not dead:
+            continue
+        total = layers[s].sum(0)
+        alive_sum = layers[s, alive].sum(0)
+        scale = torch.where(alive_sum > 0, total / alive_sum.clamp_min(1e-12), torch.zeros_like(total))
+        for k in alive:
+            layers[s, k] *= scale
+        orphan = torch.where(alive_sum > 0, torch.zeros_like(total), total)
+        sink = k_other if (k_other is not None and k_other in alive) else max(alive, key=lambda k: int(dom[s, k]))
+        layers[s, sink] += orphan
+        for k in dead:
+            layers[s, k].zero_()
+    return dropped
 
 
 # ---------------------------------------------------------------------------------------------------------------- #
