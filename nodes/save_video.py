@@ -975,7 +975,16 @@ APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
 def _generation_summary(prompt: Any, unique_id: Any) -> dict:
     """L9.580: the graph's generation summary for the slate (names and numbers; no hashing, no file I/O)."""
     from .c2c_video.provenance import generation_summary
-    return generation_summary(prompt, unique_id)
+    try:
+        return generation_summary(prompt, unique_id)
+    except Exception as exc:  # noqa: BLE001 - a graph the reader can't parse only empties the slate's generation block
+        return {"available": False, "scope": None, "samplers": [], "models": [], "more_samplers": 0,
+                "more_models": 0, "why": f"the graph could not be read ({type(exc).__name__}: {_short_err(exc)})"}
+
+
+def _short_err(exc: BaseException, n: int = 80) -> str:
+    s = str(exc)
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def _slate_info(ctx: dict, carry: dict | None, images, fps: float, fmt_label: str, gen: dict) -> dict:

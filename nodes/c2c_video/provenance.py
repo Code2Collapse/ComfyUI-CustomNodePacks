@@ -364,7 +364,8 @@ def _literal_gen(key: str, v: Any) -> Any:
 
 
 def _one_hop(prompt: dict, link: Any, key: str) -> Any:
-    """The literal behind a linked input, one node back: same key, else 'value', else the single numeric input."""
+    """The literal behind a linked input, one node back: same key, else 'value', else the single numeric input
+    (returned as the string '~N', since a lone number under another name may not be the seed / steps / cfg)."""
     src = prompt.get(str(link[0]))
     inputs = (src or {}).get("inputs") if isinstance(src, dict) else None
     if not isinstance(inputs, dict):
@@ -378,8 +379,8 @@ def _one_hop(prompt: dict, link: Any, key: str) -> Any:
     if key in _GEN_NUMERIC:
         nums = [v for k, v in inputs.items() if not _is_link(v) and isinstance(v, (int, float))
                 and not isinstance(v, bool) and not SECRET_RE.search(str(k))]
-        if len(nums) == 1:
-            return nums[0]
+        if len(nums) == 1:     # a guess (the source's only number, under another name): marked '~' on the slate
+            return "~" + (f"{nums[0]:g}" if isinstance(nums[0], float) else str(nums[0]))
     return "linked"
 
 
@@ -416,7 +417,10 @@ def generation_summary(prompt: Any, unique_id: Any) -> dict:
             node = prompt.get(nid)
             if not isinstance(node, dict):
                 continue
-            for v in (node.get("inputs") or {}).values():
+            node_inputs = node.get("inputs")
+            if not isinstance(node_inputs, dict):
+                continue
+            for v in node_inputs.values():
                 if _is_link(v):
                     src = str(v[0])
                     if src not in seen and src != me and isinstance(prompt.get(src), dict):
@@ -466,7 +470,11 @@ def generation_summary(prompt: Any, unique_id: Any) -> dict:
         for k, v in sorted(inputs.items()):
             if not isinstance(v, str) or SECRET_RE.search(str(k)):
                 continue
-            base = os.path.basename(v.replace("\\", "/"))
+            if "://" in v:                                  # a URL (may carry a token): never on the slate
+                continue
+            base = re.split(r"[?#]", os.path.basename(v.replace("\\", "/")), maxsplit=1)[0]
+            if SECRET_RE.search(base):                      # a token-looking file name: left out too
+                continue
             if not base or base.lower() in ("none", "null") \
                     or not (_MODEL_KEY_RE.match(str(k)) or os.path.splitext(base)[1].lower() in MODEL_EXTS):
                 continue

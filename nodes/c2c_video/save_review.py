@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime
 import os
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -318,10 +319,15 @@ def write_review(images, *, master_path: str, out_root: str, folder_type: str, f
 
 
 def shift_audio(audio, n_frames: int, fps: float):
-    """A new AUDIO dict with n_frames / fps seconds of silence at the head (the input is left untouched)."""
-    if not isinstance(audio, dict) or audio.get("waveform") is None or int(n_frames) <= 0:
+    """A new AUDIO dict with n_frames / fps seconds of silence at the head (the input is left untouched).
+
+    Any Mapping is accepted, not only a dict: Load Video (C2C) hands over a LazyAudio and VHS a LazyAudioMap, both
+    Mappings; passing them through unshifted would put the sound n_frames ahead of the picture."""
+    if not isinstance(audio, Mapping) or int(n_frames) <= 0:
         return audio
-    w = audio["waveform"]
+    w = audio.get("waveform")
+    if w is None:
+        return audio
     sr = int(audio["sample_rate"])
     k = int(round(int(n_frames) / float(fps) * sr))
     if k <= 0:
@@ -329,7 +335,9 @@ def shift_audio(audio, n_frames: int, fps: float):
     if not torch.is_tensor(w):
         w = torch.as_tensor(np.asarray(w))
     z = torch.zeros(tuple(w.shape[:-1]) + (k,), dtype=w.dtype, device=w.device)
-    return dict(audio, waveform=torch.cat([z, w], dim=-1))
+    base = dict(audio) if isinstance(audio, dict) else {"sample_rate": sr}
+    base["waveform"] = torch.cat([z, w], dim=-1)
+    return base
 
 
 def standard_ctx(*, shot: str, version: str | None, artist: str = "") -> dict[str, Any]:
