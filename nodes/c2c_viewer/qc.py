@@ -485,15 +485,8 @@ def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequ
     # after the except block (its traceback held the failed chunk's tensors), so the cache really empties
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    prev = os.environ.get("C2C_COLOUR_BAND_GPU")
-    os.environ["C2C_COLOUR_BAND_GPU"] = "0"                    # predict() itself picks its device by this switch
-    try:
-        return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
-    finally:
-        if prev is None:
-            os.environ.pop("C2C_COLOUR_BAND_GPU", None)
-        else:
-            os.environ["C2C_COLOUR_BAND_GPU"] = prev
+    # L9.565: the CPU device goes to predict() per call (device=), not through the process-global env switch
+    return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
 
 
 def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
@@ -520,7 +513,7 @@ def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
         for j, t in enumerate(fr):
             ic_check()
             a = a_all[j]
-            p = predict(p_all[j], a, tris[j], reach)
+            p = predict(p_all[j], a, tris[j], reach, device=dev)    # L9.565: dev == a.device, same as before
             tick(1)
             if p is None:
                 continue

@@ -23,7 +23,7 @@ still has no motion to measure and is solved ungated. Off (the default) = the ma
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -86,14 +86,17 @@ def motion_weight(mag_hw: torch.Tensor) -> torch.Tensor:
     return ((m - MOTION_LO) / (MOTION_HI - MOTION_LO)).clamp(0, 1)
 
 
-def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int):
+def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int,
+            device: Optional[torch.device] = None):
     """The colour-model alpha of the band: returns (a_cm, w, unk) - a_cm (H,W) the projection of each pixel onto its
     local subject / background colours, w (H,W) 0..1 how far those colours are apart (0 = not solvable: too close or
     no known pixels in reach), unk (H,W) bool the trimap's unknown band. None when the band is empty. Used by
     solve_frame and by the viewer QC's colour agreement (L9.552). Runs on the GPU when there is one; the results come
-    back on alpha_hw's device."""
+    back on alpha_hw's device. L9.565: device (keyword, default None = _work_device(alpha_hw), unchanged) forces the
+    working device for this one call - the viewer QC's OOM retry passes the CPU here instead of flipping the
+    process-global C2C_COLOUR_BAND_GPU switch (not thread-safe)."""
     home = alpha_hw.device
-    dev = _work_device(alpha_hw)
+    dev = _work_device(alpha_hw) if device is None else torch.device(device)
     C = img_hw3[..., :3].to(dev).permute(2, 0, 1).float()             # (3,H,W)
     a = alpha_hw.to(dev).float()
     trimap_hw = trimap_hw.to(dev)

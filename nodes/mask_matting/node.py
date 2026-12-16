@@ -1799,7 +1799,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="onyx", scene_prompts="",
+                pipeline="cascade (legacy)", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4,
                 # L7.65 P05: the backend choice + the former matte nodes' inputs (_engines.appended_inputs)
@@ -2083,7 +2083,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="onyx", scene_prompts="",
+                pipeline="cascade (legacy)", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4,
                 # L7.65 P05: the backend choice + the former matte nodes' inputs (_engines.appended_inputs)
@@ -2497,7 +2497,7 @@ class MaskOpsMEC:
                 pos_points="", neg_points="", pos_bbox=None, neg_bbox=None,
                 normal_bbox=None, text_prompt="", external_mask=None,
                 external_trimap=None, holdout_mask=None, core_mask=None,
-                pipeline="onyx", scene_prompts="",
+                pipeline="cascade (legacy)", scene_prompts="",
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4, split_masks=True, background_plate=None, _viewer=None):
         _plate_note = _multi_note = ""          # L9.39: what info says about the plate / per-object matting
