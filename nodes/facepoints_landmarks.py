@@ -340,7 +340,7 @@ DEFAULT_SET_HEX = "#E63C3C"              # the 68 / 98 overlay colour (BGR 60, 6
 # name prefix, closed by default. They carry no core "advanced" flag: Nodes 2.0 would fold them a second time.
 CONTROL_SECTIONS = {"appearance": "Appearance", "strength": "Strength", "resolution": "Resolution",
                     "screening": "Screening", "mask": "Mask", "temporal": "Temporal",
-                    "expression": "Expression & ControlNet"}
+                    "expression": "Expression & ControlNet", "creature": "Creature / Prosthetic"}
 
 
 def _controls_spec() -> dict:
@@ -541,6 +541,29 @@ def _controls_spec() -> dict:
         "c2c_show_if": {"expression_control_render": [CONTROL_RENDER_MODES[1], CONTROL_RENDER_MODES[2], CONTROL_RENDER_MODES[4]]},
         "tooltip": "Include outer/inner lips and upper/lower teeth contours for pin-to-pin speech articulation.",
     }))
+    # L9.559 (owner via Neon 2026-12-15): creature / prosthetic zones + an optional landmark morph. Appended last; the
+    # defaults (preset off, morph off) give today's outputs exactly.
+    from .facepoints_controls import CREATURE_PRESETS, CREATURE_DEFAULTS as CD
+    c["creature_preset"] = (list(CREATURE_PRESETS), ({"default": "off", "tooltip": "Creature: a set of creature "
+                            "zones for face_mask (and for the morph below). Used when mask_part is the whole-face "
+                            "default; a chosen mask_part or custom list wins. custom = only the creature parts picked "
+                            "in mask_part / mask_parts_custom."}))
+    _on = {"creature_preset": [k for k in CREATURE_PRESETS if k != "off"]}
+    for key, lo, hi, step, tip in (
+            ("intensity", 0.0, 2.0, 0.05, "how far every creature zone reaches out, x the face size"),
+            ("ear_length", 0.0, 1.5, 0.05, "pointy ear length past the ear root, x the jaw width"),
+            ("ear_angle", -45.0, 60.0, 1.0, "pointy ear angle in degrees, raised from the head's sideways axis"),
+            ("nose_length", 0.0, 1.5, 0.05, "nose / snout extension along the nose bridge, x the face height"),
+            ("muzzle_scale", 0.5, 2.0, 0.05, "simian muzzle size around the mouth (1 = the actor's)"),
+            ("fang_length", 0.0, 1.5, 0.05, "canine fang length, x a quarter of the face height")):
+        c[f"creature_{key}"] = ("FLOAT", ({"default": CD[key], "min": lo, "max": hi, "step": step,
+                                "c2c_show_if": _on, "tooltip": f"Creature: {tip}."}))
+    c["creature_deform_landmarks"] = ("BOOLEAN", ({"default": False, "c2c_show_if": _on, "tooltip": "Creature: also "
+                                      "morph landmark_image, overlay and pose_keypoint toward the creature (bigger "
+                                      "muzzle, longer nose, pointed ear line, heavier brow, wider jaw, fangs between "
+                                      "open lips). The inner lips, eyes, lids and pupils keep the actor's exact "
+                                      "positions, so speech, closures, blinks and gaze stay 1:1. landmarks_json "
+                                      "keeps the actor's real points."}))
     for name, spec in c.items():
         spec[1]["c2c_section"] = CONTROL_SECTIONS[name.split("_")[0]]
     return c
@@ -652,7 +675,9 @@ class FacepointsLandmarksC2C:
         from .facepoints_controls import MASK_PARTS, HEAD_REFINE
         from .facepoints_controls import ROBUST_MODES
         from .facepoints_expression import CONTROL_RENDER_MODES, MICRO_TEXTURE_SCALES
+        from .facepoints_controls import CREATURE_PRESETS
         for k, allowed in (("mask_part", MASK_PARTS), ("mask_head_refine", HEAD_REFINE),
+                           ("creature_preset", tuple(CREATURE_PRESETS)),
                            ("strength_pose_confidence_mode", POSE_CONF_MODES),
                            ("screening_robust_detection", ROBUST_MODES),
                            ("expression_control_render", CONTROL_RENDER_MODES),
@@ -725,6 +750,13 @@ class FacepointsLandmarksC2C:
         shaped_mask = _mask_shaped(c)
         from . import _mask_directional as MD
         parts = FC.parse_parts(c["mask_part"], c["mask_parts_custom"])
+        creature_cp = {k: float(c[f"creature_{k}"]) for k in FC.CREATURE_DEFAULTS}
+        preset_parts = list(FC.CREATURE_PRESETS.get(c["creature_preset"], ()))
+        if preset_parts and parts == [FC.PART_DEFAULT]:
+            parts = preset_parts                         # L9.559: the preset fills the mask when no part was chosen
+        morph_parts = [q for q in (parts if c["creature_preset"] == "custom" else preset_parts or parts)
+                       if q in FC.PARTS_CREATURE]
+        morph = bool(c["creature_deform_landmarks"]) and bool(morph_parts)
         extend_any = any(float(c[f"mask_extend_{s}"]) for s in ("up", "down", "left", "right"))
         parts_mode = parts != [FC.PART_DEFAULT] or extend_any
         robust_mode = c["screening_robust_detection"]
@@ -882,13 +914,19 @@ class FacepointsLandmarksC2C:
                     line_k, line_w = float(c["strength_connection_lines"]), int(c["appearance_line_width"])
                     line_runs = (FC.LINES_68 if landmark_set == SETS[0] else FC.LINES_98 if landmark_set == SETS[1]
                                  else ())
-                    outs = []
+                    outs, drawn = [], []
                     for f in shown:
                         g = f if O.identity else {**f, "points": O.points(f["points"]), "300w": O.points(f["300w"]),
                                                   "wflw": O.points(f["wflw"]), "iris": O.points(f["iris"]),
                                                   "box": O.box(f["box"]), "std": O.length(f["std"]),
                                                   "face_size_px": float(O.length(f["face_size_px"]))}
                         outs.append(g)
+                        if morph:                        # L9.559: drawn / pose copy; masks + JSON keep the actor
+                            off68 = FC.creature_offsets(g["300w"], morph_parts, creature_cp)
+                            g = {**g, "points": FC.morph_dense(g["points"], classes, g["300w"], off68, morph_parts,
+                                                               creature_cp),
+                                 "300w": np.asarray(g["300w"], np.float64) + off68}
+                        drawn.append(g)
                         c_face, c_iris = f["conf_face"], f["conf620"][classes == "iris"]
                         if c["strength_pose_confidence_mode"] == POSE_CONF_MODES[1]:
                             c_iris = detector_confidence(f["std"], f["face_size_px"])[classes == "iris"]
@@ -950,7 +988,8 @@ class FacepointsLandmarksC2C:
                             sm = int(c["mask_hull_smoothing"])
                             one = np.zeros((Ho, Wo), np.uint8)
                             for part in parts:
-                                pm = FC.part_mask(part, (Ho, Wo), g["300w"], g["points"], classes, mesh, sm)
+                                pm = FC.part_mask(part, (Ho, Wo), g["300w"], g["points"], classes, mesh, sm,
+                                                  creature_cp)
                                 if part in FC.PARTS_ESTIMATED and c["mask_head_refine"] == FC.HEAD_REFINE[0]:
                                     sure = FC.part_mask("whole face", (Ho, Wo), g["300w"], g["points"], classes,
                                                         mesh, sm)
@@ -988,7 +1027,7 @@ class FacepointsLandmarksC2C:
                         from .facepoints_expression import render_expression_control
                         src_bgr_o = FC.resize_image(bgr, O) if not O.identity else bgr
                         fm_u8 = np.round(np.clip(mask_f * 255.0, 0, 255)).astype(np.uint8) if mask_f is not None else fm
-                        for g in outs:
+                        for g in drawn:
                             render_expression_control(
                                 src_bgr_o, lm,
                                 np.asarray(g["points"], np.float64), classes,
@@ -1011,30 +1050,30 @@ class FacepointsLandmarksC2C:
                                         c["mask_preview"])
                     drawn_per_class: Dict[str, int] = {}
                     finite_in_frame = 0
-                    for f, g in zip(shown, outs):
-                        gp = np.asarray(g["points"], np.float64)
+                    for f, g, gd in zip(shown, outs, drawn):
+                        gp = np.asarray(gd["points"], np.float64)
                         inside = (np.isfinite(gp).all(1) & (gp[:, 0] >= 0) & (gp[:, 0] < Wo) & (gp[:, 1] >= 0)
                                   & (gp[:, 1] < Ho))
                         finite_in_frame += int(inside.sum())
                         if landmark_set == SETS[2]:
-                            alpha, factor = FC.point_alpha(f["conf620"], len(g["points"]), rthr, low_mode, low_op,
+                            alpha, factor = FC.point_alpha(f["conf620"], len(gd["points"]), rthr, low_mode, low_op,
                                                            opacity)
                             for kk, sel, col in plan620:
-                                FC.draw_points(ov, g["points"][sel], pal["overlay"] or col, max(1, r - 1),
+                                FC.draw_points(ov, gd["points"][sel], pal["overlay"] or col, max(1, r - 1),
                                                alpha[sel], factor[sel])
                                 drawn_per_class[kk] = drawn_per_class.get(kk, 0) + int(
                                     (inside[sel] & (np.asarray(alpha)[sel] > 0)).sum())
                         else:
-                            sp = np.asarray(_set_points(g, landmark_set), np.float64)
+                            sp = np.asarray(_set_points(gd, landmark_set), np.float64)
                             key = "68+iris" if landmark_set == SETS[0] else "98"
                             drawn_per_class[key] = drawn_per_class.get(key, 0) + int(
                                 (np.isfinite(sp).all(1) & (sp[:, 0] >= 0) & (sp[:, 0] < Wo) & (sp[:, 1] >= 0)
                                  & (sp[:, 1] < Ho)).sum()) if opacity > 0 else 0
                             col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
                             if line_k > 0 and line_runs:
-                                FC.draw_lines(ov, _set_points(g, landmark_set), line_runs, col, line_w,
+                                FC.draw_lines(ov, _set_points(gd, landmark_set), line_runs, col, line_w,
                                               line_k * opacity)
-                            FC.draw_points(ov, _set_points(g, landmark_set), col, r, opacity)
+                            FC.draw_points(ov, _set_points(gd, landmark_set), col, r, opacity)
                         js_faces.append(_face_json(f, g, O))
                     pose.append({"people": people, "canvas_width": int(Wo), "canvas_height": int(Ho)})
                     frame = {"faces": js_faces}

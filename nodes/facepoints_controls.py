@@ -419,7 +419,23 @@ PARTS_FEATURES = ("eyes", "eye (image left)", "eye (image right)", "eyelids", "b
                   "inner mouth / teeth")
 PARTS_AREAS = ("around the mouth", "cheeks", "chin + jaw")
 PARTS_ESTIMATED = ("forehead (estimated)", "ears (estimated)", "hair (estimated)", "head + hair (estimated)")
-MASK_PARTS = (PART_DEFAULT,) + PARTS_FEATURES + PARTS_AREAS + PARTS_ESTIMATED + (PART_CUSTOM,)
+# L9.559 (owner via Neon 2026-12-15): creature / prosthetic zones, rebuilt every frame from the live landmarks in the
+# face's own axes (head tilt, jaw drop and lip shape drive them). Sizes come from CREATURE_DEFAULTS / creature_* inputs.
+PARTS_CREATURE = ("simian muzzle (ape mouth)", "canine teeth / fangs", "pointy ears (elf / monster)",
+                  "long nose / snout", "heavy brow ridge", "monster jaw / chin", "forehead horns (estimated)")
+MASK_PARTS = (PART_DEFAULT,) + PARTS_FEATURES + PARTS_AREAS + PARTS_ESTIMATED + PARTS_CREATURE + (PART_CUSTOM,)
+CREATURE_PRESETS = {
+    "off": (),
+    "simian / ape": ("simian muzzle (ape mouth)", "canine teeth / fangs", "heavy brow ridge"),
+    "pointy ears (elf/monster)": ("pointy ears (elf / monster)",),
+    "long nose (goblin/witch)": ("long nose / snout",),
+    "fangs / vampire / ape canines": ("canine teeth / fangs",),
+    "full monster (ears+nose+brow+fangs)": ("pointy ears (elf / monster)", "long nose / snout", "heavy brow ridge",
+                                            "canine teeth / fangs", "monster jaw / chin"),
+    "custom": (),
+}
+CREATURE_DEFAULTS = {"intensity": 1.0, "ear_length": 0.45, "ear_angle": 25.0, "nose_length": 0.35,
+                     "muzzle_scale": 1.25, "fang_length": 0.40}
 HEAD_REFINE = ("image edges (GrabCut)", "off")
 
 
@@ -469,9 +485,181 @@ def _ellipse(fr: FaceFrame, centre, ax_right: float, ax_up: float, n: int = 48) 
             + np.sin(t)[:, None] * ax_up * fr.up[None])
 
 
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, np.float64)
+    n = float(np.hypot(*v))
+    return v / n if n > 1e-9 else v * 0.0
+
+
+def _rot(v, deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    return np.array([v[0] * np.cos(a) - v[1] * np.sin(a), v[0] * np.sin(a) + v[1] * np.cos(a)])
+
+
+def ear_tips(p68: np.ndarray, cp: dict) -> List[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Per side (image-left first): (base_low, base_high, tip) of a pointed ear. The base is the jaw line from the ear
+    root (point 0 / 16) to a quarter down it; the tip leaves it outward, raised by ear_angle toward the head's up."""
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    k = float(cp["intensity"])
+    out = []
+    for root, low, sgn in ((p[0], p[3], -1.0), (p[16], p[13], 1.0)):
+        out_dir = fr.right * sgn
+        # raise toward up: rotate the outward axis by ear_angle, turning toward fr.up
+        a = np.radians(float(cp["ear_angle"]))
+        d = _unit(out_dir * np.cos(a) + fr.up * np.sin(a))
+        tip = root + d * float(cp["ear_length"]) * k * fr.W
+        out.append((low, root + fr.up * 0.12 * fr.H, tip))
+    return out
+
+
+def fang_polys(p68: np.ndarray, cp: dict) -> List[np.ndarray]:
+    """Four canine triangles: upper ones hang from the upper inner lip a quarter in from each corner, lower ones rise
+    from the lower inner lip. Length = fang_length x intensity x 0.25 x face height."""
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    L = float(cp["fang_length"]) * float(cp["intensity"]) * 0.25 * fr.H
+    w = 0.035 * fr.W
+    polys = []
+    # inner lips: 60 left corner, 61-63 upper, 64 right corner, 65-67 lower (iBUG order)
+    for upper, lower in ((p[61], p[67]), (p[63], p[65])):
+        for base, d in ((upper, -fr.up), (lower, fr.up)):
+            side = fr.right * w
+            polys.append(np.stack([base - side, base + side, base + d * L]))
+    return polys
+
+
+def creature_part_mask(part: str, shape, p68: np.ndarray, cp: dict, smoothing: int = 0) -> np.ndarray:
+    """uint8 mask of one creature / prosthetic zone (PARTS_CREATURE) for one face. cp = CREATURE_DEFAULTS keys."""
+    m = np.zeros(shape, np.uint8)
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    k = float(cp["intensity"])
+    if part == "simian muzzle (ape mouth)":
+        mouth = p[48:60].mean(0)
+        s = 1.0 + (float(cp["muzzle_scale"]) - 1.0) * k
+        region = np.concatenate([p[31:36], p[48:60], p[5:12], p[[3, 13]] * 0.5 + mouth * 0.5])
+        _poly(m, _grown(region, max(0.2, 1.1 * s), mouth), smoothing)
+    elif part == "canine teeth / fangs":
+        _poly(m, p[60:68], smoothing)
+        for t in fang_polys(p, cp):
+            _poly(m, t, 0)
+    elif part == "pointy ears (elf / monster)":
+        for low, high, tip in ear_tips(p, cp):
+            _poly(m, np.stack([low, high, tip]), smoothing)
+    elif part == "long nose / snout":
+        nose = p[27:36]
+        d = _unit(p[30] - p[27])
+        ext = float(cp["nose_length"]) * k * fr.H
+        tip = p[30] + d * ext
+        _poly(m, np.concatenate([_grown(nose, 1.15), tip[None], (p[31:36] + d * ext * 0.6)]), smoothing)
+    elif part == "heavy brow ridge":
+        t = (0.06 + 0.06 * k) * fr.H
+        for b in (p[17:22], p[22:27]):
+            _poly(m, np.concatenate([b + fr.up * t, b - fr.up * t * 1.2]), smoothing)
+        _poly(m, np.stack([p[21] + fr.up * t, p[22] + fr.up * t, p[22] - fr.up * t, p[21] - fr.up * t]), 0)
+    elif part == "monster jaw / chin":
+        mouth = p[48:60].mean(0)
+        jaw = np.concatenate([p[2:15], p[48:60]])
+        _poly(m, np.concatenate([_grown(jaw, 1.0 + 0.2 * k, mouth), p[5:12] - fr.up * 0.12 * k * fr.H]), smoothing)
+    elif part == "forehead horns (estimated)":
+        L = 0.5 * k * fr.H
+        for brow_end, sgn in ((p[17], -1.0), (p[26], 1.0)):
+            base = brow_end + fr.up * 0.35 * fr.H - fr.right * sgn * 0.08 * fr.W
+            d = _unit(fr.up * np.cos(np.radians(30)) + fr.right * sgn * np.sin(np.radians(30)))
+            w = 0.06 * fr.W
+            _poly(m, np.stack([base - fr.right * w, base + fr.right * w, base + d * L]), 0)
+    else:
+        raise ValueError(f"mask_part: unknown creature part {part!r}; one of {', '.join(PARTS_CREATURE)}")
+    return m
+
+
+INNER_LIPS = tuple(range(60, 68))
+CLOSED_GAP = 0.015                                  # x face height: inner lips closer than this count as closed
+
+
+def inner_gap(p68: np.ndarray) -> float:
+    """Mean vertical distance of the inner-lip pairs 61/67, 62/66, 63/65 (px)."""
+    p = np.asarray(p68, np.float64)
+    return float(np.mean([np.hypot(*(p[a] - p[b])) for a, b in ((61, 67), (62, 66), (63, 65))]))
+
+
+def creature_offsets(p68: np.ndarray, parts: Sequence[str], cp: dict) -> np.ndarray:
+    """(68, 2) additive offsets in image px that morph the 68 landmarks toward the chosen creature anatomy. The inner
+    lips (60-67) and the eyes (36-47) get ZERO offset, so mouth opening, M/B/P closures, blinks and gaze stay the
+    actor's 1:1 (owner 2026-12-15). Fangs add no 68 point (they are drawn from the inner lips by the 620 morph)."""
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    k = float(cp["intensity"])
+    off = np.zeros_like(p)
+    parts = set(parts)
+    if "simian muzzle (ape mouth)" in parts:
+        mouth = p[48:60].mean(0)
+        s = (float(cp["muzzle_scale"]) - 1.0) * k
+        for i in list(range(31, 36)) + list(range(48, 60)) + list(range(5, 12)):
+            off[i] += (p[i] - mouth) * s
+    if "long nose / snout" in parts:
+        d = _unit(p[30] - p[27])
+        ext = float(cp["nose_length"]) * k * fr.H
+        off[30] += d * ext
+        off[31:36] += d * ext * 0.6
+        off[28:30] += d[None] * ext * np.array([[0.2], [0.5]])
+    if "pointy ears (elf / monster)" in parts:
+        for (_low, _high, tip), idx in zip(ear_tips(p, cp), ((0, 1, 2), (16, 15, 14))):
+            for w_, i in zip((1.0, 0.45, 0.15), idx):
+                off[i] += (tip - p[idx[0]]) * w_ * 0.5
+    if "heavy brow ridge" in parts:
+        off[17:27] -= fr.up * 0.04 * k * fr.H
+    if "monster jaw / chin" in parts:
+        mouth = p[48:60].mean(0)
+        for i in range(2, 15):
+            off[i] += (p[i] - mouth) * 0.2 * k
+        off[5:12] -= fr.up * 0.12 * k * fr.H
+    off[36:48] = 0.0
+    off[list(INNER_LIPS)] = 0.0
+    return off
+
+
+def morph_dense(pts620: np.ndarray, classes: np.ndarray, p68: np.ndarray, off68: np.ndarray, parts: Sequence[str],
+                cp: dict) -> np.ndarray:
+    """The 620 points moved by the 68 offsets (Gaussian-weighted, sigma = 0.08 face height; far points stay). Lids,
+    iris and the inner mouth stay exactly; with fangs, the 2 upper / 2 lower teeth nearest the canine spots move toward
+    the opposite lip but never past it (a closed mouth stays closed)."""
+    pts = np.asarray(pts620, np.float64).copy()
+    cls = np.asarray(classes)
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    moving = np.abs(off68).sum(1) > 0
+    if moving.any():
+        src, d = p[moving], off68[moving]
+        sig = 0.08 * fr.H
+        dist2 = ((pts[:, None, :] - src[None]) ** 2).sum(-1)
+        w = np.exp(-dist2 / (2.0 * sig * sig))
+        disp = (w[..., None] * d[None]).sum(1) / np.maximum(w.sum(1), 1.0)[:, None]
+        keep = np.isin(cls, ("lid", "iris", "teeth_u", "teeth_l"))
+        mouth_in = p[60:68]
+        near_mouth = np.linalg.norm(pts[:, None, :] - mouth_in[None], axis=-1).min(1) < 0.02 * fr.H
+        disp[keep | near_mouth] = 0.0
+        pts = pts + disp
+    if "canine teeth / fangs" in set(parts):
+        gap = inner_gap(p)
+        L = min(float(cp["fang_length"]) * float(cp["intensity"]) * 0.25 * fr.H, gap * 0.9)
+        if L > 0 and gap >= CLOSED_GAP * fr.H:
+            for name, spots, d in (("teeth_u", (p[61], p[63]), -fr.up), ("teeth_l", (p[67], p[65]), fr.up)):
+                idx = np.where(cls == name)[0]
+                for s in spots:
+                    if len(idx):
+                        j = idx[int(np.argmin(np.linalg.norm(pts[idx] - s, axis=1)))]
+                        pts[j] = pts[j] + d * L
+    return pts
+
+
 def part_mask(part: str, shape, p68: np.ndarray, pts620: np.ndarray, classes: np.ndarray, mesh: np.ndarray,
-              smoothing: int = 0) -> np.ndarray:
-    """uint8 mask (0 / 255) of one named part for one face, image px. 'whole face' is the mesh hull."""
+              smoothing: int = 0, creature: Optional[dict] = None) -> np.ndarray:
+    """uint8 mask (0 / 255) of one named part for one face, image px. 'whole face' is the mesh hull. Creature parts
+    use `creature` (CREATURE_DEFAULTS keys; missing keys = the defaults)."""
+    if part in PARTS_CREATURE:
+        return creature_part_mask(part, shape, p68, {**CREATURE_DEFAULTS, **(creature or {})}, smoothing)
     m = np.zeros(shape, np.uint8)
     p = np.asarray(p68, np.float64)
     fr = face_frame(p)
