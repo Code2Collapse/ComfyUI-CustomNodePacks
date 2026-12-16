@@ -496,14 +496,36 @@ def _rot(v, deg: float) -> np.ndarray:
     return np.array([v[0] * np.cos(a) - v[1] * np.sin(a), v[0] * np.sin(a) + v[1] * np.cos(a)])
 
 
-def ear_tips(p68: np.ndarray, cp: dict) -> List[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Per side (image-left first): (base_low, base_high, tip) of a pointed ear. The base is the jaw line from the ear
-    root (point 0 / 16) to a quarter down it; the tip leaves it outward, raised by ear_angle toward the head's up."""
+#: the nose tip's position between contour points 0 and 16 (0 = at point 0, 1 = at point 16); frontal faces measure
+#: 0.40-0.53 on the owner's G63 clip, a three-quarter turn 0.84, a profile 1.12. Past this distance from the middle the
+#: far-side ear is behind the head (its contour points lie along the cheek / nose silhouette), so it gets no ear.
+EAR_HIDDEN_TURN = 0.25
+
+
+def ear_visible(p68: np.ndarray) -> Tuple[bool, bool]:
+    """(image-left ear visible, image-right ear visible) from the head turn (L9.559 real-face check: on a profile the
+    hidden ear's triangle landed on the nose)."""
+    p = np.asarray(p68, np.float64)
+    r = p[16] - p[0]
+    rr = float(np.dot(r, r))
+    if rr <= 1e-9:
+        return True, True
+    t = float(np.dot(p[30] - p[0], r) / rr)
+    return t > EAR_HIDDEN_TURN, t < 1.0 - EAR_HIDDEN_TURN
+
+
+def ear_tips(p68: np.ndarray, cp: dict) -> List[Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+    """Per side (image-left first): (base_low, base_high, tip) of a pointed ear, or None for an ear hidden behind the
+    head (ear_visible). The base is the jaw line from the ear root (point 0 / 16) to a quarter down it; the tip leaves
+    it outward, raised by ear_angle toward the head's up."""
     p = np.asarray(p68, np.float64)
     fr = face_frame(p)
     k = float(cp["intensity"])
     out = []
-    for root, low, sgn in ((p[0], p[3], -1.0), (p[16], p[13], 1.0)):
+    for (root, low, sgn), seen in zip(((p[0], p[3], -1.0), (p[16], p[13], 1.0)), ear_visible(p)):
+        if not seen:
+            out.append(None)
+            continue
         out_dir = fr.right * sgn
         # raise toward up: rotate the outward axis by ear_angle, turning toward fr.up
         a = np.radians(float(cp["ear_angle"]))
@@ -545,8 +567,9 @@ def creature_part_mask(part: str, shape, p68: np.ndarray, cp: dict, smoothing: i
         for t in fang_polys(p, cp):
             _poly(m, t, 0)
     elif part == "pointy ears (elf / monster)":
-        for low, high, tip in ear_tips(p, cp):
-            _poly(m, np.stack([low, high, tip]), smoothing)
+        for ear in ear_tips(p, cp):
+            if ear is not None:                           # a hidden (far-side) ear gets no zone
+                _poly(m, np.stack(ear), smoothing)
     elif part == "long nose / snout":
         nose = p[27:36]
         d = _unit(p[30] - p[27])
@@ -605,7 +628,10 @@ def creature_offsets(p68: np.ndarray, parts: Sequence[str], cp: dict) -> np.ndar
         off[31:36] += d * ext * 0.6
         off[28:30] += d[None] * ext * np.array([[0.2], [0.5]])
     if "pointy ears (elf / monster)" in parts:
-        for (_low, _high, tip), idx in zip(ear_tips(p, cp), ((0, 1, 2), (16, 15, 14))):
+        for ear, idx in zip(ear_tips(p, cp), ((0, 1, 2), (16, 15, 14))):
+            if ear is None:                               # a hidden (far-side) ear is not morphed
+                continue
+            tip = ear[2]
             for w_, i in zip((1.0, 0.45, 0.15), idx):
                 off[i] += (tip - p[idx[0]]) * w_ * 0.5
     if "heavy brow ridge" in parts:
