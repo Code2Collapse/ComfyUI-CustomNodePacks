@@ -339,10 +339,12 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
     return planes, _cryptomatte.unique_names(labels)
 
 
-def _check_memory(n_layers: int, B: int, H: int, W: int, S: int = 0) -> None:
-    """Estimate of the parts pass: the n_layers float32 planes per frame + (L9.568) FIG_PLANES per subject and frame
-    for the figure split's masks / ``outside`` and its one-frame temporaries (see FIG_PLANES: an estimate)."""
-    need = (int(n_layers) + FIG_PLANES * int(S)) * int(B) * int(H) * int(W) * 4 + FIG_FRAME_PLANES * int(H) * int(W) * 4
+def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0) -> None:
+    """Estimate of the parts pass: the n_layers float32 planes per frame (origin/main's estimate, unchanged when no
+    object splits) + (L9.568) ``fig_planes`` full-frame float32-sized planes for the figure split's bookkeeping
+    (``outside`` / figure masks, FIG_PLANES per split frame + FIG_FRAME_PLANES temporaries: an estimate). Checked
+    again after the split is known, so clips that never split keep main's limit exactly."""
+    need = int(n_layers) * int(B) * int(H) * int(W) * 4 + int(fig_planes) * int(H) * int(W) * 4
     if need > MEM_LIMIT_BYTES:
         raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
                          f"{need / 1024 ** 3:.1f} GiB (limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow "
@@ -579,7 +581,7 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
     S, B, H, W = (int(x) for x in planes.shape)
     cls_keep = list(sel_ids) + ([0] if keep_other else [])        # class 0 = the Other layer
     K = len(cls_keep)
-    _check_memory(S * K, B, H, W, S)
+    _check_memory(S * K, B, H, W)
     layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
     k_other = K - 1 if keep_other else None
     jobs = []
@@ -593,6 +595,9 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
                     layers[s, k_other, b] = planes[s, b]       # faint leftovers (<= 0.02): the Other layer
                 continue
             jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
+    fig_frames = len({(j[0], j[1]) for j in jobs if len(j) > 3})
+    if fig_frames:                                            # L9.568: only a clip that really splits pays
+        _check_memory(S * K, B, H, W, FIG_PLANES * fig_frames + FIG_FRAME_PLANES)
     if k_other is not None:                                   # L9.568: split figures' alpha outside their crops
         for (b, s), out in outside.items():
             layers[s, k_other, b] += planes[s, b] * out
@@ -880,7 +885,7 @@ def _check_geo_memory(B: int, H: int, W: int, S: int = 1, n_tasks: int = 2) -> N
 def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=None,
                  keep_model_loaded=True):
     """-> (normals [B,H,W,3] raw unit vectors, xyz [B,H,W,3] metric, alpha_union [B,H,W], covered [B,H,W] bool,
-    info, owner [B,H,W] int64 subject index). Same subjects and crops as ``run``; where subjects overlap the higher alpha wins per pixel (first subject
+    info, owner [B,H,W] int64 subject index). Same subjects as ``run``, one crop per subject (``run`` crops each separate figure, L9.568); where subjects overlap the higher alpha wins per pixel (first subject
     on a tie). Pixels no crop covers (faint <= 0.02 leftovers) are 0 and not covered. ``normals`` / ``xyz`` are None
     for a task that was not asked."""
     t0 = time.time()
@@ -946,7 +951,7 @@ def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size
     info = {"model": z, "layers": str(layers_choice), "repos": repos, "licence": LICENCE, "subjects": labels,
             "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
             "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
-    _figures_warning(info, figs, labels)
+    _figures_warning(info, figs, labels, "pointmap" in tasks)
     return maps["normals"], maps["pointmap"], union, covered, info, owner
 
 
@@ -961,16 +966,20 @@ def _figures_per_object(planes: torch.Tensor, jobs) -> Dict[int, int]:
     return most
 
 
-def _figures_warning(info: dict, figs: Dict[int, int], labels: Sequence[str]) -> None:
+def _figures_warning(info: dict, figs: Dict[int, int], labels: Sequence[str], depth: bool = True) -> None:
     """L9.568: when an object holds several separate figures, say in the geometry info that its depth is one
     clip-wide range over all of them (info unchanged otherwise)."""
     if not figs:
         return
     names = {s: labels[s] if s < len(labels) else f"obj{s + 1}" for s in figs}
     info["figures_per_object"] = {names[s]: n for s, n in sorted(figs.items())}
-    msgs = [f"{names[s]} holds up to {n} separate figures: depth is normalised over the whole object, so near/far "
-            "between those people is not meaningful (Sapiens2 depth is not comparable across people); use one "
-            "object per person for per-person depth" for s, n in sorted(figs.items())]
+    if depth:
+        what = ("depth is normalised over the whole object, so near/far between those people is not meaningful "
+                "(Sapiens2 depth is not comparable across people); use one object per person for per-person depth")
+    else:
+        what = ("geometry uses one crop over all of them (lower detail per person); use one object per person "
+                "for per-person geometry")
+    msgs = [f"{names[s]} holds up to {n} separate figures: {what}" for s, n in sorted(figs.items())]
     info["note"] = f"{info.get('note', '')}; WARNING: " + "; ".join(msgs)
 
 
