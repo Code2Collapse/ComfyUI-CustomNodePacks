@@ -141,8 +141,8 @@ app.registerExtension({
             };
             target._c2c_ac_patched = true;
         };
-        installHook(app.graph);                                       // instance
-        installHook(LiteGraph?.LGraph?.prototype);                    // prototype
+        installHook(LiteGraph?.LGraph?.prototype);                    // prototype (covers all per-workflow graphs in fe 1.61+)
+        this._installGraphHook = installHook;
 
         window.addEventListener("pointerdown", (e) => { _altPointerDown = !!e.altKey; }, { capture: true, passive: true });
         const up = () => { _altPointerDown = false; };
@@ -165,5 +165,8 @@ app.registerExtension({
             LGC[name] = wrapped;
         }
         console.log("[C2C.AutoConnector] ready.");
+    },
+    beforeConfigureGraph() {
+        this._installGraphHook?.(app.graph);
     },
 });

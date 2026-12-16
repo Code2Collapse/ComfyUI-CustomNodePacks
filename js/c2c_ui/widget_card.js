@@ -642,7 +642,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 if (!first || !node.__c2cFromWorkflow) {
                     try {
                         const floor = node.computeSize()[1];
-                        const want = first ? Math.max(node.size[1], floor) : Math.max(floor, node.size[1] + change);
+                        const want = first ? floor : Math.max(floor, node.size[1] + change);
                         node.setSize([Math.max(node.size[0], minWidth), want]);
                     } catch (_e) { /* cosmetic */ }
                 }

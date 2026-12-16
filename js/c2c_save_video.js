@@ -342,6 +342,9 @@ function applyVisibility(node, info) {
     updateSectionBar(node, shown, () => {
         if (node._c2cSave?.refreshFormat) node._c2cSave.refreshFormat(); else applyVisibility(node, info);
     });
+    if (node.__c2cCard && !node.__c2cCard.disposed) {
+        try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+    }
     vueSyncNodeWidgets(node);
     const sz = node.computeSize?.();
     if (sz) node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);

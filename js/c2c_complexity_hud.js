@@ -369,7 +369,6 @@ app.registerExtension({
     async setup() {
         _injectStyle();
         _ensureHud();
-        _hookGraphMutations();
         _update();
         // opening a subgraph: edits there must update the count too (L2.47)
         app.canvas?.canvas?.addEventListener?.("litegraph:set-graph", (e) => {
@@ -388,5 +387,8 @@ app.registerExtension({
         }, { ambient: true });
 
         console.log("[MEC.ComplexityHUD] Loaded.");
+    },
+    beforeConfigureGraph() {
+        try { _hookGraphMutations(app.graph); } catch { /* swallow */ }
     },
 });

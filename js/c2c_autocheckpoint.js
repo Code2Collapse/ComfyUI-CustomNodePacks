@@ -352,19 +352,24 @@ app.registerExtension({
                 return orig(...args);
             };
         }
-        // on graph mutations
-        const orig2 = app.graph?.onNodeAdded;
-        if (app.graph) {
-            app.graph.onNodeAdded = function (node) {
+        // on graph mutations — hook per-workflow graphs in beforeConfigureGraph (fe 1.61+ forbids patching app.graph in setup)
+        this._hookGraph = (g) => {
+            if (!g || g.__c2cAutockptHooked) return;
+            g.__c2cAutockptHooked = true;
+            const orig2 = g.onNodeAdded;
+            g.onNodeAdded = function (node) {
                 _throttle("auto: node added");
                 return orig2?.call(this, node);
             };
-            const orig3 = app.graph.onNodeRemoved;
-            app.graph.onNodeRemoved = function (node) {
+            const orig3 = g.onNodeRemoved;
+            g.onNodeRemoved = function (node) {
                 _throttle("auto: node removed");
                 return orig3?.call(this, node);
             };
-        }
+        };
+    },
+    beforeConfigureGraph() {
+        this._hookGraph?.(app.graph);
     },
 });
 

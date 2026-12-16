@@ -123,6 +123,9 @@ function apply(node, rule) {
     const hadBar = node.widgets?.some((x) => x.name === "_c2c_sections");
     updateSectionBar(node, shown, () => apply(node, rule));
     if (!changed && hadBar === node.widgets?.some((x) => x.name === "_c2c_sections")) return;
+    if (node.__c2cCard && !node.__c2cCard.disposed) {
+        try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+    }
     vueSyncNodeWidgets(node);
     const sz = node.computeSize?.();
     if (sz) node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), sz[1]]);
