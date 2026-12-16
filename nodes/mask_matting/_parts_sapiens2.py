@@ -107,6 +107,14 @@ FIG_MAX = 16
 # L9.568 tracks: a figure continues a track when its box centre lies within TRACK_MAX_D x the mean half-diagonal of
 # the two boxes (greedy, nearest pair first); else it starts a new track.
 TRACK_MAX_D = 1.0
+# L9.568 correction: a track not seen in a split frame for more than TRACK_TTL frames retires; at most TRACK_LIVE_MAX
+# live tracks (bounds the matching to figures x live tracks per frame). A merged blob's pixels are split among the
+# tracks around it in TRACK_SPLIT_ITERS Lloyd iterations; a pixel sets its track's depth range only when its
+# normalised distance is <= TRACK_SPLIT_SURE x the next track's (the split boundary is not trusted for the range).
+TRACK_TTL = 12
+TRACK_LIVE_MAX = FIG_MAX
+TRACK_SPLIT_ITERS = 10
+TRACK_SPLIT_SURE = 0.5
 #: float32-plane equivalents per subject and frame the split bookkeeping can hold besides the guards' planes: figure
 #: masks (bool, inside their margin-grown boxes: <= (1 + 2 * MARGIN)^2 x the figures' areas, typically under
 #: 2 bytes / px) + ``outside`` (bool, 1 byte / px) -> <= 4 bytes / px = 1 plane in the common case. Not a hard bound:
@@ -950,7 +958,7 @@ def _run_geometry(image, alpha, object_alphas, object_labels, layers_choice, siz
             "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
             "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
     _split_info(info, split, labels, "")
-    tracks = _track_figures(jobs)
+    tracks = _track_figures(jobs, owner, covered)
     return maps["normals"], maps["pointmap"], union, covered, info, owner, tracks
 
 
@@ -963,67 +971,199 @@ def _box_d(a, b) -> float:
     return float((cy * cy + cx * cx) ** 0.5 / max(0.25 * (da + db), 1e-6))
 
 
-def _track_figures(jobs) -> list:
+def _box_c(box) -> Tuple[float, float]:
+    return 0.5 * (box[0] + box[1]), 0.5 * (box[2] + box[3])
+
+
+def _shift_box(box, dy: float, dx: float) -> tuple:
+    return (box[0] + dy, box[1] + dy, box[2] + dx, box[3] + dx)
+
+
+def _predict(obs, b: int) -> tuple:
+    """Constant-velocity box at frame ``b`` from a track's last two observations [(frame, box)] (one = held)."""
+    bl, xl = obs[-1]
+    if len(obs) < 2 or b == bl:
+        return xl
+    bp, xp = obs[-2]
+    (cy1, cx1), (cy0, cx0) = _box_c(xl), _box_c(xp)
+    k = (b - bl) / float(bl - bp)
+    return _shift_box(xl, (cy1 - cy0) * k, (cx1 - cx0) * k)
+
+
+def _lerp_box(a, b, w: float) -> tuple:
+    return tuple(a[i] + (b[i] - a[i]) * w for i in range(4))
+
+
+def _overlap(a, b) -> bool:
+    return min(a[1], b[1]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[2], b[2])
+
+
+def _split_blob(pix, box, cands):
+    """L9.568: split a merged blob's pixels among the candidate tracks [(track, predicted box)]: Lloyd iterations on
+    the pixel coordinates, distance normalised by each track's predicted half box size, seeded at the predicted box
+    centres (argmin ties: the first candidate). -> [(track, uint8 mask in ``box``: 1 = its pixel, 2 = its pixel and
+    sure (its normalised distance <= TRACK_SPLIT_SURE x the next track's))] for the tracks that get pixels."""
+    y0, x0 = box[0], box[2]
+    ys, xs = torch.nonzero(pix, as_tuple=True)
+    if ys.numel() == 0:
+        return []
+    p = torch.stack([ys.double() + y0 + 0.5, xs.double() + x0 + 0.5], 1)              # [N, 2] pixel centres
+    c = torch.tensor([_box_c(pb) for _t, pb in cands], dtype=torch.float64)          # [K, 2]
+    hs = torch.tensor([(0.5 * (pb[1] - pb[0]), 0.5 * (pb[3] - pb[2])) for _t, pb in cands],
+                      dtype=torch.float64).clamp_min(1.0)
+    lab = None
+    for _ in range(TRACK_SPLIT_ITERS):
+        d = (((p[None] - c[:, None]) / hs[:, None]) ** 2).sum(-1)                   # [K, N]
+        new = d.argmin(0)
+        if lab is not None and torch.equal(new, lab):
+            break
+        lab = new
+        for k in range(len(cands)):
+            sel = lab == k
+            if bool(sel.any()):
+                c[k] = p[sel].mean(0)
+    d = (((p[None] - c[:, None]) / hs[:, None]) ** 2).sum(-1)
+    lab = d.argmin(0)
+    if len(cands) > 1:
+        two = d.topk(2, dim=0, largest=False).values
+        sure = two[0].sqrt() <= TRACK_SPLIT_SURE * two[1].sqrt()
+    else:
+        sure = torch.ones_like(lab, dtype=torch.bool)
+    out = []
+    for k, (t, _pb) in enumerate(cands):
+        sel = lab == k
+        if not bool(sel.any()):
+            continue
+        m = torch.zeros(pix.shape, dtype=torch.uint8)
+        m[ys[sel], xs[sel]] = 1
+        m[ys[sel & sure], xs[sel & sure]] = 2
+        out.append((t, m))
+    return out
+
+
+def _track_figures(jobs, owner=None, covered=None, stats: Optional[dict] = None) -> list:
     """L9.568: link the figures of every subject that splits in ANY frame into tracks over the clip.
-    -> [(b, s, box, mask or None, track)] covering every job of those subjects (``mask`` None = the whole subject in
-    that box: a frame where it is one blob); ``track`` = (s, k), k from 0 in order of first appearance. Pass 1 links
-    the split frames' figures frame by frame (greedy, nearest pair of figure box / track's last box first, ties by
-    figure then track order; d > TRACK_MAX_D starts a new track). Pass 2 gives each unsplit frame's whole blob to
-    the nearest track (its box in the temporally nearest frame the track has, earlier frame on a tie), or its own
-    track when none is within TRACK_MAX_D. Cheap: boxes only. Subjects that never split are absent."""
+    -> [(b, s, box, mask or None, track)] covering every pixel of those subjects' jobs; ``track`` = (s, k), k from 0
+    in order of first appearance. ``mask``: a split frame's figure mask (bool); None = the whole subject in that box
+    (a frame where it is one blob, joined to one track); uint8 = this track's share of a merged blob (1 = its pixel,
+    2 = also sure: only those set the track's range). Subjects that never split are absent.
+    Pass 1 links the split frames' figures frame by frame: each live track predicts its box at the frame from its
+    last two observations (constant velocity of the box centre), greedy nearest pair of figure box / predicted box
+    first (ties by figure then track order), d > TRACK_MAX_D starts a new track. A track not seen for more than
+    TRACK_TTL frames retires; at most TRACK_LIVE_MAX live tracks (a new one retires the longest unseen). Cost per
+    frame: figures x live tracks.
+    Pass 2, a frame where the subject is one blob: the tracks seen in the nearest split frame before / after (each
+    within TRACK_TTL) predict their box (interpolated between the two, else held); those overlapping the blob's box
+    split its PIXELS (_split_blob; the pixels are ``owner == s`` and ``covered`` when given, else the whole box). One
+    candidate takes the whole blob. None: the nearest track of those two frames within TRACK_MAX_D, else (or when
+    the candidates' split leaves all pixels to one: people on top of each other) the blob continues the previous
+    frame's blob-only track (d <= TRACK_MAX_D) or starts one. The inference crop stays one job;
+    only the depth ownership is split."""
+    import bisect
     split_s = sorted({j[1] for j in jobs if len(j) > 3})
     out = []
+    max_live = 0
     for s in split_s:
         sj = [j for j in jobs if j[1] == s]
         frames = sorted({j[0] for j in sj})
         figs = {b: [j for j in sj if j[0] == b] for b in frames}
-        tr_last: List[tuple] = []                                 # per track: its last box
-        tr_hist: List[Dict[int, tuple]] = []                      # per track: frame -> box
-        assigned: Dict[int, List[int]] = {}
+        obs: List[List[tuple]] = []                               # per track: its last two (frame, box)
+        live: List[int] = []                                      # live track ids, in creation order
+        seen: Dict[int, Dict[int, tuple]] = {}                    # split frame -> {track: box}
+        assigned: Dict[int, list] = {}                            # frame -> [(job index, track, mask)]
+        sframes = []
         for b in frames:
             fj = figs[b]
             if len(fj[0]) < 4:                                   # unsplit frame: pass 2
                 continue
-            pairs = sorted((_box_d(fj[i][2], tr_last[t]), i, t) for i in range(len(fj)) for t in range(len(tr_last)))
+            sframes.append(b)
+            live = [t for t in live if b - obs[t][-1][0] <= TRACK_TTL]
+            pred = [_predict(obs[t], b) for t in live]
+            pairs = sorted((_box_d(fj[i][2], pred[li]), i, li) for i in range(len(fj)) for li in range(len(live)))
             ti: List[Optional[int]] = [None] * len(fj)
             used = set()
-            for d, i, t in pairs:
+            for d, i, li in pairs:
                 if d > TRACK_MAX_D:
                     break
-                if ti[i] is None and t not in used:
-                    ti[i] = t
-                    used.add(t)
+                if ti[i] is None and li not in used:
+                    ti[i] = live[li]
+                    used.add(li)
             for i in range(len(fj)):
                 if ti[i] is None:
-                    tr_last.append(fj[i][2])
-                    tr_hist.append({})
-                    ti[i] = len(tr_last) - 1
-                tr_last[ti[i]] = fj[i][2]
-                tr_hist[ti[i]][b] = fj[i][2]
-            assigned[b] = ti                                      # type: ignore[assignment]
+                    if len(live) >= TRACK_LIVE_MAX:              # retire the longest unseen unmatched live track
+                        busy = set(t for t in ti if t is not None)
+                        old = [t for t in live if t not in busy]
+                        if old:
+                            live.remove(min(old, key=lambda t: (obs[t][-1][0], t)))
+                    obs.append([])
+                    ti[i] = len(obs) - 1
+                    live.append(ti[i])
+                o = obs[ti[i]]
+                o.append((b, fj[i][2]))
+                if len(o) > 2:
+                    del o[0]
+            max_live = max(max_live, len(live))
+            seen[b] = {t: fj[i][2] for i, t in enumerate(ti)}
+            assigned[b] = [(i, t, fj[i][3]) for i, t in enumerate(ti)]
+        blob_t: Optional[int] = None                              # the previous frame's blob-only track
+        blob_b, blob_box = None, None
         for b in frames:
             fj = figs[b]
             if len(fj[0]) >= 4:
                 continue
+            box = fj[0][2]
+            k = bisect.bisect_left(sframes, b)
+            near = [f for f in (sframes[k - 1] if k > 0 else None, sframes[k] if k < len(sframes) else None)
+                    if f is not None]
+            bp = sframes[k - 1] if k > 0 and b - sframes[k - 1] <= TRACK_TTL else None
+            bn = sframes[k] if k < len(sframes) and sframes[k] - b <= TRACK_TTL else None
+            cands = []
+            for t in sorted(set(seen.get(bp, {})) | set(seen.get(bn, {}))):
+                xp, xn = seen.get(bp, {}).get(t), seen.get(bn, {}).get(t)
+                pb = _lerp_box(xp, xn, (b - bp) / float(bn - bp)) if xp is not None and xn is not None else (xp or xn)
+                if _overlap(pb, box):
+                    cands.append((t, pb))
+            if len(cands) > 1:
+                y0, y1, x0, x1 = box
+                if owner is not None and covered is not None:
+                    pix = (owner[b, y0:y1, x0:x1] == s) & covered[b, y0:y1, x0:x1]
+                else:
+                    pix = torch.ones((y1 - y0, x1 - x0), dtype=torch.bool)
+                parts = _split_blob(pix, box, cands)
+                if len(parts) > 1:
+                    assigned[b] = [(0, t, m) for t, m in parts]
+                    continue
+                cands = []                                        # tracks on top of each other (one occludes the
+                near = []                                         # other): no owner, the blob-only track below
+            elif cands:
+                assigned[b] = [(0, cands[0][0], None)]
+                continue
             best = None
-            for t, hist in enumerate(tr_hist):
-                fb = min(hist, key=lambda f: (abs(f - b), f))
-                d = _box_d(fj[0][2], hist[fb])
-                if d <= TRACK_MAX_D and (best is None or d < best[0]):
-                    best = (d, t)
-            if best is None:
-                tr_hist.append({b: fj[0][2]})
-                t = len(tr_hist) - 1
+            for f in near:                                        # no overlap: the nearest track of those frames
+                for t, xb in seen[f].items():
+                    d = _box_d(box, xb)
+                    if d <= TRACK_MAX_D and (best is None or (d, abs(f - b), t) < best):
+                        best = (d, abs(f - b), t)
+            if best is not None:
+                t = best[2]
+            elif blob_t is not None and blob_b == b - 1 and _box_d(box, blob_box) <= TRACK_MAX_D:
+                t = blob_t
             else:
-                t = best[1]
-            assigned[b] = [t]
+                obs.append([])
+                t = len(obs) - 1
+            blob_t, blob_b, blob_box = t, b, box
+            assigned[b] = [(0, t, None)]
         order: Dict[int, int] = {}                                # renumber by first appearance (frame, figure)
         for b in frames:
-            for t in assigned[b]:
+            for _i, t, _m in assigned[b]:
                 order.setdefault(t, len(order))
         for b in frames:
-            for j, t in zip(figs[b], assigned[b]):
-                out.append((b, s, j[2], j[3] if len(j) > 3 else None, (s, order[t])))
+            for i, t, m in assigned[b]:
+                out.append((b, s, figs[b][i][2], m, (s, order[t])))
+        if stats is not None:
+            stats["tracks"] = int(stats.get("tracks", 0)) + len(order)
+    if stats is not None:
+        stats["max_live"] = max_live
     return out
 
 
@@ -1053,8 +1193,9 @@ def geometry_outputs(normals, xyz, union, covered, info, owner=None, figures=Non
     [B,H,W] subject index; None = one subject), near = 1, 0 outside: Sapiens2 Z is not comparable across subjects.
     A task that did not run gives zeros. L9.568: ``figures`` = figure tracks [(b, s, box, mask or None, track)] of
     the subjects that split (_track_figures); such a subject's depth is normalised per TRACK, each track's near..far
-    taken over the whole clip (same presence rule); z_range_m still reports the whole subject and info gains
-    figure_tracks. None / empty = the old result bit for bit."""
+    taken over the whole clip (same presence rule; a uint8 share of a merged blob sets the range with its sure
+    pixels only); z_range_m still reports the whole subject and info gains figure_tracks. None / empty = the old
+    result bit for bit."""
     B, H, W = (int(x) for x in union.shape)
     a = (union * covered.float())[..., None]
     n_img = a * (normals * 0.5 + 0.5) if normals is not None else torch.zeros((B, H, W, 3))
@@ -1080,13 +1221,18 @@ def geometry_outputs(normals, xyz, union, covered, info, owner=None, figures=Non
             groups: Dict[tuple, list] = {}
             for b, s, (y0, y1, x0, x1), fm, t in figures:
                 sel = covered[b, y0:y1, x0:x1] & (own[b, y0:y1, x0:x1] == s)
-                if fm is not None:
+                rng = None
+                if fm is not None and fm.dtype == torch.uint8:   # a share of a merged blob: sure pixels set the range
+                    rng = sel & (fm > 1)
+                    sel = sel & (fm > 0)
+                elif fm is not None:
                     sel &= fm
                 if bool(sel.any()):
-                    groups.setdefault(t, []).append((b, (y0, y1, x0, x1), sel))
+                    groups.setdefault(t, []).append((b, (y0, y1, x0, x1), sel, sel if rng is None else rng))
             for t in sorted(groups):                           # one near..far range per track, over the clip
-                f0, f1 = _ranges_over(z, present, groups[t])
-                for b, (y0, y1, x0, x1), sel in groups[t]:
+                rp = [(b, bx, r) for b, bx, _s, r in groups[t] if bool(r.any())]
+                f0, f1 = _ranges_over(z, present, rp or [(b, bx, sl) for b, bx, sl, _r in groups[t]])
+                for b, (y0, y1, x0, x1), sel, _r in groups[t]:
                     zc = z[b, y0:y1, x0:x1]
                     d = depth[b, y0:y1, x0:x1]                 # a view: written in place
                     d[sel] = ((f1 - zc[sel]) / (f1 - f0)).clamp(0, 1) if f1 > f0 else 1.0
@@ -1095,8 +1241,9 @@ def geometry_outputs(normals, xyz, union, covered, info, owner=None, figures=Non
                 ntr[s] = ntr.get(s, 0) + 1
             info["figure_tracks"] = {names[s] if s < len(names) else f"obj{s + 1}": n for s, n in sorted(ntr.items())}
             info["note"] = (f"{info.get('note', '')}; depth of a split object is normalised per tracked figure over "
-                            f"the clip (figures linked across frames by box centre; a frame where the object is one "
-                            f"blob joins the nearest track); z_range_m reports the whole object")
+                            f"the clip (figures linked across frames by constant-velocity box centre; a frame where "
+                            f"the object is one blob has its pixels split among the tracks around it); z_range_m "
+                            f"reports the whole object")
         info["z_range_m"] = ranges
     return n_img.float(), p_img.float(), depth
 
