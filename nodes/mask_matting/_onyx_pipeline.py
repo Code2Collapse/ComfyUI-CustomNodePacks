@@ -19,6 +19,7 @@ import torch
 from .utils import (
     _morph_device,
     free_vram,
+    is_gpu_oom,
     max_pool2d_exact,
     morph_dilate,
     morph_erode,
@@ -831,7 +832,9 @@ def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band
                 out[:, s:e] = res.cpu()
                 del res
                 continue
-            except torch.cuda.OutOfMemoryError:
+            except RuntimeError as exc:
+                if not is_gpu_oom(exc):
+                    raise
                 free_vram()                                # fall through: this chunk on the CPU, same values
         out[:, s:e] = _trimap_chunk(src, s, n, band, hard_edge_band, O, H, W)
     return out
@@ -1358,6 +1361,38 @@ def seed_cut_objects(model, state, scene: SceneSpec, img_bhwc: torch.Tensor,
     return out
 
 
+#: L9.547 perf: VRAM budget for one chunk of guard_cut_track's GPU pixel counts (a cut and its subject, float)
+_GUARD_GPU_BYTES = 512 << 20
+
+
+def _guard_counts_gpu(seq: torch.Tensor, subject: torch.Tensor) -> Optional[Tuple[List[int], List[int], List[int]]]:
+    """Per frame: cut area, subject area and their overlap in pixels (seq >= 0.5, subject >= 0.5), counted on the GPU
+    for a big CPU clip - the same integers the CPU loop counts. None = no GPU / small clip / OOM: use the loop (on the
+    CPU a whole-clip count measured slower than the loop, 0.74 s vs 0.29 s per cut at 48 x 1920^2)."""
+    dev = _morph_device(seq)
+    if dev is None or tuple(subject.shape) != tuple(seq.shape):
+        return None
+    B, H, W = seq.shape
+    step = max(1, int(_GUARD_GPU_BYTES // max(1, H * W * 4 * 2)))
+    areas: List[int] = []
+    s_areas: List[int] = []
+    inters: List[int] = []
+    try:
+        for c0 in range(0, B, step):
+            eb = seq[c0:c0 + step].to(dev) >= 0.5
+            sb = subject[c0:c0 + step].to(dev) >= 0.5
+            areas += eb.flatten(1).sum(1).tolist()
+            s_areas += sb.flatten(1).sum(1).tolist()
+            inters += (eb & sb).flatten(1).sum(1).tolist()
+            del eb, sb
+    except RuntimeError as exc:
+        if not is_gpu_oom(exc):
+            raise
+        free_vram()
+        return None
+    return areas, s_areas, inters
+
+
 def guard_cut_track(seq: torch.Tensor, seed: np.ndarray, frame: int, subject: torch.Tensor) -> Tuple[torch.Tensor,
                                                                                                     Dict[str, Any]]:
     """One tracked cut object (B, H, W) with its runaway / collision frames emptied, or local-only (its seed frame)
@@ -1367,23 +1402,31 @@ def guard_cut_track(seq: torch.Tensor, seed: np.ndarray, frame: int, subject: to
     seed_area = float(sd.sum())
     frame_area = float(H * W)
     out = (seq >= 0.5).float()
+    counts = _guard_counts_gpu(seq, subject)            # L9.547 perf: exact integer pixel counts, or None (CPU loop)
     rejected, tracked = [], 0
     for t in range(B):
         if t == frame:
             out[t] = sd
             continue
-        eb = out[t] >= 0.5
-        area = float(eb.sum())
+        if counts is None:
+            eb = out[t] >= 0.5
+            area = float(eb.sum())
+        else:
+            area = float(counts[0][t])
         if area < 1.0:
             continue
         tracked += 1
         why = None
         if area > CUT_GROW_MAX * seed_area or area >= CUT_FRAME_MAX * frame_area:
             why = "area"
-        else:
+        elif counts is None:
             sb = subject[t] >= 0.5
             s_area = float(sb.sum())
             if s_area >= CUT_SUBJECT_MIN_AREA and float((eb & sb).sum()) / s_area >= CUT_SUBJECT_OVERLAP_MAX:
+                why = "subject"
+        else:
+            s_area = float(counts[1][t])
+            if s_area >= CUT_SUBJECT_MIN_AREA and float(counts[2][t]) / s_area >= CUT_SUBJECT_OVERLAP_MAX:
                 why = "subject"
         if why:
             out[t] = 0.0

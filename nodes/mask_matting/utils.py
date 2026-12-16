@@ -591,6 +591,14 @@ _MORPH_GPU_MIN_ELEMS = 1 << 20          # below ~1 MPix the copy costs more than
 _MORPH_GPU_CHUNK_BYTES = 256 << 20      # VRAM bound per chunk (input + two pass outputs)
 
 
+def is_gpu_oom(exc: BaseException) -> bool:
+    """A CUDA out-of-memory error: torch.cuda.OutOfMemoryError, or (torch >= 2.9) a torch.AcceleratorError /
+    RuntimeError saying "out of memory" (seen on gpu96 when another process holds the card)."""
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
 def _morph_device(x: torch.Tensor) -> Optional[torch.device]:
     """The CUDA device to run a big CPU morphology on, or None (stay put). Off with C2C_MORPH_GPU=0 and in ComfyUI
     --cpu mode."""
@@ -626,7 +634,9 @@ def max_pool2d_exact(x: torch.Tensor, kernel_size: int, padding: int = 0) -> tor
     step = max(1, min(n, _MORPH_GPU_CHUNK_BYTES // per))
     try:
         outs = [_pool(x[i:i + step].to(dev)).cpu() for i in range(0, n, step)]
-    except torch.cuda.OutOfMemoryError:
+    except RuntimeError as exc:                      # OOM (another process may hold the card) -> same values on the CPU
+        if not is_gpu_oom(exc):
+            raise
         return _pool(x)
     return outs[0] if len(outs) == 1 else torch.cat(outs, 0)
 
