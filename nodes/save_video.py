@@ -216,6 +216,13 @@ class SaveVideoC2C:
                     "that do not look like their colour space. warn: warnings on the node, the file is written as "
                     "before. error: refuse to write (the colour-space guess only warns). off: no check. Pixels are "
                     "never changed. A single bad pixel between the sample points of one frame can be missed."}),
+                # L9.580 (owner 2026-12-03 "Shot slate & burn-in"): slate frames on the review copy - appended last;
+                # 0 = exactly as before
+                "review_slate_frames": ("INT", {"default": 0, "min": 0, "max": 240, "step": 1, "tooltip":
+                    "Slate frames put in front of the review copy only (never the master): shot, version, date, "
+                    "artist, frame range, size / fps, colour, and what the graph says made the clip (seeds, sampler, "
+                    "steps, cfg, model and LoRA file names). 0 = no slate. Needs review_copy. Audio in the review "
+                    "starts after the slate."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -233,7 +240,8 @@ class SaveVideoC2C:
             "save_output": save_output,
         }
         settings.update({k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))
-                         and not (k in APPENDED_AFTER_A28 and v is False)    # L9.40 widgets; L9.171 off = as before
+                         and not (k in APPENDED_AFTER_A28 and (v is False      # L9.40 widgets; L9.171 off = as before
+                                                               or (k == "review_slate_frames" and v == 0)))  # L9.580
                          and not _par_default(k, v, kw)                      # L7.116: defaults = as before
                          and not _sanity_default(k, v)})                     # L9.579: warn = as before
         for k, v in sorted(settings.items()):
@@ -311,6 +319,7 @@ class SaveVideoC2C:
         pixel_aspect_custom="2",
         write_provenance=False,
         sanity_guard="warn",
+        review_slate_frames=0,
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
@@ -565,13 +574,20 @@ class SaveVideoC2C:
                 shot = _os.path.basename(master) if spec.sequence else _os.path.splitext(_os.path.basename(master))[0]
                 root = (_fp().get_output_directory() if result.get("type") == "output" else _fp().get_temp_directory())
                 try:
+                    ctx = SR.standard_ctx(shot=shot, version=(version or {}).get("version_string"),
+                                          artist=str(burn_in_artist or ""))
+                    slate_kw = {}
+                    if int(review_slate_frames or 0) > 0:      # L9.580: only built when asked (0 = as before)
+                        slate_kw = {"slate_frames": int(review_slate_frames),
+                                    "slate_info": _slate_info(ctx, carry, images, eff_fps, spec.label,
+                                                              _generation_summary(prompt, unique_id))}
                     review = SR.write_review(images, master_path=master, out_root=root, folder_type=result["type"],
                                              fps=eff_fps, audio=audio, cs_in=cs_in, burn_mode=str(burn_in),
-                                             template=str(burn_in_template or ""), carry=carry,
-                                             ctx=SR.standard_ctx(shot=shot, version=(version or {}).get(
-                                                 "version_string"), artist=str(burn_in_artist or "")))
+                                             template=str(burn_in_template or ""), carry=carry, ctx=ctx, **slate_kw)
                 except Exception as exc:  # noqa: BLE001 - the master is written; the review only reports
                     review = {"note": f"the review copy failed: {exc}"}
+        elif int(review_slate_frames or 0) > 0:
+            pp_warn.append("review_slate_frames is only used with review_copy on - no slate written.")
         workflow_png = None
         if save_metadata:
             from .c2c_video.save_encode import write_workflow_png
@@ -952,7 +968,34 @@ def _fingerprint(settings: dict, images, latent) -> str:
 APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
                       "pixel_aspect", "pixel_aspect_custom",       # L7.116: appended last; defaults = as before
                       "write_provenance",                          # agy idea #9: appended last; off = as before
-                      "sanity_guard")                              # L9.579: appended last; warn = same files
+                      "sanity_guard",                              # L9.579: appended last; warn = same files
+                      "review_slate_frames")                       # L9.580: appended last; 0 = as before
+
+
+def _generation_summary(prompt: Any, unique_id: Any) -> dict:
+    """L9.580: the graph's generation summary for the slate (names and numbers; no hashing, no file I/O)."""
+    from .c2c_video.provenance import generation_summary
+    return generation_summary(prompt, unique_id)
+
+
+def _slate_info(ctx: dict, carry: dict | None, images, fps: float, fmt_label: str, gen: dict) -> dict:
+    """L9.580: what the slate prints, from values Save already has (shot / version / artist / date from the burn-in
+    context, the carried frame numbers and timecode, the written size, fps and format)."""
+    from .c2c_video.source_meta import frames_to_tc, tc_add
+    n, h, w = int(images.shape[0]), int(images.shape[1]), int(images.shape[2])
+    nums = list((carry or {}).get("numbers") or [])
+    first, last = (nums[0], nums[-1]) if nums else (1, n)
+    tc = (carry or {}).get("timecode")
+    step = int((carry or {}).get("step") or 1)
+    if tc:
+        tc_in, tc_out = tc, tc_add(tc, max(0, n - 1) * step, fps)
+    else:
+        tc_in, tc_out = frames_to_tc(0, fps), frames_to_tc(max(0, n - 1), fps)
+    rh, rw = max(2, (h // 2) // 2 * 2), max(2, (w // 2) // 2 * 2)
+    return {"shot": ctx.get("shot"), "version": ctx.get("version"), "date": ctx.get("date"),
+            "artist": ctx.get("artist"), "first": first, "last": last, "frames": n, "tc_in": tc_in, "tc_out": tc_out,
+            "width": w, "height": h, "fps": round(float(fps), 3), "review_width": rw, "review_height": rh,
+            "format": fmt_label, "generation": gen}
 
 NODE_CLASS_MAPPINGS = {"SaveVideoC2C": SaveVideoC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"SaveVideoC2C": "Save Video (C2C)"}
@@ -973,4 +1016,4 @@ if declare_layout is not None:
                 "pixel_aspect", "pixel_aspect_custom", "write_provenance", "sanity_guard"],
         Handles=["handles_trim", "trim_frames", "trim_side"],
         Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression"],
-        Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist"]))
+        Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist", "review_slate_frames"]))

@@ -325,3 +325,163 @@ def build(*, outputs: list[str], is_sequence: bool, node_id: Any, prompt: Any, s
     rec["build_seconds"] = round(time.perf_counter() - t0, 3)
     json.dumps(rec)                       # JSON-safe by construction; fail here, not half-way through the write
     return rec
+
+
+# --- L9.580: generation summary for the review slate (names and numbers only; no hashing, no file I/O) -------------
+
+#: sampler-ish keys read from a sampler node or from the node one link back
+_GEN_KEYS = ("seed", "noise_seed", "steps", "cfg", "sampler_name", "scheduler", "denoise")
+_GEN_NUMERIC = {"seed", "noise_seed", "steps", "cfg", "denoise"}
+_MODEL_KEY_RE = re.compile(r"^(ckpt|unet|lora|vae|clip|model|clip_vision|control_net|upscale_model)_name\d*$",
+                           re.IGNORECASE)
+_MODEL_KIND = (("ckpt", "checkpoint"), ("unet", "diffusion model"), ("lora", "LoRA"), ("vae", "VAE"),
+               ("clip_vision", "CLIP vision"), ("clip", "text encoder"), ("control_net", "ControlNet"),
+               ("upscale_model", "upscale model"))
+GEN_MAX_NODES = 2048
+GEN_MAX_SAMPLERS = 6
+GEN_MAX_MODELS = 8
+
+
+def _nid_key(k: Any) -> tuple:
+    """Numeric-aware order for ids like '3', '12', '12:5'."""
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in str(k).split(":"))
+
+
+def _short(v: Any, n: int = 80) -> str:
+    s = str(v)
+    return s if len(s) <= n else s[: n - 3] + "..."
+
+
+def _literal_gen(key: str, v: Any) -> Any:
+    """A literal value usable on the slate, or None (free text, paths, bools are never used)."""
+    if isinstance(v, bool):
+        return None
+    if key in _GEN_NUMERIC:
+        return v if isinstance(v, (int, float)) else None
+    if isinstance(v, str) and _safe_combo_value(v):
+        return _short(v, 40)
+    return None
+
+
+def _one_hop(prompt: dict, link: Any, key: str) -> Any:
+    """The literal behind a linked input, one node back: same key, else 'value', else the single numeric input."""
+    src = prompt.get(str(link[0]))
+    inputs = (src or {}).get("inputs") if isinstance(src, dict) else None
+    if not isinstance(inputs, dict):
+        return "linked"
+    alias = ("seed", "noise_seed") if key in ("seed", "noise_seed") else (key,)
+    for k in alias + ("value",):
+        if k in inputs and not _is_link(inputs[k]):
+            got = _literal_gen(key, inputs[k])
+            if got is not None:
+                return got
+    if key in _GEN_NUMERIC:
+        nums = [v for k, v in inputs.items() if not _is_link(v) and isinstance(v, (int, float))
+                and not isinstance(v, bool) and not SECRET_RE.search(str(k))]
+        if len(nums) == 1:
+            return nums[0]
+    return "linked"
+
+
+def _model_kind(key: str) -> str:
+    kl = key.lower()
+    for pre, kind in _MODEL_KIND:
+        if kl.startswith(pre):
+            return kind
+    return "model"
+
+
+def _full_sampler(inputs: dict) -> bool:
+    """A node that samples by itself (KSampler-like or SamplerCustomAdvanced-like), not a seed / cfg source."""
+    return ("steps" in inputs and "cfg" in inputs) or (
+        _is_link(inputs.get("noise")) and (_is_link(inputs.get("guider")) or _is_link(inputs.get("sampler"))))
+
+
+def generation_summary(prompt: Any, unique_id: Any) -> dict:
+    """What the graph says made this clip, for the review slate (L9.580).
+
+    -> {"available", "scope" ("upstream" | "whole graph"), "samplers": [...], "models": [...], "more_samplers",
+    "more_models", "why"}. Reads PROMPT only (the API prompt as queued). Never reads prompt text, paths beyond a
+    file's basename, or inputs whose name looks like a secret; never hashes or opens a file."""
+    if not isinstance(prompt, dict):
+        return {"available": False, "scope": None, "samplers": [], "models": [], "more_samplers": 0,
+                "more_models": 0, "why": "no graph (called without a prompt)"}
+    me = None if unique_id is None else str(unique_id)
+    if me is not None and isinstance(prompt.get(me), dict):
+        scope = "upstream"
+        seen: set[str] = set()
+        todo = [me]
+        while todo and len(seen) < GEN_MAX_NODES:
+            nid = todo.pop()
+            node = prompt.get(nid)
+            if not isinstance(node, dict):
+                continue
+            for v in (node.get("inputs") or {}).values():
+                if _is_link(v):
+                    src = str(v[0])
+                    if src not in seen and src != me and isinstance(prompt.get(src), dict):
+                        seen.add(src)
+                        todo.append(src)
+        ids = sorted(seen, key=_nid_key)
+    else:
+        scope = "whole graph"
+        ids = sorted((k for k in prompt if isinstance(prompt.get(k), dict)), key=_nid_key)[:GEN_MAX_NODES]
+    samplers: list[dict] = []
+    models: list[dict] = []
+    model_seen: set[tuple[str, str]] = set()
+    fed: set[str] = set()                  # nodes whose values were read into a sampler one hop down (RandomNoise...)
+    for nid in ids:
+        node = prompt[nid]
+        ct = _short(node.get("class_type") or "?", 60)
+        inputs = node.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            continue
+        if any(k in inputs for k in ("seed", "noise_seed")) or _full_sampler(inputs):
+            rec: dict[str, Any] = {"id": str(nid), "class_type": ct}
+            for k in _GEN_KEYS:
+                if k in inputs:
+                    v = inputs[k]
+                    val = _one_hop(prompt, v, k) if _is_link(v) else _literal_gen(k, v)
+                    if val is not None:
+                        rec["seed" if k == "noise_seed" else k] = val
+                    if _is_link(v) and val != "linked":
+                        fed.add(str(v[0]))
+            # SamplerCustomAdvanced & co.: noise / guider / sigmas / sampler arrive through links - one hop each
+            for k, v in inputs.items():
+                if not _is_link(v) or k in _GEN_KEYS:
+                    continue
+                src = prompt.get(str(v[0]))
+                sin = (src or {}).get("inputs") if isinstance(src, dict) else None
+                if not isinstance(sin, dict) or _full_sampler(sin):     # a 2-pass chain: never borrow a sampler's
+                    continue
+                for gk in _GEN_KEYS:
+                    out = "seed" if gk == "noise_seed" else gk
+                    if out in rec or gk not in sin or _is_link(sin[gk]):
+                        continue
+                    val = _literal_gen(gk, sin[gk])
+                    if val is not None:
+                        rec[out] = val
+                        fed.add(str(v[0]))
+            samplers.append(rec)
+        for k, v in sorted(inputs.items()):
+            if not isinstance(v, str) or SECRET_RE.search(str(k)):
+                continue
+            base = os.path.basename(v.replace("\\", "/"))
+            if not base or base.lower() in ("none", "null") \
+                    or not (_MODEL_KEY_RE.match(str(k)) or os.path.splitext(base)[1].lower() in MODEL_EXTS):
+                continue
+            kind = _model_kind(str(k))
+            m: dict[str, Any] = {"kind": kind, "name": _short(base)}
+            if kind == "LoRA":
+                s = inputs.get("strength_model", inputs.get("strength"))
+                if isinstance(s, (int, float)) and not isinstance(s, bool):
+                    m["strength"] = s
+            sig = (kind, m["name"], str(m.get("strength")))
+            if sig in model_seen:
+                continue
+            model_seen.add(sig)
+            models.append(m)
+    samplers = [r for r in samplers if r["id"] not in fed]     # shown inside the sampler they feed, not twice
+    return {"available": True, "scope": scope,
+            "samplers": samplers[:GEN_MAX_SAMPLERS], "more_samplers": max(0, len(samplers) - GEN_MAX_SAMPLERS),
+            "models": models[:GEN_MAX_MODELS], "more_models": max(0, len(models) - GEN_MAX_MODELS), "why": None}

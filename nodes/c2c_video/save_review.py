@@ -76,13 +76,142 @@ def burn(frame_u8: np.ndarray, texts: list[str]) -> np.ndarray:
     return np.asarray(im)
 
 
+SLATE_BG = (16, 16, 16)
+SLATE_FG = (235, 235, 235)
+SLATE_DIM = (150, 150, 150)
+
+
+def _fit(d, text: str, font, width: int) -> str:
+    """`text` cut with an ellipsis so it is at most `width` px wide (measured with the font)."""
+    if width <= 0:
+        return ""
+    if d.textlength(text, font=font) <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:                                      # longest prefix + '...' that fits
+        mid = (lo + hi + 1) // 2
+        if d.textlength(text[:mid].rstrip() + "...", font=font) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (text[:lo].rstrip() + "...") if lo > 0 else ""
+
+
+def _num(v: Any) -> str:
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v)
+
+
+def slate_lines(info: dict[str, Any]) -> list[tuple[str, str]]:
+    """(style, text) rows of the review slate (L9.580); style is title / body / head / gen / foot. Missing values
+    print '-'. Only what `info` holds is written (names, numbers, the artist text, model file names)."""
+    def g(k, dash="-"):
+        v = info.get(k)
+        return dash if v is None or v == "" else _num(v)
+    rows: list[tuple[str, str]] = [("title", f"{g('shot')}  {g('version', '')}".rstrip())]
+    rows.append(("body", f"Date {g('date')}     Artist {g('artist')}"))
+    rows.append(("body", f"Frames {g('first')}-{g('last')} ({g('frames')} frames)     TC {g('tc_in')} - {g('tc_out')}"))
+    rows.append(("body", f"Size {g('width')}x{g('height')} @ {g('fps')} fps   (review {g('review_width')}x"
+                         f"{g('review_height')})   Master {g('format')}"))
+    rows.append(("body", f"Colour {g('colour')}"))
+    gen = info.get("generation") or {}
+    if not gen.get("available"):
+        rows.append(("head", f"Generation: not available ({gen.get('why') or 'no graph'})"))
+    else:
+        where = "upstream of this Save" if gen.get("scope") == "upstream" else "in the whole graph"
+        rows.append(("head", f"Generation (from the graph, {gen.get('scope')})"))
+        samplers, models = list(gen.get("samplers") or []), list(gen.get("models") or [])
+        if not samplers and not models:
+            rows.append(("gen", f"none found {where}"))
+        for sm in samplers:
+            parts = [f"Seed {_num(sm['seed'])}" if "seed" in sm else "Seed -", f"{sm.get('class_type')} #{sm.get('id')}"]
+            tail = []
+            if "sampler_name" in sm or "scheduler" in sm:
+                tail.append(" / ".join(_num(sm[k]) for k in ("sampler_name", "scheduler") if k in sm))
+            for k in ("steps", "cfg", "denoise"):
+                if k in sm:
+                    tail.append(f"{k} {_num(sm[k])}")
+            rows.append(("gen", "  ".join(parts) + ("  |  " + "  ".join(tail) if tail else "")))
+        if gen.get("more_samplers"):
+            rows.append(("gen", f"+{int(gen['more_samplers'])} more sampler(s)"))
+        for m in models:
+            rows.append(("gen", f"{m.get('kind')}: {m.get('name')}" + (f" @ {_num(m['strength'])}"
+                                                                         if "strength" in m else "")))
+        if gen.get("more_models"):
+            rows.append(("gen", f"+{int(gen['more_models'])} more model(s)"))
+    n = int(info.get("slate_frames") or 0)
+    rows.append(("foot", f"Review copy - slate {n} frame(s), not part of the shot"))
+    return rows
+
+
+def render_slate(h: int, w: int, rows: list[tuple[str, str]]) -> np.ndarray:
+    """The slate card (h, w, 3) uint8: the burn-in's text stack (`_font`, PIL ImageDraw, same colours) on a dark field.
+    Too-wide rows are cut with an ellipsis; too many rows shrink the body font to 8 px, then the last generation rows
+    become one '+k more' row. Below ~40 px tall only the title is drawn. Never raises for a small frame."""
+    from PIL import Image, ImageDraw
+    h, w = max(1, int(h)), max(1, int(w))
+    im = Image.new("RGB", (w, h), SLATE_BG)
+    d = ImageDraw.Draw(im)
+    pad = max(2, min(h, w) // 30)
+    avail_w = w - 2 * pad
+    rows = [(st, str(t)) for st, t in rows]
+    if h < 40:
+        rows = [r for r in rows if r[0] == "title"][:1]
+    title_px = max(9, h // 14)
+    body_px = max(9, h // 28)
+
+    def heights_of(rs, bpx):
+        tf, bf = _font(title_px), _font(bpx)
+        out = []
+        for st, _t in rs:
+            f = tf if st == "title" else bf
+            x0, y0, x1, y1 = d.textbbox((0, 0), "Ag", font=f)
+            out.append((y1 - y0) + max(2, (y1 - y0) // 2))
+        return out, tf, bf
+
+    def heights(bpx):
+        return heights_of(rows, bpx)
+
+    hs, tf, bf = heights(body_px)
+    while sum(hs) + 2 * pad > h and body_px > 8:
+        body_px -= 1
+        hs, tf, bf = heights(body_px)
+    if sum(hs) + 2 * pad > h:                           # still too tall: the last generation rows -> '+k more'
+        gen_idx = [i for i, (st, _t) in enumerate(rows) if st == "gen"]
+        for keep in range(len(gen_idx) - 1, -1, -1):
+            cut = gen_idx[keep]
+            dropped = len(gen_idx) - keep
+            trial = [r for i, r in enumerate(rows) if i not in set(gen_idx[keep:])]
+            trial.insert(cut, ("gen", f"+{dropped} more"))
+            th, _tf, _bf = heights_of(trial, body_px)
+            if sum(th) + 2 * pad <= h or keep == 0:
+                rows = trial                            # keep == 0 and still too tall: the bottom rows fall off
+                break
+        hs, tf, bf = heights(body_px)
+    y = pad
+    for (st, text), rh in zip(rows, hs):
+        if y + rh > h + 1:
+            break
+        f = tf if st == "title" else bf
+        fill = SLATE_DIM if st in ("foot",) else SLATE_FG
+        t = _fit(d, text, f, avail_w)
+        if t:
+            x0, y0, _x1, _y1 = d.textbbox((0, 0), t, font=f)
+            d.text((pad - x0, y - y0), t, font=f, fill=fill)
+        y += rh
+    return np.asarray(im, dtype=np.uint8).copy()
+
+
 class ReviewFrames:
     """The review frames of `images`, made on read: display transform, half size (even), burn-in. Sliced by Save's
-    encoders exactly like an IMAGE batch."""
+    encoders exactly like an IMAGE batch. L9.580: `slate_frames` copies of the slate card come first (shape[0] grows
+    by that many); burn-in frame numbers / timecode keep counting the picture frames only."""
 
     def __init__(self, images, *, transform=None, cfg=None, burn_mode: str = "standard", template: str = "",
                  ctx: dict[str, Any] | None = None, numbers: list[int] | None = None, timecode: str | None = None,
-                 tc_step: int = 1, fps: float = 24.0):
+                 tc_step: int = 1, fps: float = 24.0, slate_rows: list[tuple[str, str]] | None = None,
+                 slate_frames: int = 0):
         n, h, w, _c = images.shape
         self._src = images
         self._t = transform
@@ -93,7 +222,12 @@ class ReviewFrames:
         self._numbers = numbers
         self._tc, self._tc_step, self._fps = timecode, int(tc_step or 1), float(fps or 24)
         h2, w2 = max(2, (h // 2) // 2 * 2), max(2, (w // 2) // 2 * 2)        # half size, even for 4:2:0
-        self.shape = (int(n), int(h2), int(w2), 3)
+        self._n = int(n)
+        self._slate_n = max(0, int(slate_frames or 0)) if slate_rows is not None else 0
+        self._slate = None
+        if self._slate_n:                                  # drawn once, at the review size (L9.580)
+            self._slate = torch.from_numpy(render_slate(h2, w2, slate_rows).astype(np.float32) / 255.0)
+        self.shape = (int(n) + self._slate_n, int(h2), int(w2), 3)
         self.ndim = 4
         self.dtype = torch.float32
 
@@ -111,6 +245,20 @@ class ReviewFrames:
             one = False
         a = 0 if key.start is None else int(key.start)
         b = self.shape[0] if key.stop is None else min(int(key.stop), self.shape[0])
+        if self._slate_n:                                  # L9.580: slate part, then the picture shifted by N
+            N = self._slate_n
+            parts = []
+            if a < N:
+                parts.append(self._slate.unsqueeze(0).expand(max(0, min(b, N) - a), -1, -1, -1).clone())
+            if b > N:
+                parts.append(self._picture(max(a, N) - N, b - N))
+            x = torch.cat(parts, 0) if len(parts) > 1 else (parts[0] if parts else self._picture(0, 0))
+            return x[0] if one else x
+        x = self._picture(a, b)
+        return x[0] if one else x
+
+    def _picture(self, a: int, b: int):
+        """Picture frames a..b (source indices): display transform, half size, burn-in."""
         x = self._src[a:b]
         x = (x if torch.is_tensor(x) else torch.as_tensor(np.asarray(x)))[..., :3].float()
         if self._t is not None:
@@ -122,7 +270,7 @@ class ReviewFrames:
             u8 = (x.numpy() * 255.0 + 0.5).astype(np.uint8)
             out = np.stack([burn(u8[k], corner_texts(self._template, self._frame_ctx(a + k))) for k in range(len(u8))])
             x = torch.from_numpy(out.astype(np.float32) / 255.0)
-        return x[0] if one else x
+        return x
 
     def cpu(self):
         return self
@@ -130,7 +278,7 @@ class ReviewFrames:
 
 def write_review(images, *, master_path: str, out_root: str, folder_type: str, fps: float, audio=None,
                  cs_in: str | None, burn_mode: str, template: str, ctx: dict[str, Any], carry: dict | None,
-                 quality: int = 70) -> dict[str, Any]:
+                 quality: int = 70, slate_info: dict[str, Any] | None = None, slate_frames: int = 0) -> dict[str, Any]:
     """Encode '<master>_review.mp4' -> {filename, subfolder, type, path, width, height, frames}."""
     from . import colour_cm as CM
     from . import save_matrix as SM
@@ -140,19 +288,48 @@ def write_review(images, *, master_path: str, out_root: str, folder_type: str, f
     if cfg is not None and cs_in and cfg.getColorSpace(cs_in) is not None and cs_in != REVIEW_DISPLAY \
             and REVIEW_DISPLAY in list(cfg.getDisplays()):
         transform = CM.between(cfg, cs_in, REVIEW_DISPLAY)
+    n_slate = max(0, int(slate_frames or 0)) if slate_info is not None else 0
+    slate_rows = None
+    if n_slate:
+        slate_rows = slate_lines(dict(slate_info, slate_frames=n_slate,
+                                      colour=slate_info.get("colour") or (f"{cs_in} -> {REVIEW_DISPLAY}" if transform
+                                                                          else (cs_in or None))))
+        audio = shift_audio(audio, n_slate, fps)           # the sound starts with the picture, after the slate
     frames = ReviewFrames(images, transform=transform, cfg=cfg, burn_mode=burn_mode, template=template,
                           ctx=dict(ctx, colour=(f"{cs_in} -> {REVIEW_DISPLAY}" if transform else (cs_in or ""))),
                           numbers=(carry or {}).get("numbers"), timecode=(carry or {}).get("timecode"),
-                          tc_step=int((carry or {}).get("step") or 1), fps=fps)
+                          tc_step=int((carry or {}).get("step") or 1), fps=fps,
+                          slate_rows=slate_rows, slate_frames=n_slate)
     spec = SM.build_spec(SM.Choice("MP4", "H.264", "High", "8", "4:2:0"))
     path = review_path(master_path)
     rel = os.path.relpath(path, out_root).replace("\\", "/") if out_root else os.path.basename(path)
     res = encode_video(frames, spec, path_info=(path, os.path.splitext(os.path.basename(path))[0], rel, folder_type),
                        fps=fps, quality=int(quality), colorspace_in=REVIEW_DISPLAY, colorspace_out=REVIEW_DISPLAY,
                        audio=audio, pad_note=None)
-    return {"filename": res["filename"], "subfolder": res["subfolder"], "type": res["type"], "path": path,
-            "width": frames.shape[2], "height": frames.shape[1], "frames": frames.shape[0],
-            "burn_in": burn_mode, "display": REVIEW_DISPLAY, "converted_from": cs_in if transform else None}
+    out = {"filename": res["filename"], "subfolder": res["subfolder"], "type": res["type"], "path": path,
+           "width": frames.shape[2], "height": frames.shape[1], "frames": frames.shape[0],
+           "burn_in": burn_mode, "display": REVIEW_DISPLAY, "converted_from": cs_in if transform else None}
+    if n_slate:
+        gen = slate_info.get("generation") or {}
+        out["slate_frames"] = n_slate
+        out["slate"] = {"scope": gen.get("scope"), "samplers": gen.get("samplers") or [],
+                        "models": gen.get("models") or []}
+    return out
+
+
+def shift_audio(audio, n_frames: int, fps: float):
+    """A new AUDIO dict with n_frames / fps seconds of silence at the head (the input is left untouched)."""
+    if not isinstance(audio, dict) or audio.get("waveform") is None or int(n_frames) <= 0:
+        return audio
+    w = audio["waveform"]
+    sr = int(audio["sample_rate"])
+    k = int(round(int(n_frames) / float(fps) * sr))
+    if k <= 0:
+        return audio
+    if not torch.is_tensor(w):
+        w = torch.as_tensor(np.asarray(w))
+    z = torch.zeros(tuple(w.shape[:-1]) + (k,), dtype=w.dtype, device=w.device)
+    return dict(audio, waveform=torch.cat([z, w], dim=-1))
 
 
 def standard_ctx(*, shot: str, version: str | None, artist: str = "") -> dict[str, Any]:
