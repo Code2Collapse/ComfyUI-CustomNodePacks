@@ -12,6 +12,13 @@ at that scale):
 * flicker     - motion-compensated alpha change inside the edge band: the previous frame's alpha is warped onto the
                 current frame with optical flow measured on the plate (OpenCV Farneback), then the mean absolute
                 difference is taken in the band. Units: alpha (0..1). Needs 2+ consecutive frames.
+* colour agreement (L9.552, info only, no level) - in the alpha's own edge band, mean |alpha - a_cm| where a_cm is
+                the alpha the LOCAL subject / background colours predict (mask_matting._colour_band.predict),
+                weighted by how far those colours are apart. Lower = the matte agrees with the plate's colours. It
+                RANKS mattes of one shot (Spearman 0.83-0.98 against the true error on synthetic clips, 12 scenes)
+                but its floor depends on the scene (a perfect matte: 0.02 on sky, 0.13-0.21 on a skin-coloured
+                background), so it has no green / amber / red: compare settings, or a frame with its neighbours
+                ("outlier").
 
 THRESHOLDS come from measurements on synthetic clips with a known true alpha
 (tests/test_viewer_qc.py rebuilds the clips and checks every case still lands in the level written here; the table of
@@ -35,6 +42,11 @@ QC_SIDE = 640
 BAND_FRACTION = 0.01
 #: Pairs of consecutive frames the flicker number is averaged over on a long clip (spread evenly).
 MAX_PAIRS = 48
+#: colour agreement: edge band half-width and colour-window reach as shares of the QC frame's long side (measured at
+#: 8 px / 48 px on 384 px synthetic clips), and the outlier rule (a frame this many times the clip median).
+AGREE_BAND_FRACTION = 0.02
+AGREE_REACH_FRACTION = 0.125
+AGREE_OUTLIER_RATIO = 1.5
 
 #: level boundaries: "higher" metrics are green at >= green, amber at >= amber, else red; "lower" the reverse.
 #: Chosen between the measured synthetic cases (docs/design/matte_viewer.md section 4).
@@ -264,6 +276,46 @@ def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, h
                       "grey_threshold": HARD_TRACK_GREY}}
 
 
+def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
+    """Colour agreement per frame (see the module doc). plate (B,H,W,3) and alpha (B,H,W) at QC scale."""
+    try:
+        from ..mask_matting._colour_band import predict
+    except Exception as e:  # noqa: BLE001 - MaskOps not importable: the other numbers still work
+        return {"value": None, "level": "info", "why": f"colour model unavailable ({type(e).__name__})"}
+    B = int(alpha.shape[0])
+    side = max(int(alpha.shape[-1]), int(alpha.shape[-2]))
+    r_band = max(2, int(round(AGREE_BAND_FRACTION * side)))
+    reach = max(8, int(round(AGREE_REACH_FRACTION * side)))
+    frames = sorted({min(max(int(t), 0), B - 1) for t in ts}) if ts else (
+        list(range(B)) if B <= MAX_PAIRS else sorted({int(round(i * (B - 1) / (MAX_PAIRS - 1))) for i in range(MAX_PAIRS)}))
+    per, wsum, esum = [], 0.0, 0.0
+    for t in frames:
+        ic_check()
+        a = alpha[t].float()
+        band = edge_band((a > 0.5).float()[None], r_band)[0]
+        tri = torch.where(band, torch.full_like(a, 0.5), (a > 0.5).float())
+        p = predict(plate[t], a, tri, reach)
+        if p is None:
+            continue
+        a_cm, w, _ = p
+        ws = float(w.sum())
+        if ws < 1.0:
+            continue
+        e = float((w * (a - a_cm).abs()).sum())
+        per.append([t, round(e / ws, 4)])
+        wsum += ws
+        esum += e
+    if not per:
+        return {"value": None, "level": "info", "why": "no edge with told-apart colours"}
+    out: Dict[str, Any] = {"value": round(esum / wsum, 4), "level": "info", "per_frame": per,
+                           "band_px": r_band, "reach_px": reach}
+    med = float(np.median([v for _, v in per]))
+    worst = max(per, key=lambda r: r[1])
+    if len(per) >= 3 and med > 0 and worst[1] >= AGREE_OUTLIER_RATIO * med:
+        out["outlier"] = {"frame": worst[0], "value": worst[1], "ratio_to_median": round(worst[1] / med, 2)}
+    return out
+
+
 def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Tensor] = None,
             ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
     """The three QC numbers with their levels. ``plate`` (B,H,W,3), ``alpha`` / ``coarse`` (B,H,W) of the same B."""
@@ -291,6 +343,10 @@ def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Ten
     out["flicker"] = {**fl, "level": level("flicker", fl["value"])}
     if fl["value"] is None:
         out["flicker"]["why"] = "one frame" if B < 2 else "no edge in the measured frames"
+    try:  # L9.552: info only - a failure here never costs the three numbers above
+        out["colour_agreement"] = colour_agreement(p, a, ts)
+    except Exception as e:  # noqa: BLE001
+        out["colour_agreement"] = {"value": None, "level": "info", "why": f"failed ({type(e).__name__})"}
     return out
 
 
@@ -320,6 +376,11 @@ def summarise(report: Dict[str, Any], frame_of) -> Dict[str, Any]:
             flagged.append({"frame": int(frame_of(int(t))), "value": float(d), "level": lv})
     if fl.get("per_pair") is not None:
         fl["per_pair"] = [[int(frame_of(int(t))), float(d)] for t, d in fl["per_pair"]]
+    ca = report.get("colour_agreement") or {}
+    if ca.get("per_frame"):
+        ca["per_frame"] = [[int(frame_of(int(t))), float(v)] for t, v in ca["per_frame"]]
+    if ca.get("outlier"):
+        ca["outlier"]["frame"] = int(frame_of(int(ca["outlier"]["frame"])))
     flagged.sort(key=lambda r: -r["value"])
     report["flagged"] = flagged
     scores = [(k, _LEVEL_SCORE[(report.get(k) or {}).get("level")]) for k in ("coverage", "edge_detail", "flicker")

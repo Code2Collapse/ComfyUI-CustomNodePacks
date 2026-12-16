@@ -59,15 +59,16 @@ def motion_weight(mag_hw: torch.Tensor) -> torch.Tensor:
     return ((m - MOTION_LO) / (MOTION_HI - MOTION_LO)).clamp(0, 1)
 
 
-def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int,
-                gate_hw: "torch.Tensor | None" = None) -> Tuple[torch.Tensor, Dict[str, float]]:
-    """One frame of one object. img (H,W,3) 0..1, alpha (H,W), trimap (H,W) with 0 / 0.5 / 1. Returns the new alpha
-    and the share of band pixels that were solved."""
+def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int):
+    """The colour-model alpha of the band: returns (a_cm, w, unk) - a_cm (H,W) the projection of each pixel onto its
+    local subject / background colours, w (H,W) 0..1 how far those colours are apart (0 = not solvable: too close or
+    no known pixels in reach), unk (H,W) bool the trimap's unknown band. None when the band is empty. Used by
+    solve_frame and by the viewer QC's colour agreement (L9.552)."""
     C = img_hw3[..., :3].permute(2, 0, 1).float()                     # (3,H,W)
     a = alpha_hw.float()
     unk = (trimap_hw > 0.25) & (trimap_hw < 0.75)
     if not bool(unk.any()):
-        return alpha_hw, {"band_px": 0, "solved_share": 0.0}
+        return None
     fgk = ((a > FG_CONF) & (trimap_hw >= 0.75)).float()[None]
     bgk = ((a < BG_CONF) & (trimap_hw <= 0.25)).float()[None]
     rmax = max(1, int(radius))
@@ -89,10 +90,22 @@ def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.
     den = (d * d).sum(0)
     sep = den.sqrt()
     w = ((sep - MIN_SEP) / MIN_SEP).clamp(0, 1) * (found & unk).float()
-    if gate_hw is not None:
-        w = w * gate_hw.to(w.device)
     # the pixel's own colour, unsmoothed: a 3x3 mean helped a noisy 12 px blur but cost 3.6x on sharp edges (measured)
     a_cm = (((C - Bm) * d).sum(0) / den.clamp_min(1e-8)).clamp(0, 1)
+    return a_cm, w, unk
+
+
+def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int,
+                gate_hw: "torch.Tensor | None" = None) -> Tuple[torch.Tensor, Dict[str, float]]:
+    """One frame of one object. img (H,W,3) 0..1, alpha (H,W), trimap (H,W) with 0 / 0.5 / 1. Returns the new alpha
+    and the share of band pixels that were solved."""
+    p = predict(img_hw3, alpha_hw, trimap_hw, radius)
+    if p is None:
+        return alpha_hw, {"band_px": 0, "solved_share": 0.0}
+    a_cm, w, unk = p
+    a = alpha_hw.float()
+    if gate_hw is not None:
+        w = w * gate_hw.to(w.device)
     out = torch.where(w > 0, w * a_cm + (1 - w) * a, a).to(alpha_hw.dtype)
     n_band = int(unk.sum())
     return out, {"band_px": n_band, "solved_share": float((w > 0).sum()) / max(n_band, 1)}
