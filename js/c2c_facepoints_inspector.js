@@ -33,6 +33,27 @@ const MICRO_SCALES = [
     "broad expression",
 ];
 
+// L9.559 Creature / Prosthetic zones & presets (mirrors nodes/facepoints_controls.py)
+const CREATURE_PRESETS = [
+    "off",
+    "simian / ape",
+    "pointy ears (elf/monster)",
+    "long nose (goblin/witch)",
+    "fangs / vampire / ape canines",
+    "full monster (ears+nose+brow+fangs)",
+    "custom",
+];
+
+const CREATURE_ZONES = [
+    { key: "simian muzzle (ape mouth)", label: "Simian Muzzle" },
+    { key: "canine teeth / fangs", label: "Canine Fangs" },
+    { key: "pointy ears (elf / monster)", label: "Pointy Ears" },
+    { key: "long nose / snout", label: "Long Nose" },
+    { key: "heavy brow ridge", label: "Brow Ridge" },
+    { key: "monster jaw / chin", label: "Monster Jaw" },
+    { key: "forehead horns (estimated)", label: "Forehead Horns" },
+];
+
 function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
     const s = document.createElement("style");
@@ -50,6 +71,18 @@ function ensureStyles() {
   border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 70%,transparent)}
 .c2c-fp-input{width:100%;padding:5px 7px;border-radius:5px;border:1px solid var(--cu-edge,#2e2c61);
   background:var(--cu-ground,#07081a);color:var(--cu-ink,#eceaf8);font:11.5px var(--cu-font-mono,monospace);box-sizing:border-box}
+.c2c-fp-zones{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 4px}
+.c2c-fp-zone{padding:4px 8px;border-radius:6px;border:1px solid var(--cu-edge,#2e2c61);
+  background:var(--cu-ground,#07081a);color:var(--cu-ink-soft,#bab7db);cursor:pointer;
+  font:600 10.5px/1.2 var(--cu-font-ui,sans-serif);transition:border-color .12s,background .12s,color .12s}
+.c2c-fp-zone:hover{color:var(--cu-ink,#eceaf8);border-color:color-mix(in srgb,var(--cu-accent,#a855f7) 60%,var(--cu-edge,#2e2c61))}
+.c2c-fp-zone.is-active{background:color-mix(in srgb,var(--cu-accent,#a855f7) 26%,#0d0a1a);
+  border-color:var(--cu-accent,#a855f7);color:#f8f5ff;box-shadow:0 0 8px color-mix(in srgb,var(--cu-accent,#a855f7) 30%,transparent)}
+.c2c-fp-lock{font:500 10px/1.35 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#9c99cc);
+  padding:4px 7px;border-radius:5px;background:color-mix(in srgb,var(--cu-sunken,#0a0b20) 85%,#000);
+  border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 65%,transparent)}
+.c2c-fp-creature-sliders{display:flex;flex-direction:column;gap:8px}
+.c2c-fp-creature-sliders[hidden]{display:none}
 `;
     document.head.appendChild(s);
 }
@@ -89,9 +122,26 @@ export function openFacepointsInspector(node) {
         micro_scale: String(getW("micro_texture_scale")?.value || MICRO_SCALES[0]),
         include_jaw: true,
         include_mouth: true,
+        creature_preset: String(getW("creature_preset")?.value || "off"),
+        creature_intensity: Number(getW("creature_intensity")?.value ?? 1.0),
+        creature_ear_length: Number(getW("creature_ear_length")?.value ?? 0.45),
+        creature_ear_angle: Number(getW("creature_ear_angle")?.value ?? 25),
+        creature_nose_length: Number(getW("creature_nose_length")?.value ?? 0.35),
+        creature_muzzle_scale: Number(getW("creature_muzzle_scale")?.value ?? 1.25),
+        creature_fang_length: Number(getW("creature_fang_length")?.value ?? 0.40),
+        creature_deform_landmarks: Boolean(getW("creature_deform_landmarks")?.value ?? false),
         windowMode: "floating",
     });
     const st = viewState.read();
+    // Always sync live widget values for creature controls so node edits reflect immediately
+    st.creature_preset = String(getW("creature_preset")?.value ?? st.creature_preset ?? "off");
+    st.creature_intensity = Number(getW("creature_intensity")?.value ?? st.creature_intensity ?? 1.0);
+    st.creature_ear_length = Number(getW("creature_ear_length")?.value ?? st.creature_ear_length ?? 0.45);
+    st.creature_ear_angle = Number(getW("creature_ear_angle")?.value ?? st.creature_ear_angle ?? 25);
+    st.creature_nose_length = Number(getW("creature_nose_length")?.value ?? st.creature_nose_length ?? 0.35);
+    st.creature_muzzle_scale = Number(getW("creature_muzzle_scale")?.value ?? st.creature_muzzle_scale ?? 1.25);
+    st.creature_fang_length = Number(getW("creature_fang_length")?.value ?? st.creature_fang_length ?? 0.40);
+    st.creature_deform_landmarks = Boolean(getW("creature_deform_landmarks")?.value ?? st.creature_deform_landmarks ?? false);
 
     let ed = null;
     let aborter = null;
@@ -213,9 +263,112 @@ export function openFacepointsInspector(node) {
 
     const renderBtn = button("Render Live Preview (Enter)", { primary: true, onClick: () => scheduleRender(true) });
 
+    // ── L9.559 Creature / Prosthetic Zone Picker + Sliders ──
+    const readSelectedZones = () => {
+        const mp = String(getW("mask_part")?.value || "").trim().toLowerCase();
+        const custom = String(getW("mask_parts_custom")?.value || "");
+        const active = new Set();
+        if (mp === "custom list") {
+            for (const part of custom.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) active.add(part);
+        } else if (mp) {
+            active.add(mp);
+        }
+        return active;
+    };
+    const selectedZones = readSelectedZones();
+    const zoneWrap = document.createElement("div");
+    zoneWrap.className = "c2c-fp-zones";
+    const zoneButtons = new Map();
+    const syncZoneWidgets = () => {
+        const picked = CREATURE_ZONES.map((z) => z.key).filter((k) => selectedZones.has(k.toLowerCase()));
+        if (picked.length === 0) {
+            setW("mask_part", "whole face");
+            setW("mask_parts_custom", "");
+        } else if (picked.length === 1) {
+            setW("mask_part", picked[0]);
+            setW("mask_parts_custom", "");
+        } else {
+            setW("mask_part", "custom list");
+            setW("mask_parts_custom", picked.join(", "));
+        }
+        for (const [k, btn] of zoneButtons.entries()) btn.classList.toggle("is-active", selectedZones.has(k));
+        ed?.setDirty(true);
+        scheduleRender(true);
+    };
+    for (const z of CREATURE_ZONES) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "c2c-fp-zone" + (selectedZones.has(z.key.toLowerCase()) ? " is-active" : "");
+        b.textContent = z.label;
+        b.title = `Toggle prosthetic mask zone: ${z.key}`;
+        b.addEventListener("click", () => {
+            const lk = z.key.toLowerCase();
+            if (selectedZones.has(lk)) selectedZones.delete(lk);
+            else selectedZones.add(lk);
+            syncZoneWidgets();
+        });
+        zoneButtons.set(z.key.toLowerCase(), b);
+        zoneWrap.append(b);
+    }
+
+    const creatureOpts = Array.isArray(getW("creature_preset")?.options?.values)
+        ? getW("creature_preset").options.values
+        : CREATURE_PRESETS;
+    const creatureSlidersWrap = document.createElement("div");
+    creatureSlidersWrap.className = "c2c-fp-creature-sliders";
+    creatureSlidersWrap.hidden = String(st.creature_preset || "off") === "off";
+
+    const creaturePresetRow = selectRow("Creature Preset", {
+        options: creatureOpts.map((v) => ({ value: String(v), label: String(v) })),
+        value: st.creature_preset || "off",
+        onChange: (v) => {
+            st.creature_preset = v;
+            setW("creature_preset", v);
+            creatureSlidersWrap.hidden = v === "off";
+            viewState.write({ creature_preset: v });
+            ed?.setDirty(true);
+            scheduleRender(true);
+        },
+    });
+    const mkCreatureSlider = (label, key, min, max, step) => sliderRow(label, {
+        min, max, step, value: Number(st[key]),
+        onChange: (v) => {
+            st[key] = Number(v);
+            setW(key, st[key]);
+            viewState.write({ [key]: st[key] });
+            ed?.setDirty(true);
+            scheduleRender(false);
+        },
+    });
+    const deformRow = toggleRow("Deform Landmarks", {
+        value: !!st.creature_deform_landmarks,
+        onChange: (v) => {
+            st.creature_deform_landmarks = !!v;
+            setW("creature_deform_landmarks", st.creature_deform_landmarks);
+            viewState.write({ creature_deform_landmarks: st.creature_deform_landmarks });
+            ed?.setDirty(true);
+            scheduleRender(true);
+        },
+    });
+    const lockNote = document.createElement("div");
+    lockNote.className = "c2c-fp-lock";
+    lockNote.textContent = "Lip-sync invariant: inner lips (60–67), eyes (36–47), lids & iris stay 0.0 px locked.";
+
+    creatureSlidersWrap.append(
+        mkCreatureSlider("Intensity", "creature_intensity", 0, 2, 0.05),
+        mkCreatureSlider("Ear Length", "creature_ear_length", 0, 1.5, 0.05),
+        mkCreatureSlider("Ear Angle (°)", "creature_ear_angle", -45, 60, 1),
+        mkCreatureSlider("Nose Length", "creature_nose_length", 0, 1.5, 0.05),
+        mkCreatureSlider("Muzzle Scale", "creature_muzzle_scale", 0.5, 2.0, 0.05),
+        mkCreatureSlider("Fang Length", "creature_fang_length", 0, 1.5, 0.05),
+        deformRow,
+        lockNote,
+    );
+
     right.append(
         section("Source Image", fileInput, folderRow, outRow),
         section("620-pt Expression & Micro-Texture", modeRow, lineRow, microRow, scaleRow, jawRow, mouthRow, renderBtn),
+        section("Creature / Prosthetic Zones (L9.559)", zoneWrap, creaturePresetRow, creatureSlidersWrap),
     );
 
     async function renderPreview() {
@@ -251,6 +404,16 @@ export function openFacepointsInspector(node) {
                     include_jaw: st.include_jaw !== false,
                     include_mouth: st.include_mouth !== false,
                     output: st.output || "overlay",
+                    mask_part: String(getW("mask_part")?.value || "whole face"),
+                    mask_parts_custom: String(getW("mask_parts_custom")?.value || ""),
+                    creature_preset: String(st.creature_preset || "off"),
+                    creature_intensity: Number(st.creature_intensity ?? 1.0),
+                    creature_ear_length: Number(st.creature_ear_length ?? 0.45),
+                    creature_ear_angle: Number(st.creature_ear_angle ?? 25),
+                    creature_nose_length: Number(st.creature_nose_length ?? 0.35),
+                    creature_muzzle_scale: Number(st.creature_muzzle_scale ?? 1.25),
+                    creature_fang_length: Number(st.creature_fang_length ?? 0.40),
+                    creature_deform_landmarks: !!st.creature_deform_landmarks,
                 }),
                 signal: aborter.signal,
             });
