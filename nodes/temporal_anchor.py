@@ -26,6 +26,7 @@ import math
 from typing import List, Tuple
 
 import torch
+from ._gpu_oom import is_gpu_oom
 import torch.nn.functional as F
 
 # ── Optional cv2 with torch fallback ──────────────────────────────────
@@ -155,7 +156,9 @@ def _compute_sdf_batch(masks: torch.Tensor, iterations: int = 64) -> torch.Tenso
     for i in _PB.track(range(A), A, "TempAnchor"):
         try:
             sdf_i = _compute_sdf_single(masks[i], iterations=iterations)
-        except torch.cuda.OutOfMemoryError:
+        except RuntimeError as exc:                         # L9.555: torch 2.14 OOM = AcceleratorError
+            if not is_gpu_oom(exc):
+                raise
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

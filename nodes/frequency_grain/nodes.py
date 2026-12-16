@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import torch
+from .._gpu_oom import is_gpu_oom
 
 from .._is_changed_util import hash_args_and_kwargs
 from ._ops import build_report, film_grain, frequency_combine, frequency_separate
@@ -365,7 +366,9 @@ class FilmGrainMEC:
                     image, float(amount), float(size), float(roughness), float(color),
                     int(seed), bool(animate), mask=mask, device=device,
                 )
-            except torch.cuda.OutOfMemoryError:
+            except RuntimeError as exc:                     # L9.555: torch 2.14 OOM = AcceleratorError
+                if not is_gpu_oom(exc):
+                    raise
                 out, notes = film_grain(
                     image, float(amount), float(size), float(roughness), float(color),
                     int(seed), bool(animate), mask=mask, device=torch.device("cpu"),

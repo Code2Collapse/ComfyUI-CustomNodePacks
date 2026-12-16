@@ -22,6 +22,7 @@ import shutil
 from typing import Any, Optional
 
 import torch
+from ._gpu_oom import is_gpu_oom
 
 logger = logging.getLogger("MEC")
 
@@ -744,7 +745,9 @@ def get_or_load_model(
             model = _load_segformer(path, reg, device)
         else:
             raise ValueError(f"Unknown model family: {family}")
-    except torch.cuda.OutOfMemoryError:
+    except RuntimeError as exc:                             # L9.555: torch 2.14 OOM = AcceleratorError
+        if not is_gpu_oom(exc):
+            raise
         gc.collect()
         torch.cuda.empty_cache()
         raise RuntimeError(

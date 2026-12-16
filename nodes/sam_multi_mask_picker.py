@@ -27,6 +27,7 @@ from typing import Optional
 
 import numpy as np
 import torch
+from ._gpu_oom import is_gpu_oom
 
 try:
     import folder_paths  # type: ignore
@@ -381,9 +382,9 @@ class SamMultiMaskPickerMEC:
                         box=box_np,
                         multimask_output=True,
                     )
-                except torch.cuda.OutOfMemoryError:
-                    raise
                 except Exception as e:
+                    if is_gpu_oom(e):                       # L9.555: let OOM (any torch) reach the CPU retry
+                        raise
                     raise RuntimeError(f"SAM Multi-Mask Picker (MEC): SAM prediction failed: "
                                        f"{type(e).__name__}: {e}") from e
 
@@ -401,15 +402,17 @@ class SamMultiMaskPickerMEC:
                                 pred_t, model_info, point_coords=point_coords, point_labels=point_labels,
                                 box=box_np, multimask_output=True,
                             )
-                        except torch.cuda.OutOfMemoryError:
-                            raise
                         except Exception as e:
+                            if is_gpu_oom(e):
+                                raise
                             raise RuntimeError(f"SAM Multi-Mask Picker (MEC): temporal scoring failed on frame {t}: "
                                                f"{type(e).__name__}: {e}. Set temporal_frames to 0 to skip it.") from e
                         temporal_masks.append(np.asarray(m_t, np.float32))
                     temporal_ran = True
 
-        except torch.cuda.OutOfMemoryError:
+        except RuntimeError as _oom:                        # L9.555: torch 2.14 OOM = AcceleratorError
+            if not is_gpu_oom(_oom):
+                raise
             logger.warning("[MEC] OOM during SAM inference, retrying on CPU")
             temporal_masks = []
             temporal_ran = False

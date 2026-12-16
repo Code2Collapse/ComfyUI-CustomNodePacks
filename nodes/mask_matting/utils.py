@@ -591,12 +591,7 @@ _MORPH_GPU_MIN_ELEMS = 1 << 20          # below ~1 MPix the copy costs more than
 _MORPH_GPU_CHUNK_BYTES = 256 << 20      # VRAM bound per chunk (input + two pass outputs)
 
 
-def is_gpu_oom(exc: BaseException) -> bool:
-    """A CUDA out-of-memory error: torch.cuda.OutOfMemoryError, or (torch >= 2.9) a torch.AcceleratorError /
-    RuntimeError saying "out of memory" (seen on gpu96 when another process holds the card)."""
-    if isinstance(exc, torch.cuda.OutOfMemoryError):
-        return True
-    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+from .._gpu_oom import is_gpu_oom  # noqa: E402  (L9.555: one shared OOM test)
 
 
 def _morph_device(x: torch.Tensor) -> Optional[torch.device]:
