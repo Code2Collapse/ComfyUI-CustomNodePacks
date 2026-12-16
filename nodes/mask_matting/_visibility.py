@@ -112,6 +112,9 @@ FEATURE = (
     "propagate_mode", "interface_band_px", "interface_feather_px",
     "min_blob_px", "keep_largest_n", "max_hole_px",   # L9.547 S2: anti-speck stack (every pipeline)
     "temporal_median", "edge_snap", "chroma_guard",   # L9.547 S3: anti-bleed stack (every pipeline)
+    # L9.560: Sapiens2 body-part ID layers (every pipeline). Not gated in TOGGLES: js/mask_visibility.js would have to
+    # list part_layers as a refresh switch (front end = Neon); they sit folded in their own section instead.
+    "part_layers", "part_select", "part_apply", "cryptomatte_path",
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap

@@ -45,6 +45,7 @@ from . import _temporal_refine        # L9.530 a: temporal core mask -> band tri
 from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pass, finish, comp_mask
 from . import _cleanup                # L9.547 S2: anti-speck stack (min_blob_px / keep_largest_n / max_hole_px)
 from . import _antibleed              # L9.547 S3: anti-bleed stack (temporal_median / edge_snap / chroma_guard)
+from . import _parts_sapiens2         # L9.560: Sapiens2 body-part ID layers (part_alphas / part_names, opt-in)
 
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
@@ -544,21 +545,74 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
     return tuple(out)
 
 
+def _object_labels(info_s) -> List[str]:
+    """L9.560: the object labels in object_alphas plane order (info.objects[*].label; ordered by
+    object_alphas_planes when a non-default object_order moved them). [] when the info names none."""
+    try:
+        info = json.loads(info_s) if isinstance(info_s, str) else {}
+        objs = info.get("objects") if isinstance(info, dict) else None
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(objs, list):
+        return []
+    objs = [o for o in objs if isinstance(o, dict)]
+    if objs and all(isinstance(o.get("object_alphas_planes"), (list, tuple)) for o in objs):
+        objs = sorted(objs, key=lambda o: int(o["object_alphas_planes"][0]))
+    else:                                       # scene order packs only the enabled objects (pack_object_alphas)
+        objs = [o for o in objs if o.get("enabled", True)]
+    return [str(o.get("label") or "") for o in objs]
+
+
+def _parts_stage(out, image, parts, rebuild):
+    """L9.560: the Sapiens2 part-layer pass on the final alpha / object_alphas (``parts`` = the four inputs +
+    auto_download; the result goes to ``parts["result"]``). "cut alpha to selection" replaces the alpha (and the
+    per-subject object_alphas) and re-makes the alpha-derived outputs, so binary_mask / comp_mask / clean_foreground
+    are made from it afterwards. Off never enters (see _finish_stack)."""
+    from .._download_policy import allow_downloads
+    alpha = out[1] if len(out) > 1 else None
+    if not isinstance(alpha, torch.Tensor) or alpha.ndim != 3:
+        raise ValueError("part_layers: this run produced no alpha (B,H,W) to split into part layers.")
+    obj = out[17] if len(out) > 17 else None
+    labels = _object_labels(out[7] if len(out) > 7 else None)
+    with allow_downloads(bool(parts.get("auto_download"))):
+        new_a, new_obj, pa, names, info = _parts_sapiens2.process(
+            image, alpha, obj, labels, parts.get("part_layers"), parts.get("part_select") or "",
+            parts.get("part_apply") or "layers only", parts.get("cryptomatte_path") or "",
+            keep_model_loaded=bool(parts.get("keep_model_loaded", True)))
+    if new_a is not alpha:
+        out = list(out)
+        out[1] = new_a
+        keep = new_a > 0
+        for i in (0, 3):                            # mask (-> comp_mask) and trimap follow the cut too
+            t = out[i] if len(out) > i else None
+            if isinstance(t, torch.Tensor) and tuple(t.shape) == tuple(new_a.shape):
+                out[i] = torch.where(keep.to(t.device), t, torch.zeros((), dtype=t.dtype, device=t.device))
+        out = list(_rebuild_alpha_derived(tuple(out), alpha, image, rebuild))
+        if new_obj is not obj and len(out) > 17:
+            out[17] = new_obj                       # per subject, cut by its own layers (not the alpha's ratio)
+        out = tuple(out)
+    parts["result"] = (pa, names, info)
+    return out
+
+
 def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
-                  antibleed=("off", 0.0, 0.0), image=None, rebuild=None):
+                  antibleed=("off", 0.0, 0.0), image=None, rebuild=None, parts=None):
     """L9.547 S2/S3: the one finishing function (MaskOpsMEC). Order:
     pass 4, then the S3 anti-bleed stack (chroma_guard -> edge_snap -> temporal_median, see _antibleed), then the
     S2 anti-speck stack on mask / alpha (and the foreground gate), then (XCA #4) the other alpha-derived outputs are
     re-made from the cleaned alpha (``rebuild`` = the run's settings, see _rebuild_alpha_derived), then binary_mask
     is made from the cleaned alpha; comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck
     so the specks it creates or leaves are removed afterwards. ``image`` is the plate of the frames the run rendered
-    (the picks range, XCA #5). Defaults: every stage is a no-op (bit-identical)."""
+    (the picks range, XCA #5). L9.560: the Sapiens2 part-layer pass (``parts``) runs last, on the final alpha, before
+    binary_mask. Defaults: every stage is a no-op (bit-identical)."""
     out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
     before = out
     out = _antibleed.apply_to_outputs(out, image, *antibleed, threshold=edge_threshold)  # S3 (off = ``out`` itself)
     out = _cleanup.apply_to_outputs(out, *cleanup, threshold=edge_threshold)  # S2 (all 0 = ``out`` itself)
     if out is not before:
         out = _rebuild_alpha_derived(out, before[1] if len(before) > 1 else None, image, rebuild)
+    if parts is not None and not _parts_sapiens2.is_off(parts.get("part_layers")):
+        out = _parts_stage(out, image, parts, rebuild)                   # L9.560 (off never enters)
     return _finish_outputs(out, output_mode, edge_threshold)
 
 
@@ -884,6 +938,8 @@ _SECTIONS = {
     # L9.536 (Neon 18:20 phase 1)
     "propagate_mode": "Video",
     **dict.fromkeys(("interface_band_px", "interface_feather_px"), "Protect / Subtract"),
+    # L9.560: Sapiens2 body-part ID layers (experimental, opt-in)
+    **dict.fromkeys(_parts_sapiens2.NAMES, "Part layers (Sapiens2)"),
 }
 
 
@@ -1099,7 +1155,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "anchors") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
                       + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
-                      + ("hard_edge_band", "colour_band_matte")   # + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + ("hard_edge_band", "colour_band_matte") \
+                      + _parts_sapiens2.NAMES   # + L9.560; + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1153,6 +1210,8 @@ class MaskOpsMEC:
         "IMAGE",
         # L9.536 (2026-12-14): appended, the first 22 never move
         "MASK",
+        # L9.560 (2026-12-16): appended, the first 23 never move
+        "MASK", "STRING",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -1164,6 +1223,7 @@ class MaskOpsMEC:
         "comp_mask",
         "clean_foreground",
         "interface_band",
+        "part_alphas", "part_names",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -1193,6 +1253,9 @@ class MaskOpsMEC:
         "optional despill). The same tensor as foreground when fg_decontam = off. Experimental.",
         "Hairline / interface-edge band: dilate(target) n dilate(protect) by interface_band_px (pass 2 Protect "
         "active), feathered by interface_feather_px. Empty (zeros) when interface_band_px = 0 or no Protect pass.",
+        "Experimental (part_layers): soft body-part ID layers stacked layer-major as (P*B,H,W) - layer 0 frames "
+        "0..B-1, then layer 1 ...; a subject's layers sum to its alpha. One empty frame when part_layers = off.",
+        "JSON list of the part_alphas layer names ('<subject>/<Part>', in plane order); '[]' when part_layers = off.",
     )
 
     @classmethod
@@ -1618,6 +1681,8 @@ class MaskOpsMEC:
                                "(e.g. wooden beads on skin) it can speckle and dot the edge - compare before using. "
                                "Off = as before.",
                 }),
+                # L9.560 (2026-12-16): appended last; off = exactly as before
+                **_parts_sapiens2.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1736,14 +1801,16 @@ class MaskOpsMEC:
                 propagate_mode="off", interface_band_px=0, interface_feather_px=0.0,
                 min_blob_px=0, keep_largest_n=0, max_hole_px=0,
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
-                colour_band_matte=False):
+                colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
+                cryptomatte_path=""):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
-                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte")
+                                                             "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
+            + _parts_sapiens2.NAMES                                   # L9.560: read only by the finishing pass
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1827,13 +1894,17 @@ class MaskOpsMEC:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
         _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
+        _parts = dict(part_layers=part_layers, part_select=part_select, part_apply=part_apply,     # L9.560
+                      cryptomatte_path=cryptomatte_path, auto_download=auto_download,
+                      keep_model_loaded=keep_model_loaded)
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
                             (min_blob_px, keep_largest_n, max_hole_px),
                             (temporal_median, edge_snap, chroma_guard), _plate_run,
                             dict(premultiply=premultiply, despill=despill, despill_strength=despill_strength,
                                  preserve_skin=preserve_skin, lightwrap_strength=lightwrap_strength,
                                  lightwrap_radius=lightwrap_radius, split_masks=split_masks,
-                                 edge_band_radius=edge_band_radius))   # pass 4 + S3 + S2 (no-op at defaults)
+                                 edge_band_radius=edge_band_radius),
+                            parts=_parts)              # pass 4 + S3 + S2 + L9.560 parts (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
         _clip_n = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else None
         _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
@@ -1850,7 +1921,19 @@ class MaskOpsMEC:
         out = _with_info_key(out, "propagate", _prop_info)                       # L9.536 (None = unchanged)
         band, band_info = self._interface_band(out, int(interface_band_px or 0), float(interface_feather_px or 0.0))
         out = _with_info_key(out, "interface_band", band_info)
-        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band)
+        _pr = _parts.get("result")                    # L9.560: None = part_layers off (info unchanged)
+        if _pr is None:
+            _a = out[1] if len(out) > 1 and isinstance(out[1], torch.Tensor) else None
+            part_alphas = torch.zeros_like(_a[:1]) if _a is not None else torch.zeros(1, 64, 64)
+            part_names = "[]"
+        else:
+            part_alphas, _pn, _pinfo = _pr
+            part_names = json.dumps(list(_pn))
+            if int(part_alphas.shape[0]) == 0 and isinstance(out[1], torch.Tensor):
+                part_alphas = torch.zeros_like(out[1][:1])   # no layer: one empty frame (never a 0-frame MASK)
+            out = _with_info_key(out, "part_layers", _pinfo)
+        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
+                             part_alphas, part_names)
 
     def _interface_band(self, out, band_px, feather):
         """L9.536: (interface_band [B,H,W], info or None). Zeros like alpha when band_px = 0 / no Protect pass."""
