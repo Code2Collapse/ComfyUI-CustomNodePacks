@@ -1280,10 +1280,11 @@ class MaskOpsMEC:
         "Experimental (geometry_layers): Sapiens2 surface normals per subject, rgb = alpha * (n * 0.5 + 0.5) over "
         "black (camera space). One black frame when geometry_layers has no normals.",
         "Experimental (geometry_layers): Sapiens2 metric pointmap, XYZ in metres (NOT 0..1; each subject crop's "
-        "camera, crop-centred X/Y, Z comparable across subjects), times alpha, 0 outside. One black frame when "
+        "camera, crop-centred X/Y; Z is not comparable across subjects), times alpha, 0 outside. One black frame when "
         "geometry_layers has no pointmap.",
-        "Experimental (geometry_layers): pointmap Z normalised over the whole clip, near = 1 inside subjects, 0 "
-        "outside (the metric min / max Z are in info.geometry). One empty frame without a pointmap.",
+        "Experimental (geometry_layers): pointmap Z normalised over the whole clip PER SUBJECT (body relief, not "
+        "which person is nearer), near = 1 inside, 0 outside (metric ranges in info.geometry.z_range_m). One empty "
+        "frame without a pointmap.",
     )
 
     @classmethod

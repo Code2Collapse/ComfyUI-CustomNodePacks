@@ -639,7 +639,8 @@ GEO_REPOS = {"normals": {z: f"facebook/sapiens2-normal-{z}" for z in GEO_SIZES},
              "pointmap": {z: f"facebook/sapiens2-pointmap-{z}" for z in GEO_SIZES}}
 GEO_CLASSES = {"normals": "Sapiens2ForNormalEstimation", "pointmap": "Sapiens2ForPointmapEstimation"}
 GEO_NOTE = ("experimental; per-frame, no temporal smoothing. XYZ is in each subject crop's camera (crop-centred "
-            "X/Y); Z is comparable across subjects")
+            "X/Y). Z is NOT comparable across subjects (measured: a small far person reads nearer than the lead, "
+            "per crop and full frame alike), so depth is normalised per subject: body relief, not scene order")
 #: per-pixel float32 planes the geometry pass holds at once besides the S subject planes and 3 per task: union 1 +
 #: owner 2 (int64) + covered 1 + outputs (alpha 1, normals 3, pointmap 3, depth 1) + EXR / composite temporaries 6
 GEO_PLANES = 18
@@ -694,7 +695,7 @@ def _check_geo_memory(B: int, H: int, W: int, S: int = 1, n_tasks: int = 2) -> N
 def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=None,
                  keep_model_loaded=True):
     """-> (normals [B,H,W,3] raw unit vectors, xyz [B,H,W,3] metric, alpha_union [B,H,W], covered [B,H,W] bool,
-    info). Same subjects and crops as ``run``; where subjects overlap the higher alpha wins per pixel (first subject
+    info, owner [B,H,W] int64 subject index). Same subjects and crops as ``run``; where subjects overlap the higher alpha wins per pixel (first subject
     on a tie). Pixels no crop covers (faint <= 0.02 leftovers) are 0 and not covered. ``normals`` / ``xyz`` are None
     for a task that was not asked."""
     t0 = time.time()
@@ -759,27 +760,40 @@ def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size
     info = {"model": z, "layers": str(layers_choice), "repos": repos, "licence": LICENCE, "subjects": labels,
             "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
             "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
-    return maps["normals"], maps["pointmap"], union, covered, info
+    return maps["normals"], maps["pointmap"], union, covered, info, owner
 
 
-def geometry_outputs(normals, xyz, union, covered, info):
+def _depth_range(z, sel, present):
+    """(min, max) Z of the pixels in ``sel`` above PRESENCE (all of ``sel`` when none is)."""
+    zc = z[sel & present] if bool((sel & present).any()) else z[sel]
+    return float(zc.min()), float(zc.max())
+
+
+def geometry_outputs(normals, xyz, union, covered, info, owner=None):
     """(raw maps) -> (normals IMAGE, pointmap IMAGE, depth MASK) composited by the subject alpha; fills
-    info z_min_m / z_max_m. normals rgb = alpha * (n * 0.5 + 0.5); pointmap = alpha * XYZ (metric, not 0..1);
-    depth = Z normalised over the whole clip, near = 1, 0 outside. A task that did not run gives zeros."""
+    info z_min_m / z_max_m (all subjects) and z_range_m (per subject label). normals rgb = alpha * (n * 0.5 + 0.5);
+    pointmap = alpha * XYZ (metric, not 0..1); depth = Z normalised over the whole clip PER SUBJECT (``owner``
+    [B,H,W] subject index; None = one subject), near = 1, 0 outside: Sapiens2 Z is not comparable across subjects.
+    A task that did not run gives zeros."""
     B, H, W = (int(x) for x in union.shape)
     a = (union * covered.float())[..., None]
     n_img = a * (normals * 0.5 + 0.5) if normals is not None else torch.zeros((B, H, W, 3))
     p_img = a * xyz if xyz is not None else torch.zeros((B, H, W, 3))
     depth = torch.zeros((B, H, W), dtype=torch.float32)
     if xyz is not None and bool(covered.any()):
-        present = covered & (union > PRESENCE)                 # faint fringe pixels do not set the range
-        zc = xyz[..., 2][present if bool(present.any()) else covered]
-        z0, z1 = float(zc.min()), float(zc.max())
+        present = union > PRESENCE                             # faint fringe pixels do not set the range
+        z = xyz[..., 2]
+        z0, z1 = _depth_range(z, covered, present)
         info["z_min_m"], info["z_max_m"] = round(z0, 6), round(z1, 6)
-        if z1 > z0:
-            depth[covered] = ((z1 - xyz[..., 2][covered]) / (z1 - z0)).clamp(0, 1)
-        else:
-            depth[covered] = 1.0
+        own = torch.zeros_like(covered, dtype=torch.long) if owner is None else owner.long()
+        names = list(info.get("subjects") or [])
+        ranges = {}
+        for s in torch.unique(own[covered]).tolist():          # one near..far range per subject, over the clip
+            sel = covered & (own == s)
+            s0, s1 = _depth_range(z, sel, present)
+            ranges[names[s] if s < len(names) else f"obj{s + 1}"] = [round(s0, 6), round(s1, 6)]
+            depth[sel] = ((s1 - z[sel]) / (s1 - s0)).clamp(0, 1) if s1 > s0 else 1.0
+        info["z_range_m"] = ranges
     return n_img.float(), p_img.float(), depth
 
 
@@ -832,9 +846,10 @@ def process_geometry(image, alpha, object_alphas, object_labels, layers_choice, 
     """The node's geometry pass: validate (choice, size, path, OpenImageIO) before any inference, run, write the
     geo EXRs. -> (normals IMAGE, pointmap IMAGE, depth MASK, info)."""
     prefix = check_geometry_args(layers_choice, size, cryptomatte_path, output_root)
-    normals, xyz, union, covered, info = run_geometry(image, alpha, object_alphas, object_labels, layers_choice,
-                                                      size, device=device, keep_model_loaded=keep_model_loaded)
-    n_img, p_img, depth = geometry_outputs(normals, xyz, union, covered, info)
+    normals, xyz, union, covered, info, owner = run_geometry(image, alpha, object_alphas, object_labels,
+                                                             layers_choice, size, device=device,
+                                                             keep_model_loaded=keep_model_loaded)
+    n_img, p_img, depth = geometry_outputs(normals, xyz, union, covered, info, owner)
     if prefix is not None:
         info["exr"] = write_geometry_exr(prefix, normals, xyz, union, covered)
     return n_img, p_img, depth, info
