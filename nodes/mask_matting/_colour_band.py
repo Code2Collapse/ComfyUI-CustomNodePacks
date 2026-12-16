@@ -49,12 +49,34 @@ MOTION_SPREAD = 4       # px: the moving region is grown by this much (a blurred
 RADII = (4, 8, 16, 32, 64, 128)   # windows tried per band pixel, smallest first (capped at the radius argument)
 
 
+def _box_sum(x: torch.Tensor, r: int) -> torch.Tensor:
+    """Sum over the (2r+1)^2 window around each pixel, zeros outside the frame. x (C,H,W). Integral image (cumulative
+    sums in float64): O(1) per pixel whatever r. The avg_pool2d it replaces cost O(r^2) per pixel - the viewer QC at
+    r = 80 spent ~83 s of CPU on 17 frames (measured 2026-12-16, py-spy) and ~14 min on the owner's loaded box."""
+    k = 2 * r + 1
+    c = F.pad(x.double(), (r + 1, r, 0, 0)).cumsum(-1)            # columns
+    s = c[..., k:] - c[..., :-k]
+    c = F.pad(s, (0, 0, r + 1, r)).cumsum(-2)                     # rows
+    return (c[..., k:, :] - c[..., :-k, :]).to(x.dtype)
+
+
 def _box_mean(x: torch.Tensor, w: torch.Tensor, r: int) -> Tuple[torch.Tensor, torch.Tensor]:
     """Normalised box filter: (sum of x*w, sum of w) over a (2r+1)^2 window. x (C,H,W), w (1,H,W)."""
-    k = 2 * r + 1
-    num = F.avg_pool2d((x * w)[None], k, stride=1, padding=r, count_include_pad=True)[0] * (k * k)
-    cnt = F.avg_pool2d(w[None], k, stride=1, padding=r, count_include_pad=True)[0] * (k * k)
-    return num, cnt
+    return _box_sum(x * w, r), _box_sum(w, r)
+
+
+def _work_device(t: torch.Tensor) -> torch.device:
+    """ComfyUI's GPU for a CPU frame (results go back to the caller's device); the tensor's own device otherwise or
+    without CUDA. C2C_COLOUR_BAND_GPU=0 keeps it where it is."""
+    import os
+    if t.device.type != "cpu" or os.environ.get("C2C_COLOUR_BAND_GPU", "1") == "0" or not torch.cuda.is_available():
+        return t.device
+    try:
+        import comfy.model_management as mm
+        dev = mm.get_torch_device()
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        dev = torch.device("cuda")
+    return dev if getattr(dev, "type", "") == "cuda" else t.device
 
 
 def motion_weight(mag_hw: torch.Tensor) -> torch.Tensor:
@@ -68,9 +90,13 @@ def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tens
     """The colour-model alpha of the band: returns (a_cm, w, unk) - a_cm (H,W) the projection of each pixel onto its
     local subject / background colours, w (H,W) 0..1 how far those colours are apart (0 = not solvable: too close or
     no known pixels in reach), unk (H,W) bool the trimap's unknown band. None when the band is empty. Used by
-    solve_frame and by the viewer QC's colour agreement (L9.552)."""
-    C = img_hw3[..., :3].permute(2, 0, 1).float()                     # (3,H,W)
-    a = alpha_hw.float()
+    solve_frame and by the viewer QC's colour agreement (L9.552). Runs on the GPU when there is one; the results come
+    back on alpha_hw's device."""
+    home = alpha_hw.device
+    dev = _work_device(alpha_hw)
+    C = img_hw3[..., :3].to(dev).permute(2, 0, 1).float()             # (3,H,W)
+    a = alpha_hw.to(dev).float()
+    trimap_hw = trimap_hw.to(dev)
     unk = (trimap_hw > 0.25) & (trimap_hw < 0.75)
     if not bool(unk.any()):
         return None
@@ -82,6 +108,7 @@ def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tens
     Bm = torch.zeros_like(C)
     found = torch.zeros_like(a, dtype=torch.bool)
     for r in radii:                                   # smallest window with enough known pixels of both, per pixel
+        _ic_check()
         f_num, f_cnt = _box_mean(C, fgk, r)
         b_num, b_cnt = _box_mean(C, bgk, r)
         ok = (f_cnt[0] >= MIN_COUNT) & (b_cnt[0] >= MIN_COUNT) & ~found & unk
@@ -97,7 +124,7 @@ def predict(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tens
     w = ((sep - MIN_SEP) / MIN_SEP).clamp(0, 1) * (found & unk).float()
     # the pixel's own colour, unsmoothed: a 3x3 mean helped a noisy 12 px blur but cost 3.6x on sharp edges (measured)
     a_cm = (((C - Bm) * d).sum(0) / den.clamp_min(1e-8)).clamp(0, 1)
-    return a_cm, w, unk
+    return a_cm.to(home), w.to(home), unk.to(home)
 
 
 def solve_frame(img_hw3: torch.Tensor, alpha_hw: torch.Tensor, trimap_hw: torch.Tensor, radius: int,
