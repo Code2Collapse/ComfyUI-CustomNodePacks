@@ -28,7 +28,10 @@ measured values is in docs/design/matte_viewer.md, "QC thresholds"). They are no
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+import logging
+import os
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 import torch
@@ -39,6 +42,24 @@ try:  # L9.547: Stop-button check (no-op without ComfyUI)
 except ImportError:  # imported stand-alone
     def ic_check() -> None:
         return None
+
+try:  # L9.562: the node's green progress bar (no-op outside ComfyUI)
+    from comfy.utils import ProgressBar as _ComfyProgressBar  # type: ignore
+except Exception:  # noqa: BLE001
+    _ComfyProgressBar = None
+
+try:  # L9.562: exact boolean dilate / erode (the same pixels as the max pools, ~30x cheaper on the CPU)
+    from ..mask_failure_explainer import _bool_dilate, _bool_erode
+except Exception:  # noqa: BLE001 - stand-alone import: the max pool pair below
+    _bool_dilate = _bool_erode = None
+
+try:
+    from .._gpu_oom import is_gpu_oom
+except Exception:  # noqa: BLE001
+    def is_gpu_oom(exc: BaseException) -> bool:
+        return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+log = logging.getLogger(__name__)
 
 QC_SIDE = 640
 BAND_FRACTION = 0.01
@@ -101,8 +122,98 @@ def _resize_image(img: torch.Tensor, hw) -> torch.Tensor:
     return x.permute(0, 2, 3, 1).clamp(0, 1)
 
 
+def _qc_device(t: torch.Tensor) -> Optional[torch.device]:
+    """L9.562: ComfyUI's CUDA device for the CPU QC maps (band, coverage, edge detail), or None (stay on the CPU).
+    C2C_MORPH_GPU=0 - the pack's switch for mask maths on the GPU - keeps them on the CPU."""
+    if t.device.type != "cpu" or os.environ.get("C2C_MORPH_GPU", "1") == "0" or not torch.cuda.is_available():
+        return None
+    try:
+        import comfy.model_management as mm
+        dev = mm.get_torch_device()
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        dev = torch.device("cuda")
+    return dev if getattr(dev, "type", "") == "cuda" else None
+
+
+class _Ticker:
+    """L9.562: counts QC steps onto a progress callback ``progress(fraction 0..1)``; a ComfyUI ProgressBar(100) when
+    no callback is given (a no-op outside ComfyUI)."""
+
+    def __init__(self, total: int, progress: Optional[Callable[[float], None]] = None):
+        self.total, self.done = max(1, int(total)), 0
+        self._cb = progress
+        if self._cb is None and _ComfyProgressBar is not None:
+            try:
+                bar = _ComfyProgressBar(100)
+                self._cb = lambda f: bar.update_absolute(int(round(100 * f)), 100)
+            except Exception:  # noqa: BLE001
+                self._cb = None
+
+    def __call__(self, n: int = 1) -> None:
+        self.done = min(self.total, self.done + int(n))
+        self._report()
+
+    def finish(self) -> None:
+        """L9.562 review: the bar ends at 100 % even when a unit was skipped without a tick."""
+        if self.done < self.total:
+            self.done = self.total
+            self._report()
+
+    def _report(self) -> None:
+        if self._cb is not None:
+            try:
+                self._cb(self.done / self.total)
+            except Exception:  # noqa: BLE001 - progress never fails the QC
+                pass
+
+
+def _no_tick(n: int = 1) -> None:
+    return None
+
+
+def _no_progress(fraction: float) -> None:
+    """A ``progress=`` for measure() run inside another node (its own bar owns the node's progress): no bar here."""
+    return None
+
+
+#: L9.562 review: GPU bytes one QC upload (band numbers, colour agreement) may take; frames go up in chunks of it
+_QC_GPU_BYTES = 1 << 30
+
+
+_VRAM_MARGIN = 1 << 30        # L9.562 review 2: always leave this much VRAM free for the rest of the graph
+
+
+def _free_vram_bytes() -> Optional[int]:
+    """Free VRAM on ComfyUI's device incl. torch's reusable cache (comfy's get_free_memory), None when unknown."""
+    try:
+        import comfy.model_management as mm
+        return int(mm.get_free_memory(mm.get_torch_device()))
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        try:
+            return int(torch.cuda.mem_get_info()[0]) if torch.cuda.is_available() else None
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def _chunk_frames(h: int, w: int, bytes_per_px: int, budget: Optional[int] = None) -> int:
+    """Frames per GPU upload: ``budget`` bytes (default _QC_GPU_BYTES, capped by the free VRAM minus _VRAM_MARGIN so a
+    busy card is not pushed into an OOM or the driver's slow system-memory fallback); at least one frame."""
+    if budget is None:
+        budget = _QC_GPU_BYTES
+        free = _free_vram_bytes()
+        if free is not None:
+            budget = min(budget, max(0, free - _VRAM_MARGIN))
+    return max(1, int(budget // max(1, h * w * bytes_per_px)))
+
+
 def edge_band(coarse_bhw: torch.Tensor, radius: int) -> torch.Tensor:
-    """Dilated minus eroded binary coarse mask (bool, B,H,W)."""
+    """Dilated minus eroded binary coarse mask (bool, B,H,W).
+
+    L9.562: exact boolean dilate / erode (outside the frame ignored, as the max pools' -inf padding did): the same band
+    bit for bit; the k=2r+1 square CPU max pool cost 30 s of a 35 s QC at 17 x 640^2. Runs on the mask's device."""
+    if _bool_dilate is not None:
+        b = coarse_bhw > 0.5
+        return _bool_dilate(b, int(radius)) & ~_bool_erode(b, int(radius))
     b = (coarse_bhw > 0.5).float().unsqueeze(1)
     k = 2 * radius + 1
     dil = F.max_pool2d(b, k, stride=1, padding=radius)
@@ -203,8 +314,11 @@ def rigid_change(prev_a, cur_a, prev_g, cur_g, band, plate_err_flow: float) -> O
 
 
 def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
-            ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
-    """Mean motion-compensated alpha change in the edge band, and the worst pair."""
+            ts: Optional[Sequence[int]] = None, tick: Callable[[int], None] = _no_tick) -> Dict[str, Any]:
+    """Mean motion-compensated alpha change in the edge band, and the worst pair.
+
+    L9.562: the Farneback flows run on a few CPU threads at once (OpenCV releases the GIL; each pair is computed
+    exactly as before) and the worst pair reuses its flow instead of measuring it again."""
     n = int(alpha.shape[0])
     ts = list(ts) if ts is not None else pairs(n)
     if not ts:
@@ -217,13 +331,17 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
     gray = (plate[..., :3] * torch.tensor([0.299, 0.587, 0.114])).sum(-1).mul(255).clamp(0, 255)
     gray = gray.to(torch.uint8).numpy()
     a = alpha.numpy().astype(np.float32)
+    band = band.cpu()
     vals, worst, per_pair = [], (0.0, None), []
-    for t in ts:
+    worst_flow = None
+    # L9.562 review: the flows are streamed - at most FLOW_THREADS in flight, each consumed as it arrives and dropped
+    # (only the worst pair's flow is kept for flicker_where); every pair ticks, also one without an edge band
+    for t, fl in _flow_stream(gray, ts, [bool(band[t].any()) for t in ts] if have_flow else [False] * len(ts)):
         ic_check()  # L9.547: Stop within one frame
         bt = band[t].numpy()
         if not bt.any():
+            tick(1)
             continue
-        fl = _flow(gray[t - 1], gray[t]) if have_flow else None
         prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
         d = float(np.abs(a[t] - prev)[bt].mean())
         # L9.401: when a rigid shift explains the plate better than the flow (a flat region sliding as one piece),
@@ -237,12 +355,14 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
         per_pair.append([int(t), d])                  # L9.398 M: per-pair values for the timeline markers
         if d > worst[0]:
             worst = (d, t)
+            worst_flow = fl
+        tick(1)
     if not vals:
         return {"value": None, "worst": None, "pairs": 0, "flow": "farneback" if have_flow else "none"}
     worst_d = {"value": worst[0], "frame": worst[1]}
     if worst[1] is not None and worst[0] > 0:
         try:                                          # L9.552: where the worst pair's change is, and why
-            worst_d.update(flicker_where(gray, a, band, int(worst[1]), have_flow))
+            worst_d.update(flicker_where(gray, a, band, int(worst[1]), have_flow, flow=worst_flow))
         except Exception:  # noqa: BLE001 - a report detail never fails the QC
             pass
     return {"value": float(np.mean(vals)), "worst": worst_d, "pairs": len(vals),
@@ -258,13 +378,52 @@ _CELL_NAMES = (("top-left", "top-centre", "top-right"), ("middle-left", "centre"
 HARD_TRACK_GREY = 12.0
 
 
-def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, have_flow: bool) -> Dict[str, Any]:
+#: L9.562: Farneback pairs measured at once (OpenCV releases the GIL during the call); review: at most 4 in flight
+#: (each flow is ~3 MB at 640 px; the 48 the first version held were ~157 MB)
+FLOW_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def _flow_stream(gray: np.ndarray, ts: Sequence[int], need: Sequence[bool]):
+    """Yield (t, flow or None) in ``ts`` order; the flow of pair (t-1, t) is computed only where ``need`` is true, at
+    most FLOW_THREADS ahead of the consumer on a small thread pool (each the same call as before: the same numbers).
+    Pending work is cancelled when the consumer stops (Stop, an error)."""
+    ts = list(ts)
+    todo = [t for t, n in zip(ts, need) if n]
+    workers = max(1, min(FLOW_THREADS, len(todo)))
+    if workers == 1:
+        for t, n in zip(ts, need):
+            yield t, (_flow(gray[t - 1], gray[t]) if n else None)
+        return
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    ex = ThreadPoolExecutor(max_workers=workers)
+    pending: "deque" = deque()
+    nxt = 0
+    try:
+        for t, n in zip(ts, need):
+            if not n:
+                yield t, None
+                continue
+            while nxt < len(todo) and len(pending) < workers:
+                u = todo[nxt]
+                pending.append(ex.submit(_flow, gray[u - 1], gray[u]))
+                nxt += 1
+            fut = pending.popleft()
+            yield t, fut.result()
+    finally:
+        for f in pending:
+            f.cancel()
+        ex.shutdown(wait=True)
+
+
+def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, have_flow: bool,
+                  flow: Optional[np.ndarray] = None) -> Dict[str, Any]:
     """L9.552: for the pair (t-1, t), where the motion-compensated alpha change in the edge band sits (3x3 grid of
     the frame, share of the change per cell) and what share of it lies where the plate's own flow warp fails
     (HARD_TRACK_GREY). cause = 'fast motion' when at least half the change is at such pixels (the matte follows
     content the flow cannot track - cloth, motion blur), else 'matte jitter' (the plate is steady, the matte moves)."""
-    bt = band[t].numpy()
-    fl = _flow(gray[t - 1], gray[t]) if have_flow else None
+    bt = band[t].cpu().numpy()
+    fl = (flow if flow is not None else _flow(gray[t - 1], gray[t])) if have_flow else None
     prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
     diff = np.abs(a[t] - prev) * bt
     total = float(diff.sum())
@@ -283,35 +442,102 @@ def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, h
                       "grey_threshold": HARD_TRACK_GREY}}
 
 
-def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
-    """Colour agreement per frame (see the module doc). plate (B,H,W,3) and alpha (B,H,W) at QC scale."""
+def colour_frames(B: int, ts: Optional[Sequence[int]] = None) -> List[int]:
+    """The frames colour agreement measures."""
+    return sorted({min(max(int(t), 0), B - 1) for t in ts}) if ts else (
+        list(range(B)) if B <= MAX_PAIRS else sorted({int(round(i * (B - 1) / (MAX_PAIRS - 1))) for i in range(MAX_PAIRS)}))
+
+
+def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequence[int]] = None,
+                     tick: Callable[[int], None] = _no_tick) -> Dict[str, Any]:
+    """Colour agreement per frame (see the module doc). plate (B,H,W,3) and alpha (B,H,W) at QC scale.
+
+    L9.562: the measured frames move to predict()'s GPU once (not per frame and back), their edge bands / trimaps are
+    built in one batch, and the per-frame sums stay on the device until one host sync at the end (was 2 per frame).
+    C2C_COLOUR_BAND_GPU=0 keeps it all on the CPU (the same numbers as before, bit for bit); an OOM measures on the
+    CPU."""
     try:
-        from ..mask_matting._colour_band import predict
+        from ..mask_matting._colour_band import predict, _work_device
     except Exception as e:  # noqa: BLE001 - MaskOps not importable: the other numbers still work
+        tick(len(colour_frames(int(alpha.shape[0]), ts)))          # L9.562 review: the skipped frames still count
         return {"value": None, "level": "info", "why": f"colour model unavailable ({type(e).__name__})"}
+    ticked = [0]
+
+    def counted(n: int = 1) -> None:
+        ticked[0] += int(n)
+        tick(n)
+
+    try:
+        return _colour_agreement(plate, alpha, ts, counted, predict, _work_device(alpha))
+    except RuntimeError as exc:
+        if not is_gpu_oom(exc) or alpha.device.type != "cpu":
+            raise
+        skip = [ticked[0]]                                         # L9.562 review: the retry does not tick twice
+
+        def tick_rest(n: int = 1) -> None:
+            n = int(n)
+            used = min(skip[0], n)
+            skip[0] -= used
+            if n - used > 0:
+                tick(n - used)
+
+        log.warning("[viewer] QC colour agreement: GPU out of memory, measuring on the CPU")
+    # after the except block (its traceback held the failed chunk's tensors), so the cache really empties
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    prev = os.environ.get("C2C_COLOUR_BAND_GPU")
+    os.environ["C2C_COLOUR_BAND_GPU"] = "0"                    # predict() itself picks its device by this switch
+    try:
+        return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
+    finally:
+        if prev is None:
+            os.environ.pop("C2C_COLOUR_BAND_GPU", None)
+        else:
+            os.environ["C2C_COLOUR_BAND_GPU"] = prev
+
+
+def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
     B = int(alpha.shape[0])
     side = max(int(alpha.shape[-1]), int(alpha.shape[-2]))
     r_band = max(2, int(round(AGREE_BAND_FRACTION * side)))
     reach = max(8, int(round(AGREE_REACH_FRACTION * side)))
-    frames = sorted({min(max(int(t), 0), B - 1) for t in ts}) if ts else (
-        list(range(B)) if B <= MAX_PAIRS else sorted({int(round(i * (B - 1) / (MAX_PAIRS - 1))) for i in range(MAX_PAIRS)}))
-    per, wsum, esum = [], 0.0, 0.0
-    for t in frames:
+    frames = colour_frames(B, ts)
+    # L9.562 review: the frames go up in chunks of _QC_GPU_BYTES (alpha, plate, hard mask, band, trimap and predict()'s
+    # temporaries ~16 float32 maps a frame), not all 48 at once; bands / trimaps are per frame, so the same numbers
+    step = len(frames) if getattr(dev, "type", "cpu") == "cpu" else _chunk_frames(
+        int(alpha.shape[-2]), int(alpha.shape[-1]), 64)
+    got = []                                                              # (t, ws, e) as device scalars
+    for c0 in range(0, len(frames), max(1, step)):
         ic_check()
-        a = alpha[t].float()
-        band = edge_band((a > 0.5).float()[None], r_band)[0]
-        tri = torch.where(band, torch.full_like(a, 0.5), (a > 0.5).float())
-        p = predict(plate[t], a, tri, reach)
-        if p is None:
-            continue
-        a_cm, w, _ = p
-        ws = float(w.sum())
-        if ws < 1.0:
-            continue
-        e = float((w * (a - a_cm).abs()).sum())
-        per.append([t, round(e / ws, 4)])
-        wsum += ws
-        esum += e
+        fr = frames[c0:c0 + step]
+        idx = torch.tensor(fr, dtype=torch.long)
+        a_all = alpha[idx].float().to(dev)                                # (F,H,W) - one upload per chunk
+        p_all = plate[idx].to(dev)
+        hard = (a_all > 0.5).float()
+        bands = edge_band(hard, r_band)
+        tris = torch.where(bands, torch.full_like(a_all, 0.5), hard)
+        del bands, hard
+        for j, t in enumerate(fr):
+            ic_check()
+            a = a_all[j]
+            p = predict(p_all[j], a, tris[j], reach)
+            tick(1)
+            if p is None:
+                continue
+            a_cm, w, _ = p
+            # the maps come back and are summed on the CPU in float32, exactly as before L9.562 (a CUDA reduction
+            # sums in another order: last-digit differences could flip agreement_outlier; review 2)
+            got.append((t, w.cpu().sum(), (w * (a - a_cm).abs()).cpu().sum()))
+        del a_all, p_all, tris
+    per, wsum, esum = [], 0.0, 0.0
+    if got:
+        sums = torch.stack([torch.stack([ws, e]).cpu() for _, ws, e in got]).tolist()   # host copies of scalars
+        for (t, _, _), (ws, e) in zip(got, sums):
+            if ws < 1.0:
+                continue
+            per.append([t, round(e / ws, 4)])
+            wsum += ws
+            esum += e
     if not per:
         return {"value": None, "level": "info", "why": "no edge with told-apart colours"}
     out: Dict[str, Any] = {"value": round(esum / wsum, 4), "level": "info", "per_frame": per,
@@ -339,37 +565,106 @@ def agreement_outlier(per: Sequence[Sequence[float]]) -> Optional[Dict[str, Any]
     return None
 
 
+def _band_numbers(a: torch.Tensor, c: Optional[torch.Tensor], radius: int, dev: Optional[torch.device],
+                  budget: Optional[int] = None):
+    """(band on the CPU, coverage, edge detail) - on ``dev`` when given, in frame chunks of ``budget`` bytes (default
+    _QC_GPU_BYTES; L9.562 review: not the whole clip in one upload). The band is per frame (the same bits); coverage
+    is an integer ratio (the same number); edge detail sums the band's gradient energies in float64 (equal to the
+    CPU's float32 mean up to float32 rounding)."""
+    if dev is not None:
+        B, H, W = (int(x) for x in a.shape)
+        step = _chunk_frames(H, W, 48, budget)                 # a, c, band, ~9 float32 temporaries a frame
+        bands, n_sel, n_hit, n_band, e_c, e_a = [], 0, 0, 0, 0.0, 0.0
+        for s0 in range(0, B, step):
+            ic_check()
+            ac = a[s0:s0 + step].to(dev)
+            if c is None:
+                bands.append(edge_band((ac > 0.5).float(), radius).cpu())
+                continue
+            cc = c[s0:s0 + step].to(dev)
+            band = edge_band(cc, radius)
+            sel = cc > 0.5
+            st = torch.stack([sel.sum(), ((ac > 0.5) & sel).sum(), band.sum()])
+            es = torch.stack([_grad_energy(sel.float())[band].sum(dtype=torch.float64),
+                              _grad_energy(ac)[band].sum(dtype=torch.float64)])
+            k = st.cpu().tolist()
+            e = es.cpu().tolist()
+            n_sel, n_hit, n_band = n_sel + int(k[0]), n_hit + int(k[1]), n_band + int(k[2])
+            e_c, e_a = e_c + e[0], e_a + e[1]
+            bands.append(band.cpu())
+            del ac, cc, band, sel
+        band_all = torch.cat(bands) if bands else torch.zeros((0, H, W), dtype=torch.bool)
+        if c is None:
+            return band_all, None, None
+        cv = (float(n_hit) / n_sel) if n_sel else None
+        ed = None
+        if n_band:
+            ec = e_c / n_band
+            if ec > 1e-9:
+                ed = (e_a / n_band) / ec
+        return band_all, cv, ed
+    if c is None:
+        return edge_band((a > 0.5).float(), radius).cpu(), None, None
+    band = edge_band(c, radius)
+    return band.cpu(), coverage(a, c), edge_detail(a, c, band)
+
+
 def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Tensor] = None,
-            ts: Optional[Sequence[int]] = None) -> Dict[str, Any]:
-    """The three QC numbers with their levels. ``plate`` (B,H,W,3), ``alpha`` / ``coarse`` (B,H,W) of the same B."""
+            ts: Optional[Sequence[int]] = None, progress: Optional[Callable[[float], None]] = None) -> Dict[str, Any]:
+    """The three QC numbers with their levels. ``plate`` (B,H,W,3), ``alpha`` / ``coarse`` (B,H,W) of the same B.
+
+    L9.562: ``progress(fraction)`` is called as the measured pairs / frames finish (default: a ComfyUI progress bar);
+    one info log line with the time. The band maps run on the GPU when there is one (C2C_MORPH_GPU=0: CPU)."""
+    t0 = time.perf_counter()
+    ts = list(ts) if ts is not None else None
     a = _to_bhw(alpha)
     B, H, W = (int(s) for s in a.shape)
+    n_pairs = len(ts if ts is not None else pairs(B))
+    tick = _Ticker(1 + n_pairs + len(colour_frames(B, ts)), progress)
     hw = _scale(H, W)
     a = _resize_bhw(a, hw)
     p = _resize_image(plate[:B], hw)
     radius = max(2, int(round(BAND_FRACTION * max(hw))))
     out: Dict[str, Any] = {"scale": list(hw)[::-1], "band_px": radius, "frames": B}
-    if coarse is None or coarse.numel() == 0:
-        out["coverage"] = {"value": None, "level": "n/a", "why": "no coarse mask"}
-        out["edge_detail"] = {"value": None, "level": "n/a", "why": "no coarse mask"}
-        band = edge_band((a > 0.5).float(), radius)
-    else:
+    c = None
+    if coarse is not None and coarse.numel() > 0:
         c = _resize_bhw(_to_bhw(coarse)[:B], hw)
         if c.shape[0] == 1 and B > 1:
             c = c.expand(B, -1, -1)
-        band = edge_band(c, radius)
-        cv = coverage(a, c)
-        ed = edge_detail(a, c, band)
+    dev = _qc_device(a)
+    oom = False
+    try:
+        band, cv, ed = _band_numbers(a, c, radius, dev)
+    except RuntimeError as exc:                       # OOM on the GPU: the same numbers on the CPU
+        if dev is None or not is_gpu_oom(exc):
+            raise
+        log.warning("[viewer] QC band: GPU out of memory, measuring on the CPU")
+        oom = True
+    if oom:                                           # after the except block, so the cache really empties
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        dev = None
+        band, cv, ed = _band_numbers(a, c, radius, None)
+    if c is None:
+        out["coverage"] = {"value": None, "level": "n/a", "why": "no coarse mask"}
+        out["edge_detail"] = {"value": None, "level": "n/a", "why": "no coarse mask"}
+    else:
         out["coverage"] = {"value": cv, "level": level("coverage", cv)}
         out["edge_detail"] = {"value": ed, "level": level("edge_detail", ed)}
-    fl = flicker(p, a, band, ts)
+    tick(1)
+    fl = flicker(p, a, band, ts, tick=tick)
     out["flicker"] = {**fl, "level": level("flicker", fl["value"])}
     if fl["value"] is None:
         out["flicker"]["why"] = "one frame" if B < 2 else "no edge in the measured frames"
     try:  # L9.552: info only - a failure here never costs the three numbers above
-        out["colour_agreement"] = colour_agreement(p, a, ts)
+        out["colour_agreement"] = colour_agreement(p, a, ts, tick=tick)
     except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "InterruptProcessingException":
+            raise
         out["colour_agreement"] = {"value": None, "level": "info", "why": f"failed ({type(e).__name__})"}
+    tick.finish()
+    log.info("[viewer] QC %d frames (%dx%d, %d pairs) on %s in %.2f s", B, hw[1], hw[0], fl.get("pairs") or 0,
+             "GPU" if dev is not None else "CPU", time.perf_counter() - t0)
     return out
 
 
