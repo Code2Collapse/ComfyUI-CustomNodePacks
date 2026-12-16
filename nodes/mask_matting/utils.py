@@ -571,11 +571,19 @@ def _morph_pool(x: torch.Tensor, k: int, mode: str) -> torch.Tensor:
     if pad >= h or pad >= w:
         pad_mode = "replicate"
     x_padded = F.pad(x, (pad, pad, pad, pad), mode=pad_mode)
+    # L9.547 triage #17: a square window's max = the max along rows, then along columns. Two 1-D pools cost O(k) per
+    # pixel instead of O(k^2) and give the same values bit for bit (max is exact). Measured at 1920 px on CPU: one
+    # dilation was 0.55 s (k=8) / 4.5 s (k=24) / 17 s (k=48) per frame - it, not the optical flow, made
+    # motion_blur_band slow.
     if mode == "max":
-        return F.max_pool2d(x_padded, kernel_size=size, stride=1, padding=0)
-    return 1.0 - F.max_pool2d(
-        1.0 - x_padded, kernel_size=size, stride=1, padding=0,
-    )
+        return _sep_max_pool(x_padded, size)
+    return 1.0 - _sep_max_pool(1.0 - x_padded, size)
+
+
+def _sep_max_pool(x: torch.Tensor, size: int) -> torch.Tensor:
+    """size x size max pool (stride 1, no padding) as a row pass then a column pass."""
+    x = F.max_pool2d(x, kernel_size=(1, size), stride=1, padding=0)
+    return F.max_pool2d(x, kernel_size=(size, 1), stride=1, padding=0)
 
 
 def morph_erode(mask: torch.Tensor, radius: int) -> torch.Tensor:
