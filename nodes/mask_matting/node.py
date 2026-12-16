@@ -652,6 +652,15 @@ def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feathe
         cut = out
         out = _hard_rebinarise(out, four, edge_threshold)                # L9.567: the cut is a soft layer sum
         if out is not cut:
+            # mask (-> comp_mask) and trimap follow the cut (_parts_stage kept them where the SOFT cut was > 0);
+            # re-apply that rule to the re-thresholded alpha so mask = 1 never sits where alpha was cut to 0
+            a = out[1]
+            out = list(out)
+            for i in (0, 3):
+                t = out[i] if len(out) > i else None
+                if isinstance(t, torch.Tensor) and isinstance(a, torch.Tensor) and tuple(t.shape) == tuple(a.shape):
+                    out[i] = torch.where((a > 0).to(t.device), t, torch.zeros((), dtype=t.dtype, device=t.device))
+            out = tuple(out)
             out = _rebuild_alpha_derived(out, cut[1] if len(cut) > 1 else None, image, rebuild)
     if parts is not None and not _parts_sapiens2.geo_is_off(parts.get("geometry_layers")):
         _geometry_stage(out, image, parts)                               # L9.560 slice 2 (off never enters)
