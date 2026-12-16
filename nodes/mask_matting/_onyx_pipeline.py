@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from .utils import (
+    _morph_device,
     free_vram,
     max_pool2d_exact,
     morph_dilate,
@@ -811,34 +812,64 @@ def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band
     O, B, H, W = coarse_obhw.shape
     band = band_px(H, W, band_scale)
     out = torch.empty((O, B, H, W), dtype=torch.float32, device=coarse_obhw.device)
-    for s in range(0, B, TRIMAP_CHUNK):
+    # L9.547 perf: a big CPU stack is computed on the GPU, a VRAM-bounded chunk at a time (compare / max / where /
+    # x0.5 / add on {0, 0.5, 1} are exact, so the trimap is bit-identical; the chunk size never changes the values,
+    # the motion test reads one frame either side of any chunk).
+    dev = _morph_device(coarse_obhw)
+    src = coarse_obhw
+    chunk = TRIMAP_CHUNK
+    if dev is not None:
+        chunk = max(1, min(TRIMAP_CHUNK, _TRIMAP_GPU_BYTES // max(1, O * H * W * 4 * 6)))
+    for s in range(0, B, chunk):
         _ic_check()  # Stop within one chunk
-        e = min(B, s + TRIMAP_CHUNK)
+        e = min(B, s + chunk)
         n = e - s
-        flat = (coarse_obhw[:, s:e] > 0.5).float().reshape(O * n, 1, H, W)
-        fg = morph_erode(flat, band).reshape(O, n, H, W)
-        unknown = (morph_dilate(flat, band).reshape(O, n, H, W) - fg).clamp(0, 1)
-        if hard_edge_band:
-            nb = min(band, HARD_EDGE_BAND_PX)
-            fg2 = morph_erode(flat, nb).reshape(O, n, H, W)
-            unk2 = (morph_dilate(flat, nb).reshape(O, n, H, W) - fg2).clamp(0, 1)
-            lo, hi = max(0, s - 1), min(B, e + 1)
-            f4 = (coarse_obhw[:, lo:hi] > 0.5).float()
-            moved = torch.zeros_like(f4)
-            if hi - lo > 1:
-                d = (f4[:, 1:] != f4[:, :-1]).float()
-                moved[:, 1:] = torch.maximum(moved[:, 1:], d)
-                moved[:, :-1] = torch.maximum(moved[:, :-1], d)
-            moved = moved[:, s - lo:s - lo + n].reshape(O * n, 1, H, W)
-            moving = morph_dilate(morph_erode(moved, HARD_EDGE_JITTER_PX),
-                                  band + HARD_EDGE_JITTER_PX).reshape(O, n, H, W) > 0.5
-            del f4, moved
-            fg = torch.where(moving, fg, fg2)
-            unknown = torch.where(moving, unknown, unk2)
-            del fg2, unk2, moving
-        out[:, s:e] = (fg + unknown * 0.5).clamp(0, 1)
-        del flat, fg, unknown
+        if dev is not None:
+            lo_, hi_ = max(0, s - 1), min(B, e + 1)
+            try:
+                res = _trimap_chunk(src[:, lo_:hi_].to(dev), s - lo_, n, band, hard_edge_band, O, H, W)
+                out[:, s:e] = res.cpu()
+                del res
+                continue
+            except torch.cuda.OutOfMemoryError:
+                free_vram()                                # fall through: this chunk on the CPU, same values
+        out[:, s:e] = _trimap_chunk(src, s, n, band, hard_edge_band, O, H, W)
     return out
+
+
+#: L9.547 perf: VRAM budget for one GPU trimap chunk (about six (O, n, H, W) float temporaries live at once)
+_TRIMAP_GPU_BYTES = 1 << 30
+
+
+def _trimap_chunk(coarse_obhw: torch.Tensor, s: int, n: int, band: int, hard_edge_band: bool, O: int, H: int,
+                  W: int) -> torch.Tensor:
+    """trimap_resaware for frames s..s+n of ``coarse_obhw`` (which may hold one extra frame either side)."""
+    B = coarse_obhw.shape[1]
+    e = s + n
+    flat = (coarse_obhw[:, s:e] > 0.5).float().reshape(O * n, 1, H, W)
+    fg = morph_erode(flat, band).reshape(O, n, H, W)
+    unknown = (morph_dilate(flat, band).reshape(O, n, H, W) - fg).clamp(0, 1)
+    if hard_edge_band:
+        nb = min(band, HARD_EDGE_BAND_PX)
+        fg2 = morph_erode(flat, nb).reshape(O, n, H, W)
+        unk2 = (morph_dilate(flat, nb).reshape(O, n, H, W) - fg2).clamp(0, 1)
+        lo, hi = max(0, s - 1), min(B, e + 1)
+        f4 = (coarse_obhw[:, lo:hi] > 0.5).float()
+        moved = torch.zeros_like(f4)
+        if hi - lo > 1:
+            d = (f4[:, 1:] != f4[:, :-1]).float()
+            moved[:, 1:] = torch.maximum(moved[:, 1:], d)
+            moved[:, :-1] = torch.maximum(moved[:, :-1], d)
+        moved = moved[:, s - lo:s - lo + n].reshape(O * n, 1, H, W)
+        moving = morph_dilate(morph_erode(moved, HARD_EDGE_JITTER_PX),
+                              band + HARD_EDGE_JITTER_PX).reshape(O, n, H, W) > 0.5
+        del f4, moved
+        fg = torch.where(moving, fg, fg2)
+        unknown = torch.where(moving, unknown, unk2)
+        del fg2, unk2, moving
+    res = (fg + unknown * 0.5).clamp(0, 1)
+    del flat, fg, unknown
+    return res
 
 
 def frame_motion_px(img_bhwc: torch.Tensor) -> List[np.ndarray]:
