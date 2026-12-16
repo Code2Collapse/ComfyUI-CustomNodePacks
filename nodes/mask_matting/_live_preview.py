@@ -9,7 +9,8 @@ Event ``c2c.mask_matting.live`` (PromptServer.send_sync, to the client that queu
      "width": 640, "height": 360, "image": "data:image/jpeg;base64,..."}
 "image"/"width"/"height" are absent on a count-only event (a backend whose per-frame matte is not reachable).
 
-Budgets: at most one event per MIN_INTERVAL_S (fake-clock tested), at most one frame per event (the newest finished),
+Budgets: at most one event per MIN_INTERVAL_S (fake-clock tested) - except the pass's last frame ("N / N"), which is
+always sent (L9.562: the viewer used to stop on an older frame and count), at most one frame per event (the newest finished),
 long side <= MAX_SIDE (<= the viewer's proxy size). The frame is area-downscaled on its own device, so the only extra
 device work is one proxy-size frame moved to the CPU per event; frames between events are only referenced, never
 copied.
@@ -105,6 +106,7 @@ class LivePreview:
         self.last_sent = float("-inf")
         self.broken = False
         self.sent = 0
+        self._prev_done: Dict[Any, int] = {}           # (stage, label) -> the last reported done count
 
     def fail(self, where: str, exc: BaseException) -> None:
         if not self.broken:
@@ -117,8 +119,19 @@ class LivePreview:
     def report(self, stage: str, done: int, total: int, *, frame_index: Optional[int] = None, frame: Any = None,
                label: str = "") -> bool:
         """O(1) unless an event is due. ``frame``: the newest finished frame's matte ([H,W] or [O,H,W], tensor or
-        numpy, any device) or a zero-argument callable returning it. Returns True when an event was sent."""
-        if not self.due():
+        numpy, any device) or a zero-argument callable returning it. Returns True when an event was sent. The last
+        frame of a pass (the call where done first reaches total) is sent even inside the throttle window (L9.562);
+        later calls at done >= total (a loop that runs again over seen frames) are throttled as before."""
+        if self.broken:
+            return False
+        try:
+            key = (str(stage), str(label or ""))
+            prev = self._prev_done.get(key, 0)
+            self._prev_done[key] = int(done)
+            final = int(total) > 0 and int(done) >= int(total) > prev
+        except Exception:  # noqa: BLE001
+            final = False
+        if not final and not self.due():
             return False
         try:
             now = self.clock()

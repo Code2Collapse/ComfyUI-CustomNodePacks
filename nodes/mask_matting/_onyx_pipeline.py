@@ -10,6 +10,7 @@ except ImportError:  # imported stand-alone
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -29,6 +30,39 @@ from .utils import (
 )
 
 logger = logging.getLogger("MEC.MaskOps.Onyx")
+
+
+class _Progress:
+    """L9.562: ComfyUI's progress bar for the ONYX stages after tracking (cut subtraction, trimaps, the matte per
+    object-frame, post refine, stabilise), so the node's bar keeps moving. A no-op outside ComfyUI."""
+
+    def __init__(self, total: int):
+        self.total = max(1, int(total))
+        self.done = 0
+        try:
+            from comfy.utils import ProgressBar
+            self.pb = ProgressBar(self.total)
+        except Exception:  # noqa: BLE001 - outside ComfyUI
+            self.pb = None
+
+    def add(self, n: int) -> None:
+        """More units of work (a stage that learns its size when it starts)."""
+        self.total += max(0, int(n))
+
+    def step(self, n: int = 1) -> None:
+        self.done = min(self.total, self.done + int(n))
+        if self.pb is not None:
+            try:
+                self.pb.update_absolute(self.done, self.total)
+            except Exception:  # noqa: BLE001 - progress never fails the render
+                self.pb = None
+
+
+def _stage_done(name: str, t0: float, detail: str = "") -> float:
+    """One timed info line per stage ("[MaskOps] cut subtraction: 10 cuts x 17 frames in 1.2 s"); returns now."""
+    now = time.perf_counter()
+    logger.info("[MaskOps] %s: %sin %.2f s", name, (detail + " ") if detail else "", now - t0)
+    return now
 
 MAX_OBJECTS = 16
 _TILE_OVERLAP = 128
@@ -440,6 +474,17 @@ def _output_mask_at(masks, j: int) -> np.ndarray:
     return np.asarray(m)
 
 
+def _put_mask(dst: torch.Tensor, arr: np.ndarray, H: int, W: int) -> None:
+    """dst (H, W) float32 <- one tracker mask, in place. L9.562 perf: one copy (``copy_`` casts bool / float64 the way
+    ``astype(np.float32)`` did) instead of an astype copy plus an assignment copy; a mask of another size is
+    resampled onto the plate (bilinear, > 0.5) as before."""
+    m = torch.from_numpy(np.ascontiguousarray(arr))
+    if tuple(m.shape) != (H, W):
+        import torch.nn.functional as F
+        m = (F.interpolate(m.float()[None, None], size=(H, W), mode="bilinear", align_corners=False)[0, 0] > 0.5)
+    dst.copy_(m)
+
+
 def seed_all_objects(
     model,
     state,
@@ -624,26 +669,15 @@ def propagate_objects(
             if extra and oid in extra and oid not in id_to_idx:
                 if frame_idx in extra_seen[oid] or not (0 <= frame_idx < B):
                     continue
-                m = torch.from_numpy(_output_mask_at(masks, j).astype(np.float32))
-                if tuple(m.shape) != (H, W):
-                    import torch.nn.functional as F
-                    m = (F.interpolate(m[None, None], size=(H, W), mode="bilinear",
-                                       align_corners=False)[0, 0] > 0.5).float()
-                extra[oid][frame_idx] = m
+                _put_mask(extra[oid][frame_idx], _output_mask_at(masks, j), H, W)
                 extra_seen[oid].add(frame_idx)
                 continue
             if oid not in id_to_idx:
                 continue
             oi = id_to_idx[oid]
-            m = torch.from_numpy(_output_mask_at(masks, j).astype(np.float32))
-            if tuple(m.shape) != (H, W):
-                # SAM3 hands masks back at video resolution; anything else
-                # (a low-res tracker output) is resampled onto the plate
-                # rather than crashing the whole run.
-                import torch.nn.functional as F
-                m = (F.interpolate(m[None, None], size=(H, W), mode="bilinear",
-                                   align_corners=False)[0, 0] > 0.5).float()
-            target[oi, frame_idx] = m
+            # SAM3 hands masks back at video resolution; anything else (a low-res tracker output) is resampled onto
+            # the plate rather than crashing the whole run (_put_mask)
+            _put_mask(target[oi, frame_idx], _output_mask_at(masks, j), H, W)
             seen[oi, frame_idx] = True
             sc = _output_prob_at(probs, j)
             if sc is not None:
@@ -1051,6 +1085,7 @@ def refine_object_tiled(
     coarse_obhw: torch.Tensor,
     *,
     matte_tile: int,
+    progress: Optional[_Progress] = None,
 ) -> torch.Tensor:
     O, B, H, W = trimap_obhw.shape
     out = torch.zeros_like(coarse_obhw)
@@ -1064,6 +1099,8 @@ def refine_object_tiled(
                 coarse_obhw[o, b],
                 matte_tile=matte_tile,
             )
+            if progress is not None:                       # L9.562: one step per object-frame
+                progress.step()
     return out.clamp(0, 1)
 
 
@@ -1079,6 +1116,7 @@ def stabilise_alpha_unknown(
     out = alpha_obhw.clone()
     O = alpha_obhw.shape[0]
     for o in range(O):
+        _ic_check()  # L9.562: Stop between objects
         med = temporal_alpha_median(alpha_obhw[o])
         unk = (trimap_obhw[o] > 0.25) & (trimap_obhw[o] < 0.75)
         out[o] = torch.where(unk, med, alpha_obhw[o])
@@ -1449,6 +1487,18 @@ def subtract_cut_objects(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Seque
     report row as ``union_dropped`` [[frame, union overlap before the drop], ...]."""
     if not cut_objs:
         return coarse, []
+    dev = _cut_device(coarse)
+    if dev is not None:                                    # L9.562 perf: the whole subtraction on the GPU, chunked
+        try:
+            res = _subtract_cut_objects_dev(coarse, scene, cut_objs, tracks, dev)
+        except RuntimeError as exc:
+            if not is_gpu_oom(exc):
+                raise
+            free_vram()
+            logger.info("[MaskOps] cut subtraction: GPU out of memory, using the CPU path")
+            res = None
+        if res is not None:
+            return res
     idx = {o.id: i for i, o in enumerate(_enabled_objects(scene))}
     report = []
     by_target: Dict[int, List[Tuple[torch.Tensor, Dict[str, Any]]]] = {}
@@ -1503,6 +1553,176 @@ def _union_guard(planes: List[torch.Tensor], rows: List[Dict[str, Any]], subject
             planes[j][t] = 0.0
             rows[j].setdefault("union_dropped", []).append([t, round(cov, 3)])
             cov = _cover()
+
+
+#: L9.562 perf: VRAM budget for one frame chunk of the GPU cut subtraction (subject, cut planes, result)
+_CUT_GPU_BYTES = 768 << 20
+#: L9.562 perf: the binarised cut planes of one subject are kept on the GPU between the count pass and the apply pass
+#: (one host->device copy per cut instead of two) while they fit in this many bytes
+_CUT_GPU_CACHE_BYTES = 2 << 30
+
+
+def _cut_device(coarse: torch.Tensor) -> Optional[torch.device]:
+    """The GPU for subtract_cut_objects, or None (CPU path): a big CPU float clip with CUDA, ComfyUI not in --cpu
+    mode, C2C_MORPH_GPU not 0 (the same switch as the morphology / guard-count offload)."""
+    return _morph_device(coarse)
+
+
+def _guard_decide(areas: Sequence[int], s_areas: Sequence[int], inters: Sequence[int], seed_area: float, frame: int,
+                  B: int, H: int, W: int) -> Tuple[List[List[Any]], int, bool]:
+    """guard_cut_track's decisions from exact per-frame pixel counts: (rejected [[t, why]], tracked frames, local)."""
+    frame_area = float(H * W)
+    rejected: List[List[Any]] = []
+    tracked = 0
+    for t in range(B):
+        if t == frame:
+            continue
+        area = float(areas[t])
+        if area < 1.0:
+            continue
+        tracked += 1
+        why = None
+        if area > CUT_GROW_MAX * seed_area or area >= CUT_FRAME_MAX * frame_area:
+            why = "area"
+        else:
+            s_area = float(s_areas[t])
+            if s_area >= CUT_SUBJECT_MIN_AREA and float(inters[t]) / s_area >= CUT_SUBJECT_OVERLAP_MAX:
+                why = "subject"
+        if why:
+            rejected.append([t, why])
+    local = tracked > 0 and len(rejected) / tracked >= CUT_REJECT_LOCAL
+    return rejected, tracked, local
+
+
+def _subtract_cut_objects_dev(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Sequence[Dict[str, Any]],
+                              tracks: Dict[int, torch.Tensor], dev: torch.device
+                              ) -> Optional[Tuple[torch.Tensor, List[Dict[str, Any]]]]:
+    """subtract_cut_objects on ``dev`` in frame chunks: the same report and the same result bit for bit (every
+    decision uses the same integer pixel counts; the planes are 0/1, so subject * (1 - cut) is exact either way).
+    Pass 1 counts cut area, subject area and overlap per frame (no host sync inside the loop, one per subject);
+    guard_cut_track's decisions follow from them; pass 2 builds the guarded planes, runs the per-frame union guard
+    and writes subject * (1 - union) back on coarse's device. None = an input the CPU path handles (odd shapes)."""
+    O, B, H, W = (int(v) for v in coarse.shape)
+    idx = {o.id: i for i, o in enumerate(_enabled_objects(scene))}
+    HW = H * W
+    jobs: List[Dict[str, Any]] = []
+    for c in cut_objs:
+        if c["target"] not in idx:
+            continue
+        tr = tracks[c["id"]]
+        sd_np = (np.asarray(c["seed"], np.float32) >= 0.5)
+        if tuple(tr.shape) != (B, H, W) or tuple(sd_np.shape) != (H, W) or not (0 <= int(c["frame"]) < B):
+            return None                                    # the CPU path keeps its own behaviour for these
+        jobs.append({"c": c, "oi": idx[c["target"]], "sd": sd_np})
+    by_target: Dict[int, List[Dict[str, Any]]] = {}
+    for jb in jobs:
+        by_target.setdefault(jb["oi"], []).append(jb)
+    out = coarse.clone()
+    rows: Dict[int, Dict[str, Any]] = {}
+    for oi, items in by_target.items():
+        J = len(items)
+        step = max(1, int(_CUT_GPU_BYTES // max(1, HW * (24 + 3 * J))))
+        cache: Optional[Dict[Tuple[int, int], torch.Tensor]] = {} if J * B * HW <= _CUT_GPU_CACHE_BYTES else None
+        # pass 1: exact counts on the device
+        a_parts: List[List[torch.Tensor]] = [[] for _ in range(J)]
+        i_parts: List[List[torch.Tensor]] = [[] for _ in range(J)]
+        s_parts: List[torch.Tensor] = []
+        for c0 in range(0, B, step):
+            _ic_check()                                    # Stop within one chunk
+            sb = coarse[oi, c0:c0 + step].to(dev, non_blocking=True) >= 0.5
+            s_parts.append(sb.flatten(1).sum(1))
+            for j, jb in enumerate(items):
+                eb = tracks[jb["c"]["id"]][c0:c0 + step].to(dev, non_blocking=True) >= 0.5
+                a_parts[j].append(eb.flatten(1).sum(1))
+                i_parts[j].append((eb & sb).flatten(1).sum(1))
+                if cache is not None:
+                    cache[(j, c0)] = eb
+                del eb
+            del sb
+        counts = torch.stack([torch.cat(s_parts)] + [torch.cat(p) for p in a_parts] + [torch.cat(p) for p in i_parts])
+        counts = counts.cpu().tolist()                     # the one host sync of pass 1
+        s_areas = counts[0]
+        for j, jb in enumerate(items):
+            c = jb["c"]
+            f = int(c["frame"])
+            sd = torch.from_numpy(jb["sd"].astype(np.float32))
+            seed_area = float(sd.sum())
+            rejected, tracked, local = _guard_decide(counts[1 + j], s_areas, counts[1 + J + j], seed_area, f, B, H, W)
+            info: Dict[str, Any] = {"seed_area": int(seed_area), "tracked_frames": tracked, "rejected": rejected,
+                                    "local_only": local}
+            skip = bool(c.get("skip_seed_frame"))
+            if skip:
+                info = {**info, "seed_frame_kept": True}
+            jb["zero"] = {int(t) for t, _ in rejected}
+            jb["local"], jb["skip"], jb["f"] = local, skip, f
+            jb["sd_dev"] = torch.from_numpy(jb["sd"]).to(dev)
+            jb["row"] = {"obj_id": c["id"], "target": c["target"], "cuts": list(c["cuts"]), **info}
+            rows[id(c)] = jb["row"]
+        # pass 2: the guarded planes, the union guard, subject * (1 - union)
+        for c0 in range(0, B, step):
+            _ic_check()                                    # Stop within one chunk
+            c1 = min(B, c0 + step)
+            n = c1 - c0
+            subj = coarse[oi, c0:c1].to(dev, non_blocking=True)
+            sb = subj >= 0.5
+            planes = []
+            for j, jb in enumerate(items):
+                eb = cache.pop((j, c0)) if cache is not None else \
+                    tracks[jb["c"]["id"]][c0:c1].to(dev, non_blocking=True) >= 0.5
+                if jb["local"]:
+                    eb = torch.zeros_like(eb)
+                else:
+                    for t in jb["zero"]:
+                        if c0 <= t < c1:
+                            eb[t - c0] = False
+                f = jb["f"]
+                if c0 <= f < c1:
+                    eb[f - c0] = False if jb["skip"] else jb["sd_dev"]
+                planes.append(eb)
+            if J > 1:
+                _union_guard_dev(planes, [jb["row"] for jb in items], sb, c0, n)
+            cut = planes[0]
+            for p in planes[1:]:
+                cut = cut | p
+            out[oi, c0:c1] = (subj * (1.0 - cut.float())).to(out.device)
+            del subj, sb, planes, cut
+    report = [rows[id(jb["c"])] for jb in jobs]
+    return out, report
+
+
+def _union_guard_dev(planes: List[torch.Tensor], rows: List[Dict[str, Any]], sb: torch.Tensor, c0: int,
+                     n: int) -> None:
+    """_union_guard on one frame chunk of bool planes (each (n, H, W) on the device), in place. The per-frame counts
+    come back in one host sync; only a frame whose union covers too much of the subject is looked at again."""
+    P = torch.stack(planes)                                # [J, n, H, W] bool
+    s_area = sb.flatten(1).sum(1)
+    anyj = P.flatten(2).any(2)
+    inter = (P & sb).flatten(2).sum(2)
+    cov = (P.any(0) & sb).flatten(1).sum(1)
+    J = len(planes)
+    stats = torch.cat([s_area[None], cov[None], anyj.long(), inter]).cpu().tolist()
+    del P
+    s_list, c_list = stats[0], stats[1]
+    any_l, int_l = stats[2:2 + J], stats[2 + J:2 + 2 * J]
+    for k in range(n):
+        s_a = float(s_list[k])
+        if s_a < CUT_SUBJECT_MIN_AREA:
+            continue
+        live = [j for j in range(J) if any_l[j][k]]
+        if len(live) < 2:
+            continue
+        cv = float(c_list[k]) / s_a
+        if cv < CUT_SUBJECT_OVERLAP_MAX:
+            continue
+        live.sort(key=lambda j: (-float(int_l[j][k]), j))
+        while live and cv >= CUT_SUBJECT_OVERLAP_MAX:
+            j = live.pop(0)
+            planes[j][k] = False
+            rows[j].setdefault("union_dropped", []).append([c0 + k, round(cv, 3)])
+            u = torch.zeros_like(sb[k])
+            for jj in live:
+                u |= planes[jj][k]
+            cv = float(int((u & sb[k]).sum())) / s_a
 
 
 #: L9.547 P0CUT: the seed frame's alpha must overlap the viewer's seed at least this much (IoU), or the seed is enforced
@@ -1690,6 +1910,8 @@ def run_onyx_pipeline(
             )
         seg_one_fn = seg_inst._seg_one
 
+    t_track = time.perf_counter()
+    prog = _Progress(0)
     pils = _frames_to_pil(img_bhwc)
     state = model.init_state(
         resource_path=pils,
@@ -1746,9 +1968,13 @@ def run_onyx_pipeline(
             model, state, scene, B=B, H=H, W=W, merge_info=merge_info, seed_masks=seed_masks,
             **({"extra": cut_tracks} if cut_tracks else {}),
         )
+        t_cut = _stage_done("tracking", t_track, f"{len(enabled)} objects + {len(cut_objs)} cuts x {int(B)} frames")
         if cut_objs:
+            prog.add(1)
             coarse, cut_report = subtract_cut_objects(coarse, scene, cut_objs, cut_tracks)
             pipeline_info["cut_tracking"] = cut_report
+            _stage_done("cut subtraction", t_cut, f"{len(cut_objs)} cuts x {int(B)} frames")
+            prog.step()
         _sfw = merge_info.pop("start_frame_window", None)
         if _sfw:                                           # L9.547 XC#3
             pipeline_info["start_frame_window"] = _sfw
@@ -1794,7 +2020,7 @@ def run_onyx_pipeline(
         post_refine=post_refine, matter_instance=matter_instance,
         external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
                 motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band,
-                colour_band_matte=colour_band_matte)
+                colour_band_matte=colour_band_matte, progress=prog)
     alpha_o, qc = seed_fidelity_gate(alpha_o, scene, gate_masks, band_px(H, W, band_scale))
     if qc:
         edge_info["qc"] = qc
@@ -1823,21 +2049,32 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,
                auto_download, band_scale, matte_tile, temporal_stabilise, post_refine, matter_instance,
                external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False,
-               hard_edge_band=False, colour_band_matte=False):
+               hard_edge_band=False, colour_band_matte=False, progress: Optional[_Progress] = None):
     """The edge stage: per-object trimaps, the matter (tiled), temporal stabilising. Returns (alpha_o, trimaps,
-    info); info carries the model-free matter note when the chosen matter is not installed."""
+    info); info carries the model-free matter note when the chosen matter is not installed. ``progress`` (L9.562):
+    the node's progress bar, one step per stage and per matted object-frame; each stage logs its time."""
     info: Dict[str, Any] = {}
+    O = int(coarse.shape[0])
+    mat_key = (matter_key or "none").split("  [")[0].strip()
+    if progress is None:
+        progress = _Progress(0)
+    progress.add(3 + (1 if motion_blur_band and B > 1 else 0) + (1 if colour_band_matte else 0)
+                 + (O * int(B) if (matter_instance is not None or mat_key not in ("none", "")) else 0))
+    t0 = time.perf_counter()
     trimaps = trimap_resaware(coarse, band_scale, hard_edge_band=hard_edge_band) if hard_edge_band else \
         trimap_resaware(coarse, band_scale)
     if hard_edge_band:
         info["hard_edge_band"] = {"px": HARD_EDGE_BAND_PX}
+    t0 = _stage_done("trimaps", t0, f"{O} objects x {int(B)} frames")
+    progress.step()
     if motion_blur_band and B > 1:
         trimaps, info["motion_blur_band"] = widen_band_for_motion(trimaps, coarse, img_bhwc, band_scale)
+        t0 = _stage_done("motion-blur band", t0, f"{int(B)} frames")
+        progress.step()
     if external_trimap is not None:
         trimaps = _apply_external_trimap(trimaps, external_trimap, B)
         info["trimap_source"] = "external_trimap"
 
-    mat_key = (matter_key or "none").split("  [")[0].strip()
     if matter_instance is not None:
         matter = matter_instance
     elif mat_key not in ("none", ""):
@@ -1868,22 +2105,35 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
     else:
         matter = None
 
+    t0 = time.perf_counter()                          # the model load is not the matte stage
     if matter is not None:
         alpha_o = refine_object_tiled(
-            matter, img_bhwc, trimaps, coarse, matte_tile=int(matte_tile),
+            matter, img_bhwc, trimaps, coarse, matte_tile=int(matte_tile), progress=progress,
         )
+        t0 = _stage_done("matte", t0, f"{_label_of(matter)}, {O} objects x {int(B)} frames")
     else:
         alpha_o = coarse.clone()
     alpha_o = _post_refine(img_bhwc, alpha_o, post_refine, refine_radius, refine_iterations)
     if post_refine in ("guided", "crf", "crf+guided"):
         info["post_refine"] = {"mode": post_refine, "radius": int(refine_radius), "iterations": int(refine_iterations)}
+        t0 = _stage_done("post refine", t0, f"{post_refine}, {O} objects")
+    progress.step()
     if colour_band_matte:                             # L9.550 (experimental, opt-in): band alpha from local colours
         from ._colour_band import colour_band_matte as _cbm
         alpha_o, info["colour_band_matte"] = _cbm(img_bhwc, alpha_o, trimaps, COLOUR_BAND_MAX_RADIUS,
                                                     motion=frame_motion_px(img_bhwc) if B > 1 else None)
+        t0 = _stage_done("colour band", t0, f"{O} objects x {int(B)} frames")
+        progress.step()
 
     alpha_o = stabilise_alpha_unknown(alpha_o, trimaps, enabled=bool(temporal_stabilise))
+    if temporal_stabilise:
+        _stage_done("temporal stabilise", t0, f"{O} objects x {int(B)} frames")
+    progress.step()
     return alpha_o, trimaps, info
+
+
+def _label_of(matter) -> str:
+    return str(getattr(matter, "KEY", "") or type(matter).__name__)
 
 
 def _post_refine(img_bhwc, alpha_o, mode, radius, iterations):
