@@ -39,15 +39,16 @@ export const CARD_WIDGET = "c2c_widget_card";
 const STYLE_ID = "c2c-ui-widget-card-v1";
 
 const CSS = `
-.c2c-card{position:relative;box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:${ROW_GAP}px;
-  padding:${CARD_PAD + 1}px 8px;overflow:hidden;border-radius:8px;
+.dom-widget:has(> .c2c-card){pointer-events:none !important;user-select:none}
+.c2c-card{position:relative;box-sizing:border-box;width:calc(100% - 9px);margin-left:9px;display:flex;flex-direction:column;gap:${ROW_GAP}px;
+  padding:${CARD_PAD + 1}px 8px;overflow:hidden;border-radius:8px;user-select:none;
   background:linear-gradient(180deg,color-mix(in srgb,var(--cu-sunken) 92%,#000) 0%,var(--cu-sunken) 100%);
   border:1px solid color-mix(in srgb,var(--cu-edge) 78%,transparent);
   box-shadow:inset 0 1px 0 color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 38%,transparent),inset 0 2px 10px rgba(0,0,0,.32);
   font:12px/1.3 var(--cu-font-ui);color:var(--cu-ink-soft);--cw-accent:var(--c2c-node-stripe,var(--cu-accent));pointer-events:none}
 .c2c-card *{box-sizing:border-box}
 .c2c-card__row{display:grid;grid-template-columns:minmax(68px,36%) 1fr;align-items:center;column-gap:8px;
-  height:${ROW_HEIGHT}px;padding:0 3px;margin:0 -3px;border-radius:5px;flex:none;pointer-events:auto;
+  height:${ROW_HEIGHT}px;padding:0 3px;margin:0;border-radius:5px;flex:none;pointer-events:auto;
   transition:background .12s ease}
 .c2c-card__row:hover{background:color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 7%,transparent)}
 .c2c-card__row:hover .c2c-card__label{color:var(--cu-ink)}
@@ -232,7 +233,7 @@ const el = (tag, cls = "", text) => {
     return n;
 };
 const findWidget = (node, name) => node.widgets?.find((w) => w?.name === name) ?? null;
-const widgetSlotIndex = (node, name) => (node.inputs ? node.inputs.findIndex((i) => i?.widget?.name === name) : -1);
+const widgetSlotIndex = (node, name) => (node.inputs ? node.inputs.findIndex((i) => i?.widget?.name === name || i?.__c2cOrigWidget?.name === name) : -1);
 const widgetSlot = (node, name) => { const idx = widgetSlotIndex(node, name); return idx >= 0 ? node.inputs[idx] : null; };
 const isLinked = (node, name) => {
     const idx = widgetSlotIndex(node, name);
@@ -464,7 +465,8 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         w.__c2cCardType = w.__mec_origType ?? w.type;
         const kind = rowKind(row, w, controlWidth(Math.max(minWidth, Number(node.size?.[0]) || 0)));
         if (kind === "skip") continue;
-        const alreadyHidden = w.__mec_hidden === true || w.hidden === true || String(w.type || "").includes("hidden");
+        // D3: a widget hidden ONLY because its input socket is currently linked must remain wanted when unwired
+        const alreadyHidden = !isLinked(node, w.name) && (w.__mec_hidden === true || w.hidden === true || String(w.type || "").includes("hidden"));
         const syncManagedHide = (mw) => {
             if (!mw) return;
             if (isPromotedToSubgraph(node, mw.name)) {
@@ -625,6 +627,24 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         }
         const cardY = Number(state.widget?.y);
         sockets = socketMap(list, vis, Number.isFinite(cardY) ? cardY : 0);
+        // D2 (Nodes 2.0): NodeSlots only renders input dots for non-widgeted or already-linked inputs.
+        // While a card hides a widget in VueNodes, detach slot.widget on visible/linked card rows so native
+        // 2-in-* sockets stay renderable and wireable; onSerialize and dispose() restore slot.widget losslessly.
+        if (isVue() && Array.isArray(node.inputs)) {
+            const visNames = new Set(vis.filter((r) => r?.widget).map((r) => r.widget));
+            for (const mw of state.managed) {
+                const slot = widgetSlot(node, mw.name);
+                if (!slot) continue;
+                if (slot.widget && !slot.__c2cOrigWidget) slot.__c2cOrigWidget = slot.widget;
+                if (!slot.__c2cOrigWidget) continue;
+                const wantSocket = visNames.has(mw.name) || slot.link != null;
+                if (wantSocket) {
+                    if (slot.widget) slot.widget = undefined;
+                } else if (!slot.widget) {
+                    slot.widget = slot.__c2cOrigWidget;
+                }
+            }
+        }
         const h = vis.length ? cardHeight(vis) : 0;
         root.style.display = vis.length ? "" : "none";
         root.style.height = `${h}px`;
@@ -703,6 +723,13 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             refreshSoon();
         }));
     }
+    undo.push(chain(node, "onSerialize", (o) => {
+        if (!Array.isArray(node.inputs) || !Array.isArray(o?.inputs)) return;
+        for (let i = 0; i < node.inputs.length; i++) {
+            const orig = node.inputs[i]?.__c2cOrigWidget;
+            if (orig && o.inputs[i] && !o.inputs[i].widget) o.inputs[i].widget = orig;
+        }
+    }));
     // A removed node releases its card at once (both renderers; a subgraph convert's old instance too): every
     // listener lives on the card's own elements, so dropping them + the chained hooks frees the whole closure. A node
     // added back gets a new card from its mounter (CNP js/c2c_widget_cards.js onAdded).
@@ -716,6 +743,11 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         if (typeof ownGetWidgetOnPos === "function") node.getWidgetOnPos = ownGetWidgetOnPos;
         node.computeSize = ownCompute;
         for (const w of state.managed) {
+            const slot = widgetSlot(node, w.name);
+            if (slot?.__c2cOrigWidget) {
+                slot.widget = slot.__c2cOrigWidget;
+                delete slot.__c2cOrigWidget;
+            }
             showWidget(w);
             w.__c2cCard = undefined;
         }

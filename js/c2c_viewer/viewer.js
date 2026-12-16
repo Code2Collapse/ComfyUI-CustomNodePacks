@@ -642,10 +642,27 @@ export function createViewer(node, opts) {
     let tok = null;
     const colours = () => (tok ||= tokens(root));
 
-    function setStatus(text, kind = "") {
+    let statusHoldUntil = 0;
+    function setStatus(text, kind = "", opts = null) {
+        const now = performance.now();
+        const holdMs = opts?.holdMs ?? (kind === "warn" || kind === "danger" ? 3000 : 0);
+        // D4: do not let background progress updates overwrite a sticky busy/warn notice within its hold window
+        if (!kind && now < statusHoldUntil) return;
+        if (holdMs > 0) statusHoldUntil = now + holdMs;
+        else if (kind === "ok") statusHoldUntil = 0;
         status.textContent = text || "";
         status.title = text || "";
         status.className = "c2cv-status" + (kind ? ` c2cv-status--${kind}` : "");
+        if (opts?.toast) {
+            try {
+                window.app?.extensionManager?.toast?.add?.({
+                    severity: kind === "danger" ? "error" : "warn",
+                    summary: "MaskOps Studio",
+                    detail: text,
+                    life: holdMs || 3000,
+                });
+            } catch (_e) { /* toast optional */ }
+        }
     }
 
     function setAdvanced(open) {
@@ -1076,7 +1093,7 @@ export function createViewer(node, opts) {
     async function onPickDrag(pts) {
         if (!st.plate || !pickStep() || !pts?.length) return;
         if (st.busy) {
-            setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn");
+            setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn", { holdMs: 3200, toast: true });
             return;
         }
         const n = Math.min(5, pts.length);
@@ -1115,7 +1132,7 @@ export function createViewer(node, opts) {
     async function onPick(x, y, mods) {
         if (!st.plate || !pickStep()) return;
         if (st.busy) {
-            setStatus("Busy (another job is running) — press Cancel or wait before placing marks.", "warn");
+            setStatus("Busy rendering — click/drag ignored until done (or press Cancel).", "warn", { holdMs: 3200, toast: true });
             return;
         }
         cancelAutoPreview();
@@ -1701,7 +1718,7 @@ export function createViewer(node, opts) {
         }
         if (!st.plate || !pickStep()) return;
         if (st.busy) {
-            setStatus("Busy (another job is running) — press Cancel or wait before placing marks.", "warn");
+            setStatus("Busy rendering — click/drag ignored until done (or press Cancel).", "warn", { holdMs: 3200, toast: true });
             return;
         }
         cancelAutoPreview();

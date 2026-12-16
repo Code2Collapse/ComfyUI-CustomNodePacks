@@ -488,7 +488,10 @@ function mountViewer(node) {
         if (teardown) clearTimeout(teardown);
         teardown = setTimeout(() => {
             teardown = null;
-            if (!node.graph) { liveNodes.delete(node); showingLive.delete(node); v.destroy(); }
+            if (!node.graph) {
+                try { node.__c2cActiveStudio?.close?.(); } catch (_e) { /* ignore */ }
+                liveNodes.delete(node); showingLive.delete(node); v.destroy();
+            }
         }, 2000);
         return origRemoved?.apply(this, a);
     };
@@ -1750,6 +1753,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         },
         onClose: () => {
             delete node.__c2cStudioSetStep;
+            delete node.__c2cActiveStudio;
             try { node.__c2cViewer?.setPreGradePreview?.({ enabled: false }); } catch (_e) { /* ignore */ }
             api.removeEventListener("executed", onWinExecuted);
             try { offViewerFrame?.(); } catch (_e) { /* ignore */ }
@@ -1764,6 +1768,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             refreshVisibility(node);
         },
     });
+    node.__c2cActiveStudio = ed;
     const onWinExecuted = (ev) => {
         const d = ev?.detail;
         if (!d) return;

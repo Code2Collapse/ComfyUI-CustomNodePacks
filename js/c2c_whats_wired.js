@@ -611,6 +611,19 @@ app.registerExtension({
             _schedule();
         }, "c2c_whats_wired:graph");
         rt.onGraphChange(onGraph);
+        // Refresh immediately on graph clear / tab switch / workflow load so counts never stay stale
+        app.canvas?.canvas?.addEventListener?.("litegraph:set-graph", () => _schedule());
+        const LGProto = globalThis.LiteGraph?.LGraph?.prototype;
+        if (LGProto && typeof LGProto.clear === "function" && !LGProto.clear.__c2cWhatsWired) {
+            const origClear = LGProto.clear;
+            const wrapped = function (...args) {
+                const r = origClear.apply(this, args);
+                _schedule();
+                return r;
+            };
+            wrapped.__c2cWhatsWired = true;
+            LGProto.clear = wrapped;
+        }
         _render();
         rt.every("whats_wired.safety", 10000, () => {
             if (!graphReadable()) return;
@@ -619,4 +632,6 @@ app.registerExtension({
         window.c2c_whats_wired = { open: _open, render: _render };
         console.log("[C2C.WhatsWired] window-mode loaded.");
     },
+    beforeConfigureGraph() { _schedule(); },
+    afterConfigureGraph() { _schedule(); },
 });
