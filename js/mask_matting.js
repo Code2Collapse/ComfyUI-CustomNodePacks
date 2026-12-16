@@ -764,6 +764,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     // Sync viewer timeline scrubs -> Track Health + Anchor buttons + Anchor Frame slider!
     let anchorFrameSliderInput = null;
     let anchorFrameSliderNum = null;
+    let refreshPicksInfo = () => {};
     const syncFrameFromViewer = (f, count) => {
         selectedHealthFrame = Math.max(0, Math.round(Number(f) || 0));
         addAnchorFromBarBtn.textContent = `+ Anchor @ Frame ${selectedHealthFrame}`;
@@ -777,6 +778,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const offViewerSelection = node.__c2cViewer?.onSelectionChange?.(() => {
         try { renderAnchors(); } catch (_e) { /* ignore */ }
         try { renderExcludeLayers(); } catch (_e) { /* ignore */ }
+        try { refreshPicksInfo(); } catch (_e) { /* ignore */ }
     }) || null;
     const offViewerPlate = node.__c2cViewer?.onPlateLoad?.((p) => {
         const count = Number(p?.count || 0);
@@ -844,6 +846,15 @@ function openMaskOpsWindow(node, initialStep = null) {
         }
         if (onyx?.seed_edits_skipped) {
             p0cutRow.appendChild(mkPill("Seed edits skipped (fallback)", "#f59e0b", String(onyx.seed_edits_skipped)));
+        }
+        const widened = onyx?.keyframes_widened;
+        if (Array.isArray(widened) && widened.length) {
+            const pc = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%` : "?");
+            const lbl = `KF widened: ${widened.map((w) => `F${w.frame} ${pc(w.seed_share)}→${pc(w.widened_share)}`).join(", ")}`;
+            const tip = "A keyframe with one keep point and no box would have shrunk the object to that part: it was widened with the tracked box.\n"
+                + widened.map((w) => `object ${w.object} @ F${w.frame}: seed ${pc(w.seed_share)} → ${pc(w.widened_share)}${w.cut_parts ? `, ${w.cut_parts} cut part(s) carved out` : ""}`).join("\n")
+                + "\nAdd a box or more keep points on that frame to control it exactly.";
+            p0cutRow.appendChild(mkPill(lbl, "#38bdf8", tip));
         }
         const usedKfs = onyx?.keyframes_used || onyx?.anchors_used;
         if (Array.isArray(usedKfs) && usedKfs.length) {
@@ -1094,41 +1105,58 @@ function openMaskOpsWindow(node, initialStep = null) {
         return wrap;
     };
 
-    // Quick VFX workflow presets (1 click configures the whole pipeline cleanly + fast bf16 without 7x MaskFailure slowdown)
+    // Quick VFX workflow presets. Each preset first resets EVERY key any preset touches back to the node's own default,
+    // then applies its overrides, so the result never depends on which preset was clicked before.
+    const PRESET_KEYS = ["precision", "matter", "edge_mode", "edge_threshold", "edge_feather", "finish_mode", "hard_edge_band",
+        "colour_band_matte", "enable_diagnose", "auto_quality", "despill", "temporal_stabilise", "subject_preset"];
+    const nodeDefault = (name) => {
+        try {
+            const d = node.constructor?.nodeData?.input;
+            const spec = d?.required?.[name] ?? d?.optional?.[name];
+            const opt = spec?.[1];
+            if (opt && Object.prototype.hasOwnProperty.call(opt, "default")) return opt.default;
+            if (Array.isArray(spec?.[0]) && spec[0].length) return spec[0][0];
+        } catch (_e) { /* fall through */ }
+        return undefined;
+    };
+    const PRESETS = {
+        h3_binary: {
+            label: "H3 Hard Binary",
+            set: { matter: "none", edge_mode: "hard", edge_feather: 0, finish_mode: "hard_binary",
+                hard_edge_band: true, enable_diagnose: false, auto_quality: false },
+            note: "strict 0/1 edge, 2 px hard band, no matter",
+        },
+        hair_comp: {
+            label: "Hair & Soft Comp",
+            set: () => {
+                const vals = Array.isArray(getW("matter")?.options?.values) ? getW("matter").options.values : [];
+                const pick = vals.find((v) => /vitmatte|birefnet|matanyone/i.test(String(v))) || "auto";
+                return { matter: pick, edge_mode: "soft", finish_mode: "soft_alpha", despill: "auto",
+                    temporal_stabilise: true, enable_diagnose: false, auto_quality: false };
+            },
+            note: "matter + soft alpha, auto despill, temporal stabilise",
+        },
+        fast_roto: {
+            label: "Fast Clean Roto",
+            set: { matter: "none", temporal_stabilise: true, finish_mode: "feathered_blend", edge_feather: 2,
+                enable_diagnose: false, auto_quality: false },
+            note: "no matter, 2 px feather, temporal stabilise",
+        },
+    };
     const applyPreset = (kind) => {
-        if (kind === "h3_binary") {
-            setW("precision", "bf16");
-            setW("matter", "none");
-            setW("edge_mode", "hard");
-            setW("edge_feather", 0);
-            setW("finish_mode", "hard_binary");
-            setW("hard_edge_band", true);
-            setW("enable_diagnose", false);
-            setW("auto_quality", false);
-            ed?.setStatus?.("Preset applied: H3 Hard Binary (bf16, 0/1, fast — no slow 7× diagnostics)");
-        } else if (kind === "hair_comp") {
-            const mW = getW("matter");
-            const vals = Array.isArray(mW?.options?.values) ? mW.options.values : [];
-            const pick = vals.find((v) => /vitmatte|birefnet|matanyone/i.test(String(v))) || "auto";
-            setW("precision", "bf16");
-            setW("matter", pick);
-            setW("edge_mode", "soft");
-            setW("finish_mode", "soft_alpha");
-            setW("despill", "auto");
-            setW("temporal_stabilise", true);
-            setW("enable_diagnose", false);
-            setW("auto_quality", false);
-            ed?.setStatus?.(`Preset applied: Hair & Soft Comp (${pick}, bf16 — 5× faster)`);
-        } else if (kind === "fast_roto") {
-            setW("precision", "bf16");
-            setW("matter", "none");
-            setW("temporal_stabilise", true);
-            setW("finish_mode", "feathered_blend");
-            setW("edge_feather", 2);
-            setW("enable_diagnose", false);
-            setW("auto_quality", false);
-            ed?.setStatus?.("Preset applied: Fast Clean Roto (bf16)");
+        const p = PRESETS[kind];
+        if (!p) return;
+        const overrides = typeof p.set === "function" ? p.set() : p.set;
+        const reset = [];
+        for (const key of PRESET_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(overrides, key)) continue;
+            const def = nodeDefault(key);
+            if (def === undefined) continue;
+            if (getW(key) && getW(key).value !== def) reset.push(key);
+            setW(key, def);
         }
+        for (const [k, v] of Object.entries(overrides)) setW(k, v);
+        ed?.setStatus?.(`Preset applied: ${p.label} (${p.note})${reset.length ? ` · reset to defaults: ${reset.join(", ")}` : ""}`);
         ed?.setDirty(true);
     };
 
@@ -1213,19 +1241,42 @@ function openMaskOpsWindow(node, initialStep = null) {
     if (picksW) {
         const info = document.createElement("div");
         info.style.cssText = "font-size:11px; color:var(--cu-ink-soft); line-height:1.4;";
-        const updatePicksInfo = () => {
-            const has = !!String(picksW.value || "").trim();
-            info.textContent = has
-                ? "Viewer picks active (overrides wired point/box/text)."
-                : "No viewer picks — using Target Prompt or wired inputs.";
+        const picksStats = () => {
+            try {
+                const d = JSON.parse(String(picksW.value || ""));
+                let pos = 0, neg = 0;
+                const tally = (m) => { for (const q of m?.points || []) { if (q.label === 0) neg += 1; else pos += 1; } };
+                for (const o of d?.objects || []) { tally(o); for (const m of Object.values(o.keyframes || {})) tally(m); }
+                neg += (d?.cut || []).length + (d?.excluded || []).length;
+                pos += d?.subject ? 1 : 0;
+                pos += (d?.add || []).length;
+                return { pos, neg };
+            } catch (_e) { return { pos: 0, neg: 0 }; }
         };
-        updatePicksInfo();
+        refreshPicksInfo = () => {
+            const has = !!String(picksW.value || "").trim();
+            if (!has) { info.textContent = "No viewer picks — using Target Prompt or wired inputs."; return; }
+            const { pos, neg } = picksStats();
+            info.textContent = "Viewer picks active (overrides wired point/box/text).";
+            if (neg >= 6 && neg >= pos * 0.5) {
+                info.textContent += ` (${neg} take-away − cuts tracked on every frame vs ${pos} keep +; add + points if any wanted area is missing.)`;
+            }
+        };
+        refreshPicksInfo();
         const clearBtn = button("Clear Viewer Picks", {
             block: true,
             onClick: () => {
+                if (!clearBtn.__armed) {
+                    clearBtn.__armed = true;
+                    clearBtn.lastChild.textContent = "Sure? Click again to remove all picks";
+                    setTimeout(() => { clearBtn.__armed = false; clearBtn.lastChild.textContent = "Clear Viewer Picks"; }, 3500);
+                    return;
+                }
+                clearBtn.__armed = false;
+                clearBtn.lastChild.textContent = "Clear Viewer Picks";
                 setW("picks", "");
                 node.__c2cViewer?.syncFromWidget?.();
-                updatePicksInfo();
+                refreshPicksInfo();
                 ed?.setDirty(true);
             },
         });
@@ -1492,11 +1543,17 @@ function openMaskOpsWindow(node, initialStep = null) {
     } catch (_e) { /* ignore */ }
     pMatting.appendChild(section("3. Edge Refinement (Matting)",
         mkSelect("Matter Engine", "matter"),
-        mkSelect("Precision (bf16 = Fast)", "precision"),
+        mkSelect("Precision", "precision"),
         mkSelect("Subject Preset", "subject_preset"),
         mkToggle("Hard Edge Band (2px ONYX)", "hard_edge_band"),
+        (() => {
+            const row = mkToggle("Colour band (experimental)", "colour_band_matte");
+            if (row) row.title = "ONYX only. Uses each part's mean colour inside the tracked edge band to recover motion-blur alpha: C = a·F + (1−a)·B. "
+                + "Synthetic motion blur: edge error −10…35 %. On shots where skin touches beads or similar-coloured parts it can speckle the edge, so it stays OFF by default. A/B it on your shot.";
+            return row;
+        })(),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
-        mkToggle("Slow Frame Diagnostics (7×)", "enable_diagnose"),
+        mkToggle("Frame Diagnostics", "enable_diagnose"),
         mkSelect("Despill", "despill"),
     ));
     const mattingExpDrawer = mkDrawer("Experimental Temporal & Clean FG ▸",
@@ -1552,6 +1609,30 @@ function openMaskOpsWindow(node, initialStep = null) {
         mkSlider("Extend Down", "extend_down", -128, 256, 1),
     );
     if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
+    // L9.560: Sapiens2 body-part ID layers, Cryptomatte EXR, & Normals/Pointmap/Depth (gated live while off)
+    const sapPartRow = mkSelect("Part Layers (Sapiens2)", "part_layers");
+    const sapSelectRow = mkText("Part Select", "part_select", "e.g. face, hair, torso (empty = all)");
+    const sapApplyRow = mkSelect("Part Apply", "part_apply");
+    const sapGeoRow = mkSelect("Geometry Layers", "geometry_layers");
+    const sapGeoModelRow = mkSelect("Geometry Model", "geometry_model");
+    const sapCryptoRow = mkText("Cryptomatte / Geo EXR", "cryptomatte_path", "optional output subfolder/prefix");
+    const syncSapiensVis = () => {
+        const plOn = String(getW("part_layers")?.value || "off").toLowerCase() !== "off";
+        const glOn = String(getW("geometry_layers")?.value || "off").toLowerCase() !== "off";
+        if (sapSelectRow) sapSelectRow.hidden = !plOn;
+        if (sapApplyRow) sapApplyRow.hidden = !plOn;
+        if (sapGeoModelRow) sapGeoModelRow.hidden = !glOn;
+        if (sapCryptoRow) sapCryptoRow.hidden = !plOn && !glOn;
+    };
+    for (const r of [sapPartRow, sapGeoRow]) {
+        const sel = r?.querySelector?.("select");
+        if (sel) sel.addEventListener("change", syncSapiensVis);
+    }
+    syncSapiensVis();
+    const sapiensDrawer = mkDrawer("Sapiens2 Part Layers & Geometry (EXP) ▸",
+        sapPartRow, sapSelectRow, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
+    );
+    if (sapiensDrawer) pFinish.appendChild(sapiensDrawer);
 
     // Step 5: All Settings (searchable full widget list inside the window, never dumped onto the node)
     const pAll = document.createElement("div");
@@ -1661,6 +1742,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             try { offViewerFrame?.(); } catch (_e) { /* ignore */ }
             try { offViewerSelection?.(); } catch (_e) { /* ignore */ }
             try { offViewerPlate?.(); } catch (_e) { /* ignore */ }
+            try { offViewerResult?.(); } catch (_e) { /* ignore */ }
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating", activeStep });
@@ -1683,6 +1765,9 @@ function openMaskOpsWindow(node, initialStep = null) {
         loadTrackHealth({ fromRun: true });
     };
     api.addEventListener("executed", onWinExecuted);
+    const offViewerResult = node.__c2cViewer?.onResult?.(() => {
+        loadTrackHealth({ fromRun: true });
+    }) || null;
     renderP0CutTelemetry(node.__c2cLastInfo || node.properties?.c2c_last_info);
     loadTrackHealth({ fromRun: false });
 }

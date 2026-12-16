@@ -31,10 +31,11 @@ import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
 import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
-    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, applyPreGradeRGBA, clickSubject, colorKeyMask, cutPart,
-    emptySelection, encodeMaskRle, fitRect, frameLabel, fromPicks, hitTest, interiorPoint, maskFromRGBA, maskIoU,
-    maskTightBox, matteDiff, measurePlateLuma, nameLabColor, nearestFrame, previewRange, previousSample, qcLevel,
-    qcMarkers, qcSummary, qcTooltip, qcValueText, removeNearest, selectionMask, stepper,
+    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, applyPreGradeRGBA, clickSubject, colorKeyMask,
+    colourAgreementInfo, cutPart, decodeMaskRle, emptySelection, encodeMaskRle, fitRect, frameLabel, fromPicks,
+    hitTest, interiorPoint, maskFromRGBA, maskIoU, maskTightBox, matteDiff, measurePlateLuma, nameLabColor,
+    nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText,
+    removeNearest, selectionMask, stepper,
 } from "./core.js";
 import { SnapshotHistory } from "../c2c_ui/history_core.js";
 import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrushSize, steppedSoft } from "../c2c_ui/brush_core.js";
@@ -88,6 +89,9 @@ const CSS = `
 .c2cv-view canvas:focus-visible { box-shadow:inset 0 0 0 1px var(--cu-accent); }
 .c2cv-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center;
   padding:16px; color:var(--cu-ink-soft); font-size:12px; line-height:1.45; pointer-events:none; }
+.c2cv-msg--badge { inset:auto 8px 8px auto; align-items:center; justify-content:flex-end; padding:5px 10px; border-radius:10px;
+  max-width:58%; text-align:right; font-size:11px; line-height:1.35; background:color-mix(in srgb, var(--cu-ground) 82%, transparent);
+  border:1px solid var(--cu-edge-strong); }
 .c2cv-tag { position:absolute; left:6px; top:6px; font-size:10px; padding:2px 7px; border-radius:8px;
   background:color-mix(in srgb, var(--cu-ground) 78%, transparent); color:var(--cu-ink-soft); pointer-events:none;
   white-space:nowrap; max-width:calc(100% - 12px); overflow:hidden; text-overflow:ellipsis; }
@@ -297,6 +301,7 @@ export function createViewer(node, opts) {
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
         colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
         keyframeMode: null,
+        colorRegions: new Map(),
         preGrade: { enabled: false, split: 0.5, mode: "off", lift: 0, gamma: 1, gain: 1, saturation: 1 },
         lastSel: null,
     };
@@ -340,9 +345,11 @@ export function createViewer(node, opts) {
     // L9.429 wave 3 (owner 2026-12-04): Scan runs Detect once, on this click only - no hover scanning
     const scanBtn = button("Scan", { onClick: () => scanFrame() });
     scanBtn.title = "Scan frame: look for everyday things (people, faces, hair, hands, clothing, bags, animals, vehicles, furniture, plants, signs) on this frame and show them as candidates to click. Runs only when pressed - about one Find per word.";
-    const clearBtn = button("Clear", { onClick: () => clearSelection() });
-    clearBtn.title = "Forget the subject and every marker";
-    findRow.append(findBox, findBtn, scanBtn, clearBtn);
+    const clearBtn = button("Clear", { onClick: () => clearResults() });
+    clearBtn.title = "Clear the Find / Scan results (candidates and text). Your picks are NOT touched - use Reset picks for those.";
+    const resetBtn = button("Reset picks", { onClick: () => resetPicks() });
+    resetBtn.title = "Remove every pick mark (asks for a second click; Ctrl+Z restores them)";
+    findRow.append(findBox, findBtn, scanBtn, clearBtn, resetBtn);
 
     const actions = el("div", "c2cv-row c2cv-actions");
     actions.style.height = `${ROWS[4]}px`;
@@ -455,6 +462,25 @@ export function createViewer(node, opts) {
     expChip.chip.addEventListener("click", applyAutoLift);
     expChip.chip.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyAutoLift(); } });
     qcRow.append(expChip.chip);
+    // L9.552: neutral colour-agreement chip ("Colour fit 0.23", info-only; amber outline + click-to-jump on outlier)
+    const colourFitChip = { chip: el("span", "c2cv-chip"), dot: el("span", "c2cv-dot"), label: el("span", ""), outlierFrame: null };
+    colourFitChip.chip.append(colourFitChip.dot, colourFitChip.label);
+    colourFitChip.chip.hidden = true;
+    colourFitChip.chip.addEventListener("click", () => {
+        if (colourFitChip.outlierFrame != null) { setFrame(colourFitChip.outlierFrame); tl.focus(); }
+    });
+    qcRow.append(colourFitChip.chip);
+    function showColourAgreement(q, on) {
+        const info = on ? colourAgreementInfo(q?.colour_agreement) : null;
+        colourFitChip.chip.hidden = !info;
+        if (!info) { colourFitChip.outlierFrame = null; return; }
+        colourFitChip.dot.className = "c2cv-dot";
+        colourFitChip.label.textContent = info.text;
+        colourFitChip.chip.title = info.title;
+        colourFitChip.outlierFrame = info.outlierFrame;
+        colourFitChip.chip.style.borderColor = info.outlierFrame != null ? "var(--cu-warn, #f59e0b)" : "";
+        colourFitChip.chip.style.cursor = info.outlierFrame != null ? "pointer" : "default";
+    }
     function showExposure(l) {
         if (!l?.darkShot) { expChip.chip.hidden = true; return; }
         expChip.chip.hidden = false;
@@ -638,29 +664,45 @@ export function createViewer(node, opts) {
         const hasSeedEdits = Array.isArray(sel.objects) && sel.objects.some((o) =>
             (o.strokes || []).some((sk) => sk.mode === "paint" || sk.mode === "erase")
             || (o.boxes || []).some((b) => (o.polarity === "neg") || !b.label));
-        if (!hasDet && !hasPaint) return {};
         const pw = st.plate?.width || 256, ph = st.plate?.height || 256;
         const scale = 256 / Math.max(1, pw, ph);
         const mw = hasDet ? st.objects[0].w : Math.max(1, Math.round(pw * scale));
         const mh = hasDet ? st.objects[0].h : Math.max(1, Math.round(ph * scale));
+        // Always preserve every cut_region: encode fresh ones from region, or carry saved _rawCut untouched so reload + edit never drops them.
+        const cutRegions = [];
+        for (const c of sel.cut || []) {
+            if (!c) continue;
+            const cw = c.rleW || (hasDet ? mw : 0);
+            const ch = c.rleH || (hasDet ? mh : 0);
+            if (c.region && cw && ch && c.region.length === cw * ch) {
+                const rle = encodeMaskRle(c.region, cw, ch, 256);
+                if (rle) {
+                    const box = c.box || maskTightBox(c.region, cw, ch);
+                    cutRegions.push({
+                        x: Math.round(c.x * 1e5) / 1e5,
+                        y: Math.round(c.y * 1e5) / 1e5,
+                        ...(box ? { box: box.map((v) => Math.round(v * 1e5) / 1e5) } : {}),
+                        rle,
+                    });
+                    continue;
+                }
+            }
+            if (c._rawCut) cutRegions.push(c._rawCut);
+        }
+        if (!hasDet && !hasPaint) {
+            return {
+                ...(sel._savedHeroMask ? { rawHeroMask: sel._savedHeroMask, ...(sel._savedSeedFromHero ? { seedFromHero: true } : {}) } : {}),
+                ...(cutRegions.length ? { cutRegions } : {}),
+            };
+        }
         const hero = selectionMask(hasDet ? st.objects : [], sel, mw, mh);
         let anyOn = false;
         for (let i = 0; i < hero.length; i += 1) { if (hero[i]) { anyOn = true; break; } }
-        if (!anyOn) return {};
-        const cutRegions = [];
-        if (hasDet) {
-            for (const c of sel.cut || []) {
-                if (!c?.region || c.region.length !== mw * mh) continue;
-                const rle = encodeMaskRle(c.region, mw, mh, 256);
-                if (!rle) continue;
-                const box = c.box || maskTightBox(c.region, mw, mh);
-                cutRegions.push({
-                    x: Math.round(c.x * 1e5) / 1e5,
-                    y: Math.round(c.y * 1e5) / 1e5,
-                    ...(box ? { box: box.map((v) => Math.round(v * 1e5) / 1e5) } : {}),
-                    rle,
-                });
-            }
+        if (!anyOn) {
+            return {
+                ...(sel._savedHeroMask ? { rawHeroMask: sel._savedHeroMask, ...(sel._savedSeedFromHero ? { seedFromHero: true } : {}) } : {}),
+                ...(cutRegions.length ? { cutRegions } : {}),
+            };
         }
         // L9.547 (0adfe92): emit explicit seed_from_hero: true ONLY when the artist used Color-K, pure Brush/Lasso
         // roto, or seed-frame Brush/Erase/Lasso/NegBox edits (plain Pick/Point stays on golden SAM-point path).
@@ -685,11 +727,15 @@ export function createViewer(node, opts) {
 
     const selectionListeners = new Set();
     const plateListeners = new Set();
+    const resultListeners = new Set();
     function notifySelection() {
         for (const fn of selectionListeners) { try { fn(st.sel); } catch (_e) { /* cosmetic */ } }
     }
     function notifyPlate() {
         for (const fn of plateListeners) { try { fn(st.plate); } catch (_e) { /* cosmetic */ } }
+    }
+    function notifyResult(res) {
+        for (const fn of resultListeners) { try { fn(res); } catch (_e) { /* cosmetic */ } }
     }
 
     function selectionChanged(record = true) {
@@ -773,16 +819,26 @@ export function createViewer(node, opts) {
         }
     }
 
+    /** Live SAM preview of the ACTIVE object's keep points + keep boxes on the shown frame (background, never busy). */
+    let liveTimer = null;
+    function scheduleLiveMarkPreview() {
+        if (qcMode || !st.plate || !pickStep()) return;
+        if (liveTimer) clearTimeout(liveTimer);
+        liveTimer = setTimeout(() => { liveTimer = null; previewPointsMask({ auto: true }); }, 280);
+    }
+
     /** Run a 1-frame SAM preview for saved Point P dots on the current frame so artists see what their dots select.
      *  When `auto: true`, runs on the dedicated background `autoRunner` WITHOUT setting `st.busy`, so canvas clicks,
      *  Point/Pick/Box/Anchor, and Preview are NEVER blocked while ComfyUI's queue is busy! */
     async function previewPointsMask({ auto = false } = {}) {
         if (!st.plate || !pickStep()) return false;
         if (!auto && st.busy) { setStatus("Busy — wait for the active job or press Cancel first.", "warn"); return false; }
-        const o1 = st.sel?.objects?.[0];
+        const o1 = st.sel?.objects?.[Math.min(st.sel.objects.length - 1, Math.max(0, st.sel.active | 0))] || st.sel?.objects?.[0];
+        if (o1 && o1.polarity === "neg") return false;          // a take-away object has nothing to preview as a keep region
         const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
         const pts = (m?.points || []).map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 }));
-        if (!pts.length) return false;
+        const boxes = (m?.boxes || []).filter((b) => b.label).map((b) => b.box.slice(0, 4));
+        if (!pts.length && !boxes.length) return false;
         if (auto) {
             cancelAutoPreview();
             const gen = autoPreviewGen;
@@ -791,7 +847,7 @@ export function createViewer(node, opts) {
             try {
                 await loadModels();
                 checkModel();
-                const p = await bgJob("detect", { frame: targetFrame, model: st.model, points: pts });
+                const p = await bgJob("detect", { frame: targetFrame, model: st.model, points: pts, boxes });
                 if (gen !== autoPreviewGen || st.frame !== targetFrame || st.selVer !== targetVer || st.busy) return false;
                 const [pw, ph] = p.proxy || [];
                 const ob = p.objects?.[0];
@@ -803,7 +859,7 @@ export function createViewer(node, opts) {
                     st.detFrame = p.frame;
                     tintCache.clear();
                     const pct = reg.w && reg.h ? ((reg.count / (reg.w * reg.h)) * 100).toFixed(1) : "?";
-                    setStatus(`Mask preview for ${pts.length} saved point(s) on frame ${targetFrame} (${pct}% of frame).`, "ok");
+                    setStatus(`Mask preview for ${pts.length ? `${pts.length} point(s)` : "the box"}${pts.length && boxes.length ? ` + ${boxes.length} box` : ""} on frame ${targetFrame} (${pct}% of frame).`, "ok");
                     update();
                     return true;
                 }
@@ -812,7 +868,7 @@ export function createViewer(node, opts) {
         }
         cancelAutoPreview();
         try {
-            const r = await detect({ points: pts }, "Previewing points with SAM…");
+            const r = await detect({ points: pts, boxes }, "Previewing marks with SAM…");
             if (r.objects?.length) {
                 const reg = { ...r.objects[0], label: "points_preview" };
                 st.objects = [reg];
@@ -1018,13 +1074,19 @@ export function createViewer(node, opts) {
     /** Pick-drag: sample up to 5 points along the stroke, run SAM detect live so the user sees the exact mask immediately,
      *  and store the subject + stroke so Render carries the exact dragged region. */
     async function onPickDrag(pts) {
-        if (!st.plate || !pickStep() || st.busy || !pts?.length) return;
+        if (!st.plate || !pickStep() || !pts?.length) return;
+        if (st.busy) {
+            setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn");
+            return;
+        }
         const n = Math.min(5, pts.length);
         const sampled = [];
         for (let i = 0; i < n; i += 1) {
             const idx = n === 1 ? 0 : Math.round((i * (pts.length - 1)) / (n - 1));
             sampled.push({ x: pts[idx][0], y: pts[idx][1], label: 1 });
         }
+        const prevCuts = (st.sel && (st.sel.frame | 0) === st.frame && Array.isArray(st.sel.cut) && st.sel.cut.length)
+            ? [...st.sel.cut] : [];
         try {
             const r = await detect({ points: sampled }, "Finding along stroke…");
             const reg = r.objects?.[0] || null;
@@ -1039,6 +1101,7 @@ export function createViewer(node, opts) {
                 const mid = sampled[Math.floor(sampled.length / 2)];
                 const cs = clickSubject(st.objects, mid.x, mid.y, st.frame);
                 let nextSel = st.sel?.objects ? { ...cs.sel, objects: st.sel.objects, active: st.sel.active } : cs.sel;
+                if (prevCuts.length) nextSel = { ...nextSel, cut: prevCuts };
                 nextSel = addMark(nextSel, st.frame, "strokes", makeStroke("find", pts));
                 commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click ornaments to cut.`);
                 return;
@@ -1100,15 +1163,19 @@ export function createViewer(node, opts) {
             return;
         }
         if (mods.shift || mods.alt) {
-            if (!st.sel?.subject) { setStatus(mods.shift ? "Click the subject first (no modifier key), then Shift-click to add parts."
+            if (!hasSelection(st.sel)) { setStatus(mods.shift ? "Click the subject first (no modifier key), then Shift-click to add parts."
                 : "Click the subject first, then Alt-click to cut parts away.", "warn"); return; }
-            if (st.sel.frame !== st.frame) { setStatus(`Parts are picked on the pick frame (${st.sel.frame}). Go back to it first.`, "warn"); return; }
+            if ((st.sel.frame | 0) !== st.frame) { setStatus(`Parts are picked on the pick frame (${st.sel.frame}). Go back to it first.`, "warn"); return; }
             const hit = mods.shift ? hitTest(objs, x, y) : null;
             const reg = await regionAt(x, y, mods.shift ? "Finding the part…" : "Finding the part to cut…");
             const region = reg ? reg.mask : null;
             const cutBox = !mods.shift && reg ? (reg.box || (region ? maskTightBox(region, reg.w, reg.h) : null)) : null;
             const r = mods.shift ? addPart(st.sel, objs, x, y, region) : cutPart(st.sel, x, y, region, cutBox);
             if (!r.ok) { setStatus(r.reason, "warn"); update(); return; }
+            if (!mods.shift && reg && r.sel.cut?.length) {
+                const last = r.sel.cut[r.sel.cut.length - 1];
+                if (last && reg.w && reg.h) { last.rleW = reg.w; last.rleH = reg.h; }
+            }
             st.sel = r.sel;
             setStatus(mods.shift ? `Part added${hit ? ` (${hit.label})` : ""}${region ? "" : " (point only: no part preview)"}.`
                 : `Part cut${region ? "" : " (point only: no part preview)"}.`, "ok");
@@ -1197,6 +1264,7 @@ export function createViewer(node, opts) {
             const kfOutside = keyframesOutside(sel, res.start, res.count).length > 0;
             setStatus(`${preview ? "Preview" : "Full shot"} rendered: frames ${res.start}–${res.start + res.count - 1}.${empty}${kfNote}`,
                 (empty || kfOutside) ? "warn" : "ok");
+            notifyResult(st.result);
         } catch (e) {
             setStatus(humanError(e), /Stopped/.test(String(e?.message)) ? "warn" : "danger");
         }
@@ -1205,8 +1273,63 @@ export function createViewer(node, opts) {
 
     function clearSelection() {
         st.sel = null;
+        st.colorRegions.clear();
         setStatus("Selection cleared.");
         selectionChanged();
+    }
+
+    /** "Clear" sits next to Find / Scan, so it clears ONLY what they found (candidates, text) - never the picks. */
+    function clearResults() {
+        cancelAutoPreview();
+        st.objects = [];
+        st.detFrame = null;
+        st.text = "";
+        findBox.value = "";
+        tintCache.clear();
+        setStatus(hasSelection(st.sel) ? "Find / scan results cleared. Your picks are untouched." : "Find / scan results cleared.");
+        update();
+    }
+
+    /** Number of marks in the selection (points, boxes, strokes, subject, parts, cuts, keyframes) for the confirm text. */
+    function pickMarkCount() {
+        const s = st.sel;
+        if (!s) return 0;
+        let n = (s.subject ? 1 : 0) + (s.add?.length || 0) + (s.cut?.length || 0) + (s.excluded?.length || 0);
+        const cnt = (m) => (m?.points?.length || 0) + (m?.boxes?.length || 0) + (m?.strokes?.length || 0);
+        for (const o of s.objects || []) {
+            n += cnt(o);
+            for (const m of Object.values(o.keyframes || {})) n += cnt(m);
+        }
+        return n;
+    }
+    let resetArmedAt = 0;
+    let resetTimer = null;
+    /** Removing ALL picks needs a second click within 3.5 s when there are any (Undo still restores them). */
+    function resetPicks() {
+        const n = pickMarkCount();
+        const armed = Date.now() - resetArmedAt < 3500;
+        if (n && !armed) {
+            resetArmedAt = Date.now();
+            resetBtn.lastChild.textContent = "Sure?";
+            resetBtn.classList.add("c2c-ui-btn--danger");
+            setStatus(`This removes all ${n} pick marks. Click "Reset picks" again to confirm (Ctrl+Z restores them).`, "warn");
+            if (resetTimer) clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+                resetTimer = null;
+                resetArmedAt = 0;
+                resetBtn.lastChild.textContent = "Reset picks";
+                resetBtn.classList.remove("c2c-ui-btn--danger");
+            }, 3600);
+            return;
+        }
+        if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
+        resetArmedAt = 0;
+        resetBtn.lastChild.textContent = "Reset picks";
+        resetBtn.classList.remove("c2c-ui-btn--danger");
+        st.objects = [];
+        st.detFrame = null;
+        tintCache.clear();
+        clearSelection();
     }
 
     const STEP_TIPS = {
@@ -1490,9 +1613,11 @@ export function createViewer(node, opts) {
             }
             regMask = res; rw = o0.w; rh = o0.h;
         }
-        // Helper: create a named Cryptomatte v2 object chip for each colour pick (pos or neg)
+        // Helper: create a NEW named Cryptomatte v2 object for a colour pick. It never touches an existing object's
+        // points / boxes / label (owner order 2026-12-16: a Color K click must not turn the skin-only Subject into skin + dhoti).
         const appendNamedColorObject = (baseSel, polarity) => {
             const s0 = withMarks(baseSel, baseSel?.frame ?? st.frame);
+            const keepActive = s0.active;
             const existingCount = (s0.objects || []).filter((o) => String(o.label || "").startsWith(colorName)).length;
             const objLabel = existingCount ? `${colorName} #${existingCount + 1}` : colorName;
             let s1 = addObject(s0, polarity, objLabel);
@@ -1500,38 +1625,47 @@ export function createViewer(node, opts) {
             if (s1.objects[idx]) s1.objects[idx] = { ...s1.objects[idx], color: hex, labMean: ck.labMean };
             s1 = addMark(s1, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 });
             if (ck.box) s1 = addMark(s1, st.frame, "boxes", { box: ck.box, label: 1 });
-            return { sel: s1, objLabel };
+            const newId = s1.objects[idx]?.id;
+            if (newId != null) st.colorRegions.set(newId, { frame: st.frame, mask: regMask, w: rw, h: rh, color: hex, polarity });
+            // the object you were marking stays the active one: later Point / Box marks must not land on the colour object
+            return { sel: { ...s1, active: Math.min(keepActive, s1.objects.length - 1) }, objLabel };
         };
+        const hasContent = !!st.sel?.subject || (st.sel?.objects || []).some((o) =>
+            (o.points?.length || 0) + (o.boxes?.length || 0) + (o.strokes?.length || 0) + Object.keys(o.keyframes || {}).length > 0);
+        const pct = Math.round((ck.count / (ck.w * ck.h)) * 100);
         if (isCut) {
-            if (!st.sel?.subject) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
-            const r = cutPart(st.sel, nx, ny, regMask, ck.box);
-            if (!r.ok) { setStatus(r.reason, "warn"); return; }
-            const { sel: withObj, objLabel } = appendNamedColorObject(r.sel, "neg");
-            st.sel = withObj;
+            if (!hasContent) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
+            if (st.sel?.subject) {
+                const r = cutPart(st.sel, nx, ny, regMask, ck.box);
+                if (!r.ok) { setStatus(r.reason, "warn"); return; }
+                st.sel = r.sel;
+                setStatus(`Colour cut: ${colorName} (ΔE ${st.colorTol}, ${pct}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
+            } else {
+                const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "neg");
+                st.sel = withObj;
+                setStatus(`Excluded colour "${objLabel}" as a take-away object (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
+            }
             tintCache.clear();
-            setStatus(`Excluded colour "${objLabel}" (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
             selectionChanged();
             return;
         }
-        if (!st.sel?.subject || st.detFrame !== st.frame) {
+        if (!hasContent) {
             const obj = { id: 0, label: "color", score: 1, box: ck.box, mask: regMask, w: rw, h: rh, count: ck.count };
             st.objects = [obj];
             st.detFrame = st.frame;
             tintCache.clear();
             const r = clickSubject(st.objects, nx, ny, st.frame);
             let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
-            // Tag Object 1 with the detected colour name & swatch for Cryptomatte ID clarity
+            // Nothing was picked yet: the colour becomes the Subject (named + swatch for the Cryptomatte id)
             nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
             st.sel = nextSel;
-            setStatus(`Subject "${colorName}" selected by colour (ΔE ${st.colorTol}, ${Math.round((ck.count / (ck.w * ck.h)) * 100)}% of frame). Click more colours for separate Cryptomatte IDs or Alt-click to cut.`, "ok");
+            setStatus(`Subject "${colorName}" selected by colour (ΔE ${st.colorTol}, ${pct}% of frame). Click another colour for a separate Cryptomatte object, or Alt-click to cut.`, "ok");
             selectionChanged();
         } else {
-            const r = addPart(st.sel, st.objects, nx, ny, regMask);
-            if (!r.ok) { setStatus(r.reason, "warn"); return; }
-            const { sel: withObj, objLabel } = appendNamedColorObject(r.sel, "pos");
+            const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "pos");
             st.sel = withObj;
             tintCache.clear();
-            setStatus(`Added Cryptomatte colour object "${objLabel}" (ΔE ${st.colorTol}, Lab ${ck.labMean.join(",")}).`, "ok");
+            setStatus(`New object "${objLabel}" from colour (ΔE ${st.colorTol}, ${pct}% of frame). Your existing picks were not changed.`, "ok");
             selectionChanged();
         }
     }
@@ -1584,6 +1718,7 @@ export function createViewer(node, opts) {
         if (a.action === "point") {
             commit(addMark(st.sel, st.frame, "points", { x: pt.x, y: pt.y, label: a.label }),
                 `${a.label ? "Keep" : "Take-away"} point added${st.sel && st.frame !== (st.sel.frame | 0) ? ` (keyframe ${st.frame})` : ""}.`);
+            scheduleLiveMarkPreview();
             return;
         }
         if (a.action === "remove") {
@@ -1636,6 +1771,11 @@ export function createViewer(node, opts) {
         drag = null;
         canvas.releasePointerCapture?.(e.pointerId);
         if (e.type === "pointercancel") { if (d.kind === "resize") st.sel = d.base; draw(); return; }
+        if (st.busy && d.kind !== "pan" && d.kind !== "adjust") {
+            setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn");
+            draw();
+            return;
+        }
         const p = st.plate;
         if (d.kind === "pick") {
             const r = curRect();
@@ -1649,6 +1789,7 @@ export function createViewer(node, opts) {
             if (Math.abs(b[2] - b[0]) < 0.005 || Math.abs(b[3] - b[1]) < 0.005) { setStatus("Drag to draw a box.", "warn"); draw(); return; }
             const box = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
             commit(addMark(st.sel, st.frame, "boxes", { box, label: d.label }), `${d.label ? "Keep" : "Take-away"} box added.`);
+            scheduleLiveMarkPreview();
             return;
         }
         if (d.kind === "resize") {
@@ -1786,6 +1927,7 @@ export function createViewer(node, opts) {
         g.setTransform(s, 0, 0, s, 0, 0);
         const r = viewRect(cw, ch, p.width, p.height, st.vw);    // L9.428: pan / zoom
         if (st.tab === "result" && st.result && !(qcMode && st.peek)) paintResult(g, r, T);
+        else if (st.tab === "result" && !st.result && !qcMode) paintPlateOnly(g, r);   // no render yet: plate only, the badge explains it
         else paintPick(g, r, T);
     }
 
@@ -1805,6 +1947,16 @@ export function createViewer(node, opts) {
             } catch (_e) { /* best effort */ }
         }
         return img;
+    }
+
+    /** Result tab before any render: the plate dimmed, never the pick overlay (the message badge sits in a corner). */
+    function paintPlateOnly(g, r) {
+        const img = plateImageAt(st.frame);
+        if (!img) return;
+        g.save();
+        g.globalAlpha = 0.55;
+        g.drawImage(img, r.x, r.y, r.w, r.h);
+        g.restore();
     }
 
     const preGradeCache = new Map();
@@ -1900,9 +2052,40 @@ export function createViewer(node, opts) {
                     g.drawImage(tinted(`o${o.id}`, o.mask, o.w, o.h, T.series[i % T.series.length], 0.38), r.x, r.y, r.w, r.h);
                 });
             }
+        } else if (sel?._savedHeroMask && (sel.frame | 0) === st.frame) {
+            const hm = sel._savedHeroMask;
+            const key = `savedHero${st.selVer}`;
+            if (!tintCache.has(`${key}|${T.accent}|0.46`)) {
+                for (const k of tintCache.keys()) if (k.startsWith("savedHero")) tintCache.delete(k);
+                const m = decodeMaskRle(hm);
+                if (m) {
+                    for (const c of sel.cut || []) {
+                        if (c?.region && c.region.length === m.length) {
+                            for (let i = 0; i < m.length; i += 1) if (c.region[i]) m[i] = 0;
+                        }
+                    }
+                    g.drawImage(tinted(key, m, hm.w, hm.h, T.accent, 0.46), r.x, r.y, r.w, r.h);
+                }
+            } else {
+                g.drawImage(tinted(key, null, hm.w, hm.h, T.accent, 0.46), r.x, r.y, r.w, r.h);
+            }
         }
-        if (sel?.subject && sel.frame === st.frame) paintMarkers(g, r, T, sel);
+        if (sel && (sel.frame | 0) === st.frame && (sel.subject || sel.cut?.length || sel.add?.length || sel.excluded?.length)) {
+            paintMarkers(g, r, T, sel);
+        }
+        paintColorRegions(g, r, T);
         paintMarks(g, r, T);
+    }
+
+    /** Colour regions of Color K objects (kept apart from the Subject overlay so they never replace it). */
+    function paintColorRegions(g, r, T) {
+        if (!st.colorRegions.size || !st.sel?.objects) return;
+        for (const o of st.sel.objects) {
+            const cr = st.colorRegions.get(o.id);
+            if (!cr || cr.frame !== st.frame || !cr.mask) continue;
+            const col = cr.polarity === "neg" ? T.danger : (o.color || cr.color || T.accent);
+            g.drawImage(tinted(`cr${o.id}_${cr.frame}`, cr.mask, cr.w, cr.h, col, 0.38), r.x, r.y, r.w, r.h);
+        }
     }
 
     /** L9.428: the v2 marks of every object on this frame, the gesture in progress and the brush ring. */
@@ -2036,9 +2219,11 @@ export function createViewer(node, opts) {
             }
             glyph(...at(c), T.warn, "-");
         });
-        const [sx, sy] = at(sel.subject);
-        ring(sx, sy, T.accent, 7);
-        ring(sx, sy, T.ink, 2.5);
+        if (sel.subject) {
+            const [sx, sy] = at(sel.subject);
+            ring(sx, sy, T.accent, 7);
+            ring(sx, sy, T.ink, 2.5);
+        }
     }
 
     function resultFrame(index) {
@@ -2328,6 +2513,7 @@ export function createViewer(node, opts) {
             + (res.step > 1 ? ` · every ${res.step}th shown` : "") : "";
         tl.setMarkers(qcMarkers(q));                    // L9.398 M: flagged frames on the ruler, [ ] jump
         showOverall(q, !!res);
+        showColourAgreement(q, !!res);
         const rfNow = res?.frames?.length && st.frame >= res.start && st.frame < res.start + res.count ? resultFrame(st.frame) : null;
         st.frameArea = rfNow && areaCache.has(rfNow.index) ? areaCache.get(rfNow.index) : null;
         showAreaShare(st.frameArea);
@@ -2367,6 +2553,7 @@ export function createViewer(node, opts) {
         setStatus(`${payload.width} × ${payload.height}, ${payload.count} frame${payload.count === 1 ? "" : "s"}`
             + (payload.step > 1 ? ` (every ${payload.step}th shown)` : "") + ". Drag on the frame to wipe to the plate.", "ok");
         if (aspectChanged) opts.onLayout?.();
+        notifyResult(st.result);
         update();
     }
 
@@ -2420,7 +2607,8 @@ export function createViewer(node, opts) {
         findBox.disabled = !p || !pick || st.busy;
         findBtn.disabled = !p || !pick || st.busy;
         scanBtn.disabled = !p || !pick || st.busy;
-        clearBtn.disabled = !st.sel || st.busy;
+        clearBtn.disabled = st.busy || (!st.objects.length && !st.text);
+        resetBtn.disabled = !st.sel || st.busy;
         if (document.activeElement !== findBox && !findBox.value && st.text) findBox.value = st.text;
         modelSel.disabled = st.busy || !pick;
         // message on the frame
@@ -2435,7 +2623,7 @@ export function createViewer(node, opts) {
         } else {
             msg.hidden = true;
         }
-        // L9.428: tool palette or live look, and the object chips
+        msg.classList.toggle("c2cv-msg--badge", !!p && st.tab === "result" && !st.result);
         pickTools.hidden = st.tab !== "pick";
         lookTools.hidden = st.tab !== "result";
         toolbox.style.visibility = p && pick ? "visible" : "hidden";
@@ -2455,6 +2643,7 @@ export function createViewer(node, opts) {
         resultInfo.textContent = res ? `${res.preview ? "Preview" : "Full shot"} ${res.start}–${res.start + res.count - 1}${st.resultStale ? " · selection changed" : ""}` : "";
         tl.setMarkers(st.tab === "result" ? qcMarkers(q) : []);   // L9.398 M: flagged frames on the ruler
         showOverall(q, st.tab === "result" && !!res);
+        showColourAgreement(q, st.tab === "result" && !!res);
         const rfNow = res?.frames?.length && st.frame >= res.start && st.frame < res.start + res.count ? resultFrame(st.frame) : null;
         st.frameArea = rfNow && areaCache.has(rfNow.index) ? areaCache.get(rfNow.index) : null;
         showAreaShare(st.frameArea);
@@ -2618,6 +2807,7 @@ export function createViewer(node, opts) {
         onFrameChange: (fn) => { frameListeners.add(fn); return () => frameListeners.delete(fn); },
         onSelectionChange: (fn) => { selectionListeners.add(fn); return () => selectionListeners.delete(fn); },
         onPlateLoad: (fn) => { plateListeners.add(fn); return () => plateListeners.delete(fn); },
+        onResult: (fn) => { resultListeners.add(fn); return () => resultListeners.delete(fn); },
         get live() { return !!st.live; }, get busy() { return st.busy; },
     };
 }

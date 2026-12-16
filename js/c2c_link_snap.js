@@ -49,10 +49,32 @@ function fits(lc, node, slot) {
         : lc.isInputValidDrop(node, slot);
 }
 
+function isMovingFromNode(lc, node) {
+    if (!lc?.renderLinks?.length || !node) return false;
+    return lc.renderLinks.some((l) => l && (
+        l.inputNode === node
+        || l.outputNode === node
+        || (l.link && (l.link.target_id === node.id || l.link.origin_id === node.id))
+    ));
+}
+
+function hasFreeMatchingSlot(lc, node) {
+    if (!node) return false;
+    if (lc.state?.connectingTo === "output") {
+        return (node.outputs || []).some((s) => s && lc.renderLinks.some((l) => l.canConnectToOutput?.(node, s)));
+    }
+    return (node.inputs || []).some((s) => s && s.link == null && lc.isInputValidDrop?.(node, s));
+}
+
 function patchDrop(lc) {
     const proto = Object.getPrototypeOf(lc);
     getRuntime().safePatch(proto, "dropOnNode", (orig) => function (node, event) {
-        if (_enabled && node && event && !this.renderLinks.every((l) => l.node === node)) {
+        // Never snap a link that is being unplugged FROM `node` back onto `node`, and never snap unless `node`
+        // actually has a free compatible slot (matches core's LinkConnector.dropOnNode guard).
+        if (_enabled && node && event
+            && !this.renderLinks.every((l) => l.node === node)
+            && !isMovingFromNode(this, node)
+            && hasFreeMatchingSlot(this, node)) {
             const slot = slotUnderPointer(this, node, event.canvasX, event.canvasY);
             if (slot && !fits(this, node, slot) && !isSlotRow(this, slot)) return this.connectToNode(node, event);
         }
@@ -73,7 +95,7 @@ function installPreview(canvas) {
         const node = canvas.node_over;
         if (!lc?.isConnecting || !node || canvas._highlight_pos || lc.state?.connectingTo !== "input") return;
         const link = lc.renderLinks?.[0];
-        if (!link || link.node === node || !lc.isNodeValidDrop(node)) return;
+        if (!link || link.node === node || isMovingFromNode(lc, node) || !hasFreeMatchingSlot(lc, node) || !lc.isNodeValidDrop(node)) return;
         if (isSlotRow(lc, hoveredInput(node))) return;            // a slot of another type: native shows nothing
         const found = node.findInputByType?.(link.fromSlot?.type);
         if (!found?.slot || typeof node.getInputSlotPos !== "function") return;

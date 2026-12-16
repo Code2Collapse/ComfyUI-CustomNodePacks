@@ -94,16 +94,25 @@ export function clickSubject(objects, x, y, frame) {
             + "object to use its outline." : "Subject point set.") };
 }
 
+/** True when `sel` has a v1 subject OR a positive v2 object with marks (so Alt-click cut / Shift-click add work on v2 saves). */
+export function hasAnySubject(sel) {
+    if (!sel) return false;
+    if (sel.subject) return true;
+    const hasM = (m) => !!m && ((m.points?.length || 0) + (m.boxes?.length || 0) + (m.strokes?.length || 0)) > 0;
+    return (sel.objects || []).some((o) => o && o.polarity !== "neg"
+        && (hasM(o) || Object.values(o.keyframes || {}).some(hasM)));
+}
+
 /** Shift-click: add a part. Refused (sel unchanged, ok false, reason in words) when it would take in an excluded
  *  object - the point lies on one, or the part's region covers SWALLOW of one. ``region`` is the part's hit map
  *  when one is known (from Detect); without it only the point test applies. */
 export function addPart(sel, objects, x, y, region = null) {
-    if (!sel?.subject) return { ok: false, sel, reason: "Click the subject first (no modifier key), then Shift-click to add parts." };
+    if (!hasAnySubject(sel)) return { ok: false, sel, reason: "Click the subject first (no modifier key), then Shift-click to add parts." };
     const hit = hitTest(objects, x, y);
-    if (hit && (hit.id === sel.subject.id || sel.parts.includes(hit.id)) && !region) {
+    if (hit && ((sel.subject && hit.id === sel.subject.id) || (sel.parts || []).includes(hit.id)) && !region) {
         return { ok: false, sel, reason: "That point is already part of the subject." };
     }
-    const exByObj = new Map(objects.filter((o) => sel.excluded.some((e) => e.id === o.id)).map((o) => [o.id, o]));
+    const exByObj = new Map((objects || []).filter((o) => (sel.excluded || []).some((e) => e.id === o.id)).map((o) => [o.id, o]));
     if (hit && exByObj.has(hit.id)) {
         return { ok: false, sel, reason: `That point is on ${objLabel(hit)}, another subject. Adding it would take that `
             + "object in. Click it without Shift to make it the subject, or Ctrl-click it to stop excluding it." };
@@ -117,17 +126,17 @@ export function addPart(sel, objects, x, y, region = null) {
             }
         }
     }
-    const next = { ...sel, add: [...sel.add, region ? { x, y, region } : { x, y }] };
+    const next = { ...sel, add: [...(sel.add || []), region ? { x, y, region } : { x, y }] };
     return { ok: true, sel: next, reason: "" };
 }
 
 /** Alt-click: cut a part (a negative point; its region and tight box, when known, are kept for preview and tracking). */
 export function cutPart(sel, x, y, region = null, box = null) {
-    if (!sel?.subject) return { ok: false, sel, reason: "Click the subject first, then Alt-click to cut parts away." };
+    if (!hasAnySubject(sel)) return { ok: false, sel, reason: "Click the subject first, then Alt-click to cut parts away." };
     const item = { x, y };
     if (region) item.region = region;
     if (Array.isArray(box) && box.length === 4) item.box = box.slice(0, 4);
-    return { ok: true, sel: { ...sel, cut: [...sel.cut, item] }, reason: "" };
+    return { ok: true, sel: { ...sel, cut: [...(sel.cut || []), item] }, reason: "" };
 }
 
 /** Ctrl-click: remove the nearest marker (subject, added, cut, excluded) within REMOVE_RADIUS. ``aspect`` = plate
@@ -551,8 +560,42 @@ export function applyPreGradeRGBA(rgba, w, h, { mode = "off", lift = 0, gamma = 
 
 const r5 = (v) => Math.round(v * 1e5) / 1e5;
 
+/** Restore saved `d.cut` and `d.cut_regions` into `sel.cut` without ever dropping saved RLE / bbox data. */
+export function restoreCutRegions(cutList, cutRegions) {
+    const okPt = (m) => m && Number.isFinite(m.x) && Number.isFinite(m.y) && m.x >= 0 && m.x <= 1 && m.y >= 0 && m.y <= 1;
+    const out = [];
+    const seen = [];
+    for (const c of Array.isArray(cutRegions) ? cutRegions : []) {
+        if (!c || typeof c !== "object") continue;
+        const box = Array.isArray(c.box) && c.box.length === 4 ? c.box.slice(0, 4) : null;
+        const x = Number.isFinite(c.x) ? c.x : (box ? (box[0] + box[2]) * 0.5 : null);
+        const y = Number.isFinite(c.y) ? c.y : (box ? (box[1] + box[3]) * 0.5 : null);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const item = { x, y, _rawCut: c };
+        if (box) item.box = box;
+        if (c.rle && c.rle.w && c.rle.h && Array.isArray(c.rle.runs)) {
+            const reg = decodeMaskRle(c.rle);
+            if (reg) {
+                item.region = reg;
+                item.rleW = c.rle.w;
+                item.rleH = c.rle.h;
+            }
+        }
+        out.push(item);
+        seen.push([x, y]);
+    }
+    for (const m of Array.isArray(cutList) ? cutList : []) {
+        if (!okPt(m)) continue;
+        if (seen.some(([sx, sy]) => Math.abs(sx - m.x) < 1e-4 && Math.abs(sy - m.y) < 1e-4)) continue;
+        const item = { x: m.x, y: m.y };
+        if (Array.isArray(m.box) && m.box.length === 4) item.box = m.box.slice(0, 4);
+        out.push(item);
+    }
+    return out;
+}
+
 /** The selection as the node reads it. ``plate`` = {frames, w, h}; ``range`` only for the viewer's own preview. */
-export function toPicks(sel, { text = "", model = "", plate = null, range = null, heroMask = null, cutRegions = null, seedFromHero = false } = {}) {
+export function toPicks(sel, { text = "", model = "", plate = null, range = null, heroMask = null, rawHeroMask = null, cutRegions = null, seedFromHero = false } = {}) {
     if (!sel?.subject) return "";
     const pt = (m, withBox) => {
         const o = { x: r5(m.x), y: r5(m.y) };
@@ -575,12 +618,15 @@ export function toPicks(sel, { text = "", model = "", plate = null, range = null
             p.hero_mask = rle;
             if (seedFromHero === true) p.seed_from_hero = true;
         }
+    } else if (rawHeroMask && rawHeroMask.w && rawHeroMask.h && Array.isArray(rawHeroMask.runs)) {
+        p.hero_mask = rawHeroMask;
+        if (seedFromHero === true) p.seed_from_hero = true;
     }
     if (Array.isArray(cutRegions) && cutRegions.length) p.cut_regions = cutRegions;
     return JSON.stringify(p);
 }
 
-/** The node's `picks` value back into a selection (markers only: masks come from a new Find). null = none. */
+/** The node's `picks` value back into a selection (markers + saved cut_regions / hero_mask). null = none. */
 export function fromPicks(text) {
     if (!text || !String(text).trim()) return null;
     let d;
@@ -592,7 +638,11 @@ export function fromPicks(text) {
     sel.subject = { x: d.subject.x, y: d.subject.y, id: null, box: d.subject.box, label: d.subject.label };
     sel.excluded = (d.excluded || []).filter(ok).map((m) => ({ x: m.x, y: m.y, id: null, box: m.box, label: m.label }));
     sel.add = (d.add || []).filter(ok).map((m) => ({ x: m.x, y: m.y }));
-    sel.cut = (d.cut || []).filter(ok).map((m) => ({ x: m.x, y: m.y }));
+    sel.cut = restoreCutRegions(d.cut, d.cut_regions);
+    if (d.hero_mask && d.hero_mask.w && d.hero_mask.h && Array.isArray(d.hero_mask.runs)) {
+        sel._savedHeroMask = d.hero_mask;
+        sel._savedSeedFromHero = !!d.seed_from_hero;
+    }
     return { sel, text: String(d.text || ""), model: String(d.model || ""), plate: d.plate || null };
 }
 
@@ -704,9 +754,30 @@ export function qcTooltip(name, metric, t, qcSide = 640) {
         lines.push(`Green ${cmp[0]} ${f(t.green)}, amber ${cmp[1]} ${f(t.amber)}, red beyond.`);
     }
     if (metric?.why) lines.push(`n/a: ${metric.why}.`);
-    if (name === "flicker" && metric?.worst?.frame != null) lines.push(`Worst pair ends on frame ${metric.worst.frame}.`);
+    if (name === "flicker" && metric?.worst?.frame != null) lines.push(flickerWorstLine(metric));
     lines.push(`Thresholds measured on synthetic clips with a known matte at ≤ ${qcSide} px (docs/design/matte_viewer.md); not a claim about your footage.`);
     return lines.filter(Boolean).join("\n");
+}
+
+/** L9.552: "Flicker 0.047 - worst at F76, top-centre 49 %, matte jitter" from metric.worst {frame, where, cause}. */
+export function flickerWorstLine(metric) {
+    const w = metric?.worst;
+    if (!w || w.frame == null) return "";
+    const parts = [`worst at F${w.frame}`];
+    if (w.where?.cell) {
+        const share = Number.isFinite(w.where.share) ? ` ${Math.round(w.where.share * 100)} %` : "";
+        parts.push(`${String(w.where.cell).replace(/_/g, " ")}${share}`);
+    }
+    const cause = w.cause?.name;
+    if (cause) parts.push(cause);
+    let line = `${QC_NAMES.flicker} ${qcValueText("flicker", metric.value)} - ${parts.join(", ")}`;
+    if (cause === "fast motion") {
+        line += `\nMost of the change sits where the plate itself cannot be flow-tracked (cloth, motion blur)`
+            + `${Number.isFinite(w.cause?.hard_to_track_share) ? `: ${Math.round(w.cause.hard_to_track_share * 100)} % of the band` : ""}, so the matte may be right.`;
+    } else if (cause === "matte jitter") {
+        line += "\nThe plate is steady there but the matte moves: look at this pair in Diff.";
+    }
+    return line;
 }
 
 /**
@@ -753,6 +824,26 @@ export function matteDiff(cur, prev, out, { tol = 24, gain = [80, 220, 120], los
         else { out[o] = out[o + 1] = out[o + 2] = same; out[o + 3] = Math.max(a, b) > tol ? 255 : 0; }
     }
     return { gained: n ? gained / n : 0, lost: n ? lost / n : 0 };
+}
+
+/** L9.552: neutral colour-agreement chip ("Colour fit 0.23", info-only; amber outline + jump frame on outlier). */
+export function colourAgreementInfo(ca) {
+    if (!ca || typeof ca !== "object") return null;
+    const val = ca.value;
+    const hasVal = val !== null && val !== undefined && Number.isFinite(Number(val));
+    const text = `Colour fit ${hasVal ? Number(val).toFixed(2) : "n/a"}`;
+    const outlier = ca.outlier && Number.isFinite(Number(ca.outlier.frame)) ? ca.outlier : null;
+    const lines = [
+        `${text} (info only — not a green/red score)`,
+        "Lower = edge agrees with the plate's local colours; compare settings on the same shot.",
+    ];
+    if (outlier) {
+        const ov = Number.isFinite(Number(outlier.value)) ? Number(outlier.value).toFixed(2) : "?";
+        const ratio = Number.isFinite(Number(outlier.ratio_to_median)) ? ` (${Number(outlier.ratio_to_median).toFixed(2)}× median)` : "";
+        lines.push(`Outlier at F${outlier.frame}: ${ov}${ratio} — click to jump to frame ${outlier.frame}.`);
+    }
+    if (ca.why) lines.push(`n/a: ${ca.why}`);
+    return { text, title: lines.join("\n"), outlierFrame: outlier ? (outlier.frame | 0) : null };
 }
 
 /** The sampled result frame before ``f`` in the payload's frame list (frames are sorted by index), or null. */

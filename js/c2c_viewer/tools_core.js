@@ -16,7 +16,7 @@
  */
 
 import { brushAdjusts, brushFlips } from "../c2c_ui/brush_core.js";
-import { emptySelection, encodeMaskRle, toPicks } from "./core.js";
+import { emptySelection, encodeMaskRle, restoreCutRegions, toPicks } from "./core.js";
 
 export const TOOLS = ["pick", "point", "box", "brush", "erase", "lasso", "color"];
 export const TOOL_LETTERS = { w: "pick", p: "point", r: "box", b: "brush", e: "erase", l: "lasso", k: "color" };
@@ -431,12 +431,18 @@ export function serialisePicks(sel, meta = {}) {
     const hasCutRegions = Array.isArray(meta.cutRegions) && meta.cutRegions.length > 0;
     if (sel.subject) {
         const pts = [{ x: r5(sel.subject.x), y: r5(sel.subject.y), label: 1 },
-            ...sel.add.map((m) => ({ x: r5(m.x), y: r5(m.y), label: 1 })),
+            ...(sel.add || []).map((m) => ({ x: r5(m.x), y: r5(m.y), label: 1 })),
             // When cut_regions are tracked as separate guarded Multiplex objects (P0CUT), never also dump them as
             // Object-1 negative points (which collapsed SAM on Frame 0).
-            ...(hasCutRegions ? [] : sel.cut.map((m) => ({ x: r5(m.x), y: r5(m.y), label: 0 })))];
+            ...(hasCutRegions ? [] : (sel.cut || []).map((m) => ({ x: r5(m.x), y: r5(m.y), label: 0 })))];
         o1.points = [...pts, ...(o1.points || [])];
         if (sel.subject.box) o1.boxes = [{ box: sel.subject.box.map(r5), label: 1 }, ...(o1.boxes || [])];
+    } else {
+        const extraPts = [
+            ...(sel.add || []).map((m) => ({ x: r5(m.x), y: r5(m.y), label: 1 })),
+            ...(hasCutRegions ? [] : (sel.cut || []).map((m) => ({ x: r5(m.x), y: r5(m.y), label: 0 }))),
+        ];
+        if (extraPts.length) o1.points = [...(o1.points || []), ...extraPts];
     }
     const kf1 = {};
     for (const [k, m] of Object.entries(subj.keyframes || {})) if (hasMarks(m)) kf1[k] = marksOut(m);
@@ -464,12 +470,15 @@ export function serialisePicks(sel, meta = {}) {
             p.hero_mask = rle;
             if (meta.seedFromHero === true) p.seed_from_hero = true;
         }
+    } else if (meta.rawHeroMask && meta.rawHeroMask.w && meta.rawHeroMask.h && Array.isArray(meta.rawHeroMask.runs)) {
+        p.hero_mask = meta.rawHeroMask;
+        if (meta.seedFromHero === true) p.seed_from_hero = true;
     }
     if (hasCutRegions) p.cut_regions = meta.cutRegions;
     return JSON.stringify(p);
 }
 
-/** A picks v2 string back into a selection (all marks on chips; no v1 subject marker), or null. */
+/** A picks v2 string back into a selection (all marks on chips + restored cut_regions & hero_mask), or null. */
 export function fromPicksV2(text) {
     let d;
     try { d = JSON.parse(text); } catch (_e) { return null; }
@@ -488,6 +497,11 @@ export function fromPicksV2(text) {
             polarity: i === 0 ? "pos" : (o.polarity === "neg" ? "neg" : "pos"), ...marks(o), keyframes: kf };
     });
     if (!sel.objects.length) sel.objects = [subjectObject()];
+    sel.cut = restoreCutRegions(d.cut, d.cut_regions);
+    if (d.hero_mask && d.hero_mask.w && d.hero_mask.h && Array.isArray(d.hero_mask.runs)) {
+        sel._savedHeroMask = d.hero_mask;
+        sel._savedSeedFromHero = !!d.seed_from_hero;
+    }
     sel.active = 0;
     return { sel, text: String(d.text || ""), model: String(d.model || ""), plate: d.plate || null };
 }

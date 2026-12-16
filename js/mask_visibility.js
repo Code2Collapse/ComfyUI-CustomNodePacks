@@ -72,6 +72,20 @@ function toggleAllows(node, name, spec) {
         if (name === "interface_feather_px") return Number(valueOf(node, "interface_band_px") || 0) > 0;
         return true;
     }
+    // L9.560 Sapiens2 part layers + geometry gating: hide sub-controls while their parent switch is "off".
+    if (name === "part_select" || name === "part_apply") {
+        const pl = String(valueOf(node, "part_layers") || "off").toLowerCase();
+        return pl !== "" && pl !== "off";
+    }
+    if (name === "geometry_model") {
+        const gl = String(valueOf(node, "geometry_layers") || "off").toLowerCase();
+        return gl !== "" && gl !== "off";
+    }
+    if (name === "cryptomatte_path") {
+        const pl = String(valueOf(node, "part_layers") || "off").toLowerCase();
+        const gl = String(valueOf(node, "geometry_layers") || "off").toLowerCase();
+        return (pl !== "" && pl !== "off") || (gl !== "" && gl !== "off");
+    }
     const rule = spec.toggles?.[name];
     if (rule === undefined) return true;
     if (Array.isArray(rule)) {
@@ -237,6 +251,7 @@ const FIXED_SWITCHES = [
     "enable_luma_key", "enable_advanced_trimap", "enable_diagnose",
     "robust_propagation", "auto_quality", "post_refine", "despill",
     "lightwrap_strength", "edge_mode",
+    "part_layers", "geometry_layers",
 ];
 
 function watchedNames() {

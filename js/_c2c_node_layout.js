@@ -49,15 +49,15 @@ import { parseInputRule, ruleAllows, watchedBy } from "./_c2c_layout_rules.js";
 const OWNER = "CNP";
 const OTHER_ENGINE = "MiniMaxH3.NodeLayout";       // the same engine in the other pack
 
-const ENGINE_VERSION = 2;          // raise it in BOTH packs when the engine changes
+const ENGINE_VERSION = 3;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
 const BAR_MARGIN = 4;
-const CHIP_FONT = "11px system-ui, sans-serif";
-const CHIP_H = 20;                 // line-height 16 + padding 1+1 + border 1+1
+const CHIP_FONT = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+const CHIP_H = 22;                 // matches .c2c-section-chip (10px/1.3 + padding 2+2 + border 1+1 + slack)
 const GAP = 4;
-const PAD_Y = 3, PAD_X = 4;
+const PAD_Y = 5, PAD_X = 6;        // matches .c2c-sections-bar (padding: 4px 6px + border 1px)
 
 const RULES = new Map();           // node type -> { rules: Map(name -> rule), watch: Set, status: bool, group } | null
 const LIVE = new Set();            // managed nodes currently in a graph (event-driven refresh only, never polled)
@@ -200,11 +200,17 @@ function barHeight(node, width) {
     let rows = 1;
     let x = grouped(chips) ? 0 : Math.ceil(textWidth("More:")) + LABEL_PAD + GAP;
     for (const c of chips) {
-        const w = Math.ceil(textWidth(chipText(c))) + 18;
+        const w = Math.ceil(textWidth(chipText(c))) + 20;
         if (x > 0 && x + w > avail) { rows += 1; x = 0; }
         x += w + GAP;
     }
-    return 2 * PAD_Y + rows * CHIP_H + (rows - 1) * GAP;
+    const est = 2 * PAD_Y + rows * CHIP_H + (rows - 1) * GAP;
+    const barEl = node.widgets?.find((x) => x.name === BAR)?.element;
+    if (barEl && barEl.isConnected && barEl.clientWidth > 20) {
+        const measured = Math.ceil(barEl.scrollHeight || 0);
+        if (measured > est) return measured;
+    }
+    return est;
 }
 
 function ensureBar(node) {
@@ -334,7 +340,14 @@ export function relayoutNode(node) {
         }
         changed = show(bar, chips.length > 0) || changed;
     }
-    if (changed || !node.__c2cLayoutFitted) fit(node);
+    if (changed || !node.__c2cLayoutFitted) {
+        // Flush any mounted widget card synchronously BEFORE fit() reads node.computeSize(),
+        // so rows toggled by c2c_show_if are counted in card.state.height immediately (L9.556 / A28).
+        if (node.__c2cCard && !node.__c2cCard.disposed) {
+            try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+        }
+        fit(node);
+    }
 }
 
 function fit(node) {
