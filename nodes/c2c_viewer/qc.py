@@ -18,7 +18,9 @@ at that scale):
                 RANKS mattes of one shot (Spearman 0.83-0.98 against the true error on synthetic clips, 12 scenes)
                 but its floor depends on the scene (a perfect matte: 0.02 on sky, 0.13-0.21 on a skin-coloured
                 background), so it has no green / amber / red: compare settings, or a frame with its neighbours
-                ("outlier").
+                ("outlier"). Owner shot (24 f): growing or shrinking the matte 12 px raised it 0.234 -> 0.292 / 0.318;
+                a 25 px blur did NOT (0.227) - it does not judge softness. It is circular for colour_band_matte
+                (that option moves the alpha toward this very prediction), so never use it to judge that option.
 
 THRESHOLDS come from measurements on synthetic clips with a known true alpha
 (tests/test_viewer_qc.py rebuilds the clips and checks every case still lands in the level written here; the table of
@@ -43,10 +45,15 @@ BAND_FRACTION = 0.01
 #: Pairs of consecutive frames the flicker number is averaged over on a long clip (spread evenly).
 MAX_PAIRS = 48
 #: colour agreement: edge band half-width and colour-window reach as shares of the QC frame's long side (measured at
-#: 8 px / 48 px on 384 px synthetic clips), and the outlier rule (a frame this many times the clip median).
+#: 8 px / 48 px on 384 px synthetic clips), and the outlier rule: a frame at least AGREE_OUTLIER_RATIO times the clip
+#: median AND AGREE_OUTLIER_Z robust deviations (1.4826 * MAD, floored) above it. Measured on the owner shot
+#: (2026-12-16, 24 f): the real frames spread 0.223-0.241 (max 1.03x median, ~1.6 deviations); one frame grown 18 px
+#: scored 0.320 (1.37x, ~19 deviations) - a plain 1.5x rule missed it.
 AGREE_BAND_FRACTION = 0.02
 AGREE_REACH_FRACTION = 0.125
-AGREE_OUTLIER_RATIO = 1.5
+AGREE_OUTLIER_RATIO = 1.15
+AGREE_OUTLIER_Z = 6.0
+AGREE_MAD_FLOOR = 0.002
 
 #: level boundaries: "higher" metrics are green at >= green, amber at >= amber, else red; "lower" the reverse.
 #: Chosen between the measured synthetic cases (docs/design/matte_viewer.md section 4).
@@ -309,11 +316,27 @@ def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequ
         return {"value": None, "level": "info", "why": "no edge with told-apart colours"}
     out: Dict[str, Any] = {"value": round(esum / wsum, 4), "level": "info", "per_frame": per,
                            "band_px": r_band, "reach_px": reach}
-    med = float(np.median([v for _, v in per]))
-    worst = max(per, key=lambda r: r[1])
-    if len(per) >= 3 and med > 0 and worst[1] >= AGREE_OUTLIER_RATIO * med:
-        out["outlier"] = {"frame": worst[0], "value": worst[1], "ratio_to_median": round(worst[1] / med, 2)}
+    o = agreement_outlier(per)
+    if o:
+        out["outlier"] = o
     return out
+
+
+def agreement_outlier(per: Sequence[Sequence[float]]) -> Optional[Dict[str, Any]]:
+    """The worst [frame, value] when it stands out of the clip (rule at AGREE_OUTLIER_*), else None."""
+    if len(per) < 3:
+        return None
+    vals = np.array([v for _, v in per], dtype=np.float64)
+    med = float(np.median(vals))
+    if med <= 0:
+        return None
+    dev = 1.4826 * max(float(np.median(np.abs(vals - med))), AGREE_MAD_FLOOR)
+    worst = max(per, key=lambda r: r[1])
+    z = (worst[1] - med) / dev
+    if worst[1] >= AGREE_OUTLIER_RATIO * med and z >= AGREE_OUTLIER_Z:
+        return {"frame": int(worst[0]), "value": float(worst[1]), "ratio_to_median": round(worst[1] / med, 2),
+                "deviations": round(z, 1)}
+    return None
 
 
 def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Tensor] = None,
