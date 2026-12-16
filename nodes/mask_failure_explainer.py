@@ -23,9 +23,12 @@ from __future__ import annotations
 
 from . import _interrupt_check as _IC
 from ._is_changed_util import hash_args_and_kwargs
+from ._gpu_oom import is_gpu_oom
 
 import gc
 import json
+import logging
+import time
 import torch
 import torch.nn.functional as F
 try:                                                      # L9.547 perf: exact separable / GPU max pool
@@ -117,10 +120,26 @@ def _compute_blur_score_cv2(gray_np):
     return float(lap.var()) * _LAP_SCALE
 
 
-def _compute_blur_score(image: torch.Tensor) -> torch.Tensor:
-    """Blur score per frame. Returns (B,) tensor. Uses cv2 if available, else torch."""
-    luma = _compute_luminance(image)  # (B,H,W)
+def _laplacian_var64(luma: torch.Tensor) -> torch.Tensor:
+    """L9.562: cv2.Laplacian(gray, CV_64F).var() * 255^2 for every frame at once, in float64 on the luma's device:
+    the same 3x3 kernel, the same reflect-101 border (torch 'reflect') and the population variance numpy takes.
+    Equal to the cv2 numbers up to float64 rounding (~1e-12 relative). luma (B,H,W), H and W >= 2."""
+    p = F.pad(luma.double().unsqueeze(1), (1, 1, 1, 1), mode="reflect")[:, 0]
+    c = p[:, 1:-1, 1:-1]
+    lap = p[:, :-2, 1:-1] + p[:, 2:, 1:-1] + p[:, 1:-1, :-2] + p[:, 1:-1, 2:] - 4.0 * c
+    return lap.var(dim=(-2, -1), unbiased=False) * _LAP_SCALE
+
+
+def _compute_blur_score(image: torch.Tensor, luma: torch.Tensor | None = None) -> torch.Tensor:
+    """Blur score per frame. Returns (B,) tensor. Uses cv2 if available, else torch.
+
+    L9.562: on a GPU tensor the cv2 number is computed there for the whole chunk (_laplacian_var64); on the CPU the
+    per-frame cv2 loop runs as before (same values bit for bit)."""
+    if luma is None:
+        luma = _compute_luminance(image)  # (B,H,W)
     if HAS_CV2:
+        if luma.device.type != "cpu" and luma.shape[-1] >= 2 and luma.shape[-2] >= 2:
+            return _laplacian_var64(luma).to(dtype=image.dtype)
         import numpy as np
         scores = []
         for i in _PB.track(range(luma.shape[0]), luma.shape[0], "MaskFailure"):
@@ -132,120 +151,170 @@ def _compute_blur_score(image: torch.Tensor) -> torch.Tensor:
         return _compute_blur_score_torch(luma)
 
 
+def _or_window(b: torch.Tensor, r: int, dim: int) -> torch.Tensor:
+    """OR of ``b`` (bool) over [x - r, x + r] along ``dim``, pixels outside the frame ignored. log2(2r+1) shifted ORs
+    (doubling run lengths), whatever r."""
+    n = b.shape[dim]
+    pad_shape = list(b.shape)
+    pad_shape[dim] = r
+    z = torch.zeros(pad_shape, dtype=torch.bool, device=b.device)
+    g = torch.cat([z, b, z], dim)                       # g[x] covers b[x - r]
+    L, c = 2 * r + 1, 1
+    N = g.shape[dim]
+
+    def _or_shift(t: torch.Tensor, d: int) -> torch.Tensor:  # t[x] | t[x + d] (False past the end)
+        if d >= N:
+            return t
+        out = t.clone()
+        out.narrow(dim, 0, N - d).logical_or_(t.narrow(dim, d, N - d))
+        return out
+
+    while c * 2 <= L:
+        g = _or_shift(g, c)
+        c *= 2
+    if c < L:
+        g = _or_shift(g, L - c)
+    return g.narrow(dim, 0, n)
+
+
+def _bool_dilate(b: torch.Tensor, r: int) -> torch.Tensor:
+    """L9.562: binary dilation of (..., H, W) bool by a (2r+1)^2 square, outside the frame ignored - the same pixels as
+    max_pool2d(kernel 2r+1, padding r) on the 0/1 float mask (its padding is -inf), on any device, but on 1-byte
+    booleans with ~2 log2(2r+1) whole-array ORs instead of float compares (the CPU max pool was 4.5 s of a 7 s run)."""
+    if r <= 0:
+        return b.clone()
+    return _or_window(_or_window(b, r, -1), r, -2)
+
+
+def _bool_erode(b: torch.Tensor, r: int) -> torch.Tensor:
+    """Binary erosion, outside the frame ignored (= -max_pool2d(-x) with -inf padding, and = a min pool with
+    replicate padding)."""
+    return ~_bool_dilate(~b, r)
+
+
 def _get_mask_edge_ring(mask: torch.Tensor, ring_width: int = 5) -> torch.Tensor:
     """Compute a binary edge ring around the mask boundary.
 
     mask: (B,H,W) → returns (B,H,W) binary ring.
-    Uses morphological dilation minus erosion via max_pool2d.
+    Dilation minus erosion of the binarised mask (L9.562: as exact boolean ops - the same ring as the max_pool2d pair
+    it replaces, bit for bit).
     """
-    B, H, W = mask.shape
-    binary = (mask > 0.5).float().unsqueeze(1)  # (B,1,H,W)
-
-    pad = ring_width
-    # Dilation via max_pool
-    dilated = max_pool2d_exact(binary, 2 * pad + 1, pad)
-    # Erosion via -max_pool(-x)
-    eroded = -max_pool2d_exact(-binary, 2 * pad + 1, pad)
-    ring = (dilated - eroded).squeeze(1).clamp(0.0, 1.0)  # (B,H,W)
-    return ring
+    binary = mask > 0.5
+    pad = int(ring_width)
+    ring = _bool_dilate(binary, pad) & ~_bool_erode(binary, pad)
+    return ring.float()
 
 
-def _compute_boundary_contrast(image: torch.Tensor, mask: torch.Tensor, ring_width: int = 5) -> torch.Tensor:
-    """Std of image pixels at mask edge ring, per frame. Returns (B,)."""
-    ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
-    luma = _compute_luminance(image)  # (B,H,W)
-    B = image.shape[0]
-    results = []
-    for i in _PB.track(range(B), B, "MaskFailure"):
-        _IC.check()
-        ring_pixels = luma[i][ring[i] > 0.5]
-        if ring_pixels.numel() < 2:
-            results.append(0.0)
-        else:
-            results.append(ring_pixels.std().item())
-    return torch.tensor(results, device=_get_device(image), dtype=image.dtype)
+def _sobel_mag(luma: torch.Tensor) -> torch.Tensor:
+    """Sobel gradient magnitude (zero padding) of (B,H,W) luma - the map edge alignment, the torch background
+    complexity and the heatmap's busy-background term all use (L9.562: computed once per chunk)."""
+    sx = _SOBEL_X.to(device=luma.device, dtype=luma.dtype)
+    sy = _SOBEL_Y.to(device=luma.device, dtype=luma.dtype)
+    inp = luma.unsqueeze(1)
+    gx = F.conv2d(inp, sx, padding=1).squeeze(1)
+    gy = F.conv2d(inp, sy, padding=1).squeeze(1)
+    return (gx.pow(2) + gy.pow(2)).sqrt()
+
+
+def _compute_boundary_contrast(image: torch.Tensor, mask: torch.Tensor, ring_width: int = 5,
+                               ring: torch.Tensor | None = None, luma: torch.Tensor | None = None) -> torch.Tensor:
+    """Std of image pixels at mask edge ring, per frame. Returns (B,).
+
+    L9.562: all frames at once (masked two-pass std, sums accumulated in float64) instead of a per-frame boolean
+    gather; equal to the per-frame torch.std up to float32 rounding."""
+    if ring is None:
+        ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
+    if luma is None:
+        luma = _compute_luminance(image)  # (B,H,W)
+    _IC.check()
+    sel = ring > 0.5
+    w = sel.to(luma.dtype)
+    n = sel.sum(dim=(-2, -1))
+    mean = luma.mul(w).sum(dim=(-2, -1), dtype=torch.float64) / n.clamp_min(1)
+    d = (luma - mean.to(luma.dtype)[:, None, None]) * w
+    ss = (d * d).sum(dim=(-2, -1), dtype=torch.float64)
+    std = (ss / (n - 1).clamp_min(1)).sqrt()
+    std = torch.where(n >= 2, std, torch.zeros_like(std))
+    return std.to(device=_get_device(image), dtype=image.dtype)
 
 
 def _compute_boundary_color_confusion(image: torch.Tensor, mask: torch.Tensor,
-                                      ring_width: int = 5) -> torch.Tensor:
+                                      ring_width: int = 5, ring: torch.Tensor | None = None) -> torch.Tensor:
     """Mean color distance between inside and outside mask at boundary. Returns (B,).
 
     At the mask boundary ring, compare mean color on the mask side vs bg side.
+    L9.562: all frames at once (masked channel sums in float64); equal to the per-frame means up to float32 rounding.
     """
-    ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
-    binary = (mask > 0.5).float()
-    B = image.shape[0]
-    results = []
-    for i in _PB.track(range(B), B, "MaskFailure"):
-        _IC.check()
-        ring_mask = ring[i] > 0.5
-        inside = ring_mask & (binary[i] > 0.5)
-        outside = ring_mask & (binary[i] <= 0.5)
-        if inside.sum() < 1 or outside.sum() < 1:
-            results.append(0.0)
-            continue
-        # Mean color inside and outside the ring
-        color_inside = image[i][inside].mean(dim=0)   # (C,)
-        color_outside = image[i][outside].mean(dim=0)  # (C,)
-        dist = (color_inside - color_outside).abs().mean().item()
-        results.append(dist)
-    return torch.tensor(results, device=_get_device(image), dtype=image.dtype)
+    if ring is None:
+        ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
+    _IC.check()
+    ring_mask = ring > 0.5
+    b = mask > 0.5
+    inside = ring_mask & b
+    outside = ring_mask & (mask <= 0.5)
+    ni = inside.sum(dim=(-2, -1))
+    no = outside.sum(dim=(-2, -1))
+    wi = inside.to(image.dtype)
+    wo = outside.to(image.dtype)
+    C = image.shape[-1]
+    si = torch.stack([image[..., c].mul(wi).sum(dim=(-2, -1), dtype=torch.float64) for c in range(C)], -1)
+    so = torch.stack([image[..., c].mul(wo).sum(dim=(-2, -1), dtype=torch.float64) for c in range(C)], -1)
+    dist = (si / ni.clamp_min(1)[:, None] - so / no.clamp_min(1)[:, None]).abs().mean(-1)
+    dist = torch.where((ni >= 1) & (no >= 1), dist, torch.zeros_like(dist))
+    return dist.to(device=_get_device(image), dtype=image.dtype)
 
 
-def _compute_bg_complexity_torch(image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+def _compute_bg_complexity_torch(image: torch.Tensor, mask: torch.Tensor,
+                                 grad_mag: torch.Tensor | None = None) -> torch.Tensor:
     """Edge density in background region via Sobel. Returns (B,) in [0,1]."""
     device = _get_device(image)
-    luma = _compute_luminance(image)  # (B,H,W)
-    B, H, W = luma.shape
-    sx = _SOBEL_X.to(device=device, dtype=luma.dtype)
-    sy = _SOBEL_Y.to(device=device, dtype=luma.dtype)
-    inp = luma.unsqueeze(1)  # (B,1,H,W)
-    gx = F.conv2d(inp, sx, padding=1).squeeze(1)  # (B,H,W)
-    gy = F.conv2d(inp, sy, padding=1).squeeze(1)  # (B,H,W)
-    edges = (gx.pow(2) + gy.pow(2)).sqrt()  # (B,H,W)
+    if grad_mag is None:
+        grad_mag = _sobel_mag(_compute_luminance(image))  # (B,H,W)
     # Threshold edges at 0.1 to get binary edge map
-    edge_binary = (edges > 0.1).float()
-
-    bg_mask = (mask <= 0.5).float()  # (B,H,W)
-    results = []
-    for i in _PB.track(range(B), B, "MaskFailure"):
-        _IC.check()
-        bg_pixels = bg_mask[i].sum().item()
-        if bg_pixels < 1:
-            results.append(0.0)
-        else:
-            edge_in_bg = (edge_binary[i] * bg_mask[i]).sum().item()
-            results.append(edge_in_bg / bg_pixels)
-    return torch.tensor(results, device=device, dtype=image.dtype)
+    edge_binary = grad_mag > 0.1
+    bg = mask <= 0.5  # (B,H,W)
+    _IC.check()
+    # L9.562: counted for all frames at once (integer counts: the same numbers as the per-frame loop)
+    bg_pixels = bg.sum(dim=(-2, -1))
+    hits = (edge_binary & bg).sum(dim=(-2, -1))
+    out = torch.where(bg_pixels >= 1, hits.double() / bg_pixels.clamp_min(1).double(),
+                      torch.zeros((), dtype=torch.float64, device=bg_pixels.device))
+    return out.to(device=device, dtype=image.dtype)
 
 
-def _compute_bg_complexity_cv2(image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Edge density in background region via cv2 Canny. Returns (B,)."""
+def _compute_bg_complexity_cv2(image: torch.Tensor, mask: torch.Tensor,
+                               luma: torch.Tensor | None = None) -> torch.Tensor:
+    """Edge density in background region via cv2 Canny. Returns (B,).
+
+    L9.562: the background mask crosses to the host once per chunk and the hits are counted (integers), not summed as
+    float arrays; the 8-bit grey frame is made exactly as before. Same numbers bit for bit."""
     import numpy as np
-    luma = _compute_luminance(image)  # (B,H,W)
-    bg_mask = (mask <= 0.5).float()
+    if luma is None:
+        luma = _compute_luminance(image)  # (B,H,W)
+    bg_all = (mask <= 0.5).cpu().numpy()
+    luma_np = luma.cpu().numpy()
     B = image.shape[0]
     results = []
     for i in _PB.track(range(B), B, "MaskFailure"):
         _IC.check()
-        gray_np = (luma[i].cpu().numpy() * 255).astype(np.uint8)
+        gray_np = (luma_np[i] * 255).astype(np.uint8)
         edges = cv2.Canny(gray_np, 50, 150)
-        edge_binary = (edges > 0).astype(np.float32)
-        bg_np = bg_mask[i].cpu().numpy()
-        bg_pixels = bg_np.sum()
+        bg_np = bg_all[i]
+        bg_pixels = np.float32(np.count_nonzero(bg_np))
         if bg_pixels < 1:
             results.append(0.0)
         else:
-            results.append(float((edge_binary * bg_np).sum() / bg_pixels))
+            results.append(float(np.float32(np.count_nonzero((edges > 0) & bg_np)) / bg_pixels))
     return torch.tensor(results, device=_get_device(image), dtype=image.dtype)
 
 
-def _compute_bg_complexity(image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+def _compute_bg_complexity(image: torch.Tensor, mask: torch.Tensor, luma: torch.Tensor | None = None,
+                           grad_mag: torch.Tensor | None = None) -> torch.Tensor:
     """Background complexity (edge density outside mask). Returns (B,)."""
     if HAS_CV2:
-        return _compute_bg_complexity_cv2(image, mask)
+        return _compute_bg_complexity_cv2(image, mask, luma=luma)
     else:
-        return _compute_bg_complexity_torch(image, mask)
+        return _compute_bg_complexity_torch(image, mask, grad_mag=grad_mag)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -263,6 +332,9 @@ def _build_problem_heatmap(
     ring_width: int = 5,
     dark_t: float = 0.15,
     blur_t: float = 50.0,
+    ring: torch.Tensor | None = None,
+    luma: torch.Tensor | None = None,
+    grad_mag: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Build a (B,H,W) heatmap highlighting problematic regions.
 
@@ -271,49 +343,45 @@ def _build_problem_heatmap(
       - Blurry regions → high-frequency deficit areas
       - Boundary zone → where contrast/color confusion is bad
       - Complex bg → edge-dense background areas
+
+    L9.562: all frames at once; each per-frame "if" became a per-frame switch (torch.where), and the terms are added
+    in the old order, so the map is the same bit for bit (adding 0 where a frame's term was skipped is exact).
     """
     B, H, W, C = image.shape
     device = _get_device(image)
-    heatmap = torch.zeros(B, H, W, device=device, dtype=image.dtype)
+    dt = image.dtype
 
-    luma = _compute_luminance(image)  # (B,H,W)
-    ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
-    bg_mask = (mask <= 0.5).float()
+    if luma is None:
+        luma = _compute_luminance(image)  # (B,H,W)
+    if ring is None:
+        ring = _get_mask_edge_ring(mask, ring_width=ring_width)  # (B,H,W)
+    _IC.check()
 
-    for i in _PB.track(range(B), B, "MaskFailure"):
-        _IC.check()
-        frame_heat = torch.zeros(H, W, device=device, dtype=image.dtype)
+    def _on(cond: torch.Tensor) -> torch.Tensor:                   # (B,) host/device bool -> (B,1,1) on device
+        return cond.to(device=device).view(B, 1, 1)
 
-        # Dark regions contribute where brightness is low
-        if brightness[i].item() < dark_t:
-            dark_map = (1.0 - luma[i]).clamp(0.0, 1.0)
-            frame_heat = frame_heat + dark_map * 0.3
+    # the thresholds are compared in float64, as the old `tensor[i].item() < t` did
+    f_dark = _on(brightness.double() < float(dark_t))
+    f_ring = _on((boundary_contrast.double() < 0.05) | (color_confusion.double() < 0.1))
+    f_bg = _on(bg_complexity.double() > 0.3)
+    f_blur = _on(blur.double() < float(blur_t))
+    zero = torch.zeros((), device=device, dtype=dt)
 
-        # Boundary problems: highlight ring where contrast is low
-        if boundary_contrast[i].item() < 0.05 or color_confusion[i].item() < 0.1:
-            frame_heat = frame_heat + ring[i] * 0.4
-
-        # Background complexity: highlight edges in bg
-        if bg_complexity[i].item() > 0.3:
-            # Compute edge map for this frame
-            sx = _SOBEL_X.to(device=device, dtype=image.dtype)
-            sy = _SOBEL_Y.to(device=device, dtype=image.dtype)
-            inp = luma[i].unsqueeze(0).unsqueeze(0)
-            gx = F.conv2d(inp, sx, padding=1).squeeze()
-            gy = F.conv2d(inp, sy, padding=1).squeeze()
-            edges = (gx.pow(2) + gy.pow(2)).sqrt()
-            frame_heat = frame_heat + edges * bg_mask[i] * 0.3
-
-        # If blur is bad, add a uniform low-level heat (blur is global)
-        if blur[i].item() < blur_t:
-            frame_heat = frame_heat + 0.15
-
-        # Ensure some signal even if no issues detected (baseline from mask edge)
-        frame_heat = frame_heat + ring[i] * 0.05
-
-        heatmap[i] = frame_heat
-
-    return heatmap.clamp(0.0, 1.0)
+    heat = torch.zeros(B, H, W, device=device, dtype=dt)
+    # Dark regions contribute where brightness is low
+    heat = heat + torch.where(f_dark, (1.0 - luma).clamp(0.0, 1.0) * 0.3, zero)
+    # Boundary problems: highlight ring where contrast is low
+    heat = heat + torch.where(f_ring, ring * 0.4, zero)
+    # Background complexity: highlight edges in bg
+    if bool(f_bg.any()):
+        edges = grad_mag if grad_mag is not None else _sobel_mag(luma)
+        bg_mask = (mask <= 0.5).to(dt)
+        heat = heat + torch.where(f_bg, edges * bg_mask * 0.3, zero)
+    # If blur is bad, add a uniform low-level heat (blur is global)
+    heat = heat + torch.where(f_blur, torch.full((), 0.15, device=device, dtype=dt), zero)
+    # Ensure some signal even if no issues detected (baseline from mask edge)
+    heat = heat + ring * 0.05
+    return heat.clamp(0.0, 1.0)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -439,92 +507,88 @@ def _perimeter_pixels(binary_np) -> float:
     return float(boundary.sum())
 
 
-def _compute_mask_quality(image: torch.Tensor, mask: torch.Tensor) -> dict:
-    """Compute the mask-centric metric bank. Returns a dict of (B,) tensors."""
+def _compute_mask_quality(image: torch.Tensor, mask: torch.Tensor, grad_mag: torch.Tensor | None = None) -> dict:
+    """Compute the mask-centric metric bank. Returns a dict of (B,) tensors.
+
+    L9.562: every per-pixel count runs for all frames at once on the tensors' device (the GPU in a GPU chunk) and
+    crosses to the host as integers in one sync; only the two OpenCV counts (components, holes) stay a per-frame loop
+    on a uint8 copy of the mask. The integer counts are the old ones exactly, so every value is the same bit for bit
+    for the same grad_mag (on the GPU the Sobel map itself may differ from the CPU's by float32 rounding)."""
     import math
     import numpy as np
     device = _get_device(image)
     dtype = image.dtype
     B, H, W = mask.shape
-
-    coverage      = torch.zeros(B, device=device, dtype=dtype)
-    fragmentation = torch.zeros(B, device=device, dtype=dtype)
-    holes_frac    = torch.zeros(B, device=device, dtype=dtype)
-    jaggedness    = torch.zeros(B, device=device, dtype=dtype)
-    bimodality    = torch.zeros(B, device=device, dtype=dtype)
-    edge_iou      = torch.zeros(B, device=device, dtype=dtype)
-    truncation    = torch.zeros(B, device=device, dtype=dtype)
+    total = float(H * W)
 
     # Gradient magnitude for edge-IoU.
-    luma = _compute_luminance(image)
-    sx = _SOBEL_X.to(device=device, dtype=dtype)
-    sy = _SOBEL_Y.to(device=device, dtype=dtype)
-    gx = F.conv2d(luma.unsqueeze(1), sx, padding=1).squeeze(1)
-    gy = F.conv2d(luma.unsqueeze(1), sy, padding=1).squeeze(1)
-    grad_mag = (gx.pow(2) + gy.pow(2)).sqrt()
-
+    if grad_mag is None:
+        grad_mag = _sobel_mag(_compute_luminance(image))
+    _IC.check()
     mask_ring = _get_mask_edge_ring(mask, ring_width=2)
+    mb = mask > 0.5
+    area = mb.sum(dim=(-2, -1))
 
+    # 4-connected perimeter: mask pixels with at least one background neighbour (outside the frame = background)
+    pm = F.pad(mb.to(torch.uint8), (1, 1, 1, 1)).bool()
+    interior = pm[:, :-2, 1:-1] & pm[:, 2:, 1:-1] & pm[:, 1:-1, :-2] & pm[:, 1:-1, 2:]
+    perim = (mb & ~interior).sum(dim=(-2, -1))
+    border = (mb[:, 0, :].sum(-1) + mb[:, -1, :].sum(-1) + mb[:, :, 0].sum(-1) + mb[:, :, -1].sum(-1))
+    # alpha bimodality: the old ((m > 0.05) & (m < 0.95)).float().mean() - an exact count over N in float32
+    soft = ((mask > 0.05) & (mask < 0.95)).sum(dim=(-2, -1)).to(torch.float32) / total
+
+    # edge alignment: the share of the mask's boundary lying within 2 px of a strong image edge (0..1).
+    # Audit 2026-11-27 (c2c_backend_audit "impossible edge_iou cap ~0.02", :473): this was the IoU of the
+    # boundary ring with the top 30 % of ALL pixels by gradient, which cannot exceed ring area / 30 % of the frame:
+    # a mask lying exactly on the image's only edges scored 0.0046 at 1080p and "edge_misalignment" fired on every
+    # mask. A strong edge = gradient above a quarter of the frame's 99th-percentile gradient.
+    ring_n = (mask_ring > 0.5).sum(dim=(-2, -1))
+    flat = grad_mag.reshape(B, -1)
+    p99 = flat.kthvalue(max(1, int(0.99 * flat.shape[1])), dim=1).values
+    strong = grad_mag > torch.clamp_min(0.25 * p99, 1e-6)[:, None, None]
+    near_edge = _bool_dilate(strong, 2)                       # = max_pool2d(5, padding 2) > 0.5 (exact booleans)
+    inner = _bool_erode(mb, 1)                                # = the old 3x3 min pool with replicate padding
+    boundary = mb & ~inner                                                                  # frame edge is no boundary
+    nb = boundary.sum(dim=(-2, -1))
+    hit = (boundary & near_edge).sum(dim=(-2, -1))
+
+    counts = torch.stack([area, perim, border, ring_n, nb, hit]).cpu().tolist()            # one host sync
+    soft_l = soft.cpu()
+    m_all = mb.cpu().numpy().astype(np.uint8)
+
+    cov_l, frag_l, holes_l, jag_l, eiou_l, trunc_l = [], [], [], [], [], []
     for i in _PB.track(range(B), B, "MaskFailure"):
         _IC.check()
-        m = mask[i]
-        m_np = (m.cpu().numpy() > 0.5).astype(np.uint8)
-        area = float(m_np.sum())
-        total = float(H * W)
-
+        a_i, p_i, b_i, r_i, nb_i, hit_i = (int(c[i]) for c in counts)
+        a_f = float(a_i)
+        m_np = m_all[i]
         # 1. coverage
-        coverage[i] = area / total if total > 0 else 0.0
-
+        cov_l.append(a_f / total if total > 0 else 0.0)
         # 2. fragmentation — # of connected components
-        fragmentation[i] = float(_connected_components_count(m_np))
-
+        frag_l.append(float(_connected_components_count(m_np)))
         # 3. interior holes
-        holes_frac[i] = _holes_fraction(m_np)
-
+        holes_l.append(_holes_fraction(m_np))
         # 4. boundary jaggedness — isoperimetric quotient inverted
-        if area > 4.0:
-            P = _perimeter_pixels(m_np)
-            jaggedness[i] = (P * P) / (4.0 * math.pi * area) if area > 0 else 0.0
-        else:
-            P = 0.0
-
-        # 5. alpha bimodality — fraction of soft (mid-alpha) pixels
-        soft = ((m > 0.05) & (m < 0.95)).float().mean().item()
-        bimodality[i] = soft
-
-        # 6. edge alignment: the share of the mask's boundary lying within 2 px of a strong image edge (0..1).
-        # Audit 2026-11-27 (c2c_backend_audit "impossible edge_iou cap ~0.02", :473): this was the IoU of the
-        # boundary ring with the top 30 % of ALL pixels by gradient, which cannot exceed ring area / 30 % of the frame:
-        # a mask lying exactly on the image's only edges scored 0.0046 at 1080p and "edge_misalignment" fired on every
-        # mask. A strong edge = gradient above a quarter of the frame's 99th-percentile gradient.
-        ring = mask_ring[i] > 0.5
-        if int(ring.sum()) > 1:
-            g = grad_mag[i]
-            flat = g.flatten()
-            p99 = float(flat.kthvalue(max(1, int(0.99 * flat.numel()))).values.item())
-            strong = g > max(0.25 * p99, 1e-6)
-            near_edge = max_pool2d_exact(strong.float()[None, None], 5, 2)[0, 0] > 0.5   # L9.547 perf: exact, GPU
-            mb = m > 0.5
-            boundary = mb & ~(-max_pool2d_exact(F.pad(-mb.float()[None, None], (1, 1, 1, 1), mode="replicate"), 3, 0)[0, 0] > 0.5)   # frame edge is no boundary
-            nb = int(boundary.sum())
-            edge_iou[i] = ((boundary & near_edge).sum().item() / nb) if nb > 0 else 0.0
-
+        P = float(p_i) if a_f > 4.0 else 0.0
+        jag_l.append((P * P) / (4.0 * math.pi * a_f) if a_f > 4.0 else 0.0)
+        # 6. edge alignment (see above)
+        eiou_l.append((hit_i / nb_i if nb_i > 0 else 0.0) if r_i > 1 else 0.0)
         # 7. truncation — fraction of mask *perimeter* lying on the frame border.
         # Dividing by mask area (the v1 formulation) made thin shapes score
         # tiny and half-frame masks score ~0, missing every real truncation.
-        if area > 0 and P > 0.0:
-            border = (m_np[0, :].sum() + m_np[-1, :].sum()
-                      + m_np[:, 0].sum() + m_np[:, -1].sum())
-            truncation[i] = min(float(border) / P, 1.0)
+        trunc_l.append(min(float(b_i) / P, 1.0) if (a_f > 0 and P > 0.0) else 0.0)
+
+    def _t(vals):
+        return torch.tensor(vals, device=device, dtype=dtype)
 
     return {
-        "coverage": coverage,
-        "fragmentation": fragmentation,
-        "holes_frac": holes_frac,
-        "jaggedness": jaggedness,
-        "bimodality": bimodality,
-        "edge_iou": edge_iou,
-        "truncation": truncation,
+        "coverage": _t(cov_l),
+        "fragmentation": _t(frag_l),
+        "holes_frac": _t(holes_l),
+        "jaggedness": _t(jag_l),
+        "bimodality": soft_l.to(device=device, dtype=dtype),
+        "edge_iou": _t(eiou_l),
+        "truncation": _t(trunc_l),
     }
 
 
@@ -861,6 +925,50 @@ def _suggest_method(
 # ══════════════════════════════════════════════════════════════════════
 
 _ANALYZE_CHUNK = 16          # L9.553: frames per analysis chunk (metrics are per frame; bounds the peak RAM)
+# L9.562 (owner 2026-12-16 "use the GPU"): a CPU clip is analysed on ComfyUI's CUDA device, chunked by this VRAM
+# budget. Per frame: the full-size upload (image + mask, float32) plus ~24 float32 analysis-size maps (luma, ring,
+# Sobel, masks, the float64 Laplacian, the heatmap). C2C_MORPH_GPU=0 (the pack's switch for mask maths on the GPU)
+# keeps it on the CPU; an OOM finishes the clip on the CPU with the same numbers.
+_ANALYZE_GPU_BYTES = 2 << 30
+_ANALYZE_GPU_MIN_ELEMS = 1 << 20      # below ~1 MPix in the clip the copies cost more than they save
+
+
+def _analysis_device(image: torch.Tensor):
+    """The CUDA device to analyse a CPU clip on, or None (stay where the tensors are)."""
+    import os
+    if image.device.type != "cpu" or image.shape[0] * image.shape[1] * image.shape[2] < _ANALYZE_GPU_MIN_ELEMS:
+        return None
+    if os.environ.get("C2C_MORPH_GPU", "1") == "0" or not torch.cuda.is_available():
+        return None
+    try:
+        import comfy.model_management as mm
+        dev = mm.get_torch_device()
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        dev = torch.device("cuda")
+    return dev if getattr(dev, "type", "") == "cuda" else None
+
+
+def _gpu_chunk_frames(H: int, W: int, aH: int, aW: int) -> int:
+    per = H * W * 4 * 4 + aH * aW * 4 * 24
+    return max(1, min(_ANALYZE_CHUNK, int(_ANALYZE_GPU_BYTES // max(1, per))))
+
+
+def _analyze_chunk(image_a: torch.Tensor, mask_a: torch.Tensor, rw: int, dark_t: float, blur_t: float):
+    """L9.562: every metric of one chunk, sharing the luma, the ring and the Sobel map (the ring was built four times
+    per chunk before - 4.5 s of a 7 s CPU run at 8 x 1920^2). Runs on the chunk's device."""
+    luma = _compute_luminance(image_a)
+    ring = _get_mask_edge_ring(mask_a, ring_width=rw)
+    grad = _sobel_mag(luma)
+    br = luma.mean(dim=(-2, -1))                                                  # == _compute_brightness
+    bl = _compute_blur_score(image_a, luma=luma)
+    # A22 L9.136: ring_width / blur_threshold / brightness_threshold reach the metrics
+    bc = _compute_boundary_contrast(image_a, mask_a, ring_width=rw, ring=ring, luma=luma)
+    cc = _compute_boundary_color_confusion(image_a, mask_a, ring_width=rw, ring=ring)
+    bg = _compute_bg_complexity(image_a, mask_a, luma=luma, grad_mag=grad)
+    mq = _compute_mask_quality(image_a, mask_a, grad_mag=grad)
+    heat = _build_problem_heatmap(image_a, mask_a, br, bl, bc, cc, bg, ring_width=rw, dark_t=dark_t, blur_t=blur_t,
+                                  ring=ring, luma=luma, grad_mag=grad)
+    return (br, bl, bc, cc, bg), mq, heat, _area_centroid(mask_a)
 _CENTROID_JUMP = 0.1          # centroid moved more than 10 % of the image diagonal between frames
 
 
@@ -1209,32 +1317,73 @@ class MaskFailureExplainerMEC:
             cols = {k: [] for k in ("brightness", "blur", "boundary_contrast", "color_confusion", "bg_complexity")}
             mq_parts, ac_parts = [], []
             heatmap = None
-            for s0 in range(0, B, _ANALYZE_CHUNK):
-                s1 = min(B, s0 + _ANALYZE_CHUNK)
-                image_a, mask_a = _analysis_inputs(image[s0:s1], mask[s0:s1])
-                # ── Run all 5 analysis metrics ────────────────────────────
-                br = _compute_brightness(image_a)                                   # (n,)
-                bl = _compute_blur_score(image_a)                                   # (n,)
-                # A22 L9.136: ring_width / blur_threshold / brightness_threshold reach the metrics
-                bc = _compute_boundary_contrast(image_a, mask_a, ring_width=rw)    # (n,)
-                cc = _compute_boundary_color_confusion(image_a, mask_a, ring_width=rw)  # (n,)
-                bg = _compute_bg_complexity(image_a, mask_a)                        # (n,)
-                for k, v in zip(cols, (br, bl, bc, cc, bg)):
+            # L9.562: a CPU clip runs on the GPU in VRAM-budgeted chunks (results come back to the clip's device);
+            # an OOM finishes the clip on the CPU. One progress step per chunk, Stop checked per chunk and per frame.
+            gdev = _analysis_device(image)
+            step = _gpu_chunk_frames(H, W, aH, aW) if gdev is not None else _ANALYZE_CHUNK
+            t_start = time.perf_counter()
+            n_chunks = (B + step - 1) // step
+            s0 = 0
+            for _ in _PB.track(range(n_chunks), n_chunks, "MaskFailure: analyse"):
+                if s0 >= B:
+                    break
+                _IC.check()
+                s1 = min(B, s0 + step)
+                try:
+                    if gdev is not None:
+                        image_c = image[s0:s1].to(gdev)
+                        mask_c = mask[s0:s1].to(gdev)
+                    else:
+                        image_c, mask_c = image[s0:s1], mask[s0:s1]
+                    image_a, mask_a = _analysis_inputs(image_c, mask_c)
+                    metrics, mq_c, heat, ac = _analyze_chunk(image_a, mask_a, rw, dark_t, blur_t)
+                    # Upsample heatmap to match the original image size if we downsampled.
+                    if heat.shape[-2:] != (H, W):
+                        heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
+                                             align_corners=False).squeeze(1)
+                    if gdev is not None:
+                        metrics = tuple(v.to(device) for v in metrics)
+                        mq_c = {k: v.to(device) for k, v in mq_c.items()}
+                        heat = heat.to(device)
+                        ac = tuple(v.to(device) for v in ac)
+                except RuntimeError as exc:
+                    if gdev is None or not is_gpu_oom(exc):
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "[MaskFailure] GPU out of memory at frames %d-%d: finishing on the CPU", s0, s1 - 1)
+                    image_c = mask_c = image_a = mask_a = heat = None
+                    gdev = None
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    continue                                   # the same frames again, on the CPU
+                for k, v in zip(cols, metrics):
                     cols[k].append(v)
-                # ── Mask-centric quality metrics (v2) ─────────────────────
-                mq_parts.append(_compute_mask_quality(image_a, mask_a))
-                # ── Problem regions heatmap ───────────────────────────────
-                heat = _build_problem_heatmap(image_a, mask_a, br, bl, bc, cc, bg,
-                                              ring_width=rw, dark_t=dark_t, blur_t=blur_t)
-                # Upsample heatmap to match the original image size if we downsampled.
-                if heat.shape[-2:] != (H, W):
-                    heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
-                                         align_corners=False).squeeze(1)
+                mq_parts.append(mq_c)
                 if heatmap is None:
                     heatmap = torch.empty((B, H, W), dtype=heat.dtype, device=heat.device)
                 heatmap[s0:s1] = heat
-                ac_parts.append(_area_centroid(mask_a))
-                del image_a, mask_a, heat
+                ac_parts.append(ac)
+                del image_c, mask_c, image_a, mask_a, heat
+                s0 = s1
+            while s0 < B:                                      # after an OOM fallback: the rest, on the CPU
+                _IC.check()
+                s1 = min(B, s0 + _ANALYZE_CHUNK)
+                image_a, mask_a = _analysis_inputs(image[s0:s1], mask[s0:s1])
+                metrics, mq_c, heat, ac = _analyze_chunk(image_a, mask_a, rw, dark_t, blur_t)
+                if heat.shape[-2:] != (H, W):
+                    heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
+                                         align_corners=False).squeeze(1)
+                for k, v in zip(cols, metrics):
+                    cols[k].append(v)
+                mq_parts.append(mq_c)
+                if heatmap is None:
+                    heatmap = torch.empty((B, H, W), dtype=heat.dtype, device=heat.device)
+                heatmap[s0:s1] = heat
+                ac_parts.append(ac)
+                s0 = s1
+            logging.getLogger(__name__).info(
+                "[MaskFailure] analysed %d frames (%dx%d) on %s in %.2f s", B, aW, aH,
+                "GPU" if gdev is not None else "CPU", time.perf_counter() - t_start)
             brightness, blur, boundary_contrast, color_confusion, bg_complexity = (torch.cat(cols[k]) for k in cols)
             mq = {k: torch.cat([p[k] for p in mq_parts]) for k in mq_parts[0]}
             area_centroid = tuple(torch.cat([p[i] for p in ac_parts]) for i in range(3)) + (aH, aW)

@@ -11,12 +11,41 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import time
 
 import torch
 
 from . import _common as C
 from . import qc
+
+try:  # L9.562: the node's green progress bar (no-op outside ComfyUI)
+    from comfy.utils import ProgressBar as _ComfyProgressBar  # type: ignore
+except Exception:  # noqa: BLE001
+    _ComfyProgressBar = None
+
+#: L9.562: share of the node's progress bar the QC takes (the proxy files the rest)
+_QC_SHARE = 0.7
+
+
+class _Bar:
+    """One ProgressBar(100) for the node: QC 0.._QC_SHARE, proxy frames the rest. No-op outside ComfyUI."""
+
+    def __init__(self):
+        self._bar = None
+        if _ComfyProgressBar is not None:
+            try:
+                self._bar = _ComfyProgressBar(100)
+            except Exception:  # noqa: BLE001
+                self._bar = None
+
+    def set(self, fraction: float) -> None:
+        if self._bar is not None:
+            try:
+                self._bar.update_absolute(int(round(100 * max(0.0, min(1.0, fraction)))), 100)
+            except Exception:  # noqa: BLE001 - progress never fails the node
+                pass
 
 
 class C2CViewerResult:
@@ -65,8 +94,12 @@ class C2CViewerResult:
         q0 = (empty[1] - s) if empty else 0                  # QC on the rendered frames only
         if q0 >= n:
             q0 = 0
+        t0 = time.perf_counter()
+        bar = _Bar()
         with torch.no_grad():
-            report = qc.measure(plate[q0:], a[q0:], c[q0:] if c is not None and c.shape[0] == n else c)
+            report = qc.measure(plate[q0:], a[q0:], c[q0:] if c is not None and c.shape[0] == n else c,
+                                progress=lambda f: bar.set(_QC_SHARE * f))
+        t_qc = time.perf_counter() - t0
         qc.summarise(report, lambda t: s + q0 + t)          # measured index -> clip frame (L9.398 M)
         report["thresholds"] = qc.THRESHOLDS
         report["qc_side"] = qc.QC_SIDE
@@ -77,7 +110,7 @@ class C2CViewerResult:
         tag = f"result_{key}"
         d = C.out_dir(tag)
         frames = []
-        for i in idx:
+        for k, i in enumerate(idx):
             C.ic_check()  # L9.547: Stop within one frame
             pn, an = f"p{i:06d}.jpg", f"a{i:06d}.png"
             if not os.path.isfile(os.path.join(d, pn)):
@@ -85,6 +118,10 @@ class C2CViewerResult:
             if not os.path.isfile(os.path.join(d, an)):
                 C.save_alpha_png(C.resize_mask(a[i], (pw, ph)), os.path.join(d, an))
             frames.append({"index": s + i, "plate": C.file_ref(tag, pn), "alpha": C.file_ref(tag, an)})
+            bar.set(_QC_SHARE + (1.0 - _QC_SHARE) * (k + 1) / max(1, len(idx)))
+        bar.set(1.0)
+        logging.getLogger(__name__).info("[viewer] result: QC %d frames in %.2f s, %d proxy frames in %.2f s",
+                                         n - q0, t_qc, len(idx), time.perf_counter() - t0 - t_qc)
         payload = {"kind": "result", "start": s, "count": n, "width": W, "height": H, "proxy": [pw, ph],
                    "step": step, "frames": frames, "qc": report, "empty": list(empty) if empty else None}
         kfs = keyframes_used(info)
