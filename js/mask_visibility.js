@@ -228,6 +228,10 @@ function apply(node) {
 
     node.__c2cHiddenCount = hidden;
     updateSectionBar(node, shown, () => apply(node));
+    // Flush mounted widget card synchronously BEFORE fit/computeSize reads card height (prevents 1-row-short clipping).
+    if (node.__c2cCard && !node.__c2cCard.disposed) {
+        try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+    }
     // Nodes 2.0 rebuilds its rows from options.hidden; mask_matting.js syncs after ITS refresh, which can
     // run before this fold, leaving empty rows where folded widgets were (ledger L9.19). Sync here too.
     vueSyncNodeWidgets(node);

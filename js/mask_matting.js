@@ -1378,14 +1378,15 @@ function openMaskOpsWindow(node, initialStep = null) {
         );
         anchorsSection = section("Multi-Keyframe Re-Anchors", anchorChipsWrap, anchorBtns);
     }
+    const pipelineRow = mkSelect("Pipeline", "pipeline");
+    const segmenterRow = mkSelect("Segmenter", "segmenter");
     const advTargetDrawer = mkDrawer("Engine & Tracking Options ▸",
-        mkSelect("Pipeline", "pipeline"),
-        mkSelect("Segmenter", "segmenter"),
+        pipelineRow,
+        segmenterRow,
         mkText("Object Indices", "object_indices", "e.g. 0 or 0,1"),
         mkSelect("Direction", "tracking_direction"),
         mkSelect("Auto Anchor", "anchor_frame_auto"),
         mkSelect("Paint-Once Propagate", "propagate_mode"),
-        mkSelect("Offload VRAM", "offload"),
         anchorsSection,
     );
     if (advTargetDrawer) pTarget.appendChild(advTargetDrawer);
@@ -1410,8 +1411,9 @@ function openMaskOpsWindow(node, initialStep = null) {
     });
     secWarn.append(secWarnTxt, switchSamBtn);
     const syncSecWarn = () => {
+        const pipe = String(getW("pipeline")?.value || "onyx").toLowerCase();
         const seg = String(getW("segmenter")?.value || "").toLowerCase();
-        secWarn.hidden = !seg.startsWith("sec");
+        secWarn.hidden = pipe === "onyx" || !seg.startsWith("sec");
     };
     syncSecWarn();
 
@@ -1541,10 +1543,20 @@ function openMaskOpsWindow(node, initialStep = null) {
         const fg = parsed?.fg_decontam;
         if (fg?.mode && fg.mode !== "off") fgInfo.textContent = `Clean FG (EXP): ${fg.mode}${fg.backing ? ` (${fg.backing})` : ""} · strength ${fg.despill_strength ?? 1}`;
     } catch (_e) { /* ignore */ }
+    const subjectPresetRow = mkSelect("Subject Preset", "subject_preset");
+    const autoQualityRow = mkToggle("Auto Quality", "auto_quality");
+    const syncPipelineGatedRows = () => {
+        const isOnyx = String(getW("pipeline")?.value || "onyx").toLowerCase() === "onyx";
+        if (segmenterRow) segmenterRow.hidden = isOnyx;
+        if (subjectPresetRow) subjectPresetRow.hidden = isOnyx;
+        if (autoQualityRow) autoQualityRow.hidden = isOnyx;
+        syncSecWarn();
+    };
+    pipelineRow?.querySelector?.("select")?.addEventListener("change", syncPipelineGatedRows);
     pMatting.appendChild(section("3. Edge Refinement (Matting)",
         mkSelect("Matter Engine", "matter"),
         mkSelect("Precision", "precision"),
-        mkSelect("Subject Preset", "subject_preset"),
+        subjectPresetRow,
         mkToggle("Hard Edge Band (2px ONYX)", "hard_edge_band"),
         (() => {
             const row = mkToggle("Colour band (experimental)", "colour_band_matte");
@@ -1566,10 +1578,11 @@ function openMaskOpsWindow(node, initialStep = null) {
         fgRow,
         fgStrengthRow,
         fgInfo.textContent ? fgInfo : null,
-        mkToggle("Auto Quality", "auto_quality"),
+        autoQualityRow,
         mkToggle("Auto Download", "auto_download"),
     );
     if (mattingExpDrawer) pMatting.appendChild(mattingExpDrawer);
+    syncPipelineGatedRows();
 
     // Step 4: Output Finish, Anti-Bleed (S3), Anti-Speck (S2) & Directional Extend
     const pFinish = document.createElement("div");
