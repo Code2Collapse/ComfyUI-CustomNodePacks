@@ -981,18 +981,6 @@ except Exception as _c2c_menu_exc:  # noqa: BLE001
 
     _c2c_menu_log.getLogger(__name__).warning("C2C menu root not applied: %s", _c2c_menu_exc)
 
-# ── 10 menu domains + one display-name style "<Title> (C2C)" (L9.542) ──────
-# Folds the families above into Video / Masking / Matting / ... and unifies the
-# (MEC) / "C2C ..." / untagged names. Ids untouched. Env C2C_LEGACY_MENU=1 skips it.
-try:
-    from ._c2c_naming import apply as _c2c_naming_apply
-
-    _c2c_naming_apply(NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS, "\U0001F43A C2C/\U0001F9F0 Core")
-except Exception as _c2c_naming_exc:  # noqa: BLE001
-    import logging as _c2c_naming_log
-
-    _c2c_naming_log.getLogger(__name__).warning("C2C menu domains not applied: %s", _c2c_naming_exc)
-
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
