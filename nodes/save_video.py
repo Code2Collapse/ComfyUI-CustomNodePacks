@@ -209,6 +209,13 @@ class SaveVideoC2C:
                     "their SHA-256 (the first save of a large model takes a while to hash; then cached), every "
                     "node's numeric and choice settings, the node packs' versions and git commits, and the ComfyUI, "
                     "frontend, Python and torch versions. No prompts, paths or keys are written."}),
+                # L9.579 (owner 2026-12-03): Linear / sRGB sanity guard - appended last; warn = the same files
+                "sanity_guard": (list(CM.SANITY_MODES), {"default": "warn", "tooltip":
+                    "Checks a sample of every frame before it is written: NaN / infinite values, values above 1 or "
+                    "below 0 going into an 8-16-bit file (highlights clip), values too large for EXR half, and frames "
+                    "that do not look like their colour space. warn: warnings on the node, the file is written as "
+                    "before. error: refuse to write (the colour-space guess only warns). off: no check. Pixels are "
+                    "never changed. A single bad pixel between the sample points of one frame can be missed."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -227,7 +234,8 @@ class SaveVideoC2C:
         }
         settings.update({k: v for k, v in kw.items() if isinstance(v, (str, int, float, bool))
                          and not (k in APPENDED_AFTER_A28 and v is False)    # L9.40 widgets; L9.171 off = as before
-                         and not _par_default(k, v, kw)})                    # L7.116: defaults = as before
+                         and not _par_default(k, v, kw)                      # L7.116: defaults = as before
+                         and not _sanity_default(k, v)})                     # L9.579: warn = as before
         for k, v in sorted(settings.items()):
             h.update(f"{k}={v}".encode())
         if torch.is_tensor(images):
@@ -302,6 +310,7 @@ class SaveVideoC2C:
         pixel_aspect=None,
         pixel_aspect_custom="2",
         write_provenance=False,
+        sanity_guard="warn",
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
@@ -310,8 +319,13 @@ class SaveVideoC2C:
         settings = {k: v for k, v in _scope.items()
                     if k not in ("self", "images", "audio", "latent", "vae", "prompt", "extra_pnginfo", "unique_id",
                                  "write_token", "write_mode", "video_info", "range_in", "range_out")
-                    and not (k in APPENDED_AFTER_A28 and not v) and not _par_default(k, v, _scope)}
-        # L9.171: off = the old fingerprint; L7.116: the PAR inputs at their defaults too
+                    and not (k in APPENDED_AFTER_A28 and not v) and not _par_default(k, v, _scope)
+                    and not _sanity_default(k, v)}
+        # L9.171: off = the old fingerprint; L7.116: the PAR inputs at their defaults too; L9.579: warn too
+        guard_mode = str(sanity_guard or "warn")
+        if guard_mode not in CM.SANITY_MODES:
+            raise SaveVideoError(f"sanity_guard: unknown choice {guard_mode!r} (pick one of "
+                                 f"{', '.join(CM.SANITY_MODES)}).")
         stream_info = None
         if latent is not None or vae is not None:
             if images is not None:
@@ -406,18 +420,26 @@ class SaveVideoC2C:
         common = {"handles": trim_rep, "fingerprint": fingerprint, "write_mode": write_mode, "frames_total": n_full}
         if str(write_mode) == "preview first" and str(write_token or "") != fingerprint:
             from .c2c_video.save_encode import write_proxy
+            guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan)
+            if guard is not None:                     # L9.579: the player shows the fault before Write file
+                images = guard.check(images)
             proxy = write_proxy(images, eff_fps, "save_preview_first")
             last = images[-1:] if torch.is_tensor(images) else (images.last_frame if images.last_frame is not None
                                                                  else torch.zeros(1, 64, 64, 3))
             if stream_info is not None:
                 images.close()
             n_out, ph, pw = int(images.shape[0]), int(images.shape[1]), int(images.shape[2])
+            if guard is not None:
+                guard.finish()
             ui_prev = dict(common, mode="preview", preview=proxy, source=proxy, frames=n_out, fps=eff_fps,
                            range=None, range_in=int(range_in), range_out=int(range_out),
                            width=pw, height=ph, format=spec.label, format_from=format_how, codec=spec.codec,
                            warnings=link_warn + ([] if proxy else ["The clip is too long for a preview proxy."]),
                            link=link_report,
                            message="Preview only - nothing written. Press Write file in the player to write it.")
+            if guard is not None:
+                ui_prev["warnings"] = ui_prev["warnings"] + guard.messages()
+                ui_prev["sanity"] = guard.report()
             return {"ui": {"c2c_save_video": [ui_prev]}, "result": ("", last)}
         source_proxy = None
         if stream_info is None and not _proxy_off():         # a streamed save's frames are read once: no proxy
@@ -458,6 +480,12 @@ class SaveVideoC2C:
         # L7.116: the pixel aspect written into the file (after pingpong: it is a property of the picture)
         images, carry, par_written = _apply_pixel_aspect(images, carry, video_info, pixel_aspect,
                                                          pixel_aspect_custom, eff_fps)
+        # L9.579: sampled sanity check of the frames exactly as they are written (after trim, range, pingpong and the
+        # PAR resample). A tensor: every frame now, before a name is reserved or a byte written (error mode raises
+        # here). A stream: each chunk as the encoder reads it. Never changes a pixel.
+        guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan)
+        if guard is not None:
+            images = guard.check(images)
 
         _, h, w, _ = images.shape
         naming_eff = effective_naming(str(naming), str(naming_resolved or ""))
@@ -501,22 +529,26 @@ class SaveVideoC2C:
         # L9.52 (owner 2026-10-25: "dont write workflow metadata into video"): the workflow goes into '<name>.png' next
         # to the file (its first written frame), never into the video container
         first = images[:1] if torch.is_tensor(images) else None
-        result = encode_video(
-            images,
-            spec,
-            path_info=path_info,
-            fps=eff_fps,
-            quality=int(quality),
-            colorspace_in=cs_in,
-            colorspace_out=cs_out,
-            audio=audio,
-            pad_note=pad_note,
-            colour=colour,
-            extras=extras,
-            cm=cm_plan.cm if cm_plan is not None else None,
-            interop_id=exr_id,
-            carry=carry,
-        )
+        try:
+            result = encode_video(
+                images,
+                spec,
+                path_info=path_info,
+                fps=eff_fps,
+                quality=int(quality),
+                colorspace_in=cs_in,
+                colorspace_out=cs_out,
+                audio=audio,
+                pad_note=pad_note,
+                colour=colour,
+                extras=extras,
+                cm=cm_plan.cm if cm_plan is not None else None,
+                interop_id=exr_id,
+                carry=carry,
+            )
+        except _SanityError:
+            _remove_partial(path_info[0])        # L9.579: a stream refused mid-write leaves nothing behind
+            raise
         # L9.57: the review copy, from the same frames (the master is already written)
         review = None
         if bool(review_copy):
@@ -613,6 +645,10 @@ class SaveVideoC2C:
             except Exception as exc:  # noqa: BLE001 - the file is written; the sidecar only reports
                 pp_warn.append(f"the provenance sidecar could not be written: {exc}")
 
+        if guard is not None:
+            guard.finish()
+        if isinstance(images, _GuardedStream):
+            images = images._f
         if stream_info is not None:
             result["warnings"] = list(result.get("warnings") or []) + list(stream_info.warnings)
             images.close()
@@ -661,6 +697,9 @@ class SaveVideoC2C:
             ui_entry["validation"] = manifest["validation"]
         if provenance is not None:               # agy idea #9: only when write_provenance is on
             ui_entry["provenance"] = provenance
+        if guard is not None:                    # L9.579: UI only (files, manifest and provenance unchanged)
+            ui_entry["warnings"] = ui_entry["warnings"] + guard.messages()
+            ui_entry["sanity"] = guard.report()
         return {
             "ui": {"c2c_save_video": [ui_entry]},
             "result": (filenames, images),
@@ -678,6 +717,146 @@ def _par_default(key: str, value: Any, scope: dict) -> bool:
     if key == "pixel_aspect_custom":
         return scope.get("pixel_aspect") in (None, PAR_AUTO, "square 1:1", "resqueeze to source")
     return False
+
+
+def _sanity_default(key: str, value: Any) -> bool:
+    """L9.579: sanity_guard at its default leaves IS_CHANGED and the preview fingerprint as before."""
+    return key == "sanity_guard" and value in (None, "warn")
+
+
+def _sink(spec) -> tuple[bool, bool]:
+    """(integer file, EXR half) for a format spec: what C2 / C3 of the sanity guard apply to."""
+    codec, bits = str(spec.codec), int(spec.bit_depth or 0)
+    half = codec == "oiio_exr_half" or (codec == "oiio_exr" and bits == 16)
+    is_float = codec in ("oiio_exr_half", "oiio_exr_float", "oiio_exr") or (codec == "oiio_tiff" and bits >= 32)
+    return not is_float, half
+
+
+class _SanityError(SaveVideoError):
+    """L9.579: sanity_guard=error refused the frames."""
+
+
+def _remove_partial(path: str) -> None:
+    """Remove what a refused streamed save wrote: the file or sequence folder this run's naming had just picked (a
+    new name - Folder Version names are reserved and released by encode_video, ComfyUI counter names are the next
+    free counter), so nothing older is touched."""
+    import os
+    import shutil
+    try:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+class _SanityGuard:
+    """L9.579: the sampled Linear / sRGB sanity guard of one save. Reads samples only; never writes a frame."""
+
+    CHUNK = 32
+
+    def __init__(self, mode: str, spec, cs_in: str, cs_out: str, cm_plan) -> None:
+        self.mode = mode
+        self.spec = spec
+        self.cs_in, self.cs_out = cs_in, cs_out
+        self.cm = cm_plan.cm if cm_plan is not None else None
+        self.integer_out, self.half_out = _sink(spec)
+        self.stats = CM.SanityStats()
+        self.k = 0
+        self.seen = 0
+        self.n = 0
+        self.ms = 0.0
+        self._findings: list | None = None
+
+    @classmethod
+    def make(cls, mode: str, spec, cs_in, cs_out, cm_plan) -> "_SanityGuard | None":
+        return None if mode == "off" else cls(mode, spec, str(cs_in or ""), str(cs_out or ""), cm_plan)
+
+    def _observe(self, chunk) -> None:
+        import time
+        t0 = time.perf_counter()
+        if not self.stats.stride:
+            self.stats.stride = CM.sample_grid(int(chunk.shape[1]), int(chunk.shape[2]))
+        sample = CM.sample_frames(chunk, self.k, self.stats.stride)
+        CM.observe(self.stats, sample, self.seen)
+        if self.stats.post_skipped is None and (self.integer_out or self.half_out):
+            try:
+                CM.observe_post(self.stats, CM.convert_sample(sample, self.cs_in, self.cs_out, self.cm))
+            except Exception as exc:  # noqa: BLE001 - the encoder raises its own error on this conversion
+                self.stats.post_skipped = f"the colour conversion of the sample failed ({exc}): C2 / C3 not checked"
+        self.k += 1
+        self.seen += int(chunk.shape[0])
+        self.ms += (time.perf_counter() - t0) * 1000.0
+
+    def _raise_if(self, checks: tuple[str, ...]) -> None:
+        if self.mode != "error":
+            return
+        errs = [t for c, lvl, t in self.findings(final=True) if lvl == "error" and c in checks]
+        if errs:
+            raise _SanityError("Save Video sanity guard (sanity_guard=error): " + " ".join(errs)
+                                 + " Nothing was written.")
+
+    def check(self, images):
+        """A tensor: sample every frame now and raise (error mode) before any byte is written. A stream: wrap it,
+        so each chunk is checked as the encoder reads it."""
+        self.n = int(images.shape[0])
+        if torch.is_tensor(images):
+            for a in range(0, self.n, self.CHUNK):
+                self._observe(images[a:a + self.CHUNK])
+            self._raise_if(("C1", "C2", "C3"))
+            return images
+        return _GuardedStream(images, self)
+
+    def on_stream_chunk(self, chunk) -> None:
+        self._observe(chunk)
+        self._findings = None
+        self._raise_if(("C1",))                          # NaN stops the stream at once
+        if self.seen >= self.n:                          # the last frames: before the encoder writes them
+            self._raise_if(("C2", "C3"))
+
+    def finish(self) -> None:
+        self._findings = None
+
+    def findings(self, final: bool = False) -> list:
+        if self._findings is None or final:
+            self._findings = CM.sanity_findings(
+                self.stats, cs_in=self.cs_in, cs_out=self.cs_out, integer_out=self.integer_out,
+                half_out=self.half_out, format_label=str(self.spec.label), cfg=CM.config())
+        return self._findings
+
+    def messages(self) -> list[str]:
+        out = ["sanity guard: " + t for _c, _lvl, t in self.findings()]
+        if self.stats.post_skipped:
+            out.append("sanity guard: " + self.stats.post_skipped)
+        return out
+
+    def report(self) -> dict:
+        return dict(self.stats.report(), mode=self.mode, guard_ms=round(self.ms, 3),
+                    findings=[{"check": c, "level": lvl, "text": t} for c, lvl, t in self.findings()])
+
+
+class _GuardedStream:
+    """A FrameStream / FrameWindow seen through the sanity guard: every slice the encoder reads is sampled and handed
+    on unchanged (the same tensor object). Frame numbers are those of the written clip."""
+
+    def __init__(self, frames, guard: _SanityGuard) -> None:
+        self._f, self._g = frames, guard
+        self.shape = tuple(frames.shape)
+        self.ndim = 4
+        self.dtype = getattr(frames, "dtype", torch.float32)
+
+    def __getitem__(self, key):
+        out = self._f[key]
+        if torch.is_tensor(out):
+            if not isinstance(key, slice):
+                self._g.on_stream_chunk(out[None])
+            elif out.shape[0]:
+                self._g.on_stream_chunk(out)
+        return out
+
+    def __getattr__(self, name):                       # last_frame, first_frame, delivered, close ...
+        return getattr(self._f, name)
 
 
 def _apply_pixel_aspect(images, carry: dict | None, video_info: Any, mode: Any, custom: Any,
@@ -750,7 +929,8 @@ def _fingerprint(settings: dict, images, latent) -> str:
 #: L9.171 inputs appended after the A28 signature pin (tests/test_a28_cnp_a_layout.py leaves these out of its hash).
 APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
                       "pixel_aspect", "pixel_aspect_custom",       # L7.116: appended last; defaults = as before
-                      "write_provenance")                          # agy idea #9: appended last; off = as before
+                      "write_provenance",                          # agy idea #9: appended last; off = as before
+                      "sanity_guard")                              # L9.579: appended last; warn = same files
 
 NODE_CLASS_MAPPINGS = {"SaveVideoC2C": SaveVideoC2C}
 NODE_DISPLAY_NAME_MAPPINGS = {"SaveVideoC2C": "Save Video (C2C)"}
@@ -768,7 +948,7 @@ if declare_layout is not None:
     declare_layout(SaveVideoC2C, sections(
         Colour=["colorspace_in", "colorspace_out", "color_primaries", "color_transfer", "color_range"],
         Output=["naming", "subfolder", "save_output", "save_metadata", "write_mode", "pingpong", "write_manifest",
-                "pixel_aspect", "pixel_aspect_custom", "write_provenance"],
+                "pixel_aspect", "pixel_aspect_custom", "write_provenance", "sanity_guard"],
         Handles=["handles_trim", "trim_frames", "trim_side"],
         Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression"],
         Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist"]))

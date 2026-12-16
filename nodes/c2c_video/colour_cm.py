@@ -608,6 +608,265 @@ def pixel_class(chunk: np.ndarray) -> str:
     return "display-like"
 
 
+def nonfinite_count(chunk) -> dict[str, int] | None:
+    """L9.579 (Load): NaN / Inf in the same ::4 sample pixel_class reads (RGB and alpha); None when there are none."""
+    x = np.asarray(chunk[:, ::4, ::4], dtype=np.float32)
+    if x.size == 0 or bool(np.isfinite(x).all()):
+        return None
+    return {"nan": int(np.isnan(x).sum()), "inf": int(np.isinf(x).sum())}
+
+
+# ---- L9.579 Linear / sRGB sanity guard (Save Video) ------------------------------------------------------------------
+# Sampled checks on the frames Save Video is about to write: never full-frame statistics, never a change to a pixel.
+# C1 NaN / Inf (every frame), C2 values outside 0-1 after the colour conversion going into an integer file (the
+# highlights clip), C3 values above half float's 65504 going into EXR half (they become Inf), C4 data that does not
+# look like its label (a heuristic: warns only). Design: L9.579 (owner 2026-12-03).
+SANITY_MODES = ("warn", "off", "error")
+SANITY_BUDGET = 65536                 # sampled pixels per frame at most (4K: stride 12, ~1.4 ms per frame, measured)
+HALF_MAX = 65504.0
+_RUNS_MAX = 20
+
+
+def sample_grid(h: int, w: int, budget: int = SANITY_BUDGET) -> int:
+    """The stride s of the sample grid: at most `budget` pixels of an h x w frame (s = 1: every pixel)."""
+    import math
+    return max(1, int(math.ceil(math.sqrt(max(1, int(h) * int(w)) / float(max(1, budget))))))
+
+
+def grid_offset(k: int, s: int) -> tuple[int, int]:
+    """The grid's offset for chunk k: it walks across the frame over a clip, the same way on every run."""
+    return (k * 7) % s, (k * 13) % s
+
+
+@dataclass
+class SanityStats:
+    """Running counts over the sampled pixels of a clip (O(1) memory apart from the capped list of bad runs)."""
+    frames: int = 0
+    pixels: int = 0                   # sampled pixels (per frame x frames)
+    stride: int = 0
+    nan: int = 0
+    posinf: int = 0
+    neginf: int = 0
+    alpha_nonfinite: int = 0
+    bad_frames: int = 0
+    first_bad: int | None = None
+    runs: list = field(default_factory=list)          # [[first, last], ...] of frames with non-finite samples
+    runs_capped: bool = False
+    # raw (pre-conversion) finite RGB values
+    values: int = 0
+    above: int = 0                    # > 1.002 (pixel_class's threshold)
+    below: int = 0                    # < -0.002
+    above_15: int = 0                 # > 1.5
+    below_005: int = 0                # < -0.05
+    peak: float = float("-inf")
+    low: float = float("inf")
+    px_finite: int = 0                # pixels whose RGB are all finite (for the log-like test)
+    mean_lo: int = 0                  # of those, per-pixel mean < 0.06
+    mean_hi: int = 0                  # per-pixel mean > 0.93
+    # post-conversion finite RGB values (what the encoder quantizes / writes)
+    post_values: int = 0
+    post_above: int = 0
+    post_below: int = 0
+    post_over_half: int = 0
+    post_peak: float = float("-inf")
+    post_low: float = float("inf")
+    post_skipped: str | None = None
+
+    def pixel_class(self) -> str:
+        """pixel_class()'s rule over every sampled frame, NaN left out: percentiles become counted shares."""
+        if not self.values:
+            return "unknown"
+        if self.above / self.values > 5e-4 or self.below / self.values > 5e-4:
+            return "scene-linear"
+        if self.px_finite and self.mean_lo / self.px_finite <= 0.005 and self.mean_hi / self.px_finite <= 0.005:
+            return "log-like"
+        return "display-like"
+
+    def report(self) -> dict[str, Any]:
+        def num(v):
+            return None if not np.isfinite(v) else round(float(v), 6)
+        return {"frames": self.frames, "sampled_pixels": self.pixels, "stride": self.stride,
+                "nan": self.nan, "posinf": self.posinf, "neginf": self.neginf, "alpha_nonfinite": self.alpha_nonfinite,
+                "bad_frames": self.bad_frames, "first_bad_frame": self.first_bad,
+                "bad_runs": [list(r) for r in self.runs], "bad_runs_capped": self.runs_capped,
+                "peak": num(self.peak), "low": num(self.low), "class": self.pixel_class(),
+                "post": None if not self.post_values else {
+                    "share_above_1": round(self.post_above / self.post_values, 6),
+                    "share_below_0": round(self.post_below / self.post_values, 6),
+                    "over_half_max": self.post_over_half, "peak": num(self.post_peak), "low": num(self.post_low)},
+                "post_skipped": self.post_skipped}
+
+
+def sample_frames(chunk, k: int, stride: int):
+    """The sample of a [N, H, W, C] chunk (torch tensor or numpy array) as a new float32 numpy array: the strided
+    grid is taken where the tensor lives (GPU included) and only the sample is copied."""
+    oy, ox = grid_offset(k, stride)
+    part = chunk[:, oy::stride, ox::stride]
+    if hasattr(part, "detach"):                        # torch
+        return part.detach().float().cpu().numpy().copy()
+    return np.array(part, dtype=np.float32, copy=True)
+
+
+def observe(stats: SanityStats, sample: np.ndarray, first_index: int) -> None:
+    """Count one chunk's sample (frames first_index ...). Pure: the sample is only read."""
+    n = int(sample.shape[0])
+    if n == 0:
+        return
+    stats.frames += n
+    stats.pixels += int(sample.shape[1] * sample.shape[2]) * n
+    rgb = sample[..., :3]
+    fin = np.isfinite(rgb)
+    if not bool(fin.all()):
+        stats.nan += int(np.isnan(rgb).sum())
+        stats.posinf += int(np.isposinf(rgb).sum())
+        stats.neginf += int(np.isneginf(rgb).sum())
+    bad_f = ~fin.reshape(n, -1).all(axis=1)
+    if sample.shape[-1] >= 4:
+        afin = np.isfinite(sample[..., 3:4])
+        if not bool(afin.all()):
+            stats.alpha_nonfinite += int((~afin).sum())
+            bad_f |= ~afin.reshape(n, -1).all(axis=1)
+    for i in np.flatnonzero(bad_f):
+        f = first_index + int(i)
+        stats.bad_frames += 1
+        if stats.first_bad is None:
+            stats.first_bad = f
+        if stats.runs and stats.runs[-1][1] == f - 1:
+            stats.runs[-1][1] = f
+        elif len(stats.runs) < _RUNS_MAX:
+            stats.runs.append([f, f])
+        else:
+            stats.runs_capped = True
+    v = rgb[fin]
+    if v.size:
+        stats.values += int(v.size)
+        stats.above += int((v > 1.002).sum())
+        stats.below += int((v < -0.002).sum())
+        stats.above_15 += int((v > 1.5).sum())
+        stats.below_005 += int((v < -0.05).sum())
+        stats.peak = max(stats.peak, float(v.max()))
+        stats.low = min(stats.low, float(v.min()))
+    px_ok = fin.all(axis=-1)
+    if bool(px_ok.any()):
+        m = rgb[px_ok].mean(axis=-1)
+        stats.px_finite += int(m.size)
+        stats.mean_lo += int((m < 0.06).sum())
+        stats.mean_hi += int((m > 0.93).sum())
+
+
+def convert_sample(sample: np.ndarray, cs_in: str, cs_out: str, cm=None) -> np.ndarray:
+    """The sample's RGB as the encoder will write it, on the CPU, without side effects: the plan's exact CPU
+    processor (never apply(): that runs the GPU decision and changes the colour report's 'processing' line), or the
+    widgets' own conversion. A copy is converted; the sample is not written to."""
+    rgb = np.array(sample[..., :3], dtype=np.float32, copy=True, order="C")
+    if cm is not None:
+        cfg = config()
+        _run(processor(cfg, cm[0], cm[1]), rgb)
+        return rgb
+    out = cs_in if cs_out in ("same as input", "same", "") else cs_out
+    return SO.transform_chunk(rgb, cs_in, out)[..., :3]
+
+
+def observe_post(stats: SanityStats, post: np.ndarray) -> None:
+    v = post[np.isfinite(post)]
+    if not v.size:
+        return
+    stats.post_values += int(v.size)
+    stats.post_above += int((v > 1.002).sum())
+    stats.post_below += int((v < -0.002).sum())
+    stats.post_over_half += int((np.abs(v) > HALF_MAX).sum())
+    stats.post_peak = max(stats.post_peak, float(v.max()))
+    stats.post_low = min(stats.post_low, float(v.min()))
+
+
+def label_kind(cfg, name: str | None) -> str | None:
+    """'display' / 'scene-linear' / 'log' / 'data' for a colour space name, or None when it cannot be told (C4 then
+    never guesses). OCIO's encoding first, then the name rules save_ocio's fallback uses."""
+    if not name:
+        return None
+    if cfg is not None and cfg.getColorSpace(name) is not None:
+        if is_data(cfg, name):
+            return "data"
+        enc = cfg.getColorSpace(name).getEncoding() or ""
+        if enc == "scene-linear":
+            return "scene-linear"
+        if enc == "log":
+            return "log"
+        if enc in ("sdr-video", "hdr-video") or is_display_referred(cfg, name):
+            return "display"
+        if enc:
+            return None
+    s = name.lower()
+    if any(k in s for k in ("linear", "acescg", "scene_linear")):
+        return "scene-linear"
+    if any(k in s for k in ("srgb", "display")):
+        return "display"
+    return None
+
+
+def _runs_text(stats: SanityStats) -> str:
+    parts = [f"{a}" if a == b else f"{a}-{b}" for a, b in stats.runs]
+    return ", ".join(parts) + (" ..." if stats.runs_capped else "")
+
+
+def sanity_findings(stats: SanityStats, *, cs_in: str, cs_out: str, integer_out: bool, half_out: bool,
+                    format_label: str, cfg=None) -> list[tuple[str, str, str]]:
+    """[(check, level, plain-English text)]; level 'error' = what sanity_guard=error refuses to write, 'warn' =
+    a warning in every mode (C4 is a guess and never blocks)."""
+    out: list[tuple[str, str, str]] = []
+    out_name = cs_in if cs_out in ("same as input", "same", "") else cs_out
+    if stats.bad_frames or stats.alpha_nonfinite:
+        kinds = ", ".join(f"{v} {k}" for k, v in (("NaN", stats.nan), ("+Inf", stats.posinf),
+                                                  ("-Inf", stats.neginf), ("alpha NaN/Inf", stats.alpha_nonfinite))
+                          if v)
+        where = ("they become black (NaN, -Inf) or white (+Inf) in this " + format_label if integer_out else
+                 "they stay NaN / Inf in this " + format_label + " and break comps")
+        out.append(("C1", "error",
+                    f"frames {_runs_text(stats)} ({stats.bad_frames} of {stats.frames}, counting from 0) hold NaN / "
+                    f"infinite values in the sampled pixels (first: frame {stats.first_bad}; {kinds}): {where}. Fix "
+                    "the source (decode the VAE in fp32 or tiled, or fix the node that divides) - the guard does not "
+                    "repair pixels."))
+    cfg_data = cfg is not None and (is_data(cfg, cs_in) or is_data(cfg, out_name))
+    if cfg_data:
+        return out                                     # data spaces: only C1
+    lab = label_kind(cfg, cs_in)
+    cls = stats.pixel_class()
+    c2_linear_hint = False
+    if integer_out and stats.post_values:
+        for share, edge, word, tip in ((stats.post_above / stats.post_values, stats.post_peak > 1.05, "above 1",
+                                        f"peak {stats.post_peak:.4g}"),
+                                       (stats.post_below / stats.post_values, stats.post_low < -0.05, "below 0",
+                                        f"low {stats.post_low:.4g}")):
+            if share > 5e-4 and edge:
+                hint = ""
+                if cls == "scene-linear" and lab == "display":
+                    c2_linear_hint = True
+                    hint = (f" The frames look scene-linear but are labelled {cs_in}: set colorspace_in to their "
+                            "linear space and colorspace_out to a display, or save EXR.")
+                else:
+                    hint = " Convert to a display space (colorspace_out) or save EXR to keep them."
+                out.append(("C2", "error" if share >= 0.01 else "warn",
+                            f"{share * 100:.3g} % of the sampled pixel values go {word} after the colour conversion "
+                            f"({tip}) and {format_label} stores 0-1: they will be clipped "
+                            f"({'highlights to white' if word == 'above 1' else 'shadows to black'}).{hint}"))
+    if half_out and stats.post_over_half:
+        out.append(("C3", "error",
+                    f"values up to {max(abs(stats.post_peak), abs(stats.post_low)):.3g} exceed EXR half float (max "
+                    f"65504) in {stats.post_over_half} sampled values and will be written as infinity. Use EXR float, "
+                    "or scale them down."))
+    if lab == "display" and cls == "scene-linear" and not c2_linear_hint:
+        out.append(("C4", "warn", f"frames labelled {cs_in} go above 1 / below 0: they look scene-linear. Set "
+                                  "colorspace_in to the linear space they were rendered in (e.g. ACEScg)."))
+    elif lab == "scene-linear" and cls == "log-like":
+        out.append(("C4", "warn", f"frames labelled {cs_in} (linear) have lifted blacks and nothing near white: they "
+                                  "look like camera log. Set colorspace_in to the camera space (e.g. ARRI LogC3 "
+                                  "(EI800))."))
+    elif lab == "log" and stats.values and ((stats.above_15 + stats.below_005) / stats.values > 5e-4):
+        out.append(("C4", "warn", f"frames labelled {cs_in} (log) hold values a log encoding does not produce (peak "
+                                  f"{stats.peak:.4g}, low {stats.low:.4g}): they look scene-linear."))
+    return out
+
+
 @dataclass
 class Colour:
     """Load's colour plan: the record that goes into video_info, and the transform applied on decode."""
@@ -640,6 +899,13 @@ class Colour:
             return
         cls = pixel_class(chunk)
         self.record["pixel"] = cls
+        bad = nonfinite_count(chunk)                     # L9.579: pixel_class cannot see NaN (a NaN frame = display)
+        if bad:
+            self.record["nonfinite"] = bad
+            self.record["notes"].append(
+                f"the first frames hold {bad['nan']} NaN and {bad['inf']} infinite values in the checked pixels: "
+                "they turn black or white in 8/10-bit files and break comps - fix the render or the decode "
+                "(nothing is repaired)")
         src = self.record.get("source")
         if not src or self.cfg is None:
             return
