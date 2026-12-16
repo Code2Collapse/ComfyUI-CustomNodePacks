@@ -26,6 +26,7 @@ except ImportError:  # imported stand-alone
         return None
 
 import json
+import os
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -394,56 +395,69 @@ def score_quality(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, *,
     """
     img = image_bhwc.detach().cpu().numpy()
     msk = alpha_bhw.detach().cpu().numpy()
-    frames = []
-    overalls: List[float] = []
-    for b in range(img.shape[0]):
-        rgb = img[b]
-        m = msk[b]
-        H, W = m.shape
-        gray = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
-        gx = np.gradient(gray, axis=1)
-        gy = np.gradient(gray, axis=0)
-        grad = np.sqrt(gx * gx + gy * gy)
-        grad = grad / max(grad.max(), 1e-6)
-        mgx = np.gradient(m, axis=1)
-        mgy = np.gradient(m, axis=0)
-        bnd = (np.sqrt(mgx * mgx + mgy * mgy) > 0.05)
-        if bnd.sum() > 5:
-            edge_align = float((grad * bnd).sum() / (bnd.sum() + 1e-6))
-            edge_align = float(np.clip(edge_align * 4.0, 0.0, 1.0))
-        else:
-            edge_align = 0.0
-        fg = m > binarize_at
-        bgm = ~fg
-        if fg.sum() > 50 and bgm.sum() > 50:
-            fm, bm = rgb[fg].mean(axis=0), rgb[bgm].mean(axis=0)
-            fs = rgb[fg].std(axis=0) + 1e-6
-            d = float(np.linalg.norm((fm - bm) / fs))
-            coherence = float(np.clip(d / 3.0, 0.0, 1.0))
-        else:
-            coherence = 0.0
-        area = float(fg.sum()) / float(H * W)
-        if area < 0.001:
-            size_score = float(area / 0.001)
-        elif area > 0.95:
-            size_score = float((1.0 - area) / 0.05)
-        else:
-            size_score = 1.0
-        size_score = float(np.clip(size_score, 0.0, 1.0))
-        if fg.sum() > 50 and bnd.sum() > 0:
-            compactness = (4.0 * np.pi * fg.sum()) / max(int(bnd.sum()) ** 2, 1)
-            smoothness = float(np.clip(compactness, 0.0, 1.0))
-        else:
-            smoothness = 0.0
-        geo = (max(edge_align, 1e-3) ** 0.4 *
-               max(coherence, 1e-3) ** 0.3 *
-               max(size_score, 1e-3) ** 0.2 *
-               max(smoothness, 1e-3) ** 0.1)
-        frames.append({
-            "edge_align": edge_align, "coherence": coherence,
-            "size_sanity": size_score, "smoothness": smoothness,
-            "area_frac": area, "overall": float(geo),
-        })
-        overalls.append(float(geo))
+    # L9.547 perf: frames are independent and numpy releases the GIL on whole-frame array work, so a few
+    # threads score them at once; each frame's arithmetic is unchanged and results keep frame order.
+    n = int(img.shape[0])
+    workers = max(1, min(_SCORE_WORKERS, n, os.cpu_count() or 1))
+    if workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            frames = list(ex.map(lambda b: _score_frame(img[b], msk[b], binarize_at), range(n)))
+    else:
+        frames = [_score_frame(img[b], msk[b], binarize_at) for b in range(n)]
+    overalls: List[float] = [f["overall"] for f in frames]
     return {"frames": frames,
             "overall": float(np.mean(overalls)) if overalls else 0.0}
+
+
+def _score_frame(rgb: np.ndarray, m: np.ndarray, binarize_at: float) -> Dict[str, Any]:
+    """score_quality for one frame (rgb (H, W, C), m (H, W)); frames are independent."""
+    H, W = m.shape
+    gray = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    gx = np.gradient(gray, axis=1)
+    gy = np.gradient(gray, axis=0)
+    grad = np.sqrt(gx * gx + gy * gy)
+    grad = grad / max(grad.max(), 1e-6)
+    mgx = np.gradient(m, axis=1)
+    mgy = np.gradient(m, axis=0)
+    bnd = (np.sqrt(mgx * mgx + mgy * mgy) > 0.05)
+    if bnd.sum() > 5:
+        edge_align = float((grad * bnd).sum() / (bnd.sum() + 1e-6))
+        edge_align = float(np.clip(edge_align * 4.0, 0.0, 1.0))
+    else:
+        edge_align = 0.0
+    fg = m > binarize_at
+    bgm = ~fg
+    if fg.sum() > 50 and bgm.sum() > 50:
+        fm, bm = rgb[fg].mean(axis=0), rgb[bgm].mean(axis=0)
+        fs = rgb[fg].std(axis=0) + 1e-6
+        d = float(np.linalg.norm((fm - bm) / fs))
+        coherence = float(np.clip(d / 3.0, 0.0, 1.0))
+    else:
+        coherence = 0.0
+    area = float(fg.sum()) / float(H * W)
+    if area < 0.001:
+        size_score = float(area / 0.001)
+    elif area > 0.95:
+        size_score = float((1.0 - area) / 0.05)
+    else:
+        size_score = 1.0
+    size_score = float(np.clip(size_score, 0.0, 1.0))
+    if fg.sum() > 50 and bnd.sum() > 0:
+        compactness = (4.0 * np.pi * fg.sum()) / max(int(bnd.sum()) ** 2, 1)
+        smoothness = float(np.clip(compactness, 0.0, 1.0))
+    else:
+        smoothness = 0.0
+    geo = (max(edge_align, 1e-3) ** 0.4 *
+           max(coherence, 1e-3) ** 0.3 *
+           max(size_score, 1e-3) ** 0.2 *
+           max(smoothness, 1e-3) ** 0.1)
+    return {
+        "edge_align": edge_align, "coherence": coherence,
+        "size_sanity": size_score, "smoothness": smoothness,
+        "area_frac": area, "overall": float(geo),
+    }
+
+
+#: L9.547 perf: threads for score_quality (each holds about ten float frames of temporaries)
+_SCORE_WORKERS = 4
