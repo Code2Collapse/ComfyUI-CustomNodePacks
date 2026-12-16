@@ -21,6 +21,7 @@ Default "off" = the pass never runs (node outputs bit-identical).
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -35,7 +36,15 @@ except ImportError:  # imported stand-alone
     def _ic_check() -> None:
         return None
 
+try:
+    from .._gpu_oom import is_gpu_oom
+except ImportError:  # imported stand-alone
+    def is_gpu_oom(exc: BaseException) -> bool:
+        return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
 from . import _cryptomatte
+
+log = logging.getLogger("MEC.MaskMatting")
 
 NAMES = ("part_layers", "part_select", "part_apply", "cryptomatte_path")
 MODEL_CHOICES = ("off", "sapiens2-0.4b", "sapiens2-0.8b", "sapiens2-1b", "sapiens2-5b")
@@ -350,17 +359,33 @@ def _run_jobs(image, jobs, H, W, load, repo, dev, dtype, keep_model_loaded, forw
     """The shared crop loop (slice 1, unchanged behaviour): load the model (only when there are jobs), cut each
     job's crop from the plate (normalised, letterboxed), run ``forward(model, x)`` in chunks of CHUNK crops, hand
     ``consume(job, map)`` the model's map sliced to the pasted region (C, nh, nw) at canvas resolution, then offload
-    and (keep_model_loaded off) drop the model. ``forward`` returns a tensor [N, C, 1024, 768]."""
+    and (keep_model_loaded off) drop the model. ``forward`` returns a tensor [N, C, 1024, 768].
+
+    L9.565: a GPU out-of-memory in ``forward`` (is_gpu_oom: OutOfMemoryError or torch 2.14's AcceleratorError) frees
+    the cache after the except block, halves the chunk (4 -> 2 -> 1) and retries the same crops; at 1 crop the model
+    moves to the CPU in float32 for the remaining crops (one warning). Crops already consumed are not run again. The
+    non-OOM path is the slice-1 loop unchanged. Stop still propagates (only an OOM RuntimeError is caught)."""
     if not jobs:
         return
     mean = torch.tensor(MEAN).view(3, 1, 1)
     std = torch.tensor(STD).view(3, 1, 1)
     model = load()
+    cur_dev = torch.device(dev)
+    on_cpu_fallback = False
+    warned = [False]
+
+    def _warn(msg: str) -> None:
+        if not warned[0]:
+            warned[0] = True
+            log.warning("[MaskOps] Sapiens2 %s: %s", repo, msg)
+
     try:
         frame_cache: Dict[int, torch.Tensor] = {}
-        for c0 in range(0, len(jobs), CHUNK):
+        n = CHUNK
+        c0 = 0
+        while c0 < len(jobs):
             _ic_check()                                      # Stop at the next chunk boundary
-            chunk = jobs[c0:c0 + CHUNK]
+            chunk = jobs[c0:c0 + n]
             canv, regions = [], []
             for b, s, (y0, y1, x0, x1) in chunk:
                 if b not in frame_cache:
@@ -370,14 +395,43 @@ def _run_jobs(image, jobs, H, W, load, repo, dev, dtype, keep_model_loaded, forw
                 cv, reg = letterbox(crop)
                 canv.append(cv)
                 regions.append(reg)
-            x = torch.stack(canv, 0).to(device=dev, dtype=_param_dtype(model, dtype))
-            with torch.no_grad():
-                maps = forward(model, x)
+            oom = False
+            try:
+                x = torch.stack(canv, 0).to(device=cur_dev, dtype=_param_dtype(model, dtype))
+                with torch.no_grad():
+                    maps = forward(model, x)
+            except RuntimeError as exc:
+                if cur_dev.type != "cuda" or not is_gpu_oom(exc):
+                    raise
+                oom = True
+            if oom:
+                # after the except block: its traceback no longer pins the failed chunk's tensors
+                x = maps = None
+                canv = None
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if n > 1:
+                    n = max(1, n // 2)
+                    _warn("GPU out of memory; retrying with smaller chunks (down to 1 crop, then the CPU)")
+                else:
+                    _warn("GPU out of memory at 1 crop; the remaining crops run on the CPU (slower)")
+                    model = model.to(device="cpu", dtype=torch.float32)
+                    cur_dev = torch.device("cpu")
+                    on_cpu_fallback = True
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                continue
             for j, job in enumerate(chunk):
                 ry0, rx0, nh, nw = regions[j]
                 consume(job, maps[j, :, ry0:ry0 + nh, rx0:rx0 + nw])
             del maps, x
+            c0 += len(chunk)
     finally:
+        if on_cpu_fallback:                                  # the cached model keeps its load dtype (fp16 round trip
+            try:                                             # through fp32 is exact)
+                model.to(dtype=dtype)
+            except Exception:  # noqa: BLE001
+                pass
         _offload(model)
         _release(repo, dev, dtype, bool(keep_model_loaded))
 
