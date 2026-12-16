@@ -611,18 +611,22 @@ app.registerExtension({
             _schedule();
         }, "c2c_whats_wired:graph");
         rt.onGraphChange(onGraph);
-        // Refresh immediately on graph clear / tab switch / workflow load so counts never stay stale
+        // Refresh immediately on graph clear / node add / node remove / tab switch / workflow load (N3)
         app.canvas?.canvas?.addEventListener?.("litegraph:set-graph", () => _schedule());
         const LGProto = globalThis.LiteGraph?.LGraph?.prototype;
-        if (LGProto && typeof LGProto.clear === "function" && !LGProto.clear.__c2cWhatsWired) {
-            const origClear = LGProto.clear;
-            const wrapped = function (...args) {
-                const r = origClear.apply(this, args);
-                _schedule();
-                return r;
-            };
-            wrapped.__c2cWhatsWired = true;
-            LGProto.clear = wrapped;
+        if (LGProto) {
+            for (const m of ["clear", "add", "remove"]) {
+                if (typeof LGProto[m] === "function" && !LGProto[m].__c2cWhatsWired) {
+                    const orig = LGProto[m];
+                    const wrapped = function (...args) {
+                        const r = orig.apply(this, args);
+                        _schedule();
+                        return r;
+                    };
+                    wrapped.__c2cWhatsWired = true;
+                    LGProto[m] = wrapped;
+                }
+            }
         }
         _render();
         rt.every("whats_wired.safety", 10000, () => {

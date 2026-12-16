@@ -238,9 +238,15 @@ const widgetSlot = (node, name) => { const idx = widgetSlotIndex(node, name); re
 const isLinked = (node, name) => {
     const idx = widgetSlotIndex(node, name);
     if (idx < 0) return false;
-    if (typeof node.getInputLink === "function") return !!node.getInputLink(idx);
     const s = node.inputs[idx];
-    return !!(s && s.link != null);
+    if (!s || s.link == null) return false;
+    if (typeof node.getInputLink === "function" && node.getInputLink(idx)) return true;
+    const L = node.graph?.links;
+    if (L) {
+        const l = typeof L.get === "function" ? L.get(s.link) : L[s.link];
+        if (l) return true;
+    }
+    return true;
 };
 /** True when `name` on `node` is wired to its enclosing Subgraph's inputNode (-10) (promoted widget).
  *  Promoted widgets must NOT be marked hidden in ComfyUI's widget store, or the outer SubgraphNode hides them. */
@@ -565,7 +571,13 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         try {
             Object.defineProperty(w, "y", {
                 configurable: true, enumerable: true,
-                get: () => (state.disposed || !Number.isFinite(Number(state.widget?.y)) ? stored : (sockets.get(w.name) ?? stored)),
+                get: () => {
+                    if (state.disposed) return stored;
+                    const cy = Number(state.widget?.y);
+                    if (!Number.isFinite(cy)) return stored;
+                    const off = sockets.get(w.name);
+                    return off !== undefined ? cy + off : stored;
+                },
                 set: (v) => { stored = v; },
             });
             state.socketed.push({ w, restore: () => { delete w.y; w.y = stored; } });
@@ -625,8 +637,8 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             e.element.classList.toggle("is-linked", linked);
             for (const s of e.syncs) { try { s(vals); } catch (err) { console.error(err); } }
         }
-        const cardY = Number(state.widget?.y);
-        sockets = socketMap(list, vis, Number.isFinite(cardY) ? cardY : 0);
+        // Store relative offsets (base 0) so w.y getter adds live state.widget.y once LiteGraph lays out the node (N1)
+        sockets = socketMap(list, vis, 0);
         // D2 (Nodes 2.0): NodeSlots only renders input dots for non-widgeted or already-linked inputs.
         // While a card hides a widget in VueNodes, detach slot.widget on visible/linked card rows so native
         // 2-in-* sockets stay renderable and wireable; onSerialize and dispose() restore slot.widget losslessly.

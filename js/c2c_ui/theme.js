@@ -906,6 +906,10 @@ const CSS = `
 .c2c-ui-editor-backdrop[hidden] {
   display: none;
 }
+/* N4: keep PrimeVue toasts (e.g. Studio busy warnings) above Studio modal & backdrop */
+.p-toast {
+  z-index: calc(var(--c2c-z-modal, 10000) + 50) !important;
+}
 
 .c2c-ui-editor .c2c-ui-editor__header {
   display: flex;

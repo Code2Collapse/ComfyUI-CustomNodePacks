@@ -28,7 +28,7 @@ const RENDER_MODES = [
 ];
 
 const MICRO_SCALES = [
-    "speaking folds (recommended)",
+    "speaking folds",
     "fine pores + creases",
     "broad expression",
 ];
@@ -118,8 +118,8 @@ export function openFacepointsInspector(node) {
         output: "overlay",
         mode: String(getW("expression_control_render")?.value || RENDER_MODES[0]),
         line_w: 2,
-        micro_strength: Number(getW("micro_texture_strength")?.value ?? 0.65),
-        micro_scale: String(getW("micro_texture_scale")?.value || MICRO_SCALES[0]),
+        micro_strength: Number(getW("expression_micro_texture_strength")?.value ?? 0.75),
+        micro_scale: String(getW("expression_micro_texture_scale")?.value || MICRO_SCALES[0]),
         include_jaw: true,
         include_mouth: true,
         creature_preset: String(getW("creature_preset")?.value || "off"),
@@ -133,7 +133,10 @@ export function openFacepointsInspector(node) {
         windowMode: "floating",
     });
     const st = viewState.read();
-    // Always sync live widget values for creature controls so node edits reflect immediately
+    // Always sync live widget values for creature + micro-texture controls so node edits reflect immediately
+    st.micro_strength = Number(getW("expression_micro_texture_strength")?.value ?? st.micro_strength ?? 0.75);
+    const rawScale = String(getW("expression_micro_texture_scale")?.value ?? st.micro_scale ?? MICRO_SCALES[0]);
+    st.micro_scale = MICRO_SCALES.includes(rawScale) ? rawScale : MICRO_SCALES[0];
     st.creature_preset = String(getW("creature_preset")?.value ?? st.creature_preset ?? "off");
     st.creature_intensity = Number(getW("creature_intensity")?.value ?? st.creature_intensity ?? 1.0);
     st.creature_ear_length = Number(getW("creature_ear_length")?.value ?? st.creature_ear_length ?? 0.45);
@@ -227,25 +230,25 @@ export function openFacepointsInspector(node) {
     });
 
     const microRow = sliderRow("Micro-Texture", {
-        min: 0, max: 2, step: 0.05, value: Number(st.micro_strength ?? 0.65),
+        min: 0, max: 2, step: 0.05, value: Number(st.micro_strength ?? 0.75),
         onChange: (v) => {
             st.micro_strength = Number(v);
-            setW("micro_texture_strength", st.micro_strength);
+            setW("expression_micro_texture_strength", st.micro_strength);
             viewState.write({ micro_strength: st.micro_strength });
             ed?.setDirty(true);
             scheduleRender(false);
         },
     });
 
-    const scaleOpts = Array.isArray(getW("micro_texture_scale")?.options?.values)
-        ? getW("micro_texture_scale").options.values
+    const scaleOpts = Array.isArray(getW("expression_micro_texture_scale")?.options?.values)
+        ? getW("expression_micro_texture_scale").options.values
         : MICRO_SCALES;
     const scaleRow = selectRow("Texture Scale", {
         options: scaleOpts.map((v) => ({ value: String(v), label: String(v) })),
         value: st.micro_scale || scaleOpts[0],
         onChange: (v) => {
             st.micro_scale = v;
-            setW("micro_texture_scale", v);
+            setW("expression_micro_texture_scale", v);
             viewState.write({ micro_scale: v });
             ed?.setDirty(true);
             scheduleRender(true);
@@ -264,14 +267,19 @@ export function openFacepointsInspector(node) {
     const renderBtn = button("Render Live Preview (Enter)", { primary: true, onClick: () => scheduleRender(true) });
 
     // ── L9.559 Creature / Prosthetic Zone Picker + Sliders ──
+    const defaultMaskPart = () => String(getW("mask_part")?.options?.values?.[0] || "whole face (default)");
+    const creatureCanonical = new Map(CREATURE_ZONES.map((z) => [z.key.toLowerCase(), z.key]));
     const readSelectedZones = () => {
-        const mp = String(getW("mask_part")?.value || "").trim().toLowerCase();
+        const mpRaw = String(getW("mask_part")?.value || "").trim();
+        const mp = mpRaw.toLowerCase();
         const custom = String(getW("mask_parts_custom")?.value || "");
-        const active = new Set();
+        const active = new Map(); // lower -> canonical/original casing
         if (mp === "custom list") {
-            for (const part of custom.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) active.add(part);
-        } else if (mp) {
-            active.add(mp);
+            for (const part of custom.split(",").map((s) => s.trim()).filter(Boolean)) {
+                active.set(part.toLowerCase(), creatureCanonical.get(part.toLowerCase()) || part);
+            }
+        } else if (mp && mp !== defaultMaskPart().toLowerCase() && mp !== "whole face") {
+            active.set(mp, creatureCanonical.get(mp) || mpRaw);
         }
         return active;
     };
@@ -280,9 +288,12 @@ export function openFacepointsInspector(node) {
     zoneWrap.className = "c2c-fp-zones";
     const zoneButtons = new Map();
     const syncZoneWidgets = () => {
-        const picked = CREATURE_ZONES.map((z) => z.key).filter((k) => selectedZones.has(k.toLowerCase()));
+        // Preserve any non-creature parts (e.g. "eyes") alongside toggled creature zones (N5)
+        const nonCreature = [...selectedZones.entries()].filter(([k]) => !creatureCanonical.has(k)).map(([, v]) => v);
+        const creaturePicked = CREATURE_ZONES.map((z) => z.key).filter((k) => selectedZones.has(k.toLowerCase()));
+        const picked = [...nonCreature, ...creaturePicked];
         if (picked.length === 0) {
-            setW("mask_part", "whole face");
+            setW("mask_part", defaultMaskPart());
             setW("mask_parts_custom", "");
         } else if (picked.length === 1) {
             setW("mask_part", picked[0]);
@@ -304,7 +315,7 @@ export function openFacepointsInspector(node) {
         b.addEventListener("click", () => {
             const lk = z.key.toLowerCase();
             if (selectedZones.has(lk)) selectedZones.delete(lk);
-            else selectedZones.add(lk);
+            else selectedZones.set(lk, z.key);
             syncZoneWidgets();
         });
         zoneButtons.set(z.key.toLowerCase(), b);
@@ -399,12 +410,14 @@ export function openFacepointsInspector(node) {
                     frame: 0,
                     mode: st.mode,
                     line_w: Number(st.line_w ?? 2),
-                    micro_strength: Number(st.micro_strength ?? 0.65),
+                    micro_strength: Number(st.micro_strength ?? 0.75),
                     micro_scale: st.micro_scale,
+                    expression_micro_texture_strength: Number(st.micro_strength ?? 0.75),
+                    expression_micro_texture_scale: st.micro_scale,
                     include_jaw: st.include_jaw !== false,
                     include_mouth: st.include_mouth !== false,
                     output: st.output || "overlay",
-                    mask_part: String(getW("mask_part")?.value || "whole face"),
+                    mask_part: String(getW("mask_part")?.value || defaultMaskPart()),
                     mask_parts_custom: String(getW("mask_parts_custom")?.value || ""),
                     creature_preset: String(st.creature_preset || "off"),
                     creature_intensity: Number(st.creature_intensity ?? 1.0),
