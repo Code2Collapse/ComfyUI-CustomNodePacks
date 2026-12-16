@@ -151,6 +151,15 @@ class _Ticker:
 
     def __call__(self, n: int = 1) -> None:
         self.done = min(self.total, self.done + int(n))
+        self._report()
+
+    def finish(self) -> None:
+        """L9.562 review: the bar ends at 100 % even when a unit was skipped without a tick."""
+        if self.done < self.total:
+            self.done = self.total
+            self._report()
+
+    def _report(self) -> None:
         if self._cb is not None:
             try:
                 self._cb(self.done / self.total)
@@ -160,6 +169,19 @@ class _Ticker:
 
 def _no_tick(n: int = 1) -> None:
     return None
+
+
+def _no_progress(fraction: float) -> None:
+    """A ``progress=`` for measure() run inside another node (its own bar owns the node's progress): no bar here."""
+    return None
+
+
+#: L9.562 review: GPU bytes one QC upload (band numbers, colour agreement) may take; frames go up in chunks of it
+_QC_GPU_BYTES = 1 << 30
+
+
+def _chunk_frames(h: int, w: int, bytes_per_px: int, budget: Optional[int] = None) -> int:
+    return max(1, int((_QC_GPU_BYTES if budget is None else budget) // max(1, h * w * bytes_per_px)))
 
 
 def edge_band(coarse_bhw: torch.Tensor, radius: int) -> torch.Tensor:
@@ -288,16 +310,16 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
     gray = gray.to(torch.uint8).numpy()
     a = alpha.numpy().astype(np.float32)
     band = band.cpu()
-    flows: Dict[int, Any] = {}
-    if have_flow:
-        flows = _flows(gray, [t for t in ts if bool(band[t].any())], tick)
     vals, worst, per_pair = [], (0.0, None), []
-    for t in ts:
+    worst_flow = None
+    # L9.562 review: the flows are streamed - at most FLOW_THREADS in flight, each consumed as it arrives and dropped
+    # (only the worst pair's flow is kept for flicker_where); every pair ticks, also one without an edge band
+    for t, fl in _flow_stream(gray, ts, [bool(band[t].any()) for t in ts] if have_flow else [False] * len(ts)):
         ic_check()  # L9.547: Stop within one frame
         bt = band[t].numpy()
         if not bt.any():
+            tick(1)
             continue
-        fl = flows[t] if have_flow else None
         prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
         d = float(np.abs(a[t] - prev)[bt].mean())
         # L9.401: when a rigid shift explains the plate better than the flow (a flat region sliding as one piece),
@@ -311,12 +333,14 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
         per_pair.append([int(t), d])                  # L9.398 M: per-pair values for the timeline markers
         if d > worst[0]:
             worst = (d, t)
+            worst_flow = fl
+        tick(1)
     if not vals:
         return {"value": None, "worst": None, "pairs": 0, "flow": "farneback" if have_flow else "none"}
     worst_d = {"value": worst[0], "frame": worst[1]}
     if worst[1] is not None and worst[0] > 0:
         try:                                          # L9.552: where the worst pair's change is, and why
-            worst_d.update(flicker_where(gray, a, band, int(worst[1]), have_flow, flow=flows.get(int(worst[1]))))
+            worst_d.update(flicker_where(gray, a, band, int(worst[1]), have_flow, flow=worst_flow))
         except Exception:  # noqa: BLE001 - a report detail never fails the QC
             pass
     return {"value": float(np.mean(vals)), "worst": worst_d, "pairs": len(vals),
@@ -359,8 +383,42 @@ def _flows(gray: np.ndarray, ts: Sequence[int], tick: Callable[[int], None] = _n
     return out
 
 
-#: L9.562: Farneback pairs measured at once (OpenCV releases the GIL during the call)
-FLOW_THREADS = max(1, min(8, (os.cpu_count() or 2) // 2))
+#: L9.562: Farneback pairs measured at once (OpenCV releases the GIL during the call); review: at most 4 in flight
+#: (each flow is ~3 MB at 640 px; the 48 the first version held were ~157 MB)
+FLOW_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def _flow_stream(gray: np.ndarray, ts: Sequence[int], need: Sequence[bool]):
+    """Yield (t, flow or None) in ``ts`` order; the flow of pair (t-1, t) is computed only where ``need`` is true, at
+    most FLOW_THREADS ahead of the consumer on a small thread pool (each the same call as before: the same numbers).
+    Pending work is cancelled when the consumer stops (Stop, an error)."""
+    ts = list(ts)
+    todo = [t for t, n in zip(ts, need) if n]
+    workers = max(1, min(FLOW_THREADS, len(todo)))
+    if workers == 1:
+        for t, n in zip(ts, need):
+            yield t, (_flow(gray[t - 1], gray[t]) if n else None)
+        return
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    ex = ThreadPoolExecutor(max_workers=workers)
+    pending: "deque" = deque()
+    nxt = 0
+    try:
+        for t, n in zip(ts, need):
+            if not n:
+                yield t, None
+                continue
+            while nxt < len(todo) and len(pending) < workers:
+                u = todo[nxt]
+                pending.append(ex.submit(_flow, gray[u - 1], gray[u]))
+                nxt += 1
+            fut = pending.popleft()
+            yield t, fut.result()
+    finally:
+        for f in pending:
+            f.cancel()
+        ex.shutdown(wait=True)
 
 
 def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, have_flow: bool,
@@ -406,19 +464,35 @@ def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequ
     try:
         from ..mask_matting._colour_band import predict, _work_device
     except Exception as e:  # noqa: BLE001 - MaskOps not importable: the other numbers still work
+        tick(len(colour_frames(int(alpha.shape[0]), ts)))          # L9.562 review: the skipped frames still count
         return {"value": None, "level": "info", "why": f"colour model unavailable ({type(e).__name__})"}
+    ticked = [0]
+
+    def counted(n: int = 1) -> None:
+        ticked[0] += int(n)
+        tick(n)
+
     try:
-        return _colour_agreement(plate, alpha, ts, tick, predict, _work_device(alpha))
+        return _colour_agreement(plate, alpha, ts, counted, predict, _work_device(alpha))
     except RuntimeError as exc:
         if not is_gpu_oom(exc) or alpha.device.type != "cpu":
             raise
+        skip = [ticked[0]]                                         # L9.562 review: the retry does not tick twice
+
+        def tick_rest(n: int = 1) -> None:
+            n = int(n)
+            used = min(skip[0], n)
+            skip[0] -= used
+            if n - used > 0:
+                tick(n - used)
+
         log.warning("[viewer] QC colour agreement: GPU out of memory, measuring on the CPU")
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         prev = os.environ.get("C2C_COLOUR_BAND_GPU")
         os.environ["C2C_COLOUR_BAND_GPU"] = "0"                # predict() itself picks its device by this switch
         try:
-            return _colour_agreement(plate, alpha, ts, tick, predict, alpha.device)
+            return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
         finally:
             if prev is None:
                 os.environ.pop("C2C_COLOUR_BAND_GPU", None)
@@ -432,26 +506,34 @@ def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
     r_band = max(2, int(round(AGREE_BAND_FRACTION * side)))
     reach = max(8, int(round(AGREE_REACH_FRACTION * side)))
     frames = colour_frames(B, ts)
-    idx = torch.tensor(frames, dtype=torch.long)
-    a_all = alpha[idx].float().to(dev)                                    # (F,H,W) - one upload
-    p_all = plate[idx].to(dev)
-    hard = (a_all > 0.5).float()
-    bands = edge_band(hard, r_band)
-    tris = torch.where(bands, torch.full_like(a_all, 0.5), hard)
-    del bands, hard
+    # L9.562 review: the frames go up in chunks of _QC_GPU_BYTES (alpha, plate, hard mask, band, trimap and predict()'s
+    # temporaries ~16 float32 maps a frame), not all 48 at once; bands / trimaps are per frame, so the same numbers
+    step = len(frames) if getattr(dev, "type", "cpu") == "cpu" else _chunk_frames(
+        int(alpha.shape[-2]), int(alpha.shape[-1]), 64)
     got = []                                                              # (t, ws, e) as device scalars
-    for j, t in enumerate(frames):
+    for c0 in range(0, len(frames), max(1, step)):
         ic_check()
-        a = a_all[j]
-        p = predict(p_all[j], a, tris[j], reach)
-        tick(1)
-        if p is None:
-            continue
-        a_cm, w, _ = p
-        got.append((t, w.sum(), (w * (a - a_cm).abs()).sum()))
+        fr = frames[c0:c0 + step]
+        idx = torch.tensor(fr, dtype=torch.long)
+        a_all = alpha[idx].float().to(dev)                                # (F,H,W) - one upload per chunk
+        p_all = plate[idx].to(dev)
+        hard = (a_all > 0.5).float()
+        bands = edge_band(hard, r_band)
+        tris = torch.where(bands, torch.full_like(a_all, 0.5), hard)
+        del bands, hard
+        for j, t in enumerate(fr):
+            ic_check()
+            a = a_all[j]
+            p = predict(p_all[j], a, tris[j], reach)
+            tick(1)
+            if p is None:
+                continue
+            a_cm, w, _ = p
+            got.append((t, w.sum(), (w * (a - a_cm).abs()).sum()))
+        del a_all, p_all, tris
     per, wsum, esum = [], 0.0, 0.0
     if got:
-        sums = torch.stack([torch.stack([ws, e]) for _, ws, e in got]).cpu().tolist()   # one host sync
+        sums = torch.stack([torch.stack([ws, e]).cpu() for _, ws, e in got]).tolist()   # host copies of scalars
         for (t, _, _), (ws, e) in zip(got, sums):
             if ws < 1.0:
                 continue
@@ -485,11 +567,44 @@ def agreement_outlier(per: Sequence[Sequence[float]]) -> Optional[Dict[str, Any]
     return None
 
 
-def _band_numbers(a: torch.Tensor, c: Optional[torch.Tensor], radius: int, dev: Optional[torch.device]):
-    """(band on the CPU, coverage, edge detail) - on ``dev`` when given (one upload, the band comes back as bool)."""
+def _band_numbers(a: torch.Tensor, c: Optional[torch.Tensor], radius: int, dev: Optional[torch.device],
+                  budget: Optional[int] = None):
+    """(band on the CPU, coverage, edge detail) - on ``dev`` when given, in frame chunks of ``budget`` bytes (default
+    _QC_GPU_BYTES; L9.562 review: not the whole clip in one upload). The band is per frame (the same bits); coverage
+    is an integer ratio (the same number); edge detail sums the band's gradient energies in float64 (equal to the
+    CPU's float32 mean up to float32 rounding)."""
     if dev is not None:
-        a = a.to(dev)
-        c = c.to(dev) if c is not None else None
+        B, H, W = (int(x) for x in a.shape)
+        step = _chunk_frames(H, W, 48, budget)                 # a, c, band, ~9 float32 temporaries a frame
+        bands, n_sel, n_hit, n_band, e_c, e_a = [], 0, 0, 0, 0.0, 0.0
+        for s0 in range(0, B, step):
+            ic_check()
+            ac = a[s0:s0 + step].to(dev)
+            if c is None:
+                bands.append(edge_band((ac > 0.5).float(), radius).cpu())
+                continue
+            cc = c[s0:s0 + step].to(dev)
+            band = edge_band(cc, radius)
+            sel = cc > 0.5
+            st = torch.stack([sel.sum(), ((ac > 0.5) & sel).sum(), band.sum()])
+            es = torch.stack([_grad_energy(sel.float())[band].sum(dtype=torch.float64),
+                              _grad_energy(ac)[band].sum(dtype=torch.float64)])
+            k = st.cpu().tolist()
+            e = es.cpu().tolist()
+            n_sel, n_hit, n_band = n_sel + int(k[0]), n_hit + int(k[1]), n_band + int(k[2])
+            e_c, e_a = e_c + e[0], e_a + e[1]
+            bands.append(band.cpu())
+            del ac, cc, band, sel
+        band_all = torch.cat(bands) if bands else torch.zeros((0, H, W), dtype=torch.bool)
+        if c is None:
+            return band_all, None, None
+        cv = (float(n_hit) / n_sel) if n_sel else None
+        ed = None
+        if n_band:
+            ec = e_c / n_band
+            if ec > 1e-9:
+                ed = (e_a / n_band) / ec
+        return band_all, cv, ed
     if c is None:
         return edge_band((a > 0.5).float(), radius).cpu(), None, None
     band = edge_band(c, radius)
@@ -546,6 +661,7 @@ def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Ten
         if type(e).__name__ == "InterruptProcessingException":
             raise
         out["colour_agreement"] = {"value": None, "level": "info", "why": f"failed ({type(e).__name__})"}
+    tick.finish()
     log.info("[viewer] QC %d frames (%dx%d, %d pairs) on %s in %.2f s", B, hw[1], hw[0], fl.get("pairs") or 0,
              "GPU" if dev is not None else "CPU", time.perf_counter() - t0)
     return out

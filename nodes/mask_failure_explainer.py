@@ -25,6 +25,7 @@ from . import _interrupt_check as _IC
 from ._is_changed_util import hash_args_and_kwargs
 from ._gpu_oom import is_gpu_oom
 
+import contextlib
 import gc
 import json
 import logging
@@ -102,6 +103,12 @@ def _compute_blur_score_torch(gray: torch.Tensor) -> torch.Tensor:
     """
     device = _get_device(gray)
     B, H, W = gray.shape
+    if device.type != "cpu":
+        # L9.562 review: no cuDNN conv (TF32) on the GPU - the same reflect-padded Laplacian as shifted adds in
+        # float64, the variance rounded once to the input dtype
+        p = F.pad(gray.double().unsqueeze(1), (1, 1, 1, 1), mode="reflect")[:, 0]
+        lap = p[:, :-2, 1:-1] + p[:, 2:, 1:-1] + p[:, 1:-1, :-2] + p[:, 1:-1, 2:] - 4.0 * p[:, 1:-1, 1:-1]
+        return (lap.var(dim=(-2, -1)) * _LAP_SCALE).to(gray.dtype)
     kernel = _LAPLACIAN_KERNEL.to(device=device, dtype=gray.dtype)
     # (B,1,H,W) for conv2d
     inp = gray.unsqueeze(1)
@@ -208,6 +215,13 @@ def _get_mask_edge_ring(mask: torch.Tensor, ring_width: int = 5) -> torch.Tensor
 def _sobel_mag(luma: torch.Tensor) -> torch.Tensor:
     """Sobel gradient magnitude (zero padding) of (B,H,W) luma - the map edge alignment, the torch background
     complexity and the heatmap's busy-background term all use (L9.562: computed once per chunk)."""
+    if luma.device.type != "cpu":
+        # L9.562 review: no cuDNN conv on the GPU (TF32 / other algorithms moved edge_iou by up to 0.02 against the
+        # CPU): the same cross-correlation as explicit shifted adds in float64, rounded once to the luma's dtype
+        p = F.pad(luma.double(), (1, 1, 1, 1))
+        gx = (p[:, :-2, 2:] - p[:, :-2, :-2]) + 2.0 * (p[:, 1:-1, 2:] - p[:, 1:-1, :-2]) + (p[:, 2:, 2:] - p[:, 2:, :-2])
+        gy = (p[:, 2:, :-2] - p[:, :-2, :-2]) + 2.0 * (p[:, 2:, 1:-1] - p[:, :-2, 1:-1]) + (p[:, 2:, 2:] - p[:, :-2, 2:])
+        return (gx * gx + gy * gy).sqrt().to(luma.dtype)
     sx = _SOBEL_X.to(device=luma.device, dtype=luma.dtype)
     sy = _SOBEL_Y.to(device=luma.device, dtype=luma.dtype)
     inp = luma.unsqueeze(1)
@@ -535,7 +549,8 @@ def _compute_mask_quality(image: torch.Tensor, mask: torch.Tensor, grad_mag: tor
     perim = (mb & ~interior).sum(dim=(-2, -1))
     border = (mb[:, 0, :].sum(-1) + mb[:, -1, :].sum(-1) + mb[:, :, 0].sum(-1) + mb[:, :, -1].sum(-1))
     # alpha bimodality: the old ((m > 0.05) & (m < 0.95)).float().mean() - an exact count over N in float32
-    soft = ((mask > 0.05) & (mask < 0.95)).sum(dim=(-2, -1)).to(torch.float32) / total
+    # (the division on the CPU: a CUDA divide-by-scalar multiplies by the reciprocal, 1 ulp off - L9.562 review)
+    soft_n = ((mask > 0.05) & (mask < 0.95)).sum(dim=(-2, -1))
 
     # edge alignment: the share of the mask's boundary lying within 2 px of a strong image edge (0..1).
     # Audit 2026-11-27 (c2c_backend_audit "impossible edge_iou cap ~0.02", :473): this was the IoU of the
@@ -553,7 +568,7 @@ def _compute_mask_quality(image: torch.Tensor, mask: torch.Tensor, grad_mag: tor
     hit = (boundary & near_edge).sum(dim=(-2, -1))
 
     counts = torch.stack([area, perim, border, ring_n, nb, hit]).cpu().tolist()            # one host sync
-    soft_l = soft.cpu()
+    soft_l = soft_n.cpu().to(torch.float32) / total
     m_all = mb.cpu().numpy().astype(np.uint8)
 
     cov_l, frag_l, holes_l, jag_l, eiou_l, trunc_l = [], [], [], [], [], []
@@ -930,6 +945,7 @@ _ANALYZE_CHUNK = 16          # L9.553: frames per analysis chunk (metrics are pe
 # Sobel, masks, the float64 Laplacian, the heatmap). C2C_MORPH_GPU=0 (the pack's switch for mask maths on the GPU)
 # keeps it on the CPU; an OOM finishes the clip on the CPU with the same numbers.
 _ANALYZE_GPU_BYTES = 2 << 30
+_PROGRESS_STEPS = 8                   # L9.562 review: chunks a clip is at least split into (progress granularity)
 _ANALYZE_GPU_MIN_ELEMS = 1 << 20      # below ~1 MPix in the clip the copies cost more than they save
 
 
@@ -946,6 +962,34 @@ def _analysis_device(image: torch.Tensor):
     except Exception:  # noqa: BLE001 - outside ComfyUI
         dev = torch.device("cuda")
     return dev if getattr(dev, "type", "") == "cuda" else None
+
+
+@contextlib.contextmanager
+def _no_tf32():
+    """L9.562 review: full float32 on CUDA for the analysis (TF32 off for cuDNN conv and cuBLAS matmul), the previous
+    settings restored afterwards. torch >= 2.9 has fp32_precision (mixing it with the legacy allow_tf32 flags warns
+    and can raise), older torch the allow_tf32 flags. Never fails the analysis."""
+    saved = []
+    try:
+        targets = [getattr(torch.backends.cuda, "matmul", None), getattr(torch.backends.cudnn, "conv", None)]
+        if all(t is not None and hasattr(t, "fp32_precision") for t in targets):
+            for t in targets:
+                saved.append((t, "fp32_precision", t.fp32_precision))
+                t.fp32_precision = "ieee"
+        else:
+            for t in (torch.backends.cudnn, torch.backends.cuda.matmul):
+                saved.append((t, "allow_tf32", t.allow_tf32))
+                t.allow_tf32 = False
+    except Exception:  # noqa: BLE001 - an unknown torch: the GPU path has no conv / matmul left anyway
+        pass
+    try:
+        yield
+    finally:
+        for t, k, v in reversed(saved):
+            try:
+                setattr(t, k, v)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _gpu_chunk_frames(H: int, W: int, aH: int, aW: int) -> int:
@@ -1252,7 +1296,9 @@ class MaskFailureExplainerMEC:
             raise ValueError("MaskFailureExplainerMEC expects MASK tensor [H,W] or [B,H,W]")
 
         with torch.no_grad():
-            with _PB.session("MaskFailure"):
+            # L9.562 review: the analyse loop is the slow part - it owns the whole bar (later phases are quick and
+            # only clamp at 100 %); with the default 8-slot split it got 12.5 % and close() jumped to 100
+            with _PB.session("MaskFailure", expected_phases=1):
                 return self._analyze_impl(image, mask, ring_width, blur_threshold,
                                           brightness_threshold, area_jump_threshold, preview_fix,
                                           int(fix_radius_px))
@@ -1321,58 +1367,57 @@ class MaskFailureExplainerMEC:
             # an OOM finishes the clip on the CPU. One progress step per chunk, Stop checked per chunk and per frame.
             gdev = _analysis_device(image)
             step = _gpu_chunk_frames(H, W, aH, aW) if gdev is not None else _ANALYZE_CHUNK
+            # L9.562 review: at least ~_PROGRESS_STEPS chunks, so a short clip moves the bar while it is analysed
+            # (every metric is per frame: the chunk size never changes a number)
+            cpu_step = max(1, min(_ANALYZE_CHUNK, -(-B // _PROGRESS_STEPS)))
+            step = max(1, min(step, -(-B // _PROGRESS_STEPS)))
             t_start = time.perf_counter()
-            n_chunks = (B + step - 1) // step
+            n_gpu = n_cpu = 0
             s0 = 0
-            for _ in _PB.track(range(n_chunks), n_chunks, "MaskFailure: analyse"):
-                if s0 >= B:
-                    break
-                _IC.check()
-                s1 = min(B, s0 + step)
-                try:
-                    if gdev is not None:
-                        image_c = image[s0:s1].to(gdev)
-                        mask_c = mask[s0:s1].to(gdev)
-                    else:
-                        image_c, mask_c = image[s0:s1], mask[s0:s1]
-                    image_a, mask_a = _analysis_inputs(image_c, mask_c)
-                    metrics, mq_c, heat, ac = _analyze_chunk(image_a, mask_a, rw, dark_t, blur_t)
-                    # Upsample heatmap to match the original image size if we downsampled.
-                    if heat.shape[-2:] != (H, W):
-                        heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
-                                             align_corners=False).squeeze(1)
-                    if gdev is not None:
-                        metrics = tuple(v.to(device) for v in metrics)
-                        mq_c = {k: v.to(device) for k, v in mq_c.items()}
-                        heat = heat.to(device)
-                        ac = tuple(v.to(device) for v in ac)
-                except RuntimeError as exc:
-                    if gdev is None or not is_gpu_oom(exc):
-                        raise
-                    logging.getLogger(__name__).warning(
-                        "[MaskFailure] GPU out of memory at frames %d-%d: finishing on the CPU", s0, s1 - 1)
-                    image_c = mask_c = image_a = mask_a = heat = None
-                    gdev = None
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                    continue                                   # the same frames again, on the CPU
-                for k, v in zip(cols, metrics):
-                    cols[k].append(v)
-                mq_parts.append(mq_c)
-                if heatmap is None:
-                    heatmap = torch.empty((B, H, W), dtype=heat.dtype, device=heat.device)
-                heatmap[s0:s1] = heat
-                ac_parts.append(ac)
-                del image_c, mask_c, image_a, mask_a, heat
-                s0 = s1
-            while s0 < B:                                      # after an OOM fallback: the rest, on the CPU
-                _IC.check()
-                s1 = min(B, s0 + _ANALYZE_CHUNK)
-                image_a, mask_a = _analysis_inputs(image[s0:s1], mask[s0:s1])
+
+            def _one_chunk(s0, s1, on):
+                if on is not None:
+                    image_c, mask_c = image[s0:s1].to(on), mask[s0:s1].to(on)
+                else:
+                    image_c, mask_c = image[s0:s1], mask[s0:s1]
+                image_a, mask_a = _analysis_inputs(image_c, mask_c)
                 metrics, mq_c, heat, ac = _analyze_chunk(image_a, mask_a, rw, dark_t, blur_t)
+                if on is not None:                             # back to the clip's device; the upsample on the CPU
+                    metrics = tuple(v.to(device) for v in metrics)
+                    mq_c = {k: v.to(device) for k, v in mq_c.items()}
+                    heat = heat.to(device)
+                    ac = tuple(v.to(device) for v in ac)
+                # Upsample heatmap to match the original image size if we downsampled.
                 if heat.shape[-2:] != (H, W):
                     heat = F.interpolate(heat.unsqueeze(1), size=(H, W), mode="bilinear",
                                          align_corners=False).squeeze(1)
+                return metrics, mq_c, heat, ac
+
+            # L9.562 review: one progress step per FRAME (a chunk is analysed when the loop reaches its first frame,
+            # the bar then walks over its frames), and an OOM fallback stays inside the same loop and bar
+            for i in _PB.track(range(B), B, "MaskFailure: analyse"):
+                if i != s0:
+                    continue
+                _IC.check()
+                while True:
+                    s1 = min(B, s0 + (step if gdev is not None else cpu_step))
+                    try:
+                        if gdev is not None:
+                            with _no_tf32():
+                                metrics, mq_c, heat, ac = _one_chunk(s0, s1, gdev)
+                            n_gpu += 1
+                        else:
+                            metrics, mq_c, heat, ac = _one_chunk(s0, s1, None)
+                            n_cpu += 1
+                        break
+                    except RuntimeError as exc:
+                        if gdev is None or not is_gpu_oom(exc):
+                            raise
+                        logging.getLogger(__name__).warning(
+                            "[MaskFailure] GPU out of memory at frames %d-%d: finishing on the CPU", s0, s1 - 1)
+                        gdev = None
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
                 for k, v in zip(cols, metrics):
                     cols[k].append(v)
                 mq_parts.append(mq_c)
@@ -1380,10 +1425,11 @@ class MaskFailureExplainerMEC:
                     heatmap = torch.empty((B, H, W), dtype=heat.dtype, device=heat.device)
                 heatmap[s0:s1] = heat
                 ac_parts.append(ac)
+                del heat
                 s0 = s1
             logging.getLogger(__name__).info(
-                "[MaskFailure] analysed %d frames (%dx%d) on %s in %.2f s", B, aW, aH,
-                "GPU" if gdev is not None else "CPU", time.perf_counter() - t_start)
+                "[MaskFailure] analysed %d frames (%dx%d): %d chunk(s) on GPU, %d on CPU in %.2f s", B, aW, aH,
+                n_gpu, n_cpu, time.perf_counter() - t_start)
             brightness, blur, boundary_contrast, color_confusion, bg_complexity = (torch.cat(cols[k]) for k in cols)
             mq = {k: torch.cat([p[k] for p in mq_parts]) for k in mq_parts[0]}
             area_centroid = tuple(torch.cat([p[i] for p in ac_parts]) for i in range(3)) + (aH, aW)

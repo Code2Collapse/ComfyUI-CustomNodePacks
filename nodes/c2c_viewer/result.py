@@ -28,6 +28,16 @@ except Exception:  # noqa: BLE001
 #: L9.562: share of the node's progress bar the QC takes (the proxy files the rest)
 _QC_SHARE = 0.7
 
+try:  # L9.562 review: Stop pressed during a node's viewer QC must stop the run, not be logged as "skipped"
+    from comfy.model_management import InterruptProcessingException as _Interrupt  # type: ignore
+except Exception:  # noqa: BLE001 - outside ComfyUI
+    _Interrupt = None
+
+
+def _is_interrupt(exc: BaseException) -> bool:
+    return (_Interrupt is not None and isinstance(exc, _Interrupt)) or \
+        type(exc).__name__ == "InterruptProcessingException"
+
 
 class _Bar:
     """One ProgressBar(100) for the node: QC 0.._QC_SHARE, proxy frames the rest. No-op outside ComfyUI."""
@@ -202,7 +212,9 @@ def node_payload(image, alpha, coarse=None, *, source: str, max_side: int = C.NO
         c_s = (torch.cat([qc._resize_bhw(_frame(c, i)[None].float().cpu().clamp(0, 1), hw) for i in need])
                if c is not None else None)
         local_ts = [j for j in range(1, len(need)) if need[j] - need[j - 1] == 1]
-        report = qc.measure(p_s, a_s, c_s, ts=local_ts)
+        # L9.562 review: called inside another node's run (MaskOps, Mask Track) - that node owns the progress bar,
+        # so no second ComfyUI ProgressBar here (it dropped the node's bar back near 0 after the refine)
+        report = qc.measure(p_s, a_s, c_s, ts=local_ts, progress=qc._no_progress)
         qc.summarise(report, lambda t: need[t])             # sampled index -> clip frame (L9.398 M)
         report["frames"] = n
         report["sampled_frames"] = len(need)
@@ -245,7 +257,8 @@ def with_node_viewer(result, image, alpha, coarse=None, *, source: str):
             return result
         payload = node_payload(image, alpha, coarse, source=source)
     except Exception as exc:  # noqa: BLE001
-        import logging
+        if _is_interrupt(exc):
+            raise
         logging.getLogger("C2C.Viewer").warning("[C2C] viewer payload for %s skipped: %s", source, exc)
         return result
     if payload is None:
