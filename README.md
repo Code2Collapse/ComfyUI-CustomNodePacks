@@ -304,278 +304,197 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
-### 🐺 C2C/🧰 Core/AI Image
+### 🐺 C2C/🧰 Core/AI
 
 | Node | id | What it does |
 |---|---|---|
 | Nano Banana · Gemini Image (C2C) | [`NanoBananaC2C`](NODE_REFERENCE.md#nanobananac2c) | Generate or edit images with Google's Nano Banana family (gemini-3-pro-image / gemini-2.5-flash-image). |
 
-### 🐺 C2C/🧰 Core/Audio
+### 🐺 C2C/🧰 Core/AI/OmniScale
 
 | Node | id | What it does |
 |---|---|---|
-| Audio Reverser | [`AudioReverserMEC`](NODE_REFERENCE.md#audioreversermec) | Reverses the audio waveform (torch.flip on the sample dim), preserving sample rate and channels. |
+| OmniScale Creation Picker (C2C) | [`MagnificCreationPicker`](NODE_REFERENCE.md#magnificcreationpicker) | Browse a project or folder and reuse one of your earlier creations (image, video or audio, by content_type); the picked one fills the matching output. |
+| OmniScale Generate Image (C2C) | [`MagnificGenerateImage`](NODE_REFERENCE.md#magnificgenerateimage) | Generate an image from a prompt on your signed-in account; resolution choices follow the chosen model. |
+| OmniScale Generate Music (C2C) | [`MagnificGenerateMusic`](NODE_REFERENCE.md#magnificgeneratemusic) | Generate music from a description (genre, mood, instruments, lyrics), with or without vocals. |
+| OmniScale Generate Video (C2C) | [`MagnificGenerateVideo`](NODE_REFERENCE.md#magnificgeneratevideo) | Generate a video from a prompt (and optional start image); duration, resolution and aspect ratio follow the chosen model. |
+| OmniScale Library Reference (C2C) | [`MagnificLibraryReference`](NODE_REFERENCE.md#magnificlibraryreference) | Pick a Library asset (character, style, element or location) from your own or the public catalog to guide a generation; chain several through the chain socket. |
+| OmniScale Metadata (C2C, unpack) | [`MagnificMetadata`](NODE_REFERENCE.md#magnificmetadata) | Unpack a result's metadata into plain outputs: model, prompt, seed, creation id, tool and url. |
+| OmniScale Remove Background (C2C) | [`MagnificRemoveBackground`](NODE_REFERENCE.md#magnificremovebackground) | Cut the subject out of an image; returns the cutout and its MASK. |
+| OmniScale Retouch (C2C, inpaint) | [`MagnificRetouch`](NODE_REFERENCE.md#magnificretouch) | Edit only the masked area of an image: replace it with what the prompt says, or erase it. |
+| OmniScale Save To (C2C, project/folder) | [`MagnificSaveTo`](NODE_REFERENCE.md#magnificsaveto) | Pick the project (and optionally a folder) your new creations are stored in; leave it unconnected and results go to your Personal project. |
+| OmniScale Skin Enhancer (C2C) | [`MagnificSkinEnhancer`](NODE_REFERENCE.md#magnificskinenhancer) | Add natural skin detail to a portrait: faithful keeps the face as it is, creative and flexible change more. |
+| OmniScale Stock Picker (C2C) | [`MagnificStockPicker`](NODE_REFERENCE.md#magnificstockpicker) | Search stock images and pick one from a thumbnail grid; the clicked image becomes the IMAGE output. |
+| OmniScale Stock Search (C2C) | [`MagnificStockSearch`](NODE_REFERENCE.md#magnificstocksearch) | Search stock images and return one result, picked by index or at random; the info output lists what else matched. |
+| OmniScale Upscale Image (C2C) | [`MagnificUpscaleImage`](NODE_REFERENCE.md#magnificupscaleimage) | Upscale an image 2x to 16x: creative invents new detail, precision stays faithful to the input. |
+| OmniScale Upscale Video (C2C) | [`MagnificUpscaleVideo`](NODE_REFERENCE.md#magnificupscalevideo) | Upscale a video clip (creative, precision or topaz mode), optionally raising the frame rate; preview runs only 12 frames. |
+| OmniScale Voiceover (C2C, TTS) | [`MagnificVoiceover`](NODE_REFERENCE.md#magnificvoiceover) | Speak the given text with a voice from your account (text to speech). |
 
-### 🐺 C2C/🧰 Core/Color Science
+### 🐺 C2C/🧰 Core/Color & Plate
 
 | Node | id | What it does |
 |---|---|---|
-| VAE Decode (C2C) | [`C2CVAEQualityDecode`](NODE_REFERENCE.md#c2cvaequalitydecode) | VAE decode with optional fp32 (<=0.17 dB measured gain), spatial-only tiling for Wan video, optional unclamped output for HDR chains, optional ACES tone mapping, and an optional clean step that measures and corrects colour cast, oversaturation and decode speckle (also for an already-decoded image). |
-
-### 🐺 C2C/🧰 Core/Control
-
-| Node | id | What it does |
-|---|---|---|
-| Control AOV — Multi-Control Fusion (C2C) | [`ControlAOVC2C`](NODE_REFERENCE.md#controlaovc2c) | VFX-AOV control fusion: emit depth/canny/pose/normal/motion/ID as separate passes, a channel-packed image (depth=R/canny=G/pose=B), and a convenience blend. |
+| Film Grain (C2C) | [`FilmGrainMEC`](NODE_REFERENCE.md#filmgrainmec) | Lightroom-style film grain with per-frame animation for video batches. |
+| Frequency Combine (C2C) | [`FrequencyCombineMEC`](NODE_REFERENCE.md#frequencycombinemec) | Merge a high-frequency detail layer onto a low-frequency base. |
+| Frequency Separate (C2C) | [`FrequencySeparateMEC`](NODE_REFERENCE.md#frequencyseparatemec) | Split an image into low-frequency base and high-frequency detail. |
+| Layer Effects (C2C) | [`LayerEffectsMEC`](NODE_REFERENCE.md#layereffectsmec) | Photoshop-style layer effects in one node: drop shadow, outer glow, gradient map, gradient overlay, colour overlay, inner glow, inner shadow and stroke. |
+| PAR Desqueeze (C2C, anamorphic → square px) | [`PARDesqueezeMEC`](NODE_REFERENCE.md#pardesqueezemec) | Convert an anamorphic plate to SQUARE pixels before AI processing (Nuke: 4448x3840 @ PAR 1.7266 → 7680x3840 at 2:1). |
+| PAR Resqueeze (C2C, back to plate) | [`PARResqueezeMEC`](NODE_REFERENCE.md#parresqueezemec) | Return an AI-processed square-pixel frame to the plate's original pixel dimensions (PAR metadata is reapplied in Nuke). |
 
 ### 🐺 C2C/🧰 Core/Diagnostics
 
 | Node | id | What it does |
 |---|---|---|
-| Mask Failure Explainer — Diagnostics | [`MaskFailureExplainerMEC`](NODE_REFERENCE.md#maskfailureexplainermec) | Diagnose why a mask might be failing. |
-| Model Metadata Extractor | [`ModelMetadataExtractorMEC`](NODE_REFERENCE.md#modelmetadataextractormec) | Inspect model file metadata WITHOUT unpickling or loading weights. |
+| LoRA Inspect (C2C) | [`LoRAInspectorMEC`](NODE_REFERENCE.md#lorainspectormec) | Model-level LoRA report, weights only: which LoRA keys the connected model / clip would really apply (unmatched keys first), the size and rank of each change, per block, and a verdict. |
+| Mask Failure Explainer — Diagnostics (C2C) | [`MaskFailureExplainerMEC`](NODE_REFERENCE.md#maskfailureexplainermec) | Diagnose why a mask might be failing. |
+| Model Metadata Extractor (C2C) | [`ModelMetadataExtractorMEC`](NODE_REFERENCE.md#modelmetadataextractormec) | Inspect model file metadata WITHOUT unpickling or loading weights. |
+| VAE Inspect (C2C) | [`VAEBlockInspectorMEC`](NODE_REFERENCE.md#vaeblockinspectormec) | Inspect a VAE's per-block weight statistics and outlier tensors, or compare two VAEs block by block (cosine similarity) - for checking merges and broken checkpoints. |
 
-### 🐺 C2C/🧰 Core/Distributed
-
-| Node | id | What it does |
-|---|---|---|
-| C2C GPU Inventory | [`C2CGPUInventory`](NODE_REFERENCE.md#c2cgpuinventory) | Lists the GPUs (architecture Turing to Blackwell, memory, BF16 / FP8 / FP4 support, whether this torch build has kernels for them), how they are linked (P2P, NVLink), Grace / aarch64 hosts, whether NCCL / gloo really work here, and which multi-GPU modes this box can run. |
-| C2C Multi-GPU Split | [`C2CSequenceParallel`](NODE_REFERENCE.md#c2csequenceparallel) | Splits every model call over the GPUs of this machine. |
-
-### 🐺 C2C/🧰 Core/Face
+### 🐺 C2C/🧰 Core/Face & Pose
 
 | Node | id | What it does |
 |---|---|---|
-| Face Landmarks | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
-
-### 🐺 C2C/🧰 Core/Frequency
-
-| Node | id | What it does |
-|---|---|---|
-| Film Grain (MEC) | [`FilmGrainMEC`](NODE_REFERENCE.md#filmgrainmec) | Lightroom-style film grain with per-frame animation for video batches. |
-| Frequency Combine (MEC) | [`FrequencyCombineMEC`](NODE_REFERENCE.md#frequencycombinemec) | Merge a high-frequency detail layer onto a low-frequency base. |
-| Frequency Separate (MEC) | [`FrequencySeparateMEC`](NODE_REFERENCE.md#frequencyseparatemec) | Split an image into low-frequency base and high-frequency detail. |
-
-### 🐺 C2C/🧰 Core/Helpers
-
-| Node | id | What it does |
-|---|---|---|
-| Batch Range (C2C) | [`ImageBatchSliceMEC`](NODE_REFERENCE.md#imagebatchslicemec) | Pick frames from an IMAGE batch: a start:end:step range (negative values count from the end, step=2 keeps every second frame), a split at a frame index or a fraction, or a single frame (first, middle, last or by index). |
-| Conditional Switch | [`ConditionalSwitchMEC`](NODE_REFERENCE.md#conditionalswitchmec) | Return value_true when condition is True, else value_false. |
-| Execution Timer (C2C) | [`ExecutionTimerMEC`](NODE_REFERENCE.md#executiontimermec) | Stopwatch: returns seconds since the *previous* execution of the same label. |
-| Number Lerp (C2C) | [`NumberLerpMEC`](NODE_REFERENCE.md#numberlerpmec) | Linear / smoothstep / cosine interpolation between two values. |
-| Probe (C2C) | [`ImageStatsProbeMEC`](NODE_REFERENCE.md#imagestatsprobemec) | Pass-through probe for debugging: wire an image, a mask and/or a latent and read their statistics - black or blown-out frames, how much of each frame a mask covers, NaN / Inf or saturated latents. |
-| Seed List Generator (C2C) | [`SeedListMEC`](NODE_REFERENCE.md#seedlistmec) | Generate N deterministic seeds from a base seed. |
-| Size (C2C) | [`AspectPresetMEC`](NODE_REFERENCE.md#aspectpresetmec) | Width and height for a render: a common aspect ratio scaled to a long edge (Wan 480p / 720p presets give Wan's native sizes), or your own width x height - snapped to a multiple of N, because Wan, Flux and SDXL need sizes divisible by 8 / 16 / 64. |
-| Text Template (C2C) | [`TextTemplateMEC`](NODE_REFERENCE.md#texttemplatemec) | Substitute {a}{b}{c}{d} placeholders in a template string. |
+| Face Fixer (C2C) | [`MECFaceFixer`](NODE_REFERENCE.md#mecfacefixer) | Auto face detection (YOLO11) + per-face crop + AI pre-upscale + context-aware sampling + smart blend with wildcard per-face prompts. |
+| Face Landmarks (C2C) | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
+| Foot-Anchored Pose & Mask Scale (C2C) | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale ONE person's pose (e.g. |
 
 ### 🐺 C2C/🧰 Core/Inpaint
 
 | Node | id | What it does |
 |---|---|---|
-| Inpaint Crop Pro | [`InpaintCropProMEC`](NODE_REFERENCE.md#inpaintcroppromec) | Crop around mask for inpainting (lquesada API + Wan 2.2 Animate aware). |
-| Inpaint Stitch Pro | [`InpaintStitchProMEC`](NODE_REFERENCE.md#inpaintstitchpromec) | Stitch the inpainted crop back into the original (lquesada-compatible) with blend overrides + color match; stitch_mode 'paste back', 'smart' (for a smart aspect crop) or 'context blend' (colour correction and lightness rescue over the original, no stitcher). |
-| ProPainter — Temporal / Remove / Stitch / Refine / Flow | [`ProPainterMEC`](NODE_REFERENCE.md#propaintermec) | Unified ProPainter node. |
+| Inpaint Crop Pro (C2C) | [`InpaintCropProMEC`](NODE_REFERENCE.md#inpaintcroppromec) | Crop around mask for inpainting (lquesada API + Wan 2.2 Animate aware). |
+| Inpaint Stitch Pro (C2C) | [`InpaintStitchProMEC`](NODE_REFERENCE.md#inpaintstitchpromec) | Stitch the inpainted crop back into the original (lquesada-compatible) with blend overrides + color match; stitch_mode 'paste back', 'smart' (for a smart aspect crop) or 'context blend' (colour correction and lightness rescue over the original, no stitcher). |
+| ProPainter — Temporal / Remove / Stitch / Refine / Flow (C2C) | [`ProPainterMEC`](NODE_REFERENCE.md#propaintermec) | Unified ProPainter node. |
 
-### 🐺 C2C/🧰 Core/Layer Effects
-
-| Node | id | What it does |
-|---|---|---|
-| Layer Effects (C2C) | [`LayerEffectsMEC`](NODE_REFERENCE.md#layereffectsmec) | Photoshop-style layer effects in one node: drop shadow, outer glow, gradient map, gradient overlay, colour overlay, inner glow, inner shadow and stroke. |
-
-### 🐺 C2C/🧰 Core/Legacy
-
-| Node | id | What it does |
-|---|---|---|
-| BBox Crop (MEC) (legacy) | [`BBoxCrop`](NODE_REFERENCE.md#bboxcrop) | Deprecated — kept so old workflows load. |
-| BBox From Mask (MEC) (legacy) | [`BBoxFromMask`](NODE_REFERENCE.md#bboxfrommask) | Deprecated — kept so old workflows load. |
-| BBox Pad (MEC) (legacy) | [`BBoxPad`](NODE_REFERENCE.md#bboxpad) | Deprecated — kept so old workflows load. |
-| BBox To Mask (MEC) (legacy) | [`BBoxToMask`](NODE_REFERENCE.md#bboxtomask) | Deprecated — kept so old workflows load. |
-| Mask Composite Advanced (MEC) (legacy) | [`MaskCompositeAdvanced`](NODE_REFERENCE.md#maskcompositeadvanced) | Deprecated — kept so old workflows load. |
-| Mask Math (MEC) (legacy) | [`MaskMath`](NODE_REFERENCE.md#maskmath) | Deprecated — kept so old workflows load. |
-| Mask Preview Overlay (MEC) (legacy) | [`MaskPreviewOverlay`](NODE_REFERENCE.md#maskpreviewoverlay) | Deprecated — kept so old workflows load. |
-
-### 🐺 C2C/🧰 Core/Magnific
-
-| Node | id | What it does |
-|---|---|---|
-| OmniScale Creation Picker | [`MagnificCreationPicker`](NODE_REFERENCE.md#magnificcreationpicker) |  |
-| OmniScale Generate Image | [`MagnificGenerateImage`](NODE_REFERENCE.md#magnificgenerateimage) |  |
-| OmniScale Generate Music | [`MagnificGenerateMusic`](NODE_REFERENCE.md#magnificgeneratemusic) |  |
-| OmniScale Generate Video | [`MagnificGenerateVideo`](NODE_REFERENCE.md#magnificgeneratevideo) |  |
-| OmniScale Library Reference | [`MagnificLibraryReference`](NODE_REFERENCE.md#magnificlibraryreference) |  |
-| OmniScale Metadata (unpack) | [`MagnificMetadata`](NODE_REFERENCE.md#magnificmetadata) |  |
-| OmniScale Remove Background | [`MagnificRemoveBackground`](NODE_REFERENCE.md#magnificremovebackground) |  |
-| OmniScale Retouch (inpaint) | [`MagnificRetouch`](NODE_REFERENCE.md#magnificretouch) |  |
-| OmniScale Save To (project/folder) | [`MagnificSaveTo`](NODE_REFERENCE.md#magnificsaveto) |  |
-| OmniScale Skin Enhancer | [`MagnificSkinEnhancer`](NODE_REFERENCE.md#magnificskinenhancer) |  |
-| OmniScale Stock Picker | [`MagnificStockPicker`](NODE_REFERENCE.md#magnificstockpicker) |  |
-| OmniScale Stock Search | [`MagnificStockSearch`](NODE_REFERENCE.md#magnificstocksearch) |  |
-| OmniScale Upscale Image | [`MagnificUpscaleImage`](NODE_REFERENCE.md#magnificupscaleimage) |  |
-| OmniScale Upscale Video | [`MagnificUpscaleVideo`](NODE_REFERENCE.md#magnificupscalevideo) |  |
-| OmniScale Voiceover (TTS) | [`MagnificVoiceover`](NODE_REFERENCE.md#magnificvoiceover) |  |
-
-### 🐺 C2C/🧰 Core/Mask
+### 🐺 C2C/🧰 Core/Masking
 
 | Node | id | What it does |
 |---|---|---|
 | Image Mask Editor (C2C) | [`ImageMaskEditorC2C`](NODE_REFERENCE.md#imagemaskeditorc2c) | Paint a mask over the image that actually reaches this node. |
-| Mask Placement — Prompt/Ref → Place → Track | [`MaskPlacementMEC`](NODE_REFERENCE.md#maskplacementmec) | Universal mask placement: source an alpha (wire a mask, or give a text prompt + SAM model and it segments the object for you), place it with a draggable 4-corner perspective quad, and propagate across the video. |
-| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
+| LocateAnything Grounding (C2C) | [`LocateAnythingGroundingMEC`](NODE_REFERENCE.md#locateanythinggroundingmec) | Find things in an image by describing them in words - 'the person on the left', 'red car', 'coffee cup' - and get back bounding boxes. |
+| LocateAnything → SAM Prompt (C2C) | [`LocateAnythingToSAMMEC`](NODE_REFERENCE.md#locateanythingtosammec) | Turn bounding boxes into filled rectangles a SAM node can take as box prompts. |
+| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks into one. |
+| Mask Placement — Prompt/Ref → Place → Track (C2C) | [`MaskPlacementMEC`](NODE_REFERENCE.md#maskplacementmec) | Universal mask placement: source an alpha (wire a mask, or give a text prompt + SAM model and it segments the object for you), place it with a draggable 4-corner perspective quad, and propagate across the video. |
 | Mask Tools (C2C) | [`MaskToolsMEC`](NODE_REFERENCE.md#masktoolsmec) | Keyers and matte operations in one node: colour, luma and difference keys; grade (gain, gamma, clamp, invert, black / white point, lift, offset - as Nuke Grade); grow or shrink each side (left / right / up / down) with a feather; combine two mattes; gradient; grain; motion blur; edge spread; channel |
-| Sectional Split Mask (Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, the other actor at full resolution). |
+| Sectional Split Mask (C2C, Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, dhoti, the other actor at full resolution). |
+| Segment (C2C) | [`SegmentC2C`](NODE_REFERENCE.md#segmentc2c) | Find objects by words, clicks or boxes with ComfyUI's own SAM 3 / 3.1 and get one mask per object plus their union and boxes. |
+| Semantic Segment — Face / Clothes Parsing (C2C) | [`SemanticSegmentMEC`](NODE_REFERENCE.md#semanticsegmentmec) | Semantic face / clothes parsing using SegFormer. |
+| Sharpest Frame + Tracking Proxy (C2C) | [`SharpestFrameProxyMEC`](NODE_REFERENCE.md#sharpestframeproxymec) | Finds the sharpest (least motion-blurred) frame to seed a segmenter on (SeC annotation_frame_idx), and makes a sharpened copy of the clip for TRACKING ONLY - never feed it to the generator. |
 
-### 🐺 C2C/🧰 Core/Model Analysis
-
-| Node | id | What it does |
-|---|---|---|
-| LoRA Inspect | `LoRAInspectorMEC` | Reads a LoRA file (nothing is applied) and reports which keys the connected `model` / `clip` would really apply (same key map as Load LoRA), unmatched keys and the size of each change; `base_weights` also compares each change with the base weight. Outputs `report`, `report_json`, `verdict`. |
-| VAE Inspect | [`VAEBlockInspectorMEC`](NODE_REFERENCE.md#vaeblockinspectormec) | Inspect a VAE's per-block weight statistics and outlier tensors, or compare two VAEs block by block (cosine similarity) - for checking merges and broken checkpoints. |
-
-### 🐺 C2C/🧰 Core/Paint
+### 🐺 C2C/🧰 Core/Masking/Legacy
 
 | Node | id | What it does |
 |---|---|---|
-| Face Fixer | [`MECFaceFixer`](NODE_REFERENCE.md#mecfacefixer) | Auto face detection (YOLO11) + per-face crop + AI pre-upscale + context-aware sampling + smart blend with wildcard per-face prompts. |
+| BBox Crop (C2C, legacy) (legacy) | [`BBoxCrop`](NODE_REFERENCE.md#bboxcrop) | Deprecated — kept so old workflows load. |
+| BBox From Mask (C2C, legacy) (legacy) | [`BBoxFromMask`](NODE_REFERENCE.md#bboxfrommask) | Deprecated — kept so old workflows load. |
+| BBox Pad (C2C, legacy) (legacy) | [`BBoxPad`](NODE_REFERENCE.md#bboxpad) | Deprecated — kept so old workflows load. |
+| BBox To Mask (C2C, legacy) (legacy) | [`BBoxToMask`](NODE_REFERENCE.md#bboxtomask) | Deprecated — kept so old workflows load. |
+| Mask Composite Advanced (C2C, legacy) (legacy) | [`MaskCompositeAdvanced`](NODE_REFERENCE.md#maskcompositeadvanced) | Deprecated — kept so old workflows load. |
+| Mask Math (C2C, legacy) (legacy) | [`MaskMath`](NODE_REFERENCE.md#maskmath) | Deprecated — kept so old workflows load. |
+| Mask Preview Overlay (C2C, legacy) (legacy) | [`MaskPreviewOverlay`](NODE_REFERENCE.md#maskpreviewoverlay) | Deprecated — kept so old workflows load. |
+
+### 🐺 C2C/🧰 Core/Masking/SAM
+
+| Node | id | What it does |
+|---|---|---|
+| SAM Mask Generator — Points + BBox + Text (C2C) | [`SAMMaskGeneratorMEC`](NODE_REFERENCE.md#sammaskgeneratormec) | Generate masks using SAM with point + bounding box prompts, iterative refinement, and VRAM offload support. |
+| SAM Model Loader — SAM2.1 / SAM3 (C2C) | [`SAMModelLoaderMEC`](NODE_REFERENCE.md#sammodelloadermec) | Load SAM 2.1 or SAM 3 model. |
+| SAM Multi-Mask Picker — 3 candidates + scores (C2C) | [`SamMultiMaskPickerMEC`](NODE_REFERENCE.md#sammultimaskpickermec) | Run SAM inference to get 3 candidate masks with confidence scores. |
+
+### 🐺 C2C/🧰 Core/Matting
+
+| Node | id | What it does |
+|---|---|---|
+| Mask + Matting (C2C) | [`MaskOpsMEC`](NODE_REFERENCE.md#maskopsmec) | Production-grade segmentation + matting + AUTO-QUALITY + diagnostics in one node. |
+| Mask Refiner (C2C) | [`MaskRefineMEC`](NODE_REFERENCE.md#maskrefinemec) | Unified, training-free mask refinement. |
+
+### 🐺 C2C/🧰 Core/Matting/Viewer helpers
+
+| Node | id | What it does |
+|---|---|---|
+| Viewer helper: Detect (C2C) | [`C2CViewerDetect`](NODE_REFERENCE.md#c2cviewerdetect) | Viewer helper (hidden): finds objects on one frame (text, points or boxes) for the Mask + Matting viewer and writes one mask per object. |
+| Viewer helper: Plate Proxy (C2C) | [`C2CViewerPlateProxy`](NODE_REFERENCE.md#c2cviewerplateproxy) | Viewer helper (hidden): writes the plate as proxy frames (at most 960 px, at most 240 frames) for the Mask + Matting viewer. |
+| Viewer helper: Result (C2C) | [`C2CViewerResult`](NODE_REFERENCE.md#c2cviewerresult) | Viewer helper (hidden): writes the rendered alpha and the plate as proxy frames and measures QC for the Mask + Matting viewer. |
 
 ### 🐺 C2C/🧰 Core/Pipeline
 
 | Node | id | What it does |
 |---|---|---|
-| Mask + Matting | [`MaskOpsMEC`](NODE_REFERENCE.md#maskopsmec) | Production-grade segmentation + matting + AUTO-QUALITY + diagnostics in one node. |
-| Mask Refiner | [`MaskRefineMEC`](NODE_REFERENCE.md#maskrefinemec) | Unified, training-free mask refinement. |
+| AsymFlow Sampler Patch (C2C, Lakonik signal-shift) | [`AsymFlowSamplerPatch`](NODE_REFERENCE.md#asymflowsamplerpatch) | Replace the model's flow-matching schedule with AsymFlow's shifted-signal-ratio mapping (sigma = shift*t/(1+(shift-1)*t)). |
+| Control AOV — Multi-Control Fusion (C2C) | [`ControlAOVC2C`](NODE_REFERENCE.md#controlaovc2c) | VFX-AOV control fusion: emit depth/canny/pose/normal/motion/ID as separate passes, a channel-packed image (depth=R/canny=G/pose=B), and a convenience blend. |
+| Frequency-Energy CFG (C2C, experimental) | [`C2C_FreqEnergyCFG`](NODE_REFERENCE.md#c2c_freqenergycfg) | EXPERIMENTAL. |
+| Identity Lock — refine without moving (C2C) | [`IdentityLockMEC`](NODE_REFERENCE.md#identitylockmec) | Refine every pixel without letting anything move. |
+| Prompt Relay Advanced Options (C2C) | [`PromptRelayAdvancedOptionsC2C`](NODE_REFERENCE.md#promptrelayadvancedoptionsc2c) | Optional per-stream tuning for the Prompt Relay encoders. |
+| Prompt Relay Encode (C2C) | [`PromptRelayEncodeC2C`](NODE_REFERENCE.md#promptrelayencodec2c) | Unified Prompt Relay encoder (native / smart / kijai). |
+| Prompt Relay Restore (C2C, Kijai) | [`PromptRelayRestoreKijaiC2C`](NODE_REFERENCE.md#promptrelayrestorekijaic2c) | Undo a Prompt Relay (Kijai) patch — restores the original cross_attn.forward. |
+| Tile Merge (C2C) | [`TileMergeMEC`](NODE_REFERENCE.md#tilemergemec) | Blend the tiles back into one clip, in float32, with no seam. |
+| Tile Plan (C2C) | [`TilePlanMEC`](NODE_REFERENCE.md#tileplanmec) | Decide the tiles once for a whole clip. |
+| Tile Split (C2C) | [`TileSplitMEC`](NODE_REFERENCE.md#tilesplitmec) | Split a clip into overlapping tiles, emitted as a batch so any refiner can process them. |
+| VAE Decode (C2C) | [`C2CVAEQualityDecode`](NODE_REFERENCE.md#c2cvaequalitydecode) | VAE decode with optional fp32 (<=0.17 dB measured gain), spatial-only tiling for Wan video, optional unclamped output for HDR chains, optional ACES tone mapping, and an optional clean step that measures and corrects colour cast, oversaturation and decode speckle (also for an already-decoded image). |
+| VAE Merge (C2C) | [`VAEMergeMEC`](NODE_REFERENCE.md#vaemergemec) | Merge 2 or 3 VAEs with 13 strategies (weighted_sum, sigmoid, geometric, slerp, dare_ties, …). |
 
-### 🐺 C2C/🧰 Core/Plate
-
-| Node | id | What it does |
-|---|---|---|
-| PAR Desqueeze (C2C, anamorphic → square px) | [`PARDesqueezeMEC`](NODE_REFERENCE.md#pardesqueezemec) | Convert an anamorphic plate to SQUARE pixels before AI processing (Nuke: 4448x3840 @ PAR 1.7266 → 7680x3840 at 2:1). |
-| PAR Resqueeze (C2C, back to plate) | [`PARResqueezeMEC`](NODE_REFERENCE.md#parresqueezemec) | Return an AI-processed square-pixel frame to the plate's original pixel dimensions (PAR metadata is reapplied in Nuke). |
-
-### 🐺 C2C/🧰 Core/Pose
-
-| Node | id | What it does |
-|---|---|---|
-| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. **Open editor** resizes a person, snake, bird or anything else part by part (length, width, turn, anchor pin, keyframes, free cage, mask paint) and gives the resized plate with the hole filled from other frames. |
-
-### 🐺 C2C/🧰 Core/Preview
+### 🐺 C2C/🧰 Core/Pipeline/Multi-GPU
 
 | Node | id | What it does |
 |---|---|---|
-| Video Comparer — Player + Wipe/Diff/Scopes | [`VideoComparerC2C`](NODE_REFERENCE.md#videocomparerc2c) | Nuke-grade A/B comparer for image / video / EXR / audio. |
-| Video Frame Player | [`VideoFramePlayerMEC`](NODE_REFERENCE.md#videoframeplayermec) | Video scrubber + drag-crop + integrated resize. |
-
-### 🐺 C2C/🧰 Core/Prompt Relay
-
-| Node | id | What it does |
-|---|---|---|
-| Prompt Relay Advanced Options | [`PromptRelayAdvancedOptionsC2C`](NODE_REFERENCE.md#promptrelayadvancedoptionsc2c) | Optional per-stream tuning for the Prompt Relay encoders. |
-| Prompt Relay Encode | [`PromptRelayEncodeC2C`](NODE_REFERENCE.md#promptrelayencodec2c) | Unified Prompt Relay encoder (native / smart / kijai). |
-| Prompt Relay Restore (Kijai) | [`PromptRelayRestoreKijaiC2C`](NODE_REFERENCE.md#promptrelayrestorekijaic2c) | Undo a Prompt Relay (Kijai) patch — restores the original cross_attn.forward. |
-
-### 🐺 C2C/🧰 Core/Render Farm
-
-| Node | id | What it does |
-|---|---|---|
-| C2C Farm Cluster Status | [`C2C_ClusterStatus`](NODE_REFERENCE.md#c2c_clusterstatus) | Live render-farm capacity (queue depth, VRAM, reachability) as JSON. |
-| C2C Farm Job History (Audit Log) | [`C2C_JobHistory`](NODE_REFERENCE.md#c2c_jobhistory) | Render-farm audit log: per-user/status stats + recent jobs table. |
-| C2C Farm Submit — Remote Render | [`C2C_Submit`](NODE_REFERENCE.md#c2c_submit) | Dispatch a full workflow JSON to a remote ComfyUI render-farm backend. |
-
-### 🐺 C2C/🧰 Core/SAM
-
-| Node | id | What it does |
-|---|---|---|
-| SAM Mask Generator — Points + BBox + Text | [`SAMMaskGeneratorMEC`](NODE_REFERENCE.md#sammaskgeneratormec) | Generate masks using SAM with point + bounding box prompts, iterative refinement, and VRAM offload support. |
-| SAM Model Loader — SAM2.1 / SAM3 | [`SAMModelLoaderMEC`](NODE_REFERENCE.md#sammodelloadermec) | Load SAM 2.1 or SAM 3 model. |
-| SAM Multi-Mask Picker — 3 candidates + scores | [`SamMultiMaskPickerMEC`](NODE_REFERENCE.md#sammultimaskpickermec) | Run SAM inference to get 3 candidate masks with confidence scores. |
-
-### 🐺 C2C/🧰 Core/Sampling
-
-| Node | id | What it does |
-|---|---|---|
-| AsymFlow Sampler Patch (Lakonik signal-shift) | [`AsymFlowSamplerPatch`](NODE_REFERENCE.md#asymflowsamplerpatch) | Replace the model's flow-matching schedule with AsymFlow's shifted-signal-ratio mapping (sigma = r/(shift+r), r=sqrt(t/(1-t))). |
-
-### 🐺 C2C/🧰 Core/Segmentation
-
-| Node | id | What it does |
-|---|---|---|
-| LocateAnything Grounding (MEC) | [`LocateAnythingGroundingMEC`](NODE_REFERENCE.md#locateanythinggroundingmec) | Find things in an image by describing them in words - 'the person on the left', 'red car', 'coffee cup' - and get back bounding boxes. |
-| LocateAnything → SAM Prompt (MEC) | [`LocateAnythingToSAMMEC`](NODE_REFERENCE.md#locateanythingtosammec) | Turn bounding boxes into filled rectangles a SAM node can take as box prompts. |
-| Segment (C2C) | [`SegmentC2C`](NODE_REFERENCE.md#segmentc2c) | Find objects by words, clicks or boxes with ComfyUI's own SAM 3 / 3.1 and get one mask per object plus their union and boxes. |
-| Semantic Segment — Face / Clothes Parsing | [`SemanticSegmentMEC`](NODE_REFERENCE.md#semanticsegmentmec) | Semantic face / clothes parsing using SegFormer. |
-
-### 🐺 C2C/🧰 Core/Stabilization
-
-| Node | id | What it does |
-|---|---|---|
-| Video Stabilizer | [`VideoStabilizerMEC`](NODE_REFERENCE.md#videostabilizermec) | Classic feature tracking, RAFT optical flow or OpenCV dense flow, with presets. |
-
-### 🐺 C2C/🧰 Core/Temporal
-
-| Node | id | What it does |
-|---|---|---|
-| Fluid Shot Decoder (Restore Timing) | [`FluidShotDecoderMEC`](NODE_REFERENCE.md#fluidshotdecodermec) | Selects exactly the frames that correspond to the ORIGINAL input frames using the encoder's TIMEMAP — restores the original frame count and slow-to-fast pacing. |
-| Fluid Shot Encoder (Temporal Normalizer) | [`FluidShotEncoderMEC`](NODE_REFERENCE.md#fluidshotencodermec) | Analyzes optical-flow speed and inserts in-between frames on fast sections so motion per frame is constant — safe for Wan-style AI video. |
-
-### 🐺 C2C/🧰 Core/Tiling
-
-| Node | id | What it does |
-|---|---|---|
-| Identity Lock — refine without moving | [`IdentityLockMEC`](NODE_REFERENCE.md#identitylockmec) | Refine every pixel without letting anything move. |
-| Tile Merge | [`TileMergeMEC`](NODE_REFERENCE.md#tilemergemec) | Blend the tiles back into one clip, in float32, with no seam. |
-| Tile Plan | [`TilePlanMEC`](NODE_REFERENCE.md#tileplanmec) | Decide the tiles once for a whole clip. |
-| Tile Split | [`TileSplitMEC`](NODE_REFERENCE.md#tilesplitmec) | Split a clip into overlapping tiles, emitted as a batch so any refiner can process them. |
+| GPU Inventory (C2C) | [`C2CGPUInventory`](NODE_REFERENCE.md#c2cgpuinventory) | Lists the GPUs (architecture Turing to Blackwell, memory, BF16 / FP8 / FP4 support, whether this torch build has kernels for them), how they are linked (P2P, NVLink), Grace / aarch64 hosts, whether NCCL / gloo really work here, and which multi-GPU modes this box can run. |
+| Multi-GPU Split (C2C) | [`C2CSequenceParallel`](NODE_REFERENCE.md#c2csequenceparallel) | Splits every model call over the GPUs of this machine. |
+| Parallel VAE Decode (C2C) | [`C2CParallelVAEDecode`](NODE_REFERENCE.md#c2cparallelvaedecode) | Decodes a latent on several GPUs at once. |
+| Wan 2.2 Expert Pipeline (C2C) | [`C2CExpertPipeline`](NODE_REFERENCE.md#c2cexpertpipeline) | Wan 2.2 two-expert sampling without swapping 14B models: the high-noise expert stays on GPU 0, the low-noise expert on GPU 1, and batch items stream through both at once. |
 
 ### 🐺 C2C/🧰 Core/Utils
 
 | Node | id | What it does |
 |---|---|---|
-| Folder Version Control (check / set) | [`FolderVersionControl`](NODE_REFERENCE.md#folderversioncontrol) | Check or set the version counter for a label/date folder. |
-| Folder Version Incrementer | [`FolderIncrementer`](NODE_REFERENCE.md#folderincrementer) | Auto-incrementing per-label / per-date version counter. |
-| Folder Version Variant (per output) | [`FolderVersionVariant`](NODE_REFERENCE.md#folderversionvariant) | Give one output its own prefix or suffix while keeping the version the Folder Version Incrementer decided. |
-| Parameter History | [`ParameterHistoryMEC`](NODE_REFERENCE.md#parameterhistorymec) | Query the parameter history database. |
+| Audio Reverser (C2C) | [`AudioReverserMEC`](NODE_REFERENCE.md#audioreversermec) | Reverses the audio waveform (torch.flip on the sample dim), preserving sample rate and channels. |
+| Batch Range (C2C) | [`ImageBatchSliceMEC`](NODE_REFERENCE.md#imagebatchslicemec) | Pick frames from an IMAGE batch: a start:end:step range (negative values count from the end, step=2 keeps every second frame), a split at a frame index or a fraction, a single frame (first, middle, last or by index), a list of ranges in frames, seconds or timecodes, or the batch re-sampled to anothe |
+| Conditional Switch (C2C) | [`ConditionalSwitchMEC`](NODE_REFERENCE.md#conditionalswitchmec) | Return value_true when condition is True, else value_false. |
+| Execution Timer (C2C) | [`ExecutionTimerMEC`](NODE_REFERENCE.md#executiontimermec) | Stopwatch: returns seconds since the *previous* execution of the same label. |
+| Folder Version Control (C2C, check / set) | [`FolderVersionControl`](NODE_REFERENCE.md#folderversioncontrol) | Check or set the version counter for a label/date folder. |
+| Folder Version Incrementer (C2C) | [`FolderIncrementer`](NODE_REFERENCE.md#folderincrementer) | Auto-incrementing per-label / per-date version counter. |
+| Folder Version Variant (C2C, per output) | [`FolderVersionVariant`](NODE_REFERENCE.md#folderversionvariant) | Give one output its own prefix or suffix while keeping the version the Folder Version Incrementer decided. |
+| Number Lerp (C2C) | [`NumberLerpMEC`](NODE_REFERENCE.md#numberlerpmec) | Linear / smoothstep / cosine interpolation between two values. |
+| Parameter History (C2C) | [`ParameterHistoryMEC`](NODE_REFERENCE.md#parameterhistorymec) | Query the parameter history database. |
+| Probe (C2C) | [`ImageStatsProbeMEC`](NODE_REFERENCE.md#imagestatsprobemec) | Pass-through probe for debugging: wire an image, a mask and/or a latent and read their statistics - black or blown-out frames, how much of each frame a mask covers, NaN / Inf or saturated latents. |
+| Seed List Generator (C2C) | [`SeedListMEC`](NODE_REFERENCE.md#seedlistmec) | Generate N deterministic seeds from a base seed. |
+| Size (C2C) | [`AspectPresetMEC`](NODE_REFERENCE.md#aspectpresetmec) | Width and height for a render: a common aspect ratio scaled to a long edge (Wan 480p / 720p presets give Wan's native sizes), or your own width x height - snapped to a multiple of N, because Wan, Flux and SDXL need sizes divisible by 8 / 16 / 64. |
+| Text Template (C2C) | [`TextTemplateMEC`](NODE_REFERENCE.md#texttemplatemec) | Substitute {a}{b}{c}{d} placeholders in a template string. |
 
-### 🐺 C2C/🧰 Core/VAE
-
-| Node | id | What it does |
-|---|---|---|
-| VAE Merge | [`VAEMergeMEC`](NODE_REFERENCE.md#vaemergemec) | Merge 2 or 3 VAEs with 13 strategies (weighted_sum, sigmoid, geometric, slerp, dare_ties, …). |
-
-### 🐺 C2C/🧰 Core/VFX
-
-| Node | id | What it does |
-|---|---|---|
-| Optical Flow Re-Vector (MEC) | [`OpticalFlowMEC`](NODE_REFERENCE.md#opticalflowmec) | Dense optical flow re-vector. |
-
-### 🐺 C2C/🧰 Core/Vault
+### 🐺 C2C/🧰 Core/Utils/Render Farm
 
 | Node | id | What it does |
 |---|---|---|
-| C2C Vault (protected subgraph) | [`C2C_SecureSubgraph`](NODE_REFERENCE.md#c2c_securesubgraph) | A C2C Vault: a subgraph whose inside is encrypted. |
-| C2C Vault (protected subgraph, saves) | [`C2C_SecureSubgraphOutput`](NODE_REFERENCE.md#c2c_securesubgraphoutput) | A C2C Vault: a subgraph whose inside is encrypted. |
-| C2C Vault — Locked (password to run) | [`C2C_VaultLocked`](NODE_REFERENCE.md#c2c_vaultlocked) | Run a password-locked subgraph. |
-| C2C Vault — Sealed (runs without password) | [`C2C_VaultSealed`](NODE_REFERENCE.md#c2c_vaultsealed) | Sealed subgraph - RUNS WITHOUT A PASSWORD, so you can hand a workflow to someone and they just use it. |
-| Vault input (edit view) | [`C2C_VaultEditInput`](NODE_REFERENCE.md#c2c_vaulteditinput) | A vault input in the vault's edit view. |
-| Vault output (edit view) | [`C2C_VaultEditOutput`](NODE_REFERENCE.md#c2c_vaulteditoutput) | A vault output in the vault's edit view. |
+| Farm Cluster Status (C2C) | [`C2C_ClusterStatus`](NODE_REFERENCE.md#c2c_clusterstatus) | Live render-farm capacity (queue depth, VRAM, reachability) as JSON. |
+| Farm Job History (C2C, Audit Log) | [`C2C_JobHistory`](NODE_REFERENCE.md#c2c_jobhistory) | Render-farm audit log: per-user/status stats + recent jobs table. |
+| Farm Submit — Remote Render (C2C) | [`C2C_Submit`](NODE_REFERENCE.md#c2c_submit) | Dispatch a full workflow JSON to a remote ComfyUI render-farm backend. |
+
+### 🐺 C2C/🧰 Core/Utils/Vault
+
+| Node | id | What it does |
+|---|---|---|
+| Vault (C2C, protected subgraph) | [`C2C_SecureSubgraph`](NODE_REFERENCE.md#c2c_securesubgraph) | A C2C Vault: a subgraph whose inside is encrypted. |
+| Vault (C2C, protected subgraph, saves) | [`C2C_SecureSubgraphOutput`](NODE_REFERENCE.md#c2c_securesubgraphoutput) | A C2C Vault: a subgraph whose inside is encrypted. |
+| Vault input (C2C, edit view) | [`C2C_VaultEditInput`](NODE_REFERENCE.md#c2c_vaulteditinput) | A vault input in the vault's edit view. |
+| Vault output (C2C, edit view) | [`C2C_VaultEditOutput`](NODE_REFERENCE.md#c2c_vaulteditoutput) | A vault output in the vault's edit view. |
+| Vault — Locked (C2C, password to run) | [`C2C_VaultLocked`](NODE_REFERENCE.md#c2c_vaultlocked) | Run a password-locked subgraph. |
+| Vault — Sealed (C2C, runs without password) | [`C2C_VaultSealed`](NODE_REFERENCE.md#c2c_vaultsealed) | Sealed subgraph - RUNS WITHOUT A PASSWORD, so you can hand a workflow to someone and they just use it. |
 
 ### 🐺 C2C/🧰 Core/Video
 
 | Node | id | What it does |
 |---|---|---|
-| AV Handles — Add / Trim | [`AVHandlesMEC`](NODE_REFERENCE.md#avhandlesmec) | Add repeated frames at the head (or tail) to stabilise a video model, then trim exactly those back off afterwards — without retyping the number. |
-| Load Images Path (C2C) | [`LoadImagesPathC2C`](NODE_REFERENCE.md#loadimagespathc2c) | Load a folder of numbered images as frames, in name order, with a cap, a skip and every-Nth selection. |
+| AV Handles — Add / Trim (C2C) | [`AVHandlesMEC`](NODE_REFERENCE.md#avhandlesmec) | Add repeated frames at the head (or tail) to stabilise a video model, then trim exactly those back off afterwards — without retyping the number. |
+| Fluid Shot Decoder (C2C, Restore Timing) | [`FluidShotDecoderMEC`](NODE_REFERENCE.md#fluidshotdecodermec) | Selects exactly the frames that correspond to the ORIGINAL input frames using the encoder's TIMEMAP — restores the original frame count and slow-to-fast pacing. |
+| Fluid Shot Encoder (C2C, Temporal Normalizer) | [`FluidShotEncoderMEC`](NODE_REFERENCE.md#fluidshotencodermec) | Analyzes optical-flow speed and inserts in-between frames on fast sections so motion per frame is constant — safe for Wan-style AI video. |
+| Load Images Path (C2C) | [`LoadImagesPathC2C`](NODE_REFERENCE.md#loadimagespathc2c) | Load a folder of numbered images as frames, in name order, with a cap, a skip and every-Nth selection; pick an EXR layer by name, and read what the folder holds (patterns, frame ranges, missing frames) in sequence_report. |
 | Load Video (C2C) | [`LoadVideoC2C`](NODE_REFERENCE.md#loadvideoc2c) | Load a video, an image sequence or an EXR sequence as frames - streamed, not decoded all at once - with VHS-style frame rate, size, cap, skip and every-Nth controls, audio, alpha as a mask, and a frame map back to the source frame numbers. |
-| Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize | [`MaskTrackerMEC`](NODE_REFERENCE.md#masktrackermec) | Unified video-mask tracker. |
+| Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize (C2C) | [`MaskTrackerMEC`](NODE_REFERENCE.md#masktrackermec) | Unified video-mask tracker. |
+| Optical Flow Re-Vector (C2C) | [`OpticalFlowMEC`](NODE_REFERENCE.md#opticalflowmec) | Dense optical flow re-vector. |
 | Save Video (C2C) | [`SaveVideoC2C`](NODE_REFERENCE.md#savevideoc2c) | Save an IMAGE batch as H.264/H.265/ProRes/DNxHR/FFV1/WebM/GIF/WebP or 16-bit PNG / EXR sequences. |
+| Video Comparer — Player + Wipe/Diff/Scopes (C2C) | [`VideoComparerC2C`](NODE_REFERENCE.md#videocomparerc2c) | Nuke-grade A/B comparer for image / video / EXR / audio. |
+| Video Frame Player (C2C) | [`VideoFramePlayerMEC`](NODE_REFERENCE.md#videoframeplayermec) | Video scrubber + drag-crop + integrated resize. |
 | Video Info (C2C) | [`VideoInfoC2C`](NODE_REFERENCE.md#videoinfoc2c) | Read a loader's video_info as numbers: the source file's frame rate, frame count, duration (s) and size, and the same for what was actually loaded (after skipping, caps and resizing). |
-
-### 🐺 C2C/🧰 Core/Viewer helpers
-
-| Node | id | What it does |
-|---|---|---|
-| Viewer helper: Detect | [`C2CViewerDetect`](NODE_REFERENCE.md#c2cviewerdetect) | Viewer helper (hidden): finds objects on one frame (text, points or boxes) for the Mask + Matting viewer and writes one mask per object. |
-| Viewer helper: Plate Proxy | [`C2CViewerPlateProxy`](NODE_REFERENCE.md#c2cviewerplateproxy) | Viewer helper (hidden): writes the plate as proxy frames (at most 960 px, at most 240 frames) for the Mask + Matting viewer. |
-| Viewer helper: Result | [`C2CViewerResult`](NODE_REFERENCE.md#c2cviewerresult) | Viewer helper (hidden): writes the rendered alpha and the plate as proxy frames and measures QC for the Mask + Matting viewer. |
+| Video Stabilizer (C2C) | [`VideoStabilizerMEC`](NODE_REFERENCE.md#videostabilizermec) | Video stabilizer: classic feature tracking, RAFT optical flow or OpenCV dense flow, with presets. |
 
 ## Fix 2026-12-08: no startup hang on Linux keyrings
 
