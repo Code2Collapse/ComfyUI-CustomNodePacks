@@ -450,6 +450,24 @@ def _finish_pass(raw, four, edge_threshold=0.5, edge_feather=0.0):
     return tuple(raw)
 
 
+def _hard_rebinarise(out, four, edge_threshold=0.5):
+    """L9.567: finish_mode = hard_binary promises mask (0) and alpha (1) of exactly 0 / 1, but pass 4 ran FIRST and
+    the S3 anti-bleed stack (chroma_guard scales, edge_snap blends, temporal_median warps with bilinear flow), and
+    the Sapiens2 "cut alpha to selection" (a sum of soft part layers) leave fractional values after it (measured: 5053
+    alpha pixels with 0.001 < a < 0.999 on a 5-frame clip). Re-threshold at edge_threshold, the rule pass 4 uses
+    (_four_step.finish). Any other finish_mode, or both already strict 0 / 1 = ``out`` itself (bit-identical)."""
+    if str(four.get("finish_mode") or "auto") != "hard_binary":
+        return out
+    new = list(out)
+    changed = False
+    for i in (0, 1):
+        t = new[i] if i < len(new) else None
+        if isinstance(t, torch.Tensor) and t.is_floating_point() and not bool(((t == 0) | (t == 1)).all()):
+            new[i] = _four_step.finish(t, "hard_binary", edge_threshold)
+            changed = True
+    return tuple(new) if changed else out
+
+
 def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
     """L9.547 XCA #4: after S2 / S3 changed the alpha, the outputs made from it are re-made from the cleaned alpha
     with the builders _execute_impl uses: preview (2, when premultiplied) and foreground (18) where the alpha
@@ -620,15 +638,21 @@ def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feathe
     is made from the cleaned alpha; comp_mask is made later from the cleaned mask. Anti-bleed runs before anti-speck
     so the specks it creates or leaves are removed afterwards. ``image`` is the plate of the frames the run rendered
     (the picks range, XCA #5). L9.560: the Sapiens2 part-layer pass (``parts``) runs last, on the final alpha, before
-    binary_mask. Defaults: every stage is a no-op (bit-identical)."""
+    binary_mask. L9.567: finish_mode = hard_binary re-thresholds mask / alpha to exactly 0 / 1 after S3 / S2 and again
+    after the part-layer cut (_hard_rebinarise). Defaults: every stage is a no-op (bit-identical)."""
     out = _finish_pass(out, four, edge_threshold, edge_feather)              # pass 4 (no-op at defaults)
     before = out
     out = _antibleed.apply_to_outputs(out, image, *antibleed, threshold=edge_threshold)  # S3 (off = ``out`` itself)
     out = _cleanup.apply_to_outputs(out, *cleanup, threshold=edge_threshold)  # S2 (all 0 = ``out`` itself)
+    out = _hard_rebinarise(out, four, edge_threshold)                    # L9.567: S3 / S2 left soft values
     if out is not before:
         out = _rebuild_alpha_derived(out, before[1] if len(before) > 1 else None, image, rebuild)
     if parts is not None and not _parts_sapiens2.is_off(parts.get("part_layers")):
         out = _parts_stage(out, image, parts, rebuild)                   # L9.560 (off never enters)
+        cut = out
+        out = _hard_rebinarise(out, four, edge_threshold)                # L9.567: the cut is a soft layer sum
+        if out is not cut:
+            out = _rebuild_alpha_derived(out, cut[1] if len(cut) > 1 else None, image, rebuild)
     if parts is not None and not _parts_sapiens2.geo_is_off(parts.get("geometry_layers")):
         _geometry_stage(out, image, parts)                               # L9.560 slice 2 (off never enters)
     return _finish_outputs(out, output_mode, edge_threshold)
@@ -1132,6 +1156,36 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
     except Exception as exc:  # noqa: BLE001 - notes never stop a run
         logger.debug("[MaskOps] owner notes skipped: %s", exc)
     return notes
+
+
+def _redundancy_warnings(L: Dict[str, Any]) -> Optional[List[str]]:
+    """L9.567: one info.warnings line per pair of controls that do the same job and are both on (text only - the
+    outputs never change). None when nothing overlaps, so the info stays byte-identical."""
+    out: List[str] = []
+    try:
+        image = L.get("image")
+        B = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else 1
+        onyx = (str(L.get("backend") or _engines.NATIVE) == _engines.NATIVE
+                and str(L.get("pipeline", "")).strip().lower() == "onyx")
+        temporal = []
+        if B > 1:
+            if onyx and bool(L.get("temporal_stabilise")):          # read by the ONYX pipeline only
+                temporal.append("temporal_stabilise (ONYX 3-tap median in the band)")
+            if str(L.get("temporal_smooth") or "off") != "off":
+                temporal.append(f"temporal_smooth ({L.get('temporal_smooth')})")
+            if str(L.get("temporal_median") or "off") != "off":
+                temporal.append(f"temporal_median ({L.get('temporal_median')})")
+        if len(temporal) > 1:
+            out.append(f"{len(temporal)} temporal filters are on: {', '.join(temporal)}. Each smooths the alpha over "
+                       "time again on top of the other (more lag / softer edges, slower); one is usually enough.")
+        if (str(L.get("despill") or "off") != "off" and float(L.get("despill_strength") or 0) > 0
+                and str(L.get("fg_decontam") or "off") != "off"):
+            out.append(f"despill ({L.get('despill')}) and fg_decontam ({L.get('fg_decontam')}) both clean the edge "
+                       "colour: despill makes the despilled / preview / foreground outputs, fg_decontam makes "
+                       "clean_foreground from the plate. Use the output of one of them, not both in a chain.")
+    except Exception as exc:  # noqa: BLE001 - warnings never stop a run
+        logger.debug("[MaskOps] redundancy warnings skipped: %s", exc)
+    return out or None
 
 
 def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, drawn_prompts=(), roi=None):
@@ -1955,6 +2009,10 @@ class MaskOpsMEC:
         out = _with_info_key(out, "propagate", _prop_info)                       # L9.536 (None = unchanged)
         band, band_info = self._interface_band(out, int(interface_band_px or 0), float(interface_feather_px or 0.0))
         out = _with_info_key(out, "interface_band", band_info)
+        out = _with_info_key(out, "warnings", _redundancy_warnings(dict(            # L9.567 (None = unchanged)
+            image=image, backend=backend, pipeline=pipeline, temporal_stabilise=temporal_stabilise,
+            temporal_smooth=temporal_smooth, temporal_median=temporal_median, despill=despill,
+            despill_strength=despill_strength, fg_decontam=fg_decontam)))
         _pr = _parts.get("result")                    # L9.560: None = part_layers off (info unchanged)
         if _pr is None:
             _a = out[1] if len(out) > 1 and isinstance(out[1], torch.Tensor) else None
@@ -3680,8 +3738,14 @@ class MaskOpsMEC:
                 "segmenter_score": score,
                 "production_score": final_score,
                 "subject_preset": subject_preset,
-                "trimap": {"dilate": d, "erode": e, "edge": edge,
-                           "advanced": bool(enable_advanced_trimap)},
+                # L9.567: ONYX builds its own band (band_scale) and never reads subject_preset / trimap_dilate /
+                # trimap_erode / edge_radius / enable_advanced_trimap (_visibility.ONYX_IGNORES): say so instead of
+                # numbers that were never used. The cascade reports them as before.
+                "trimap": ({"subject_preset": f"{subject_preset} (ignored by onyx)",
+                            "note": "ONYX builds its own trimap band (band_scale, or the wired external_trimap); "
+                                    "trimap_dilate / trimap_erode / edge_radius / enable_advanced_trimap are not "
+                                    "read"} if _use_onyx else
+                           {"dilate": d, "erode": e, "edge": edge, "advanced": bool(enable_advanced_trimap)}),
                 "vfx": {
                     "tta_flip": bool(tta_flip),
                     "multiscale": bool(multiscale),

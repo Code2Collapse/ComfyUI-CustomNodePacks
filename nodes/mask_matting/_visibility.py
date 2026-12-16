@@ -144,6 +144,10 @@ ONYX_KEEPS = (
     "text_prompt", "positive_coords", "negative_coords",
     "anchor_frame_auto",              # 2026-11-30: ONYX reads frame_annotation, so the auto anchor applies too
     "video_cross_check",              # 2026-11-30 owner: ONYX runs SeC alongside and reports disagreement
+    # L9.567: the Sapiens2 part / geometry pass (L9.560, MaskOps finishing stack, every pipeline) drops its model
+    # when this is off; on ONYX it sat in no list (always / feature / keeps / ignores), so it was never shown there.
+    # Also an engine read (ENGINE_READS): BACKEND_ONLY leaves ONYX_KEEPS out, so it is not folded as engine-only.
+    "keep_model_loaded",
 )
 _ONYX_ONLY = ("scene_prompts", "band_scale", "temporal_stabilise", "motion_blur_band",
               "bidirectional_merge", "object_order", "hard_edge_band", "colour_band_matte")   # L7.147; L9.547 carry; L9.550
@@ -324,7 +328,10 @@ ENGINE_READS: Dict[str, tuple] = {
                     "fill_holes_enabled", "min_region_size", "keep_model_loaded"),
     REMOVE_BG: ("bg_model", "bg_threshold", "bg_invert", "bg_mask_blur", "keep_model_loaded", "premultiply"),
 }
-BACKEND_ONLY = frozenset(n for reads in ENGINE_READS.values() for n in reads) - set(ALWAYS) - set(FEATURE)
+# L9.567: minus ONYX_KEEPS too - keep_model_loaded is an engine read AND read on segment + matte (the Sapiens2
+# finishing pass), so it is not engine-only
+BACKEND_ONLY = (frozenset(n for reads in ENGINE_READS.values() for n in reads) - set(ALWAYS) - set(FEATURE)
+                - set(ONYX_KEEPS))
 
 #: L7.114: written by the viewer on the node (js/c2c_viewer/), never shown as a row while the viewer is on; with
 #: C2C_VIEWER=0 the front end shows it as a plain text box (reachable either way).
