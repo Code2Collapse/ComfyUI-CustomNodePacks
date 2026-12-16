@@ -47,6 +47,8 @@
 
 ## Overview
 
+> **Recent changes (2026-12-17, L9.565).** **Sapiens2 parts and the viewer colour QC survive a full GPU**: Sapiens2 crops now halve their batch on a CUDA out-of-memory error (4 -> 2 -> 1) and finish on the CPU in float32 as a last resort, instead of failing the node; Stop still works. The colour QC retry on the CPU passes the device explicitly and no longer changes `C2C_COLOUR_BAND_GPU` for the rest of the session. Default outputs are unchanged (full test suite on Linux: 0 new failures, 3 fixed).
+
 > **Recent changes (2026-12-16, L9.562).** **MaskOps (ONYX), the mask failure explainer and the viewer QC use the GPU and show progress**: cut-object subtraction runs on the GPU in VRAM-sized chunks (1.50 s to 0.62 s at 1920 x 1920, measured on an RTX 4060), core SAM 3 tracked masks skip two full-size float copies (24 ms to 12 ms a frame at 1920 x 1920, same pixels), and the explainer and QC maths run on the GPU in chunks sized to the free VRAM, falling back to the CPU on an out-of-memory error. Every stage now moves the node's progress bar and writes one timed log line, and Stop is checked per chunk. Masks, counts and decisions are identical to the CPU path; float means agree to rounding. Switches: `C2C_MORPH_GPU=0`, `C2C_COLOUR_BAND_GPU=0`.
 >
 > **Recent changes (2026-12-16, L9.561).** **Matte viewer QC and MaskOps colour-band matte are fast again**: the colour agreement number used a box filter whose cost grew with the square of its radius on the CPU (about 83 s for 17 frames, minutes on a busy machine, with no progress shown). It now uses running sums on the GPU (about 6 s for the same 17 frames, measured) and checks the Stop button every step. Values are the same to float rounding.
