@@ -2219,8 +2219,10 @@ class MaskOpsMEC:
             if _npc is not None:
                 _seed = dict(args.get("_seed_edits") or {})
                 key = (1, int(_npc["frame"]))
+                # no other edit on that frame: the subject keeps its point seed, only the cuts are tracked (a mask
+                # seed made the pick frame blocky - owner shot, measured)
                 base = _seed.get(key) or {"pos": _npc["pos"], "neg": _npc["neg"], "boxes": _npc["boxes"],
-                                          "strokes": [], "neg_boxes": []}
+                                          "strokes": [], "neg_boxes": [], "keep_point_seed": True}
                 _seed[key] = {**base, "cuts": list(base.get("cuts") or []) + _npc["cuts"]}
                 args["_seed_edits"] = _seed
                 notes.append(f"{len(_npc['cuts'])} take-away point(s) on frame {sel.frame} are tracked as cut "

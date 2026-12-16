@@ -1320,7 +1320,8 @@ def seed_cut_objects(model, state, scene: SceneSpec, img_bhwc: torch.Tensor,
         cms = known["masks"] if known is not None else cut_masks(frame, e["cuts"], detect, H, W)
         for idxs, m in group_cut_masks(cms):
             model.add_mask(state, frame_idx=int(f), mask=m, obj_id=int(next_id))
-            out.append({"id": int(next_id), "target": int(oid), "frame": int(f), "seed": m, "cuts": idxs})
+            out.append({"id": int(next_id), "target": int(oid), "frame": int(f), "seed": m, "cuts": idxs,
+                        **({"skip_seed_frame": True} if e.get("keep_point_seed") else {})})
             next_id += 1
     return out
 
@@ -1381,6 +1382,10 @@ def subtract_cut_objects(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Seque
             continue
         oi = idx[c["target"]]
         g, info = guard_cut_track(tracks[c["id"]], c["seed"], c["frame"], coarse[oi])
+        if c.get("skip_seed_frame") and 0 <= int(c["frame"]) < int(g.shape[0]):
+            g = g.clone()
+            g[int(c["frame"])] = 0.0                       # triage #6: the take-away points already shape that frame
+            info = {**info, "seed_frame_kept": True}
         row = {"obj_id": c["id"], "target": c["target"], "cuts": list(c["cuts"]), **info}
         by_target.setdefault(oi, []).append((g, row))
         report.append(row)
@@ -1639,9 +1644,16 @@ def run_onyx_pipeline(
                     for r in v["rejected"]]
             if _rej:                                       # L9.547 NEONA: legacy point-only cuts that ate the subject
                 pipeline_info["cut_tracking_rejected_at_seed"] = _rej
-            pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
+            # L9.547 triage #6: an entry made only from take-away points keeps the subject's POINT seed (a mask seed
+            # came out blocky on the pick frame, measured on the owner shot) - its cuts are tracked, nothing else
+            _pt_keys = {k for k, e in seed_edits.items() if e.get("keep_point_seed")}
+            if _pt_keys:
+                pipeline_info["take_away_cuts"] = sorted([int(o), int(f)] for o, f in _pt_keys)
+                seed_masks = {k: v for k, v in seed_masks.items() if k not in _pt_keys} or None
+            if seed_masks:
+                pipeline_info["seed_edits"] = sorted([int(o), int(f)] for o, f in seed_masks)
             gate_masks = {k: seed_masks[k] for k, e in seed_edits.items()
-                          if (e.get("hero") is not None or e.get("cuts")) and k in seed_masks}
+                          if (e.get("hero") is not None or e.get("cuts")) and seed_masks and k in seed_masks}
         seed_calls = seed_all_objects(
             model, state, scene,
             img_bhwc=img_bhwc,
