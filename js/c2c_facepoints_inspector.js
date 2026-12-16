@@ -203,6 +203,7 @@ export function openFacepointsInspector(node) {
     const outRow = selectRow("Preview View", {
         options: [
             { value: "overlay", label: "Overlay on Face" },
+            { value: "face_mask", label: "Face Mask (Creature Zones)" },
             { value: "landmark_image", label: "Control Map Only" },
         ],
         value: st.output || "overlay",
@@ -417,6 +418,7 @@ export function openFacepointsInspector(node) {
                     include_jaw: st.include_jaw !== false,
                     include_mouth: st.include_mouth !== false,
                     output: st.output || "overlay",
+                    mask_preview: (selectedZones.size > 0 || (st.creature_preset && st.creature_preset !== "off")) ? "tint overlay" : String(getW("mask_preview")?.value || "off"),
                     mask_part: String(getW("mask_part")?.value || defaultMaskPart()),
                     mask_parts_custom: String(getW("mask_parts_custom")?.value || ""),
                     creature_preset: String(st.creature_preset || "off"),
