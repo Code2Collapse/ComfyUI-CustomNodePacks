@@ -74,6 +74,10 @@ CANVAS_H, CANVAS_W = 1024, 768
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 PRESENCE = 0.02                 # a subject pixel counts for its bbox above this alpha
+PROB_FLOOR = 0.01               # class probabilities below this are dropped (then renormalised): a softmax is never
+                                # exactly 0, so without it every one of the 29 classes survived as a faint ghost layer
+                                # (measured on a real frame, 2026-12-16: 58 layers for 2 subjects). 1/29 > floor, so
+                                # every pixel keeps at least its top class and the layers still sum to the alpha.
 MARGIN = 0.12                   # bbox grown by this share of its side, each side
 MIN_SIDE = 64                   # crop side at least this many pixels (clamped to the frame)
 CHUNK = 4                       # crops per forward pass
@@ -230,21 +234,22 @@ def _device() -> torch.device:
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def _load_model(repo: str, device, dtype):
-    """Sapiens2 segmentation model on ``device`` (cached per repo / device / dtype). Missing weights with
-    auto_download off -> ModelNotDownloaded (names the folder), propagated as the node's error."""
+def _load_cls(cls_name: str, widget: str, repo: str, device, dtype):
+    """A Sapiens2 transformers model class ``cls_name`` on ``device`` (cached per repo / device / dtype). Missing
+    weights with auto_download off -> ModelNotDownloaded (names the folder), propagated as the node's error.
+    ``widget`` names the input to switch off in the error text."""
     key = (repo, str(device), str(dtype))
     m = _MODEL_CACHE.get(key)
     if m is None:
         from ..model_manager import resolve_transformers_repo
         folder = resolve_transformers_repo(repo, "sapiens2", widget="auto_download")
         try:
-            from transformers import Sapiens2ForSemanticSegmentation  # type: ignore[attr-defined]
-        except ImportError as exc:
-            raise RuntimeError("part_layers needs transformers >= 5.10 (Sapiens2ForSemanticSegmentation); this "
-                               f"install cannot import it ({exc}). Update transformers or set part_layers = off.") \
-                from exc
-        m = Sapiens2ForSemanticSegmentation.from_pretrained(folder, torch_dtype=dtype).eval()
+            import transformers  # type: ignore
+            klass = getattr(transformers, cls_name)
+        except (ImportError, AttributeError) as exc:
+            raise RuntimeError(f"{widget} needs transformers >= 5.10 ({cls_name}); this install cannot import it "
+                               f"({exc}). Update transformers or set {widget} = off.") from exc
+        m = klass.from_pretrained(folder, torch_dtype=dtype).eval()
         _MODEL_CACHE[key] = m
     if torch.device(device).type == "cuda":
         try:                                       # ask ComfyUI to make room before the model moves to the GPU
@@ -253,6 +258,11 @@ def _load_model(repo: str, device, dtype):
         except Exception:  # noqa: BLE001
             pass
     return m.to(device)
+
+
+def _load_model(repo: str, device, dtype):
+    """Sapiens2 segmentation model (see _load_cls)."""
+    return _load_cls("Sapiens2ForSemanticSegmentation", "part_layers", repo, device, dtype)
 
 
 def _release(repo: str, device, dtype, keep: bool) -> None:
@@ -317,6 +327,65 @@ def _frame_rgb(image: torch.Tensor, b: int, H: int, W: int) -> torch.Tensor:
     return fr
 
 
+def _dev_dtype(device=None):
+    dev = torch.device(device) if device is not None else _device()
+    return dev, (torch.float16 if dev.type == "cuda" else torch.float32)
+
+
+def _subject_jobs(planes: torch.Tensor) -> List[Tuple[int, int, Tuple[int, int, int, int]]]:
+    """One (frame, subject, crop box) per subject present in a frame, frame-major."""
+    S, B = int(planes.shape[0]), int(planes.shape[1])
+    jobs = []
+    for b in range(B):
+        for s in range(S):
+            box = crop_box(planes[s, b])
+            if box is not None:
+                jobs.append((b, s, box))
+    return jobs
+
+
+def _run_jobs(image, jobs, H, W, load, repo, dev, dtype, keep_model_loaded, forward, consume) -> None:
+    """The shared crop loop (slice 1, unchanged behaviour): load the model (only when there are jobs), cut each
+    job's crop from the plate (normalised, letterboxed), run ``forward(model, x)`` in chunks of CHUNK crops, hand
+    ``consume(job, map)`` the model's map sliced to the pasted region (C, nh, nw) at canvas resolution, then offload
+    and (keep_model_loaded off) drop the model. ``forward`` returns a tensor [N, C, 1024, 768]."""
+    if not jobs:
+        return
+    mean = torch.tensor(MEAN).view(3, 1, 1)
+    std = torch.tensor(STD).view(3, 1, 1)
+    model = load()
+    try:
+        frame_cache: Dict[int, torch.Tensor] = {}
+        for c0 in range(0, len(jobs), CHUNK):
+            _ic_check()                                      # Stop at the next chunk boundary
+            chunk = jobs[c0:c0 + CHUNK]
+            canv, regions = [], []
+            for b, s, (y0, y1, x0, x1) in chunk:
+                if b not in frame_cache:
+                    frame_cache.clear()                      # at most one plate frame kept
+                    frame_cache[b] = _frame_rgb(image, b, H, W)
+                crop = (frame_cache[b][:, y0:y1, x0:x1] - mean) / std
+                cv, reg = letterbox(crop)
+                canv.append(cv)
+                regions.append(reg)
+            x = torch.stack(canv, 0).to(device=dev, dtype=_param_dtype(model, dtype))
+            with torch.no_grad():
+                maps = forward(model, x)
+            for j, job in enumerate(chunk):
+                ry0, rx0, nh, nw = regions[j]
+                consume(job, maps[j, :, ry0:ry0 + nh, rx0:rx0 + nw])
+            del maps, x
+    finally:
+        _offload(model)
+        _release(repo, dev, dtype, bool(keep_model_loaded))
+
+
+def _floor_probs(prob: torch.Tensor, floor: float = PROB_FLOOR) -> torch.Tensor:
+    """[C,h,w] class probabilities -> the same with values < floor set to 0 and each pixel renormalised to sum 1."""
+    p = torch.where(prob >= floor, prob, torch.zeros_like(prob))
+    return p / p.sum(0, keepdim=True).clamp_min(1e-12)
+
+
 def run(image, alpha, object_alphas, object_labels, model_choice, select, device=None, keep_model_loaded=True):
     """-> (part_alphas [P*B, H, W] float32 layer-major, names [P], info dict). See the module docstring."""
     t0 = time.time()
@@ -348,45 +417,26 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
                     layers[s, k_other, b] = planes[s, b]       # faint leftovers (<= 0.02): the Other layer
                 continue
             jobs.append((b, s, box))
-    dev = torch.device(device) if device is not None else _device()
-    dtype = torch.float16 if dev.type == "cuda" else torch.float32
-    mean = torch.tensor(MEAN).view(3, 1, 1)
-    std = torch.tensor(STD).view(3, 1, 1)
+    dev, dtype = _dev_dtype(device)
     sel_idx = torch.tensor(cls_keep, dtype=torch.long)
-    model = _load_model(repo, dev, dtype) if jobs else None
-    try:
-        frame_cache: Dict[int, torch.Tensor] = {}
-        for c0 in range(0, len(jobs), CHUNK):
-            _ic_check()                                      # Stop at the next chunk boundary
-            chunk = jobs[c0:c0 + CHUNK]
-            canv, regions = [], []
-            for b, s, (y0, y1, x0, x1) in chunk:
-                if b not in frame_cache:
-                    frame_cache.clear()                      # at most one plate frame kept
-                    frame_cache[b] = _frame_rgb(image, b, H, W)
-                crop = (frame_cache[b][:, y0:y1, x0:x1] - mean) / std
-                cv, reg = letterbox(crop)
-                canv.append(cv)
-                regions.append(reg)
-            x = torch.stack(canv, 0).to(device=dev, dtype=_param_dtype(model, dtype))
-            with torch.no_grad():
-                logits = model(pixel_values=x).logits
-            for j, (b, s, (y0, y1, x0, x1)) in enumerate(chunk):
-                ry0, rx0, nh, nw = regions[j]
-                lg = logits[j, :, ry0:ry0 + nh, rx0:rx0 + nw].float()
-                prob = torch.softmax(lg, dim=0)
-                prob = unletterbox(prob, (0, 0, nh, nw), (y1 - y0, x1 - x0)).cpu()
-                sub = planes[s, b]
-                layers[s, :, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1][None] * prob.index_select(0, sel_idx)
-                if k_other is not None:                       # subject alpha outside the crop: the Other layer
-                    outside = sub.clone()
-                    outside[y0:y1, x0:x1] = 0
-                    layers[s, k_other, b] += outside
-            del logits, x
-    finally:
-        if model is not None:
-            _offload(model)
-            _release(repo, dev, dtype, bool(keep_model_loaded))
+
+    def _forward(model, x):
+        return model(pixel_values=x).logits
+
+    def _consume(job, region_map):
+        b, s, (y0, y1, x0, x1) = job
+        prob = torch.softmax(region_map.float(), dim=0)
+        prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+        prob = _floor_probs(prob)
+        sub = planes[s, b]
+        layers[s, :, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1][None] * prob.index_select(0, sel_idx)
+        if k_other is not None:                               # subject alpha outside the crop: the Other layer
+            outside = sub.clone()
+            outside[y0:y1, x0:x1] = 0
+            layers[s, k_other, b] += outside
+
+    _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
+              _forward, _consume)
     names, keep = [], []
     for s in range(S):
         for k, c in enumerate(cls_keep):
@@ -488,11 +538,11 @@ def resolve_exr_prefix(rel: str, root: Optional[str] = None) -> Optional[str]:
     return full
 
 
-def require_oiio() -> None:
+def require_oiio(what: str = "Cryptomatte") -> None:
     try:
         import OpenImageIO  # type: ignore[import-not-found]  # noqa: F401
     except Exception:  # noqa: BLE001
-        raise RuntimeError("cryptomatte_path is set but OpenImageIO is not installed, so the Cryptomatte EXRs "
+        raise RuntimeError(f"cryptomatte_path is set but OpenImageIO is not installed, so the {what} EXRs "
                            "cannot be written (pip install OpenImageIO), or clear cryptomatte_path.") from None
 
 
@@ -536,3 +586,215 @@ def process(image, alpha, object_alphas, object_labels, model_choice, select, ap
     info["apply"] = str(apply_mode or APPLY_MODES[0])
     new_alpha, new_obj = apply(alpha, object_alphas, part, names, info["subjects"], apply_mode)
     return new_alpha, new_obj, part, names, info
+
+
+# ================================================================================================================ #
+# L9.560 slice 2: Sapiens2 surface normals + metric pointmap (geometry_layers / geometry_model)
+# ================================================================================================================ #
+GEO_NAMES = ("geometry_layers", "geometry_model")
+ALL_NAMES = NAMES + GEO_NAMES                    # slice 1 + slice 2, in their append order
+GEO_CHOICES = ("off", "normals", "pointmap", "normals + pointmap")
+GEO_SIZES = ("0.4b", "0.8b", "1b", "5b")
+GEO_REPOS = {"normals": {z: f"facebook/sapiens2-normal-{z}" for z in GEO_SIZES},
+             "pointmap": {z: f"facebook/sapiens2-pointmap-{z}" for z in GEO_SIZES}}
+GEO_CLASSES = {"normals": "Sapiens2ForNormalEstimation", "pointmap": "Sapiens2ForPointmapEstimation"}
+GEO_NOTE = ("experimental; per-frame, no temporal smoothing. XYZ is in each subject crop's camera (crop-centred "
+            "X/Y); Z is comparable across subjects")
+#: per-pixel float32 planes the geometry pass holds at once besides the S subject planes and 3 per task: union 1 +
+#: owner 2 (int64) + covered 1 + outputs (alpha 1, normals 3, pointmap 3, depth 1) + EXR / composite temporaries 6
+GEO_PLANES = 18
+
+
+def geometry_inputs():
+    return {
+        "geometry_layers": (list(GEO_CHOICES), {
+            "default": "off",
+            "tooltip": "Experimental: per-subject Meta Sapiens2 surface normals and / or a metric pointmap (XYZ in "
+                       "metres) inside the matte -> outputs normals / pointmap / depth (and N.* / P.* channels in a "
+                       "<prefix>_geo EXR when cryptomatte_path is set). Runs on its own (part_layers may be off). "
+                       "Weights under the Meta Sapiens2 License (not open source; it forbids surveillance, "
+                       "biometric processing and deepfake / impersonation use - you are responsible for your use); "
+                       "they download only with auto_download on (models/sapiens2/). off = as before.",
+        }),
+        "geometry_model": (list(GEO_SIZES), {
+            "default": "0.4b",
+            "tooltip": "Sapiens2 size for geometry_layers. 0.4b: about 7 s (normals) / 11 s (pointmap) per subject "
+                       "per frame on CPU, far faster on GPU; 0.8b / 1b: slower, finer; 5b: about 20 GB of fp32 "
+                       "weights per task (run in fp16 on the GPU, needs a large card). Meta Sapiens2 License (not "
+                       "open source).",
+        }),
+    }
+
+
+def geo_is_off(geometry_layers="off") -> bool:
+    return str(geometry_layers or "off") == "off"
+
+
+def _geo_tasks(choice: str) -> Tuple[str, ...]:
+    c = str(choice or "off")
+    if c not in GEO_CHOICES:
+        raise ValueError(f"geometry_layers {choice!r} is not one of {', '.join(GEO_CHOICES)}.")
+    return {"off": (), "normals": ("normals",), "pointmap": ("pointmap",),
+            "normals + pointmap": ("normals", "pointmap")}[c]
+
+
+def _load_geo_model(task: str, repo: str, device, dtype):
+    """Sapiens2 normal / pointmap model (see _load_cls)."""
+    return _load_cls(GEO_CLASSES[task], "geometry_layers", repo, device, dtype)
+
+
+def _check_geo_memory(B: int, H: int, W: int, S: int = 1, n_tasks: int = 2) -> None:
+    need = (2 * int(S) + 3 * int(n_tasks) + GEO_PLANES) * int(B) * int(H) * int(W) * 4  # 2 S: masked copy
+    if need > MEM_LIMIT_BYTES:
+        raise ValueError(f"geometry_layers: {B} frames x {H}x{W} would need about {need / 1024 ** 3:.1f} GiB "
+                         f"(limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow the frame range (start_frame / "
+                         "max_frames_to_track / the viewer's range).")
+
+
+def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, device=None,
+                 keep_model_loaded=True):
+    """-> (normals [B,H,W,3] raw unit vectors, xyz [B,H,W,3] metric, alpha_union [B,H,W], covered [B,H,W] bool,
+    info). Same subjects and crops as ``run``; where subjects overlap the higher alpha wins per pixel (first subject
+    on a tie). Pixels no crop covers (faint <= 0.02 leftovers) are 0 and not covered. ``normals`` / ``xyz`` are None
+    for a task that was not asked."""
+    t0 = time.time()
+    tasks = _geo_tasks(layers_choice)
+    if not tasks:
+        raise ValueError("run_geometry: geometry_layers is off.")
+    z = str(size or GEO_SIZES[0])
+    if z not in GEO_SIZES:
+        raise ValueError(f"geometry_model {size!r} is not one of {', '.join(GEO_SIZES)}.")
+    if not isinstance(image, torch.Tensor) or image.ndim != 4:
+        raise ValueError("geometry_layers needs the image (B,H,W,C) the matte was made from.")
+    if not isinstance(alpha, torch.Tensor) or alpha.ndim != 3:
+        raise ValueError("geometry_layers needs the alpha (B,H,W).")
+    if int(image.shape[0]) > 1 and int(image.shape[0]) != int(alpha.shape[0]):
+        raise ValueError(f"geometry_layers: the image has {int(image.shape[0])} frames but the alpha has "
+                         f"{int(alpha.shape[0])}; give the plate the matte was made from (same frame count).")
+    planes, labels = subjects_of(alpha, object_alphas, object_labels)
+    S, B, H, W = (int(x) for x in planes.shape)
+    _check_geo_memory(B, H, W, S, len(tasks))
+    jobs = _subject_jobs(planes)
+    has_job = torch.zeros((S, B), dtype=torch.bool)
+    for b, s, _box in jobs:
+        has_job[s, b] = True
+    if not bool(has_job.all()):                                   # a subject with no crop in a frame never owns
+        planes = planes * has_job[:, :, None, None].to(planes.dtype)
+    union, owner = planes.max(0)                                  # [B,H,W]: first subject wins a tie
+    covered = torch.zeros((B, H, W), dtype=torch.bool)
+    for b, s, (y0, y1, x0, x1) in jobs:
+        covered[b, y0:y1, x0:x1] |= owner[b, y0:y1, x0:x1] == s
+    covered &= union > 0
+    dev, dtype = _dev_dtype(device)
+    maps: Dict[str, Optional[torch.Tensor]] = {"normals": None, "pointmap": None}
+    repos = {}
+    for task in tasks:
+        repo = GEO_REPOS[task][z]
+        repos[task] = repo
+        acc = torch.zeros((B, H, W, 3), dtype=torch.float32)
+        maps[task] = acc
+
+        if task == "normals":
+            def _forward(model, x):
+                return model(pixel_values=x).normals
+        else:
+            def _forward(model, x):
+                o = model(pixel_values=x)
+                sc = o.scales.float().reshape(int(o.pointmaps.shape[0]), 1, 1, 1)
+                return o.pointmaps.float() / sc                  # metric XYZ (post_process_pointmap_estimation)
+
+        def _consume(job, region_map, _acc=acc, _task=task):
+            b, s, (y0, y1, x0, x1) = job
+            m = region_map.float()
+            m = unletterbox(m, (0, 0, int(m.shape[-2]), int(m.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+            if _task == "normals":                               # bilinear resample: back to unit length
+                n = m.norm(dim=0, keepdim=True)
+                m = torch.where(n > 1e-6, m / n.clamp_min(1e-6), m)
+            own = (owner[b, y0:y1, x0:x1] == s) & covered[b, y0:y1, x0:x1]
+            reg = _acc[b, y0:y1, x0:x1]
+            reg[own] = m.permute(1, 2, 0)[own]
+
+        _run_jobs(image, jobs, H, W, lambda _t=task, _r=repo: _load_geo_model(_t, _r, dev, dtype), repo, dev,
+                  dtype, keep_model_loaded, _forward, _consume)
+    info = {"model": z, "layers": str(layers_choice), "repos": repos, "licence": LICENCE, "subjects": labels,
+            "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
+            "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
+    return maps["normals"], maps["pointmap"], union, covered, info
+
+
+def geometry_outputs(normals, xyz, union, covered, info):
+    """(raw maps) -> (normals IMAGE, pointmap IMAGE, depth MASK) composited by the subject alpha; fills
+    info z_min_m / z_max_m. normals rgb = alpha * (n * 0.5 + 0.5); pointmap = alpha * XYZ (metric, not 0..1);
+    depth = Z normalised over the whole clip, near = 1, 0 outside. A task that did not run gives zeros."""
+    B, H, W = (int(x) for x in union.shape)
+    a = (union * covered.float())[..., None]
+    n_img = a * (normals * 0.5 + 0.5) if normals is not None else torch.zeros((B, H, W, 3))
+    p_img = a * xyz if xyz is not None else torch.zeros((B, H, W, 3))
+    depth = torch.zeros((B, H, W), dtype=torch.float32)
+    if xyz is not None and bool(covered.any()):
+        present = covered & (union > PRESENCE)                 # faint fringe pixels do not set the range
+        zc = xyz[..., 2][present if bool(present.any()) else covered]
+        z0, z1 = float(zc.min()), float(zc.max())
+        info["z_min_m"], info["z_max_m"] = round(z0, 6), round(z1, 6)
+        if z1 > z0:
+            depth[covered] = ((z1 - xyz[..., 2][covered]) / (z1 - z0)).clamp(0, 1)
+        else:
+            depth[covered] = 1.0
+    return n_img.float(), p_img.float(), depth
+
+
+def write_geometry_exr(prefix: str, normals, xyz, union, covered) -> List[str]:
+    """One EXR per frame ``<prefix>_geo_00001.exr``: N.X N.Y N.Z (raw normals, alpha-masked), P.X P.Y P.Z (metric
+    XYZ, alpha-masked) and A (subject alpha union), float32. A task that did not run is written as zeros."""
+    import OpenImageIO as oiio  # type: ignore[import-not-found]
+    B, H, W = (int(x) for x in union.shape)
+    a = (union * covered.float())[..., None]
+    nn = a * normals if normals is not None else torch.zeros((B, H, W, 3))
+    pp = a * xyz if xyz is not None else torch.zeros((B, H, W, 3))
+    chans = ("N.X", "N.Y", "N.Z", "P.X", "P.Y", "P.Z", "A")
+    os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
+    paths = []
+    for b in range(B):
+        _ic_check()
+        data = torch.cat([nn[b], pp[b], (union[b] * covered[b].float())[..., None]], -1).numpy().astype(np.float32)
+        path = f"{prefix}_geo_{b + 1:05d}.exr"
+        spec = oiio.ImageSpec(W, H, len(chans), oiio.FLOAT)
+        spec.channelnames = chans
+        spec.attribute("compression", "zip")
+        out = oiio.ImageOutput.create(path)
+        if out is None:
+            raise RuntimeError(f"geometry EXR: cannot create {path}: {oiio.geterror()}")
+        try:
+            if not out.open(path, spec):
+                raise RuntimeError(f"geometry EXR: cannot open {path}: {out.geterror()}")
+            if not out.write_image(np.ascontiguousarray(data)):
+                raise RuntimeError(f"geometry EXR: cannot write {path}: {out.geterror()}")
+        finally:
+            out.close()
+        paths.append(path)
+    return paths
+
+
+def check_geometry_args(layers_choice, size, cryptomatte_path="", output_root: Optional[str] = None):
+    """Validate geometry_layers / geometry_model / cryptomatte_path (+ OpenImageIO when it is set) without running
+    anything; -> the EXR prefix or None. The node calls it before the matte run, process_geometry again."""
+    _geo_tasks(layers_choice)
+    if str(size or GEO_SIZES[0]) not in GEO_SIZES:
+        raise ValueError(f"geometry_model {size!r} is not one of {', '.join(GEO_SIZES)}.")
+    prefix = resolve_exr_prefix(cryptomatte_path, output_root)
+    if prefix is not None:
+        require_oiio("geometry")
+    return prefix
+
+
+def process_geometry(image, alpha, object_alphas, object_labels, layers_choice, size, cryptomatte_path="",
+                     device=None, output_root: Optional[str] = None, keep_model_loaded=True):
+    """The node's geometry pass: validate (choice, size, path, OpenImageIO) before any inference, run, write the
+    geo EXRs. -> (normals IMAGE, pointmap IMAGE, depth MASK, info)."""
+    prefix = check_geometry_args(layers_choice, size, cryptomatte_path, output_root)
+    normals, xyz, union, covered, info = run_geometry(image, alpha, object_alphas, object_labels, layers_choice,
+                                                      size, device=device, keep_model_loaded=keep_model_loaded)
+    n_img, p_img, depth = geometry_outputs(normals, xyz, union, covered, info)
+    if prefix is not None:
+        info["exr"] = write_geometry_exr(prefix, normals, xyz, union, covered)
+    return n_img, p_img, depth, info

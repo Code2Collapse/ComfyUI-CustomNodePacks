@@ -115,6 +115,7 @@ FEATURE = (
     # L9.560: Sapiens2 body-part ID layers (every pipeline). Not gated in TOGGLES: js/mask_visibility.js would have to
     # list part_layers as a refresh switch (front end = Neon); they sit folded in their own section instead.
     "part_layers", "part_select", "part_apply", "cryptomatte_path",
+    "geometry_layers", "geometry_model",              # L9.560 slice 2: Sapiens2 normals / pointmap (same rule)
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap

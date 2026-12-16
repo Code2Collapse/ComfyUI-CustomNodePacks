@@ -595,6 +595,22 @@ def _parts_stage(out, image, parts, rebuild):
     return out
 
 
+def _geometry_stage(out, image, parts):
+    """L9.560 slice 2: Sapiens2 normals / pointmap on the final alpha / object_alphas (after a part_layers cut), run
+    on its own (part_layers may be off). Reads nothing back into ``out``; the result (normals IMAGE, pointmap IMAGE,
+    depth MASK, info) goes to ``parts["geometry"]``."""
+    from .._download_policy import allow_downloads
+    alpha = out[1] if len(out) > 1 else None
+    if not isinstance(alpha, torch.Tensor) or alpha.ndim != 3:
+        raise ValueError("geometry_layers: this run produced no alpha (B,H,W) to compute geometry inside.")
+    obj = out[17] if len(out) > 17 else None
+    labels = _object_labels(out[7] if len(out) > 7 else None)
+    with allow_downloads(bool(parts.get("auto_download"))):
+        parts["geometry"] = _parts_sapiens2.process_geometry(
+            image, alpha, obj, labels, parts.get("geometry_layers"), parts.get("geometry_model") or "0.4b",
+            parts.get("cryptomatte_path") or "", keep_model_loaded=bool(parts.get("keep_model_loaded", True)))
+
+
 def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
                   antibleed=("off", 0.0, 0.0), image=None, rebuild=None, parts=None):
     """L9.547 S2/S3: the one finishing function (MaskOpsMEC). Order:
@@ -613,6 +629,8 @@ def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feathe
         out = _rebuild_alpha_derived(out, before[1] if len(before) > 1 else None, image, rebuild)
     if parts is not None and not _parts_sapiens2.is_off(parts.get("part_layers")):
         out = _parts_stage(out, image, parts, rebuild)                   # L9.560 (off never enters)
+    if parts is not None and not _parts_sapiens2.geo_is_off(parts.get("geometry_layers")):
+        _geometry_stage(out, image, parts)                               # L9.560 slice 2 (off never enters)
     return _finish_outputs(out, output_mode, edge_threshold)
 
 
@@ -939,7 +957,7 @@ _SECTIONS = {
     "propagate_mode": "Video",
     **dict.fromkeys(("interface_band_px", "interface_feather_px"), "Protect / Subtract"),
     # L9.560: Sapiens2 body-part ID layers (experimental, opt-in)
-    **dict.fromkeys(_parts_sapiens2.NAMES, "Part layers (Sapiens2)"),
+    **dict.fromkeys(_parts_sapiens2.ALL_NAMES, "Part layers (Sapiens2)"),   # + slice 2 geometry_layers / _model
 }
 
 
@@ -1156,7 +1174,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
                       + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
                       + ("hard_edge_band", "colour_band_matte") \
-                      + _parts_sapiens2.NAMES   # + L9.560; + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + _parts_sapiens2.ALL_NAMES   # + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1212,6 +1230,8 @@ class MaskOpsMEC:
         "MASK",
         # L9.560 (2026-12-16): appended, the first 23 never move
         "MASK", "STRING",
+        # L9.560 slice 2 (2026-12-16): appended, the first 25 never move
+        "IMAGE", "IMAGE", "MASK",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -1224,6 +1244,7 @@ class MaskOpsMEC:
         "clean_foreground",
         "interface_band",
         "part_alphas", "part_names",
+        "normals", "pointmap", "depth",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -1256,6 +1277,13 @@ class MaskOpsMEC:
         "Experimental (part_layers): soft body-part ID layers stacked layer-major as (P*B,H,W) - layer 0 frames "
         "0..B-1, then layer 1 ...; a subject's layers sum to its alpha. One empty frame when part_layers = off.",
         "JSON list of the part_alphas layer names ('<subject>/<Part>', in plane order); '[]' when part_layers = off.",
+        "Experimental (geometry_layers): Sapiens2 surface normals per subject, rgb = alpha * (n * 0.5 + 0.5) over "
+        "black (camera space). One black frame when geometry_layers has no normals.",
+        "Experimental (geometry_layers): Sapiens2 metric pointmap, XYZ in metres (NOT 0..1; each subject crop's "
+        "camera, crop-centred X/Y, Z comparable across subjects), times alpha, 0 outside. One black frame when "
+        "geometry_layers has no pointmap.",
+        "Experimental (geometry_layers): pointmap Z normalised over the whole clip, near = 1 inside subjects, 0 "
+        "outside (the metric min / max Z are in info.geometry). One empty frame without a pointmap.",
     )
 
     @classmethod
@@ -1683,6 +1711,8 @@ class MaskOpsMEC:
                 }),
                 # L9.560 (2026-12-16): appended last; off = exactly as before
                 **_parts_sapiens2.appended_inputs(),
+                # L9.560 slice 2 (2026-12-16): appended last; off = exactly as before
+                **_parts_sapiens2.geometry_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1802,7 +1832,7 @@ class MaskOpsMEC:
                 min_blob_px=0, keep_largest_n=0, max_hole_px=0,
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
-                cryptomatte_path=""):
+                cryptomatte_path="", geometry_layers="off", geometry_model="0.4b"):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -1810,7 +1840,9 @@ class MaskOpsMEC:
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
-            + _parts_sapiens2.NAMES                                   # L9.560: read only by the finishing pass
+            + _parts_sapiens2.ALL_NAMES                               # L9.560: read only by the finishing pass
+        if not _parts_sapiens2.geo_is_off(geometry_layers):           # L9.560 slice 2: fail before the matte run
+            _parts_sapiens2.check_geometry_args(geometry_layers, geometry_model, cryptomatte_path or "")
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
@@ -1896,6 +1928,7 @@ class MaskOpsMEC:
         _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
         _parts = dict(part_layers=part_layers, part_select=part_select, part_apply=part_apply,     # L9.560
                       cryptomatte_path=cryptomatte_path, auto_download=auto_download,
+                      geometry_layers=geometry_layers, geometry_model=geometry_model,
                       keep_model_loaded=keep_model_loaded)
         out = _finish_stack(out, four, output_mode, edge_threshold, edge_feather,
                             (min_blob_px, keep_largest_n, max_hole_px),
@@ -1932,8 +1965,20 @@ class MaskOpsMEC:
             if int(part_alphas.shape[0]) == 0 and isinstance(out[1], torch.Tensor):
                 part_alphas = torch.zeros_like(out[1][:1])   # no layer: one empty frame (never a 0-frame MASK)
             out = _with_info_key(out, "part_layers", _pinfo)
+        _geo = _parts.get("geometry")                 # L9.560 slice 2: None = geometry_layers off (info unchanged)
+        if _geo is None:
+            if isinstance(image, torch.Tensor) and image.ndim == 4:
+                geo_n = torch.zeros((1, int(image.shape[1]), int(image.shape[2]), 3), dtype=image.dtype)
+            else:
+                geo_n = torch.zeros(1, 64, 64, 3)
+            geo_p = torch.zeros_like(geo_n)
+            _a = out[1] if len(out) > 1 and isinstance(out[1], torch.Tensor) else None
+            geo_d = torch.zeros_like(_a[:1]) if _a is not None else torch.zeros(1, 64, 64)
+        else:
+            geo_n, geo_p, geo_d, _ginfo = _geo
+            out = _with_info_key(out, "geometry", _ginfo)
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
-                             part_alphas, part_names)
+                             part_alphas, part_names, geo_n, geo_p, geo_d)
 
     def _interface_band(self, out, band_px, feather):
         """L9.536: (interface_band [B,H,W], info or None). Zeros like alpha when band_px = 0 / no Protect pass."""
