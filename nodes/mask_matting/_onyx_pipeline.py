@@ -37,7 +37,7 @@ class _Progress:
     object-frame, post refine, stabilise), so the node's bar keeps moving. A no-op outside ComfyUI."""
 
     def __init__(self, total: int):
-        self.total = max(1, int(total))
+        self.total = max(0, int(total))                   # no phantom unit: the bar ends exactly at total
         self.done = 0
         try:
             from comfy.utils import ProgressBar
@@ -51,6 +51,14 @@ class _Progress:
 
     def step(self, n: int = 1) -> None:
         self.done = min(self.total, self.done + int(n))
+        self._send()
+
+    def finish(self) -> None:
+        """The bar at 100 %: done = total, always sent (ProgressBar sends a value >= its total unthrottled)."""
+        self.done = self.total
+        self._send()
+
+    def _send(self) -> None:
         if self.pb is not None:
             try:
                 self.pb.update_absolute(self.done, self.total)
@@ -474,11 +482,21 @@ def _output_mask_at(masks, j: int) -> np.ndarray:
     return np.asarray(m)
 
 
+#: dtypes _put_mask hands to torch.from_numpy directly (copy_ to float32 gives the same values as astype(float32))
+_PUT_MASK_FAST = frozenset(np.dtype(t) for t in (np.bool_, np.uint8, np.float16, np.float32, np.float64))
+
+
 def _put_mask(dst: torch.Tensor, arr: np.ndarray, H: int, W: int) -> None:
     """dst (H, W) float32 <- one tracker mask, in place. L9.562 perf: one copy (``copy_`` casts bool / float64 the way
     ``astype(np.float32)`` did) instead of an astype copy plus an assignment copy; a mask of another size is
-    resampled onto the plate (bilinear, > 0.5) as before."""
-    m = torch.from_numpy(np.ascontiguousarray(arr))
+    resampled onto the plate (bilinear, > 0.5) as before. Review #3: an array torch.from_numpy can not take as is
+    (non-native byte order, a dtype outside bool / uint8 / float16/32/64, read-only) is converted the old way,
+    ``np.array(arr, np.float32)``, so it is accepted with the same values and no warning."""
+    a = np.asarray(arr)
+    if a.dtype.isnative and a.dtype in _PUT_MASK_FAST and a.flags.writeable:
+        m = torch.from_numpy(np.ascontiguousarray(a))
+    else:
+        m = torch.from_numpy(np.array(a, dtype=np.float32))    # a fresh, native, writable float32 copy
     if tuple(m.shape) != (H, W):
         import torch.nn.functional as F
         m = (F.interpolate(m.float()[None, None], size=(H, W), mode="bilinear", align_corners=False)[0, 0] > 0.5)
@@ -1489,14 +1507,18 @@ def subtract_cut_objects(coarse: torch.Tensor, scene: SceneSpec, cut_objs: Seque
         return coarse, []
     dev = _cut_device(coarse)
     if dev is not None:                                    # L9.562 perf: the whole subtraction on the GPU, chunked
+        oom = False
         try:
             res = _subtract_cut_objects_dev(coarse, scene, cut_objs, tracks, dev)
         except RuntimeError as exc:
             if not is_gpu_oom(exc):
                 raise
+            oom, res = True, None
+        if oom:
+            # outside the except block: the exception (and its traceback, which holds the device function's frame
+            # with the cut-plane cache and chunk tensors) is gone, so empty_cache can hand that memory back
             free_vram()
             logger.info("[MaskOps] cut subtraction: GPU out of memory, using the CPU path")
-            res = None
         if res is not None:
             return res
     idx = {o.id: i for i, o in enumerate(_enabled_objects(scene))}
@@ -1558,8 +1580,23 @@ def _union_guard(planes: List[torch.Tensor], rows: List[Dict[str, Any]], subject
 #: L9.562 perf: VRAM budget for one frame chunk of the GPU cut subtraction (subject, cut planes, result)
 _CUT_GPU_BYTES = 768 << 20
 #: L9.562 perf: the binarised cut planes of one subject are kept on the GPU between the count pass and the apply pass
-#: (one host->device copy per cut instead of two) while they fit in this many bytes
+#: (one host->device copy per cut instead of two) while they fit in this many bytes (the cap; see _cut_cache_budget)
 _CUT_GPU_CACHE_BYTES = 2 << 30
+#: L9.562 review #2: the cache never takes the GPU below this much free memory (on top of the chunk budget)
+_CUT_GPU_KEEP_FREE = 4 << 30
+
+
+def _cut_cache_budget(dev: torch.device) -> int:
+    """Bytes the cut-plane cache may use on ``dev``: on CUDA min(_CUT_GPU_CACHE_BYTES, free - _CUT_GPU_KEEP_FREE -
+    _CUT_GPU_BYTES) from torch.cuda.mem_get_info (0 = no cache: each plane is copied twice, same result); on another
+    device the fixed cap. The cache only changes how often a plane is copied, never a value."""
+    if dev.type != "cuda":
+        return int(_CUT_GPU_CACHE_BYTES)
+    try:
+        free, _total = torch.cuda.mem_get_info(dev)
+    except Exception:  # noqa: BLE001 - no reading, no cache
+        return 0
+    return int(max(0, min(int(_CUT_GPU_CACHE_BYTES), int(free) - int(_CUT_GPU_KEEP_FREE) - int(_CUT_GPU_BYTES))))
 
 
 def _cut_device(coarse: torch.Tensor) -> Optional[torch.device]:
@@ -1622,7 +1659,7 @@ def _subtract_cut_objects_dev(coarse: torch.Tensor, scene: SceneSpec, cut_objs: 
     for oi, items in by_target.items():
         J = len(items)
         step = max(1, int(_CUT_GPU_BYTES // max(1, HW * (24 + 3 * J))))
-        cache: Optional[Dict[Tuple[int, int], torch.Tensor]] = {} if J * B * HW <= _CUT_GPU_CACHE_BYTES else None
+        cache: Optional[Dict[Tuple[int, int], torch.Tensor]] = {} if J * B * HW <= _cut_cache_budget(dev) else None
         # pass 1: exact counts on the device
         a_parts: List[List[torch.Tensor]] = [[] for _ in range(J)]
         i_parts: List[List[torch.Tensor]] = [[] for _ in range(J)]
@@ -2129,6 +2166,8 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
     if temporal_stabilise:
         _stage_done("temporal stabilise", t0, f"{O} objects x {int(B)} frames")
     progress.step()
+    if progress.done != progress.total:                # the last stage: the bar always ends at exactly 100 %
+        progress.finish()
     return alpha_o, trimaps, info
 
 

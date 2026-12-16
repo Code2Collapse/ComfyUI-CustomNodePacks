@@ -73,13 +73,20 @@ class TrackResult:
 
     def frame(self, i: int) -> torch.Tensor:
         """[n_obj, H, W] float 0/1 on the CPU for the i-th tracked frame."""
+        return self.frame_bool(i).float()
+
+    def frame_bool(self, i: int) -> torch.Tensor:
+        """[n_obj, H, W] bool on the CPU for the i-th tracked frame: frame() without the full-size float copy
+        (L9.562 perf; the same pixels). The upscale stays the CPU float32 bilinear it always was: a GPU upscale
+        (float32 or float64) was measured to flip pixels whose value lands on / next to 0.5 (thousands per 1920 x
+        1920 frame), so it is not used."""
         import torch.nn.functional as F
         H, W = self.size
         res = self.res
         if isinstance(res, dict):
             packed = res.get("packed_masks")
             if packed is None:
-                return torch.zeros(self.n_obj, H, W)
+                return torch.zeros(self.n_obj, H, W, dtype=torch.bool)
             from comfy.ldm.sam3.tracker import unpack_masks
             m = unpack_masks(packed[i])[:self.n_obj].float()
         else:                                            # SAM 3 (not multiplex): logits [N, O, h, w]
@@ -88,8 +95,8 @@ class TrackResult:
             m = torch.cat([m, torch.zeros(self.n_obj - m.shape[0], *m.shape[1:], device=m.device)], 0)
         m = m.detach().to("cpu", torch.float32)
         if tuple(m.shape[-2:]) != (H, W):
-            m = (F.interpolate(m[None], size=(H, W), mode="bilinear", align_corners=False)[0] > 0.5).float()
-        return m
+            return F.interpolate(m[None], size=(H, W), mode="bilinear", align_corners=False)[0] > 0.5
+        return m > 0.5
 
 
 class FrameView:
@@ -717,13 +724,20 @@ class CoreVideoTracker:
         for p, f in enumerate(order):
             _ic_check()  # L9.547: Stop within one frame
             ids, masks, probs = [], [], []
+            whole = None                                  # one run's [n_obj, H, W] as is: no stacking copy
             for p0, p1, oids, res, refined in runs:
                 if p0 <= p < p1:
-                    fm = res.frame(p - p0)
+                    fb = getattr(res, "frame_bool", None)  # L9.562 perf: bool, no full-size float copies
+                    fm = (fb(p - p0) if fb is not None else res.frame(p - p0)).numpy()
+                    any_ref = p == p0 and any(j in refined for j in range(len(oids)))
+                    whole = fm if not ids and not any_ref else None
                     for j, oid in enumerate(oids):
                         ids.append(oid)
-                        masks.append(refined[j] if p == p0 and j in refined else fm[j].numpy())
+                        # a refined seed frame is 0/1 float: > 0.5 keeps every pixel
+                        masks.append((np.asarray(refined[j]) > 0.5 if fm.dtype == np.bool_ else refined[j])
+                                     if p == p0 and j in refined else fm[j])
                         probs.append(res.scores[j] if j < len(res.scores) else 1.0)
             if not ids:
                 continue
-            yield f, {"out_obj_ids": ids, "out_binary_masks": np.stack(masks), "out_probs": probs}
+            out = whole if whole is not None and len(ids) == whole.shape[0] else np.stack(masks)
+            yield f, {"out_obj_ids": ids, "out_binary_masks": out, "out_probs": probs}
