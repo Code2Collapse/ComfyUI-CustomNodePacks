@@ -9,6 +9,7 @@ except ImportError:  # imported stand-alone
 
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -49,9 +50,12 @@ class _Progress:
         """More units of work (a stage that learns its size when it starts)."""
         self.total += max(0, int(n))
 
-    def step(self, n: int = 1) -> None:
+    def step(self, n: int = 1, send: bool = True) -> None:
+        """``send=False``: count the unit but show it with the next stage's first update (a stage that ends before
+        the later stages have add()ed their units would otherwise show 1/1 = 100 % and then fall back)."""
         self.done = min(self.total, self.done + int(n))
-        self._send()
+        if send:
+            self._send()
 
     def finish(self) -> None:
         """The bar at 100 %: done = total, always sent (ProgressBar sends a value >= its total unthrottled)."""
@@ -61,7 +65,12 @@ class _Progress:
     def _send(self) -> None:
         if self.pb is not None:
             try:
-                self.pb.update_absolute(self.done, self.total)
+                # never move backwards in percent when a later stage add()s units (cut step 1/1, then edge 3/10):
+                # hold the shown fraction until the real one catches up
+                frac = self.done / self.total if self.total else 1.0
+                self._shown = max(getattr(self, "_shown", 0.0), frac)
+                shown = min(self.total, max(self.done, int(math.ceil(self._shown * self.total - 1e-9))))
+                self.pb.update_absolute(shown, self.total)
             except Exception:  # noqa: BLE001 - progress never fails the render
                 self.pb = None
 
@@ -2011,7 +2020,7 @@ def run_onyx_pipeline(
             coarse, cut_report = subtract_cut_objects(coarse, scene, cut_objs, cut_tracks)
             pipeline_info["cut_tracking"] = cut_report
             _stage_done("cut subtraction", t_cut, f"{len(cut_objs)} cuts x {int(B)} frames")
-            prog.step()
+            prog.step(send=False)                          # shown with the edge stage's first update
         _sfw = merge_info.pop("start_frame_window", None)
         if _sfw:                                           # L9.547 XC#3
             pipeline_info["start_frame_window"] = _sfw
