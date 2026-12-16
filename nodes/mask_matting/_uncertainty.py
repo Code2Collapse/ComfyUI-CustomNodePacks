@@ -12,6 +12,11 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 # below this an alpha reads as empty, above 1 - this as fully opaque (AusBoss _SOFT_EPSILON)
 SOFT_EPSILON = 1e-3
@@ -30,11 +35,9 @@ def grow_shrink_mask(mask: torch.Tensor, pixels: int) -> torch.Tensor:
     size = 2 * steps + 1
     x = mask.unsqueeze(1)
     if pixels > 0:
-        x = F.max_pool2d(x, kernel_size=(1, size), stride=1, padding=(0, steps))
-        x = F.max_pool2d(x, kernel_size=(size, 1), stride=1, padding=(steps, 0))
+        x = max_pool2d_exact(x, size, steps)
     else:
-        x = -F.max_pool2d(-x, kernel_size=(1, size), stride=1, padding=(0, steps))
-        x = -F.max_pool2d(-x, kernel_size=(size, 1), stride=1, padding=(steps, 0))
+        x = -max_pool2d_exact(-x, size, steps)
     return x.squeeze(1)
 
 

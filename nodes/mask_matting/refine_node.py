@@ -46,6 +46,11 @@ from typing import Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 from .._is_changed_util import hash_args_and_kwargs
 
@@ -191,8 +196,8 @@ def _thin_parts(m_bhw: torch.Tensor, radius: int = 2) -> torch.Tensor:
     import torch.nn.functional as _F
     b = (m_bhw > 0.5).float().unsqueeze(1)
     k = 2 * int(radius) + 1
-    eroded = -_F.max_pool2d(-b, k, stride=1, padding=radius)
-    opened = _F.max_pool2d(eroded, k, stride=1, padding=radius)
+    eroded = -max_pool2d_exact(-b, k, radius)
+    opened = max_pool2d_exact(eroded, k, radius)
     return (b - opened).clamp(0.0, 1.0).squeeze(1)
 
 

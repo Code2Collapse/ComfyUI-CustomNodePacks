@@ -18,6 +18,7 @@ import torch
 
 from .utils import (
     free_vram,
+    max_pool2d_exact,
     morph_dilate,
     morph_erode,
     parse_bbox,
@@ -1464,8 +1465,8 @@ def seed_fidelity_gate(alpha_o: torch.Tensor, scene: SceneSpec, gate: Optional[D
         if iou < SEED_IOU_MIN:
             collapse = True
             r = max(1, int(band))
-            grow = F.max_pool2d(h[None, None], 2 * r + 1, stride=1, padding=r)[0, 0]
-            core = 1.0 - F.max_pool2d((1.0 - h)[None, None], 2 * r + 1, stride=1, padding=r)[0, 0]
+            grow = max_pool2d_exact(h[None, None], 2 * r + 1, r)[0, 0]
+            core = 1.0 - max_pool2d_exact((1.0 - h)[None, None], 2 * r + 1, r)[0, 0]
             if out is alpha_o:
                 out = alpha_o.clone()
             ring = (grow - core) > 0.5

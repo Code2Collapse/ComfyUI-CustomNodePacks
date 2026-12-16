@@ -582,8 +582,53 @@ def _morph_pool(x: torch.Tensor, k: int, mode: str) -> torch.Tensor:
 
 def _sep_max_pool(x: torch.Tensor, size: int) -> torch.Tensor:
     """size x size max pool (stride 1, no padding) as a row pass then a column pass."""
-    x = F.max_pool2d(x, kernel_size=(1, size), stride=1, padding=0)
-    return F.max_pool2d(x, kernel_size=(size, 1), stride=1, padding=0)
+    return max_pool2d_exact(x, size, 0)
+
+
+# L9.547 perf: morphology ran on the CPU at full plate size (1920 px owner shot: 18.4 s of a 98 s 48-frame run in
+# torch.max_pool2d). Max is exact on every device, so the separable GPU result is bit-identical to the CPU square pool.
+_MORPH_GPU_MIN_ELEMS = 1 << 20          # below ~1 MPix the copy costs more than it saves
+_MORPH_GPU_CHUNK_BYTES = 256 << 20      # VRAM bound per chunk (input + two pass outputs)
+
+
+def _morph_device(x: torch.Tensor) -> Optional[torch.device]:
+    """The CUDA device to run a big CPU morphology on, or None (stay put). Off with C2C_MORPH_GPU=0 and in ComfyUI
+    --cpu mode."""
+    if x.device.type != "cpu" or x.numel() < _MORPH_GPU_MIN_ELEMS or not x.is_floating_point():
+        return None
+    if os.environ.get("C2C_MORPH_GPU", "1") == "0" or not torch.cuda.is_available():
+        return None
+    try:
+        import comfy.model_management as mm
+        dev = mm.get_torch_device()
+    except Exception:
+        dev = torch.device("cuda")
+    return dev if getattr(dev, "type", "") == "cuda" else None
+
+
+def max_pool2d_exact(x: torch.Tensor, kernel_size: int, padding: int = 0) -> torch.Tensor:
+    """Drop-in for ``F.max_pool2d(x, kernel_size, stride=1, padding=padding)`` on a (N,C,H,W) tensor with a square
+    kernel: same values bit for bit (a square window's max = row max then column max; out-of-range = -inf in both),
+    O(k) instead of O(k^2) per pixel, and run on the GPU for big CPU tensors (result returned on x's device)."""
+    k, p = int(kernel_size), int(padding)
+
+    def _pool(t: torch.Tensor) -> torch.Tensor:
+        if k <= 1:
+            return F.max_pool2d(t, kernel_size=k, stride=1, padding=p) if p else t.clone()
+        t = F.max_pool2d(t, kernel_size=(1, k), stride=1, padding=(0, p))
+        return F.max_pool2d(t, kernel_size=(k, 1), stride=1, padding=(p, 0))
+
+    dev = _morph_device(x)
+    if dev is None:
+        return _pool(x)
+    n = x.shape[0]
+    per = max(1, x[0:1].numel() * x.element_size() * 3)
+    step = max(1, min(n, _MORPH_GPU_CHUNK_BYTES // per))
+    try:
+        outs = [_pool(x[i:i + step].to(dev)).cpu() for i in range(0, n, step)]
+    except torch.cuda.OutOfMemoryError:
+        return _pool(x)
+    return outs[0] if len(outs) == 1 else torch.cat(outs, 0)
 
 
 def morph_erode(mask: torch.Tensor, radius: int) -> torch.Tensor:

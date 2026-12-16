@@ -25,6 +25,11 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 try:  # L9.547: Stop-button check (no-op without ComfyUI)
     from .._interrupt_check import check as _ic_check
@@ -140,7 +145,7 @@ def _core_tracker(segmenter: str, model: str, precision: str, attention: str, of
 def _dilate(m: torch.Tensor, px: int) -> torch.Tensor:
     if px <= 0:
         return m
-    return F.max_pool2d(m[:, None], kernel_size=2 * px + 1, stride=1, padding=px)[:, 0]
+    return max_pool2d_exact(m[:, None], 2 * px + 1, px)[:, 0]
 
 
 def propagate(image: torch.Tensor, external_mask: torch.Tensor, mode: str, frame_annotation: int,

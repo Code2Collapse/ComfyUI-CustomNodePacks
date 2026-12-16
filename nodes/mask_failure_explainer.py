@@ -28,6 +28,11 @@ import gc
 import json
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .mask_matting.utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 # ── Optional cv2 with torch fallback ──────────────────────────────────
 from . import _progress as _PB
@@ -138,13 +143,9 @@ def _get_mask_edge_ring(mask: torch.Tensor, ring_width: int = 5) -> torch.Tensor
 
     pad = ring_width
     # Dilation via max_pool
-    dilated = F.max_pool2d(
-        binary, kernel_size=2 * pad + 1, stride=1, padding=pad
-    )
+    dilated = max_pool2d_exact(binary, 2 * pad + 1, pad)
     # Erosion via -max_pool(-x)
-    eroded = -F.max_pool2d(
-        -binary, kernel_size=2 * pad + 1, stride=1, padding=pad
-    )
+    eroded = -max_pool2d_exact(-binary, 2 * pad + 1, pad)
     ring = (dilated - eroded).squeeze(1).clamp(0.0, 1.0)  # (B,H,W)
     return ring
 

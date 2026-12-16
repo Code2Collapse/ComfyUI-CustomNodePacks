@@ -40,6 +40,11 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 log = logging.getLogger("MEC.MaskOps.AutoQ")
 
@@ -404,8 +409,7 @@ def polish_alpha(
         ay = F.pad(ay, (0, 0, 0, 1))
         ax = F.pad(ax, (0, 1, 0, 0))
         edge = (ax.abs() + ay.abs()).clamp(0, 1)
-        edge_band = F.max_pool2d(edge, kernel_size=band * 2 + 1,
-                                  stride=1, padding=band)
+        edge_band = max_pool2d_exact(edge, band * 2 + 1, band)
         edge_band = (edge_band > 0.05).float()
         gf_weight = (1.0 - snap) + snap * gmag
         a_snapped = a * (1.0 - gf_weight) + a_gf * gf_weight

@@ -13,6 +13,11 @@ from typing import Iterable, List, Optional
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 EXCLUDE_MODES = ("subtract", "add", "intersect", "difference")
 FINISH_MODES = ("auto", "hard_binary", "soft_alpha", "feathered_blend")
@@ -82,9 +87,9 @@ def expand(m: torch.Tensor, px: int) -> torch.Tensor:
     r = abs(px)
     x = m.unsqueeze(1)
     if px > 0:
-        x = F.max_pool2d(x, 2 * r + 1, 1, r)
+        x = max_pool2d_exact(x, 2 * r + 1, r)
     else:
-        x = -F.max_pool2d(-x, 2 * r + 1, 1, r)
+        x = -max_pool2d_exact(-x, 2 * r + 1, r)
     return x.squeeze(1)
 
 

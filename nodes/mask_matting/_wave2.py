@@ -19,6 +19,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 CROP_CHOICES = ("off", "on")
 BAND_CHOICES = ("off", "on")
@@ -173,7 +178,7 @@ class BoxCropSegmenter:
 # ── boundary band ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _grow(m: torch.Tensor, r: int) -> torch.Tensor:
-    return F.max_pool2d(m.unsqueeze(1), 2 * r + 1, 1, r).squeeze(1)
+    return max_pool2d_exact(m.unsqueeze(1), 2 * r + 1, r).squeeze(1)
 
 
 def band_fuse(seg_mask: torch.Tensor, matter_alpha: torch.Tensor, width: int,

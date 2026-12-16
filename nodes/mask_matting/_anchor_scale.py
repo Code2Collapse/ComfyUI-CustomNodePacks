@@ -18,6 +18,11 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 ANCHOR_POINTS = ("bottom centre of the mask (feet)", "centre of the mask", "custom (anchor_x / anchor_y)")
 ANCHOR_MODES = ("union (original + scaled)", "scaled only")
@@ -68,7 +73,7 @@ def scale_about(m_hw: torch.Tensor, scale: float, cx: float, cy: float) -> torch
 def _grow(m_bhw: torch.Tensor, r: int) -> torch.Tensor:
     if r <= 0:
         return m_bhw
-    return F.max_pool2d(m_bhw.unsqueeze(1), 2 * r + 1, 1, r).squeeze(1)
+    return max_pool2d_exact(m_bhw.unsqueeze(1), 2 * r + 1, r).squeeze(1)
 
 
 def _occluder_bhw(occ: torch.Tensor, B: int, H: int, W: int) -> torch.Tensor:

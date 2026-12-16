@@ -27,6 +27,11 @@ from typing import Any, Dict, Tuple
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 try:  # Stop button (no-op outside ComfyUI)
     from .._interrupt_check import check as _ic_check
@@ -55,7 +60,7 @@ def _box_mean(x: torch.Tensor, w: torch.Tensor, r: int) -> Tuple[torch.Tensor, t
 def motion_weight(mag_hw: torch.Tensor) -> torch.Tensor:
     """0..1 per pixel from the flow magnitude (px / frame), grown by MOTION_SPREAD."""
     k = 2 * MOTION_SPREAD + 1
-    m = F.max_pool2d(mag_hw.float()[None, None], k, stride=1, padding=MOTION_SPREAD)[0, 0]
+    m = max_pool2d_exact(mag_hw.float()[None, None], k, MOTION_SPREAD)[0, 0]
     return ((m - MOTION_LO) / (MOTION_HI - MOTION_LO)).clamp(0, 1)
 
 

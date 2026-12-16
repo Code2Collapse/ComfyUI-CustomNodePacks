@@ -91,6 +91,7 @@ except Exception as _reanchor_exc:  # noqa: BLE001 — any failure must not kill
         return None  # safe no-op cleanup
 from .utils import (
     apply_subject_preset,
+    max_pool2d_exact as _utils_mp,
     backend_first_root,
     bbox_from_mask,
     bbox_to_json,
@@ -531,7 +532,7 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
                 for _ in range(64):                               # grow every plane 7 px a step until each hole
                     if not bool(hole.any()) or not bool((grow > 0).any()):   # pixel is reached (never object 0
                         break                                     # by default: an unreached pixel stays empty)
-                    grow = torch.nn.functional.max_pool2d(grow[None], 15, 1, 7)[0]
+                    grow = _utils_mp(grow[None], 15, 7)[0]
                     best, near = grow.max(0)
                     got = hole & (best > 0)
                     for o in range(O):

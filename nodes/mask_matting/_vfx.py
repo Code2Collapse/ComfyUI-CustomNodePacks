@@ -32,6 +32,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 
 logger = logging.getLogger("MEC.MaskMatting.VFX")
@@ -176,8 +181,8 @@ def edge_inside_outside(alpha_bhw: torch.Tensor, edge_radius: int = 4
     bg = (a < 0.01).float()
     fg_padded = F.pad(fg, (r, r, r, r), mode="reflect")
     bg_padded = F.pad(bg, (r, r, r, r), mode="reflect")
-    fg_erode = -F.max_pool2d(-fg_padded, kernel_size=k, stride=1, padding=0)
-    bg_erode = -F.max_pool2d(-bg_padded, kernel_size=k, stride=1, padding=0)
+    fg_erode = -max_pool2d_exact(-fg_padded, k, 0)
+    bg_erode = -max_pool2d_exact(-bg_padded, k, 0)
     inside = fg_erode.squeeze(1).clamp(0, 1)
     outside = bg_erode.squeeze(1).clamp(0, 1)
     edge = (1.0 - inside - outside).clamp(0, 1)

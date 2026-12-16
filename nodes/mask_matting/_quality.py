@@ -19,6 +19,11 @@ from typing import Any, List
 
 import torch
 import torch.nn.functional as F
+try:                                                      # L9.547 perf: exact separable / GPU max pool
+    from .utils import max_pool2d_exact
+except Exception:                                         # standalone import (tests): same values
+    def max_pool2d_exact(x, kernel_size, padding=0):
+        return F.max_pool2d(x, kernel_size, 1, padding)
 
 MAX_SIDE = 384
 RING = 2          # ring width in reduced pixels
@@ -43,8 +48,8 @@ def colour_separation(alpha: Any, image: Any, thresh: float = 0.5) -> List[float
         img = F.interpolate(image[c0:c1, ..., :3].detach().float().cpu().movedim(-1, 1), size=(h, w), mode="area")
         m = F.interpolate(a[c0:c1].detach().float().cpu()[:, None], size=(h, w), mode="area") > thresh
         mf = m.float()
-        dil = F.max_pool2d(mf, k, 1, RING) > 0.5
-        ero = (1.0 - F.max_pool2d(1.0 - mf, k, 1, RING)) > 0.5
+        dil = max_pool2d_exact(mf, k, RING) > 0.5
+        ero = (1.0 - max_pool2d_exact(1.0 - mf, k, RING)) > 0.5
         inner = m & ~ero
         outer = dil & ~m
         for i in range(c1 - c0):
