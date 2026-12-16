@@ -503,9 +503,9 @@ def _compute_mask_quality(image: torch.Tensor, mask: torch.Tensor) -> dict:
             flat = g.flatten()
             p99 = float(flat.kthvalue(max(1, int(0.99 * flat.numel()))).values.item())
             strong = g > max(0.25 * p99, 1e-6)
-            near_edge = F.max_pool2d(strong.float()[None, None], 5, stride=1, padding=2)[0, 0] > 0.5
+            near_edge = max_pool2d_exact(strong.float()[None, None], 5, 2)[0, 0] > 0.5   # L9.547 perf: exact, GPU
             mb = m > 0.5
-            boundary = mb & ~(-F.max_pool2d(F.pad(-mb.float()[None, None], (1, 1, 1, 1), mode="replicate"), 3, stride=1)[0, 0] > 0.5)   # frame edge is no boundary
+            boundary = mb & ~(-max_pool2d_exact(F.pad(-mb.float()[None, None], (1, 1, 1, 1), mode="replicate"), 3, 0)[0, 0] > 0.5)   # frame edge is no boundary
             nb = int(boundary.sum())
             edge_iou[i] = ((boundary & near_edge).sum().item() / nb) if nb > 0 else 0.0
 
@@ -948,7 +948,7 @@ _AUTO_FIX = (("over_segmented", "invert"), ("interior_holes", "fill_holes"), ("f
 
 
 def _dilate(m, r):
-    return F.max_pool2d(m.unsqueeze(1), 2 * r + 1, stride=1, padding=r).squeeze(1)
+    return max_pool2d_exact(m.unsqueeze(1), 2 * r + 1, r).squeeze(1)
 
 
 def _erode(m, r):
