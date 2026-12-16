@@ -1049,7 +1049,7 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
                 if B > 1 and onyx:
                     n_neg = sum(1 for o in sel.objects if o.polarity == "pos"
                                 for _x, _y, l in o.points if l == 0)
-                    if n_neg:
+                    if n_neg and _picks.neg_point_cuts(sel, 1, 1) is None:   # else tracked as cuts (triage #6)
                         notes.append(f"{n_neg} take-away point(s) on the pick frame {sel.frame} steer the seed on "
                                      "that frame only; the tracker does not keep them out later. For a region that "
                                      "enters later (e.g. a face) use a cut (Alt-click), which is tracked and cut on "
@@ -2213,6 +2213,19 @@ class MaskOpsMEC:
                 notes.append("the subject is seeded from the viewer's own pick mask" if _cs["hero"] is not None else
                              f"the subject is seeded as the viewer showed it: subject minus {len(_cs['cuts'])} cut "
                              "part(s), each detected on its own")
+            # L9.547 owner triage #6: take-away points on the pick frame are tracked as cuts and kept out on every frame
+            _npc = (_picks.neg_point_cuts(sel, W, H, start)
+                    if (_onyx and not _segment and _cs is None and stop - start > 1) else None)
+            if _npc is not None:
+                _seed = dict(args.get("_seed_edits") or {})
+                key = (1, int(_npc["frame"]))
+                base = _seed.get(key) or {"pos": _npc["pos"], "neg": _npc["neg"], "boxes": _npc["boxes"],
+                                          "strokes": [], "neg_boxes": []}
+                _seed[key] = {**base, "cuts": list(base.get("cuts") or []) + _npc["cuts"]}
+                args["_seed_edits"] = _seed
+                notes.append(f"{len(_npc['cuts'])} take-away point(s) on frame {sel.frame} are tracked as cut "
+                             "part(s) and kept out on every frame (a cut that would swallow the subject is dropped; "
+                             "see info.onyx.cut_tracking)")
             if first > 0 and str(args.get("tracking_direction")) == "forward":
                 args["tracking_direction"] = "bidirectional"
                 notes.append(f"tracking_direction forward -> bidirectional: the subject was picked on frame "

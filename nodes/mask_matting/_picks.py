@@ -911,6 +911,37 @@ def cut_seed(p: Picks, width: int, height: int, frame_offset: int = 0) -> Option
             "frame": max(0, int(p.frame) - int(frame_offset))}
 
 
+# ── L9.547 owner triage #6: take-away points kept out on EVERY frame, not only the pick frame ─────────────────────
+
+def neg_point_cuts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Optional[Dict[str, Any]]:
+    """The subject's pick-frame seed with each take-away point as a cut, or None.
+
+    Before: a take-away point on the subject only steered SAM's seed on the pick frame; the tracker never saw it again,
+    so a region that entered later (the owner's face, cropped on frame 0, in from about frame 48) was masked. Each
+    such point now becomes a point cut - detected on its own, guarded against swallowing the subject
+    (_onyx_pipeline.cut_masks), tracked as its own object and subtracted on every frame (P0CUT), the way an
+    Alt-click cut already was. Only for a v2 selection with exactly ONE positive object marked on the pick frame
+    (the scene numbers it 1); several subjects keep the old behaviour. Plain data (fingerprintable)."""
+    if p.version != 2:
+        return None
+    pos_objs = [o for o in p.objects if o.polarity == "pos" and _keep_marks(_marks_on(o, p.frame, p.frame))]
+    if len(pos_objs) != 1:
+        return None
+    m = _marks_on(pos_objs[0], p.frame, p.frame)
+    negs = [(x, y) for x, y, l in m.points if l == 0]
+    if not negs:
+        return None
+    W, H = float(width), float(height)
+
+    def px(x: float, y: float) -> List[float]:
+        return [float(min(W - 1.0, x * W)), float(min(H - 1.0, y * H))]
+    return {"pos": [px(x, y) for x, y, l in m.points if l == 1], "neg": [px(x, y) for x, y in negs],
+            "boxes": [[int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+                      for b, l in m.boxes if l == 1],
+            "cuts": [{"pt": px(x, y), "box": None, "rle": None} for x, y in negs],
+            "frame": max(0, int(p.frame) - int(frame_offset))}
+
+
 # ── L9.547 carry: a seed frame's paint / erase / negative boxes reach the TRACKER (not only the finished matte) ────
 
 def seed_edits(p: Picks, width: int, height: int, frame_offset: int, frames: int,
