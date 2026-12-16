@@ -10,6 +10,11 @@ the frame) is cropped from the plate, LETTERBOXED onto a 1024 x 768 canvas (scal
 filled with the mean colour = 0 after normalising; the processor's own resize squashes the aspect and is not used),
 run in chunks of 4 crops, soft-maxed over the 29 classes, sliced back to the pasted region and resized to the crop.
 Measured before this item: whole-frame inference misses small background people, a tight per-subject crop finds them.
+L9.568: a subject plane holding several separated figures (8-connected components; specks under 2 % of the
+largest merge into the nearest figure; at most 16 figures) is cropped per figure for the PART LAYERS, so each
+figure gets its own crop resolution; one figure = the old single crop. The geometry pass keeps one crop per object
+and one clip-wide depth range per object (per-figure depth via box tracking was not reliable, L9.568 scope cut); it
+only warns in its info when an object holds several figures.
 
 Layer for class c (1..28) = subject_alpha * p_c; ``<label>/Other`` = subject_alpha * p_0 (what the model does not call
 a body part) plus the subject's alpha outside the crop - so one subject's layers sum to its alpha (Cryptomatte
@@ -93,6 +98,19 @@ MARGIN = 0.12                   # bbox grown by this share of its side, each sid
 MIN_SIDE = 64                   # crop side at least this many pixels (clamped to the frame)
 CHUNK = 4                       # crops per forward pass
 MEM_LIMIT_BYTES = 6 * 1024 ** 3
+# L9.568: one object's plane holding several separated figures (a merged "person:4" object, one object for a crowd)
+# is cropped per figure: 8-connected components of > PRESENCE; a component below FIG_MIN_FRAC of the object's largest
+# one is no figure (merged into the nearest kept one); at most FIG_MAX figures per object and frame (the smaller rest
+# merge into the nearest kept one). One figure = the old single crop (bit-identical).
+FIG_MIN_FRAC = 0.02
+FIG_MAX = 16
+#: float32-plane equivalents per subject and frame the part layers' split bookkeeping can hold besides the layers:
+#: figure masks (bool, inside their margin-grown boxes: <= (1 + 2 * MARGIN)^2 x the figures' areas, typically under
+#: 2 bytes / px) + ``outside`` (bool, 1 byte / px) -> <= 4 bytes / px = 1 plane in the common case. Not a hard bound:
+#: FIG_MAX heavily overlapping margin boxes can hold more. _figure_split's one-frame temporaries (labels int32,
+#: nearest-index int64 x 2, distances float64 of the object's bbox) add FIG_FRAME_PLANES once, not per frame.
+FIG_PLANES = 1
+FIG_FRAME_PLANES = 9
 
 
 def appended_inputs():
@@ -321,8 +339,10 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
     return planes, _cryptomatte.unique_names(labels)
 
 
-def _check_memory(n_layers: int, B: int, H: int, W: int) -> None:
-    need = int(n_layers) * int(B) * int(H) * int(W) * 4
+def _check_memory(n_layers: int, B: int, H: int, W: int, S: int = 0) -> None:
+    """Estimate of the parts pass: the n_layers float32 planes per frame + (L9.568) FIG_PLANES per subject and frame
+    for the figure split's masks / ``outside`` and its one-frame temporaries (see FIG_PLANES: an estimate)."""
+    need = (int(n_layers) + FIG_PLANES * int(S)) * int(B) * int(H) * int(W) * 4 + FIG_FRAME_PLANES * int(H) * int(W) * 4
     if need > MEM_LIMIT_BYTES:
         raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
                          f"{need / 1024 ** 3:.1f} GiB (limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow "
@@ -341,6 +361,103 @@ def _frame_rgb(image: torch.Tensor, b: int, H: int, W: int) -> torch.Tensor:
 def _dev_dtype(device=None):
     dev = torch.device(device) if device is not None else _device()
     return dev, (torch.float16 if dev.type == "cuda" else torch.float32)
+
+
+def _figure_components(plane_hw: torch.Tensor):
+    """L9.568: the figure rule shared by the part-layer split and the geometry warning -> None when the plane is one
+    figure (or empty, or scipy is absent), else (pixels > 0 [H,W] bool, their bbox (y0, y1, x0, x1), the bbox's
+    8-connected component labels of > PRESENCE, the component count, the kept components largest first: at least
+    FIG_MIN_FRAC of the largest, at most FIG_MAX, at least 2)."""
+    m = plane_hw > PRESENCE
+    if not bool(m.any()):
+        return None
+    try:
+        from scipy import ndimage  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover - scipy ships with ComfyUI's requirements
+        return None
+    anyp = plane_hw > 0
+    rows = torch.nonzero(anyp.any(1)).flatten()
+    cols = torch.nonzero(anyp.any(0)).flatten()
+    ry0, ry1, rx0, rx1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    lab, n = ndimage.label(m[ry0:ry1, rx0:rx1].numpy(), structure=np.ones((3, 3), dtype=bool))
+    if n < 2:
+        return None
+    areas = np.bincount(lab.ravel(), minlength=n + 1)[1:]
+    order = np.argsort(-areas, kind="stable")
+    keep = [int(i) for i in order if areas[i] >= FIG_MIN_FRAC * float(areas[order[0]])][:FIG_MAX]
+    if len(keep) < 2:
+        return None
+    return anyp, (ry0, ry1, rx0, rx1), lab, n, keep
+
+
+def figure_count(plane_hw: torch.Tensor) -> int:
+    """L9.568: how many separate figures one subject plane holds in one frame (the part-layer split's rule, no
+    inference, no masks): 0 = empty, 1 = one figure (or scipy absent), else 2..FIG_MAX."""
+    comp = _figure_components(plane_hw)
+    if comp is not None:
+        return len(comp[4])
+    return 1 if bool((plane_hw > PRESENCE).any()) else 0
+
+
+def _figure_split(plane_hw: torch.Tensor):
+    """L9.568: -> None when the plane is one figure (the old single crop), else ([(crop box, figure mask inside
+    the box)] largest figure first, outside) with ``outside`` a [H,W] bool of the plane's pixels (> 0) that lie
+    outside their own figure's crop (None when there are none). Every pixel > 0 belongs to exactly one figure (the
+    nearest kept component), so the figures' masks are disjoint and cover the plane. Needs scipy (absent = no split)."""
+    comp = _figure_components(plane_hw)
+    if comp is None:
+        return None
+    anyp, (ry0, ry1, rx0, rx1), lab, n, keep = comp
+    from scipy import ndimage  # type: ignore[import-not-found]  # present: _figure_components imported it
+    remap = np.zeros(n + 1, dtype=np.int32)
+    remap[np.asarray(keep) + 1] = np.arange(1, len(keep) + 1, dtype=np.int32)
+    kl = remap[lab]                                           # 1..K = kept figure, 0 = speck / background
+    _, (iy, ix) = ndimage.distance_transform_edt(kl == 0, return_indices=True)
+    fig = torch.from_numpy(kl[iy, ix].astype(np.int64))       # nearest kept figure for every pixel of the bbox
+    sub_any = anyp[ry0:ry1, rx0:rx1]
+    fig[~sub_any] = 0
+    H, W = int(plane_hw.shape[-2]), int(plane_hw.shape[-1])
+    figs = []
+    inside = torch.zeros((H, W), dtype=torch.bool)
+    for f in range(1, len(keep) + 1):
+        fm = torch.zeros((H, W), dtype=torch.bool)
+        fm[ry0:ry1, rx0:rx1] = fig == f
+        box = crop_box(plane_hw * fm)
+        if box is None:                                       # cannot happen: a kept component is > PRESENCE
+            continue
+        y0, y1, x0, x1 = box
+        loc = fm[y0:y1, x0:x1].clone()
+        inside[y0:y1, x0:x1] |= loc
+        figs.append((box, loc))
+    outside = anyp & ~inside
+    return figs, (outside if bool(outside.any()) else None)
+
+
+def _plane_jobs(plane_hw: torch.Tensor, b: int, s: int, box, outside: Optional[dict] = None,
+                split: Optional[dict] = None) -> list:
+    """L9.568: the jobs of one present subject plane in one frame: the old ``(b, s, box)`` when it is one figure,
+    else one ``(b, s, figure box, figure mask inside the box)`` per figure (``outside[(b, s)]`` = its pixels outside
+    their own figure's crop, ``split[s]`` = the most figures seen in one frame)."""
+    fs = _figure_split(plane_hw)
+    if fs is None:
+        return [(b, s, box)]
+    figs, out = fs
+    if outside is not None and out is not None:
+        outside[(b, s)] = out
+    if split is not None:
+        split[s] = max(int(split.get(s, 0)), len(figs))
+    return [(b, s, fb, fm) for fb, fm in figs]
+
+
+def _split_info(info: dict, split: dict, labels: Sequence[str], what: str) -> None:
+    """L9.568: report the figure split in the info dict (only when it happened; otherwise info is unchanged)."""
+    if not split:
+        return
+    info["figures_split"] = {labels[s] if s < len(labels) else f"obj{s + 1}": n for s, n in sorted(split.items())}
+    n = max(split.values())
+    info["note"] = (f"{info.get('note', '')}; split {n} figures (an object holding separated figures is cropped "
+                    f"per figure, at most {FIG_MAX}; specks under {FIG_MIN_FRAC:.0%} of the largest merge into the "
+                    f"nearest figure){what}")
 
 
 def _subject_jobs(planes: torch.Tensor) -> List[Tuple[int, int, Tuple[int, int, int, int]]]:
@@ -387,7 +504,8 @@ def _run_jobs(image, jobs, H, W, load, repo, dev, dtype, keep_model_loaded, forw
             _ic_check()                                      # Stop at the next chunk boundary
             chunk = jobs[c0:c0 + n]
             canv, regions = [], []
-            for b, s, (y0, y1, x0, x1) in chunk:
+            for job in chunk:
+                b, (y0, y1, x0, x1) = job[0], job[2]                # L9.568: a figure job has a 4th element
                 if b not in frame_cache:
                     frame_cache.clear()                      # at most one plate frame kept
                     frame_cache[b] = _frame_rgb(image, b, H, W)
@@ -461,10 +579,12 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
     S, B, H, W = (int(x) for x in planes.shape)
     cls_keep = list(sel_ids) + ([0] if keep_other else [])        # class 0 = the Other layer
     K = len(cls_keep)
-    _check_memory(S * K, B, H, W)
+    _check_memory(S * K, B, H, W, S)
     layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
     k_other = K - 1 if keep_other else None
     jobs = []
+    outside: Dict[Tuple[int, int], torch.Tensor] = {}
+    split: Dict[int, int] = {}
     for b in range(B):
         for s in range(S):
             box = crop_box(planes[s, b])
@@ -472,7 +592,10 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
                 if k_other is not None:
                     layers[s, k_other, b] = planes[s, b]       # faint leftovers (<= 0.02): the Other layer
                 continue
-            jobs.append((b, s, box))
+            jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
+    if k_other is not None:                                   # L9.568: split figures' alpha outside their crops
+        for (b, s), out in outside.items():
+            layers[s, k_other, b] += planes[s, b] * out
     dev, dtype = _dev_dtype(device)
     sel_idx = torch.tensor(cls_keep, dtype=torch.long)
     dom = torch.zeros((S, K), dtype=torch.long)                   # top-class pixel counts per subject and layer
@@ -481,12 +604,19 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         return model(pixel_values=x).logits
 
     def _consume(job, region_map):
-        b, s, (y0, y1, x0, x1) = job
+        b, s, (y0, y1, x0, x1) = job[:3]
         prob = torch.softmax(region_map.float(), dim=0)
         prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
         prob = _floor_probs(prob)
         sub = planes[s, b]
         top = prob.argmax(0)
+        if len(job) > 3:                                      # L9.568: one figure of a split subject plane
+            fsub = sub[y0:y1, x0:x1] * job[3]                 # figures are disjoint: their layers add up
+            inside = fsub > PRESENCE
+            for k, c in enumerate(cls_keep):
+                dom[s, k] += int(((top == c) & inside).sum())
+            layers[s, :, b, y0:y1, x0:x1] += fsub[None] * prob.index_select(0, sel_idx)
+            return
         inside = sub[y0:y1, x0:x1] > PRESENCE
         for k, c in enumerate(cls_keep):
             dom[s, k] += int(((top == c) & inside).sum())
@@ -522,6 +652,7 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
             "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [], "note": NOTE,
             "ghost_layers_dropped": {labels[si]: [OTHER if cls_keep[k] == 0 else CLASSES[cls_keep[k]] for k in ks]
                                      for si, ks in dropped.items() if ks}}
+    _split_info(info, split, labels, "")
     return part, names, info
 
 
@@ -770,6 +901,7 @@ def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size
     S, B, H, W = (int(x) for x in planes.shape)
     _check_geo_memory(B, H, W, S, len(tasks))
     jobs = _subject_jobs(planes)
+    figs = _figures_per_object(planes, jobs)                      # L9.568: warning only, the crops are unchanged
     has_job = torch.zeros((S, B), dtype=torch.bool)
     for b, s, _box in jobs:
         has_job[s, b] = True
@@ -814,7 +946,32 @@ def run_geometry(image, alpha, object_alphas, object_labels, layers_choice, size
     info = {"model": z, "layers": str(layers_choice), "repos": repos, "licence": LICENCE, "subjects": labels,
             "frames": B, "crops": len(jobs) * len(tasks), "seconds": round(time.time() - t0, 3),
             "z_min_m": None, "z_max_m": None, "exr": [], "note": GEO_NOTE}
+    _figures_warning(info, figs, labels)
     return maps["normals"], maps["pointmap"], union, covered, info, owner
+
+
+def _figures_per_object(planes: torch.Tensor, jobs) -> Dict[int, int]:
+    """L9.568: {subject index: the most separate figures it holds in one frame} for the subjects holding more than
+    one figure in any frame (figure_count on each frame with a crop; no inference)."""
+    most: Dict[int, int] = {}
+    for b, s, _box in jobs:
+        n = figure_count(planes[s, b])
+        if n > 1:
+            most[s] = max(most.get(s, 0), n)
+    return most
+
+
+def _figures_warning(info: dict, figs: Dict[int, int], labels: Sequence[str]) -> None:
+    """L9.568: when an object holds several separate figures, say in the geometry info that its depth is one
+    clip-wide range over all of them (info unchanged otherwise)."""
+    if not figs:
+        return
+    names = {s: labels[s] if s < len(labels) else f"obj{s + 1}" for s in figs}
+    info["figures_per_object"] = {names[s]: n for s, n in sorted(figs.items())}
+    msgs = [f"{names[s]} holds up to {n} separate figures: depth is normalised over the whole object, so near/far "
+            "between those people is not meaningful (Sapiens2 depth is not comparable across people); use one "
+            "object per person for per-person depth" for s, n in sorted(figs.items())]
+    info["note"] = f"{info.get('note', '')}; WARNING: " + "; ".join(msgs)
 
 
 def _depth_range(z, sel, present):
