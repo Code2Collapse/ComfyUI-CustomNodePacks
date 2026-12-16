@@ -180,8 +180,30 @@ def _no_progress(fraction: float) -> None:
 _QC_GPU_BYTES = 1 << 30
 
 
+_VRAM_MARGIN = 1 << 30        # L9.562 review 2: always leave this much VRAM free for the rest of the graph
+
+
+def _free_vram_bytes() -> Optional[int]:
+    """Free VRAM on ComfyUI's device incl. torch's reusable cache (comfy's get_free_memory), None when unknown."""
+    try:
+        import comfy.model_management as mm
+        return int(mm.get_free_memory(mm.get_torch_device()))
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        try:
+            return int(torch.cuda.mem_get_info()[0]) if torch.cuda.is_available() else None
+        except Exception:  # noqa: BLE001
+            return None
+
+
 def _chunk_frames(h: int, w: int, bytes_per_px: int, budget: Optional[int] = None) -> int:
-    return max(1, int((_QC_GPU_BYTES if budget is None else budget) // max(1, h * w * bytes_per_px)))
+    """Frames per GPU upload: ``budget`` bytes (default _QC_GPU_BYTES, capped by the free VRAM minus _VRAM_MARGIN so a
+    busy card is not pushed into an OOM or the driver's slow system-memory fallback); at least one frame."""
+    if budget is None:
+        budget = _QC_GPU_BYTES
+        free = _free_vram_bytes()
+        if free is not None:
+            budget = min(budget, max(0, free - _VRAM_MARGIN))
+    return max(1, int(budget // max(1, h * w * bytes_per_px)))
 
 
 def edge_band(coarse_bhw: torch.Tensor, radius: int) -> torch.Tensor:
@@ -356,33 +378,6 @@ _CELL_NAMES = (("top-left", "top-centre", "top-right"), ("middle-left", "centre"
 HARD_TRACK_GREY = 12.0
 
 
-def _flows(gray: np.ndarray, ts: Sequence[int], tick: Callable[[int], None] = _no_tick) -> Dict[int, Any]:
-    """{t: Farneback flow of the pair (t-1, t)} for every t, on up to FLOW_THREADS threads. Each flow is the same call
-    as before, so the same numbers; Stop is checked as each pair finishes."""
-    out: Dict[int, Any] = {}
-    ts = list(ts)
-    workers = max(1, min(FLOW_THREADS, len(ts)))
-    if workers == 1:
-        for t in ts:
-            ic_check()
-            out[t] = _flow(gray[t - 1], gray[t])
-            tick(1)
-        return out
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {t: ex.submit(_flow, gray[t - 1], gray[t]) for t in ts}
-        try:
-            for t in ts:
-                ic_check()
-                out[t] = futs[t].result()
-                tick(1)
-        except BaseException:
-            for f in futs.values():
-                f.cancel()
-            raise
-    return out
-
-
 #: L9.562: Farneback pairs measured at once (OpenCV releases the GIL during the call); review: at most 4 in flight
 #: (each flow is ~3 MB at 640 px; the 48 the first version held were ~157 MB)
 FLOW_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
@@ -487,17 +482,18 @@ def colour_agreement(plate: torch.Tensor, alpha: torch.Tensor, ts: Optional[Sequ
                 tick(n - used)
 
         log.warning("[viewer] QC colour agreement: GPU out of memory, measuring on the CPU")
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        prev = os.environ.get("C2C_COLOUR_BAND_GPU")
-        os.environ["C2C_COLOUR_BAND_GPU"] = "0"                # predict() itself picks its device by this switch
-        try:
-            return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
-        finally:
-            if prev is None:
-                os.environ.pop("C2C_COLOUR_BAND_GPU", None)
-            else:
-                os.environ["C2C_COLOUR_BAND_GPU"] = prev
+    # after the except block (its traceback held the failed chunk's tensors), so the cache really empties
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    prev = os.environ.get("C2C_COLOUR_BAND_GPU")
+    os.environ["C2C_COLOUR_BAND_GPU"] = "0"                    # predict() itself picks its device by this switch
+    try:
+        return _colour_agreement(plate, alpha, ts, tick_rest, predict, alpha.device)
+    finally:
+        if prev is None:
+            os.environ.pop("C2C_COLOUR_BAND_GPU", None)
+        else:
+            os.environ["C2C_COLOUR_BAND_GPU"] = prev
 
 
 def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
@@ -529,7 +525,9 @@ def _colour_agreement(plate, alpha, ts, tick, predict, dev) -> Dict[str, Any]:
             if p is None:
                 continue
             a_cm, w, _ = p
-            got.append((t, w.sum(), (w * (a - a_cm).abs()).sum()))
+            # the maps come back and are summed on the CPU in float32, exactly as before L9.562 (a CUDA reduction
+            # sums in another order: last-digit differences could flip agreement_outlier; review 2)
+            got.append((t, w.cpu().sum(), (w * (a - a_cm).abs()).cpu().sum()))
         del a_all, p_all, tris
     per, wsum, esum = [], 0.0, 0.0
     if got:
@@ -634,12 +632,15 @@ def measure(plate: torch.Tensor, alpha: torch.Tensor, coarse: Optional[torch.Ten
         if c.shape[0] == 1 and B > 1:
             c = c.expand(B, -1, -1)
     dev = _qc_device(a)
+    oom = False
     try:
         band, cv, ed = _band_numbers(a, c, radius, dev)
     except RuntimeError as exc:                       # OOM on the GPU: the same numbers on the CPU
         if dev is None or not is_gpu_oom(exc):
             raise
         log.warning("[viewer] QC band: GPU out of memory, measuring on the CPU")
+        oom = True
+    if oom:                                           # after the except block, so the cache really empties
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         dev = None

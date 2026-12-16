@@ -992,9 +992,31 @@ def _no_tf32():
                 pass
 
 
-def _gpu_chunk_frames(H: int, W: int, aH: int, aW: int) -> int:
+def _free_vram_bytes(dev) -> int | None:
+    """Free VRAM on ``dev`` incl. torch's own reusable cache (comfy's get_free_memory), None when unknown."""
+    try:
+        import comfy.model_management as mm
+        return int(mm.get_free_memory(dev))
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        try:
+            return int(torch.cuda.mem_get_info(dev)[0])
+        except Exception:  # noqa: BLE001
+            return None
+
+
+_VRAM_MARGIN = 1 << 30        # L9.562 review 2: always leave this much VRAM free for the rest of the graph
+
+
+def _gpu_chunk_frames(H: int, W: int, aH: int, aW: int, dev=None) -> int:
+    """Frames per GPU chunk: _ANALYZE_GPU_BYTES, capped by the VRAM actually free (minus _VRAM_MARGIN) so a busy card
+    is never pushed into an OOM or the driver's slow system-memory fallback; 0 = not even one frame fits (use the CPU)."""
     per = H * W * 4 * 4 + aH * aW * 4 * 24
-    return max(1, min(_ANALYZE_CHUNK, int(_ANALYZE_GPU_BYTES // max(1, per))))
+    budget = _ANALYZE_GPU_BYTES
+    if dev is not None and getattr(dev, "type", "") == "cuda":
+        free = _free_vram_bytes(dev)
+        budget = 0 if free is None else min(budget, max(0, free - _VRAM_MARGIN))
+    n = int(budget // max(1, per))
+    return 0 if n < 1 else min(_ANALYZE_CHUNK, n)
 
 
 def _analyze_chunk(image_a: torch.Tensor, mask_a: torch.Tensor, rw: int, dark_t: float, blur_t: float):
@@ -1366,7 +1388,9 @@ class MaskFailureExplainerMEC:
             # L9.562: a CPU clip runs on the GPU in VRAM-budgeted chunks (results come back to the clip's device);
             # an OOM finishes the clip on the CPU. One progress step per chunk, Stop checked per chunk and per frame.
             gdev = _analysis_device(image)
-            step = _gpu_chunk_frames(H, W, aH, aW) if gdev is not None else _ANALYZE_CHUNK
+            step = _gpu_chunk_frames(H, W, aH, aW, gdev) if gdev is not None else _ANALYZE_CHUNK
+            if gdev is not None and step < 1:                  # not one frame fits in the free VRAM: the CPU
+                gdev, step = None, _ANALYZE_CHUNK
             # L9.562 review: at least ~_PROGRESS_STEPS chunks, so a short clip moves the bar while it is analysed
             # (every metric is per frame: the chunk size never changes a number)
             cpu_step = max(1, min(_ANALYZE_CHUNK, -(-B // _PROGRESS_STEPS)))
@@ -1416,8 +1440,10 @@ class MaskFailureExplainerMEC:
                         logging.getLogger(__name__).warning(
                             "[MaskFailure] GPU out of memory at frames %d-%d: finishing on the CPU", s0, s1 - 1)
                         gdev = None
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
+                    # after the except block: its traceback (holding the failed chunk's tensors) is gone, so the
+                    # cache really empties (L9.562 review 2)
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
                 for k, v in zip(cols, metrics):
                     cols[k].append(v)
                 mq_parts.append(mq_c)
