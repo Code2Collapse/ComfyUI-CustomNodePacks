@@ -8,7 +8,10 @@
        "micro_scale": str (MICRO_TEXTURE_SCALES), "include_jaw": bool, "include_mouth": bool,
      Face Landmarks inputs, optional: "face_finder", "max_faces", "passes", "landmark_set", "point_size",
        "finder_confidence", and any control widget by its node name (e.g. "expression_control_render");
-     "output": "landmark_image" (default) | "overlay"}
+     "output": "landmark_image" (default) | "overlay" | "face_mask"}
+       face_mask (L9.575, appended): the node's face_mask output as a grey PNG (white = mask). mask_part,
+       mask_parts_custom and creature_* change face_mask; landmark_image / overlay change only with
+       creature_deform_landmarks = true, or overlay with mask_preview = "tint overlay" | "outline on overlay".
     -> 200 image/png, headers X-C2C-Render-Ms (float ms), X-C2C-Faces (int), X-C2C-Width, X-C2C-Height
     -> 4xx/5xx JSON {"ok": false, "code", "error", "fix": {"widget", "action": "focus"|"set_widget", "label", "value"}}
 
@@ -41,7 +44,7 @@ RENDER_ALIASES = {
     "include_mouth": "expression_include_mouth",
 }
 CORE = ("face_finder", "max_faces", "passes", "landmark_set", "point_size", "finder_confidence", "confident_pct")
-OUTPUTS = ("landmark_image", "overlay")
+OUTPUTS = ("landmark_image", "overlay", "face_mask")      # face_mask appended L9.575
 
 
 class PreviewError(ValueError):
@@ -156,8 +159,8 @@ def node_kwargs(body: dict) -> Tuple[dict, str]:
         kw["appearance_line_width"] = lw
     output = body.get("output", OUTPUTS[0])
     if output not in OUTPUTS:
-        raise PreviewError(400, "bad_value", "output must be landmark_image or overlay.", "output", "set_widget",
-                           "Show landmark_image", OUTPUTS[0])
+        raise PreviewError(400, "bad_value", "output must be landmark_image, overlay or face_mask.", "output",
+                           "set_widget", "Show landmark_image", OUTPUTS[0])
     kw["allow_download"] = False
     kw["track_video"] = False
     return kw, output
@@ -177,7 +180,8 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
     image = torch.from_numpy(rgb.astype(np.float32) / 255.0)[None]
     with _lock:
         try:
-            res = FacepointsLandmarksC2C().run(image, **kw)
+            with torch.inference_mode():              # L9.575: the mode ComfyUI runs the node in (execution.py)
+                res = FacepointsLandmarksC2C().run(image, **kw)
         except (TypeError, ValueError) as exc:
             raise PreviewError(400, "bad_value", str(exc), "", label="Check the settings")
         except FileNotFoundError as exc:
@@ -189,8 +193,10 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
                 raise PreviewError(409, "no_weights", text, "allow_download", "set_widget",
                                    "Allow the download on the node", True)
             raise PreviewError(500, "failed", text, "", label="See ComfyUI's log")
-    out = res[1] if output == "landmark_image" else res[2]
-    arr = np.clip(out[0].cpu().numpy() * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    out = {"landmark_image": res[1], "overlay": res[2], "face_mask": res[3]}[output]
+    arr = np.clip(out[0].float().cpu().numpy() * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    if arr.ndim == 2:                                       # face_mask (H, W) -> grey RGB
+        arr = np.repeat(arr[:, :, None], 3, axis=2)
     ok, png = cv2.imencode(".png", np.ascontiguousarray(arr[:, :, ::-1]))
     if not ok:
         raise PreviewError(500, "failed", "PNG encode failed.", "", label="See ComfyUI's log")

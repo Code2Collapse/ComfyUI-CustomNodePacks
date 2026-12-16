@@ -4,6 +4,10 @@
 # Changes for ComfyUI-CustomNodePacks (L9.199): several faces go through the network as ONE batch
 # (forward_many / detect_many; the per-face maths is upstream's, the single-face API is kept); the device and the
 # model are handed in by the node (ComfyUI's device, a cached release); to(device) for offloading.
+# L9.575: loading, to(device) and the forward run under torch.inference_mode(), whatever mode the caller is in. ComfyUI
+# runs nodes under inference_mode, the live-preview route did not: a release moved in one mode and moved again in the
+# other left Parameters whose .data was swapped across modes, and Refine's `self.emb.weight[None]` then raised
+# "Inference tensors do not track version counter." (HTTP 500 on /c2c/facepoints/preview after a queued run).
 """Inference: the released model on faces -> 620 GNM points with std, and the 68 / 98 sets."""
 
 # The deployment contract: a square box (x0, y0, side) in image px -> warpAffine to res x res
@@ -41,7 +45,8 @@ class Detector:
 
     def __init__(self, model_dir, device=None, loaded=None):
         self.device = str(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-        self.net, self.side, self.side_rf, self.config = loaded or load_release(model_dir, self.device)
+        with torch.inference_mode():                     # L9.575: the weights are inference tensors in every mode
+            self.net, self.side, self.side_rf, self.config = loaded or load_release(model_dir, self.device)
         self.cls = np.array(self.config["classes"])
         self.res = int(self.config["input_px"])
         self.std_factor = float(self.config["std_factor"])
@@ -51,9 +56,10 @@ class Detector:
     def to(self, device):
         """Move the network (and its side heads) to `device`; returns self."""
         self.device = str(device)
-        self.net.to(device)
-        for m in (*self.side.values(), *self.side_rf.values()):
-            m.to(device)
+        with torch.inference_mode():                     # L9.575: never swap .data across modes
+            self.net.to(device)
+            for m in (*self.side.values(), *self.side_rf.values()):
+                m.to(device)
         return self
 
     def crop(self, image_bgr, box):
@@ -73,7 +79,7 @@ class Detector:
         x = torch.stack([self.crop(im, b) for im, b in zip(images_bgr, boxes, strict=True)]).to(self.device)
         kind = self.device.split(":")[0]
         outs = []
-        with torch.no_grad(), torch.autocast(kind, dtype=torch.float16, enabled=kind == "cuda"):
+        with torch.inference_mode(), torch.autocast(kind, dtype=torch.float16, enabled=kind == "cuda"):
             points, shared, maps = self.net.run(x)
             o = points.float().cpu().numpy()
             sides = {}
