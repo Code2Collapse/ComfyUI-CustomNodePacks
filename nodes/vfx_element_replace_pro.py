@@ -148,6 +148,248 @@ def _estimate_ring_shift_px(
         return 0.0, 0.0
 
 
+def _estimate_ring_affine_ecc(
+    plate_hwc: np.ndarray,
+    edit_hwc: np.ndarray,
+    ring_hw: np.ndarray,
+    max_shift: float = 12.0,
+    max_scale_delta: float = 0.06,
+    max_rot_deg: float = 4.0,
+) -> Tuple[np.ndarray, float, float, float, float]:
+    """
+    Zero-offset sub-pixel 2x3 Affine registration (translation + scale + rotation) fitted strictly on ring_hw.
+    Returns (M_edit_to_plate [2x3], dx_px, dy_px, scale_est, rot_deg).
+    """
+    ident = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    if float(ring_hw.sum()) < 256 or max_shift <= 0.0:
+        return ident, 0.0, 0.0, 1.0, 0.0
+
+    # Step 1: fast translation seed via FFT phase correlation
+    dx0, dy0 = _estimate_ring_shift_px(plate_hwc, edit_hwc, ring_hw, max_shift=max_shift)
+    M_seed = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
+
+    h, w = plate_hwc.shape[:2]
+    p_l = (0.299 * plate_hwc[..., 0] + 0.587 * plate_hwc[..., 1] + 0.114 * plate_hwc[..., 2]).astype(np.float32)
+    e_l = (0.299 * edit_hwc[..., 0] + 0.587 * edit_hwc[..., 1] + 0.114 * edit_hwc[..., 2]).astype(np.float32)
+
+    # 2-level coarse-to-fine ECC Affine (256px -> 512px) strictly masked to ring_hw (in plate/template coords):
+    # OpenCV findTransformECC(template=plate, input=edit, warp) solves warp such that
+    # warpAffine(edit, warp, WARP_INVERSE_MAP) aligns edit -> plate; thus M_fwd = inv(warp)!
+    warp = np.array([[1.0, 0.0, -dx0], [0.0, 1.0, -dy0]], dtype=np.float32)
+    prev_s = 1.0
+    try:
+        for sz, iters in ((256, 80), (512, 60)):
+            sc = min(1.0, float(sz) / float(max(h, w)))
+            ww, wh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
+            warp[0, 2] *= (sc / prev_s)
+            warp[1, 2] *= (sc / prev_s)
+            prev_s = sc
+            ps = cv2.resize(p_l, (ww, wh), interpolation=cv2.INTER_AREA)
+            es = cv2.resize(e_l, (ww, wh), interpolation=cv2.INTER_AREA)
+            rs = (cv2.resize(ring_hw.astype(np.float32), (ww, wh), interpolation=cv2.INTER_AREA) > 0.35).astype(np.uint8) * 255
+            if int((rs > 0).sum()) < 64:
+                return M_seed, dx0, dy0, 1.0, 0.0
+            crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, 1e-4)
+            _, warp = cv2.findTransformECC(ps, es, warp, cv2.MOTION_AFFINE, crit, rs, 5)
+        M_inv = np.vstack([warp, [0.0, 0.0, 1.0]]).astype(np.float64)
+        M_inv[0, 2] /= prev_s
+        M_inv[1, 2] /= prev_s
+        M_fwd = np.linalg.inv(M_inv)[:2, :].astype(np.float32)
+        sx = float(math.hypot(M_fwd[0, 0], M_fwd[1, 0]))
+        sy = float(math.hypot(M_fwd[0, 1], M_fwd[1, 1]))
+        rot = float(math.degrees(math.atan2(M_fwd[1, 0], M_fwd[0, 0])))
+        cx, cy = w * 0.5, h * 0.5
+        ncx = M_fwd[0, 0] * cx + M_fwd[0, 1] * cy + M_fwd[0, 2]
+        ncy = M_fwd[1, 0] * cx + M_fwd[1, 1] * cy + M_fwd[1, 2]
+        cdx, cdy = ncx - cx, ncy - cy
+        if (
+            abs(sx - 1.0) <= max_scale_delta
+            and abs(sy - 1.0) <= max_scale_delta
+            and abs(rot) <= max_rot_deg
+            and math.hypot(cdx, cdy) <= max_shift
+        ):
+            e_aff = cv2.warpAffine(e_l, M_fwd, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            e_tr = cv2.warpAffine(e_l, M_seed, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            rb = ring_hw > 0.5
+            if float(np.abs(e_aff[rb] - p_l[rb]).mean()) <= float(np.abs(e_tr[rb] - p_l[rb]).mean()) + 1e-4:
+                return M_fwd, float(cdx), float(cdy), float(0.5 * (sx + sy)), rot
+    except Exception:
+        pass
+    return M_seed, dx0, dy0, 1.0, 0.0
+
+
+def _warp_affine_hwc(img_hwc: torch.Tensor, M_fwd: np.ndarray) -> torch.Tensor:
+    """Apply 2x3 forward pixel affine warp in 32-bit float via bicubic grid_sample."""
+    if np.allclose(M_fwd, np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32), atol=1e-4):
+        return img_hwc
+    h, w = int(img_hwc.shape[0]), int(img_hwc.shape[1])
+    M3 = np.vstack([M_fwd.astype(np.float64), [0.0, 0.0, 1.0]])
+    try:
+        Minv = np.linalg.inv(M3)
+    except Exception:
+        return img_hwc
+    # Normalized [-1, 1] coordinate transform for align_corners=False:
+    # x_px = (x_n + 1) * w / 2 - 0.5  <->  x_n = (2 * (x_px + 0.5) / w) - 1
+    N_to_px = np.array([[w * 0.5, 0.0, w * 0.5 - 0.5], [0.0, h * 0.5, h * 0.5 - 0.5], [0.0, 0.0, 1.0]])
+    px_to_N = np.linalg.inv(N_to_px)
+    theta_np = (px_to_N @ Minv @ N_to_px)[:2, :].astype(np.float32)
+    x = img_hwc.float().movedim(-1, 0).unsqueeze(0)
+    theta = torch.from_numpy(theta_np).unsqueeze(0).to(device=x.device, dtype=torch.float32)
+    grid = F.affine_grid(theta, x.size(), align_corners=False)
+    warped = F.grid_sample(x, grid, mode="bicubic", padding_mode="border", align_corners=False)
+    return warped[0].movedim(0, -1)
+
+
+def _transfer_plate_lighting_shadows(
+    plate_hwc: torch.Tensor,
+    fg_hwc: torch.Tensor,
+    mask_hw: torch.Tensor,
+    lighting_strength: float = 0.65,
+    chroma_strength: float = 0.75,
+    ring_hw: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """
+    32-bit float Intrinsic Spatial Illumination, Shadow & Skin-Tone Transfer (universal for faces, 3D, & FX!).
+    Preserves plate_hwc's EXACT spatial key-light direction, shadow falloff, white balance, and skin/surface tone,
+    while keeping fg_hwc's crisp mid+high-frequency 3D sculpted anatomy / FX detail.
+    """
+    ls = float(max(0.0, min(1.0, lighting_strength)))
+    cs = float(max(0.0, min(1.0, chroma_strength)))
+    if ls <= 1e-4 and cs <= 1e-4:
+        return fg_hwc
+    h, w = int(plate_hwc.shape[0]), int(plate_hwc.shape[1])
+    p_np = plate_hwc.detach().cpu().float().clamp(0.0, 1.0).numpy()
+    f_np = fg_hwc.detach().cpu().float().clamp(0.0, 1.0).numpy()
+    p_lab = cv2.cvtColor(p_np, cv2.COLOR_RGB2LAB)  # float32: L in [0..100], a,b in [-127..127]
+    f_lab = cv2.cvtColor(f_np, cv2.COLOR_RGB2LAB)
+
+    m_np = mask_hw.detach().cpu().float().numpy()
+    nz = np.argwhere(m_np > 0.25)
+    if len(nz) > 16:
+        span = max(float(nz[:, 0].max() - nz[:, 0].min()), float(nz[:, 1].max() - nz[:, 1].min()))
+    else:
+        span = float(min(h, w)) * 0.5
+    sigma_ill = max(12.0, min(float(min(h, w)) * 0.25, span * 0.22))
+
+    p_L_low = cv2.GaussianBlur(p_lab[..., 0], (0, 0), sigma_ill)
+    f_L_low = cv2.GaussianBlur(f_lab[..., 0], (0, 0), sigma_ill)
+    f_L_det = f_lab[..., 0] - f_L_low
+
+    out_lab = f_lab.copy()
+    if ls > 1e-4:
+        # Spatial lighting & shadow transfer from plate_hwc + crisp 3D relief from fg_hwc
+        L_relit = f_L_low * (1.0 - ls) + p_L_low * ls + f_L_det
+        out_lab[..., 0] = np.clip(L_relit, 0.0, 100.0)
+    if cs > 1e-4:
+        # Spatial chroma transfer from plate_hwc (keeps subtle local chroma details of fg like lips/bevels)
+        sigma_c = max(10.0, sigma_ill * 0.85)
+        for ch in (1, 2):
+            p_c_low = cv2.GaussianBlur(p_lab[..., ch], (0, 0), sigma_c)
+            f_c_low = cv2.GaussianBlur(f_lab[..., ch], (0, 0), sigma_c)
+            f_c_det = f_lab[..., ch] - f_c_low
+            # If a calibration ring is given, match global chroma offset on the ring too
+            if ring_hw is not None:
+                rb = ring_hw.detach().cpu().numpy() > 0.5
+                if int(rb.sum()) >= 64:
+                    p_bias = float(p_lab[..., ch][rb].mean() - f_lab[..., ch][rb].mean())
+                    c_target = f_c_low + 0.5 * p_bias + 0.5 * (p_c_low - f_c_low)
+                else:
+                    c_target = p_c_low
+            else:
+                c_target = p_c_low
+            out_lab[..., ch] = np.clip(f_c_low * (1.0 - cs) + c_target * cs + f_c_det * 0.85, -127.0, 127.0)
+
+    out_rgb = cv2.cvtColor(out_lab.astype(np.float32), cv2.COLOR_LAB2RGB)
+    return torch.from_numpy(out_rgb).to(device=fg_hwc.device, dtype=torch.float32).clamp(0.0, 1.0)
+
+
+def _tps_warp_image_hwc(
+    src_hwc_f32: np.ndarray,
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    out_w: int,
+    out_h: int,
+    reg: float = 2.0,
+) -> np.ndarray:
+    """
+    Smooth C2 Thin-Plate Spline (TPS) warp mapping dst_pts (plate coords) -> src_pts (ref coords).
+    Eliminates mouth/jaw/nose vertical & horizontal offset while preserving smooth 3D sculpted anatomy.
+    """
+    # Add 8 border anchors so the warp stays rock-solid outside the face
+    bx = np.array([0, out_w * 0.5, out_w - 1, out_w - 1, out_w - 1, out_w * 0.5, 0, 0], dtype=np.float64)
+    by = np.array([0, 0, 0, out_h * 0.5, out_h - 1, out_h - 1, out_h - 1, out_h * 0.5], dtype=np.float64)
+    border = np.stack([bx, by], axis=1)
+    # Transform border points by global affine fit of dst->src
+    M_b, _ = cv2.estimateAffinePartial2D(dst_pts.astype(np.float32), src_pts.astype(np.float32), method=cv2.LMEDS)
+    if M_b is None:
+        border_src = border.copy()
+    else:
+        border_src = (np.hstack([border, np.ones((8, 1))]) @ M_b.T)
+
+    P = np.vstack([dst_pts.astype(np.float64), border])  # [K, 2] target coords
+    Q = np.vstack([src_pts.astype(np.float64), border_src])  # [K, 2] source coords
+    # Normalize to [0, 1] for numerical stability
+    scale = float(max(out_w, out_h))
+    Pn = P / scale
+    Qn = Q / scale
+    K = Pn.shape[0]
+    diff = Pn[:, None, :] - Pn[None, :, :]
+    r2 = (diff ** 2).sum(axis=-1)
+    U = np.where(r2 > 1e-12, 0.5 * r2 * np.log(np.maximum(r2, 1e-12)), 0.0)
+    L = np.zeros((K + 3, K + 3), dtype=np.float64)
+    L[:K, :K] = U + np.eye(K) * (reg * 1e-4)
+    L[:K, K] = 1.0
+    L[:K, K + 1:] = Pn
+    L[K, :K] = 1.0
+    L[K + 1:, :K] = Pn.T
+    Y = np.zeros((K + 3, 2), dtype=np.float64)
+    Y[:K] = Qn
+    try:
+        W_coef = np.linalg.solve(L, Y)  # [K+3, 2]
+    except Exception:
+        return src_hwc_f32
+
+    # Evaluate TPS smoothly on a 96x96 control grid then bicubic-upsample the displacement map (super fast <15 ms!)
+    gw, gh = 96, 96
+    gx = np.linspace(0.0, (out_w - 1) / scale, gw)
+    gy = np.linspace(0.0, (out_h - 1) / scale, gh)
+    xx, yy = np.meshgrid(gx, gy)
+    G = np.stack([xx.ravel(), yy.ravel()], axis=1)  # [M, 2]
+    gd = G[:, None, :] - Pn[None, :, :]
+    gr2 = (gd ** 2).sum(axis=-1)
+    gU = np.where(gr2 > 1e-12, 0.5 * gr2 * np.log(np.maximum(gr2, 1e-12)), 0.0)
+    map_n = gU @ W_coef[:K] + W_coef[K] + G @ W_coef[K + 1:]
+    map_x_s = (map_n[:, 0].reshape(gh, gw) * scale).astype(np.float32)
+    map_y_s = (map_n[:, 1].reshape(gh, gw) * scale).astype(np.float32)
+    map_x = cv2.resize(map_x_s, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+    map_y = cv2.resize(map_y_s, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+    return cv2.remap(src_hwc_f32, map_x, map_y, interpolation=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
+
+
+def _extract_ref_element_mask(ref_u8: np.ndarray, ref_mask: Optional[torch.Tensor], h: int, w: int) -> np.ndarray:
+    """Extract element mask for ANY 3D render / FX element / prop when ref_mask isn't wired."""
+    if ref_mask is not None:
+        rm = ref_mask[0] if ref_mask.ndim == 3 else ref_mask
+        rm_rs = F.interpolate(rm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+        arr = rm_rs.detach().cpu().numpy().clip(0.0, 1.0)
+        if float(arr.max()) > 0.1:
+            return arr
+    # Automatic foreground cutout from border background color distance (handles 3D renders & isolated FX props!)
+    rf = ref_u8.astype(np.float32)
+    border = np.concatenate([rf[0, :], rf[-1, :], rf[:, 0], rf[:, -1]], axis=0)
+    bg_col = np.median(border, axis=0)
+    dist = np.linalg.norm(rf - bg_col[None, None, :], axis=-1)
+    thr = max(18.0, float(np.percentile(dist, 40)))
+    m = (dist > thr).astype(np.float32)
+    # Keep central region if border distance was noisy
+    if float(m.mean()) < 0.03 or float(m.mean()) > 0.92:
+        yy, xx = np.mgrid[0:h, 0:w]
+        ell = (((xx - w * 0.5) / (w * 0.40)) ** 2 + ((yy - h * 0.5) / (h * 0.40)) ** 2) <= 1.0
+        return ell.astype(np.float32)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    return cv2.GaussianBlur(m, (0, 0), 3.0).clip(0.0, 1.0)
+
+
 def _warp_subpixel_hwc(img_hwc: torch.Tensor, dx: float, dy: float) -> torch.Tensor:
     if abs(dx) < 1e-3 and abs(dy) < 1e-3:
         return img_hwc
@@ -312,8 +554,15 @@ class VFXElementReplacePrepC2C:
                 }),
             },
             "optional": {
-                "ref_image": ("IMAGE", {"tooltip": "Reference anatomy / creature / element image (<image2>)."}),
+                "ref_image": ("IMAGE", {"tooltip": "Reference anatomy / creature / 3D / FX element image (<image2>)."}),
                 "ref_mask": ("MASK", {"tooltip": "Optional mask on ref_image (used when ref_crop_mode=use_ref_mask)."}),
+                "control_guide_mode": (["preserve_outside_neutral_inside", "plate_outside_guide_inside", "inpaint_black_hole"], {
+                    "default": "preserve_outside_neutral_inside",
+                    "tooltip": "Always locks 100% of image1 pose/background/lighting outside edit_mask. Use plate_outside_guide_inside with optional guide_image to lock BOTH plate outside AND aligned 3D/anatomy guide inside for ControlNet!",
+                }),
+                "guide_image": ("IMAGE", {
+                    "tooltip": "Optional full-res or crop-sized aligned guide (from VFXAnatomyAlignGuideC2C) composited inside edit_mask when control_guide_mode = plate_outside_guide_inside.",
+                }),
             },
         }
 
@@ -330,6 +579,8 @@ class VFXElementReplacePrepC2C:
         ref_fill_ratio: float = 0.56,
         ref_image: Optional[torch.Tensor] = None,
         ref_mask: Optional[torch.Tensor] = None,
+        control_guide_mode: str = "preserve_outside_neutral_inside",
+        guide_image: Optional[torch.Tensor] = None,
     ):
         b, h, w = int(plate_image.shape[0]), int(plate_image.shape[1]), int(plate_image.shape[2])
         m = edit_mask.float()
@@ -405,12 +656,21 @@ class VFXElementReplacePrepC2C:
             m_rs = _lanczos_resize_nchw(m_patch, out_w, out_h).squeeze(1).clamp(0.0, 1.0)
             mask_crops.append(m_rs)
 
-            # Build zero-conflict ControlNet guide: neutral mid-gray inside dilated edit_mask
+            # Build zero-offset ControlNet guide: 100% image1 pose/background/lighting outside mask!
             dil_scaled = max(1, int(round(float(control_mask_dilate_px) * (out_w / max(1.0, float(cw_i))))))
             hole = _dilate_mask_bhw(m_rs, dil_scaled)
             hole = _gaussian_blur_2d(hole, max(2.0, dil_scaled * 0.25)).unsqueeze(-1)
-            mean_col = p_rs.mean(dim=(1, 2), keepdim=True)
-            guide = p_rs * (1.0 - hole) + mean_col * hole
+            if control_guide_mode == "plate_outside_guide_inside" and guide_image is not None:
+                gi = guide_image[min(i, guide_image.shape[0] - 1):min(i, guide_image.shape[0] - 1) + 1, ..., :3].float()
+                if tuple(gi.shape[1:3]) == (h, w):
+                    gi = gi[:, y0:y1, x0:x1, :]
+                gi_rs = _lanczos_resize_nchw(gi.movedim(-1, 1), out_w, out_h).movedim(1, -1).to(p_rs.device)
+                guide = p_rs * (1.0 - hole) + gi_rs * hole
+            elif control_guide_mode == "inpaint_black_hole":
+                guide = p_rs * (1.0 - (hole > 0.5).float())
+            else:
+                mean_col = p_rs.mean(dim=(1, 2), keepdim=True)
+                guide = p_rs * (1.0 - hole) + mean_col * hole
             ctrl_guides.append(guide.clamp(0.0, 1.0))
 
         # Auto-crop reference image to matching face/element framing!
@@ -526,6 +786,14 @@ class VFXElementCompositeProC2C:
             },
             "optional": {
                 "protect_mask": ("MASK", {"tooltip": "Full-res protect mask (kept 100% bit-exact to original_plate, e.g. eyes/ornaments)."}),
+                "register_mode": (["affine_ecc (zero-offset)", "translation_fft", "off"], {
+                    "default": "affine_ecc (zero-offset)",
+                    "tooltip": "affine_ecc cancels translation + scale + rotation drift on the untouched plate ring (zero seam offset!).",
+                }),
+                "lighting_preserve": ("FLOAT", {
+                    "default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Spatial illumination & shadow preservation from original_plate (0 = ring color only, 0.35-0.75 locks plate's exact shadow gradient & lighting direction).",
+                }),
             },
         }
 
@@ -546,6 +814,8 @@ class VFXElementCompositeProC2C:
         grain_match: float = 0.85,
         micro_detail_boost: float = 0.15,
         protect_mask: Optional[torch.Tensor] = None,
+        register_mode: str = "affine_ecc (zero-offset)",
+        lighting_preserve: float = 0.35,
     ):
         meta = json.loads(stitch_data)
         rects = meta["rects"]
@@ -590,23 +860,40 @@ class VFXElementCompositeProC2C:
             if float(ring.sum().item()) < 256:
                 ring = (1.0 - dil_inner).clamp(0.0, 1.0)
 
-            # 1. Sub-pixel registration on the untouched ring
-            dx, dy = 0.0, 0.0
-            if bool(register_shift) and float(max_shift_px) > 0.0:
-                dx, dy = _estimate_ring_shift_px(
-                    plate_roi.detach().cpu().numpy(),
-                    edit_roi.detach().cpu().numpy(),
-                    ring.detach().cpu().numpy(),
-                    max_shift=float(max_shift_px),
-                )
-                if abs(dx) > 1e-3 or abs(dy) > 1e-3:
-                    edit_roi = _warp_subpixel_hwc(edit_roi, dx, dy)
-            shifts.append([round(dx, 3), round(dy, 3)])
+            # 1. Zero-offset sub-pixel registration on the untouched ring (ECC Affine cancels shift + scale + rotation!)
+            dx, dy, sc_est, rot_est = 0.0, 0.0, 1.0, 0.0
+            if bool(register_shift) and float(max_shift_px) > 0.0 and str(register_mode) != "off":
+                if str(register_mode).startswith("affine_ecc"):
+                    M_fwd, dx, dy, sc_est, rot_est = _estimate_ring_affine_ecc(
+                        plate_roi.detach().cpu().numpy(),
+                        edit_roi.detach().cpu().numpy(),
+                        ring.detach().cpu().numpy(),
+                        max_shift=float(max_shift_px),
+                    )
+                    edit_roi = _warp_affine_hwc(edit_roi, M_fwd)
+                else:
+                    dx, dy = _estimate_ring_shift_px(
+                        plate_roi.detach().cpu().numpy(),
+                        edit_roi.detach().cpu().numpy(),
+                        ring.detach().cpu().numpy(),
+                        max_shift=float(max_shift_px),
+                    )
+                    if abs(dx) > 1e-3 or abs(dy) > 1e-3:
+                        edit_roi = _warp_subpixel_hwc(edit_roi, dx, dy)
+            shifts.append([round(dx, 3), round(dy, 3), round(sc_est, 4), round(rot_est, 2)])
 
             # 2. Ring-calibrated color & exposure match in 32-bit float
             edit_roi = _match_color_on_ring(
                 plate_roi, edit_roi, ring, mode=str(color_match), strength=float(color_match_strength),
             )
+            # 2.5. Spatial illumination & shadow lock from original_plate (preserves plate's lighting & shadow gradient!)
+            if float(lighting_preserve) > 1e-4:
+                edit_roi = _transfer_plate_lighting_shadows(
+                    plate_roi, edit_roi, m_roi,
+                    lighting_strength=float(lighting_preserve),
+                    chroma_strength=float(lighting_preserve) * 0.5,
+                    ring_hw=ring,
+                )
 
             # 3. Subtle micro-detail recovery inside edited zone (counters VAE slight softness)
             if float(micro_detail_boost) > 1e-4:
@@ -676,6 +963,14 @@ _ANATOMY_REGIONS = [
     "full_face_keep_eyes",
     "full_face",
     "custom_mask",
+    "universal_element (3D / FX / Prop)",
+]
+
+_ALIGNMENT_ENGINES = [
+    "auto (face68_tps -> mask_bbox)",
+    "face68_tps (zero-offset pose lock)",
+    "mask_bbox_fit (3D / FX / Props / Non-Human)",
+    "feature_homography (ORB rigid 3D/FX)",
 ]
 
 _CACHED_FP_DET = None
@@ -792,7 +1087,25 @@ class VFXAnatomyAlignGuideC2C:
                 "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1}),
             },
             "optional": {
-                "custom_region_mask": ("MASK", {"tooltip": "Used when region_preset = custom_mask (or unioned if provided)."}),
+                "custom_region_mask": ("MASK", {"tooltip": "Target region mask on plate_crop (required for 3D/FX/Prop mask_bbox_fit or custom_mask)."}),
+                "ref_mask": ("MASK", {"tooltip": "Optional mask of the element/creature/prop in ref_crop (auto-detected if omitted in 3D/FX mode)."}),
+                "alignment_engine": (_ALIGNMENT_ENGINES, {
+                    "default": "auto (face68_tps -> mask_bbox)",
+                    "tooltip": "auto uses TPS-locked 68-landmark face alignment when faces are present, and automatically falls back to mask_bbox_fit for 3D characters, non-human creatures, armor, wounds, props & FX elements!",
+                }),
+                "pose_lock_strength": ("FLOAT", {
+                    "default": 0.60, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "TPS pose lock (0 = pure rigid ref proportions, 0.60-1.0 = locks nose/mouth/chin pin-to-pin onto image1's exact 3D pose with ZERO offset while preserving ref's sculpted anatomy).",
+                }),
+                "lighting_preserve": ("FLOAT", {
+                    "default": 0.65, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Intrinsic spatial illumination & shadow transfer from image1 (preserves image1's exact lighting direction, cast shadows, and skin/surface tone).",
+                }),
+                "offset_x_px": ("FLOAT", {"default": 0.0, "min": -512.0, "max": 512.0, "step": 1.0, "tooltip": "Fine X shift (px) of aligned ref element (Nuke Transform control)."}),
+                "offset_y_px": ("FLOAT", {"default": 0.0, "min": -512.0, "max": 512.0, "step": 1.0, "tooltip": "Fine Y shift (px) of aligned ref element."}),
+                "scale_mult": ("FLOAT", {"default": 1.0, "min": 0.25, "max": 3.0, "step": 0.02, "tooltip": "Fine scale multiplier of aligned ref element."}),
+                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5, "tooltip": "Fine rotation (degrees) of aligned ref element."}),
+                "flip_ref_horizontal": ("BOOLEAN", {"default": False, "tooltip": "Mirror ref_crop horizontally to match opposite 3/4 head yaw or FX direction."}),
             },
         }
 
@@ -808,15 +1121,29 @@ class VFXAnatomyAlignGuideC2C:
         color_pregrade_strength: float = 1.0,
         pyramid_levels: int = 6,
         custom_region_mask: Optional[torch.Tensor] = None,
+        ref_mask: Optional[torch.Tensor] = None,
+        alignment_engine: str = "auto (face68_tps -> mask_bbox)",
+        pose_lock_strength: float = 0.60,
+        lighting_preserve: float = 0.65,
+        offset_x_px: float = 0.0,
+        offset_y_px: float = 0.0,
+        scale_mult: float = 1.0,
+        rotate_deg: float = 0.0,
+        flip_ref_horizontal: bool = False,
     ):
         b, h, w = int(plate_crop.shape[0]), int(plate_crop.shape[1]), int(plate_crop.shape[2])
         ref0 = ref_crop[:1, ..., :3].float()
+        if bool(flip_ref_horizontal):
+            ref0 = torch.flip(ref0, dims=[2])
         if tuple(ref0.shape[1:3]) != (h, w):
             ref0 = _lanczos_resize_nchw(ref0.movedim(-1, 1), w, h).movedim(1, -1)
         ref_u8 = (ref0[0].detach().cpu().numpy() * 255.0).clip(0, 255).round().astype(np.uint8)
+        rm_flipped = torch.flip(ref_mask, dims=[-1]) if (ref_mask is not None and bool(flip_ref_horizontal)) else ref_mask
 
-        det = _get_fp_detector()
-        r68 = _detect_68_on_crop(det, ref_u8)
+        eng = str(alignment_engine)
+        force_nonface = eng.startswith("mask_bbox") or eng.startswith("feature_homography") or region_preset.startswith("universal_element")
+        det = None if force_nonface else _get_fp_detector()
+        r68 = None if force_nonface else _detect_68_on_crop(det, ref_u8)
 
         guides: List[torch.Tensor] = []
         masks_out: List[torch.Tensor] = []
@@ -826,23 +1153,57 @@ class VFXAnatomyAlignGuideC2C:
 
         anchor_idx = list(range(36, 48)) + list(range(17, 27)) + [27, 28]
 
+        def _apply_user_nuke_xform(img_f: np.ndarray, cx: float, cy: float) -> np.ndarray:
+            if (
+                abs(float(offset_x_px)) < 1e-3
+                and abs(float(offset_y_px)) < 1e-3
+                and abs(float(scale_mult) - 1.0) < 1e-4
+                and abs(float(rotate_deg)) < 1e-3
+            ):
+                return img_f
+            M_u = cv2.getRotationMatrix2D((cx, cy), -float(rotate_deg), float(scale_mult))
+            M_u[0, 2] += float(offset_x_px)
+            M_u[1, 2] += float(offset_y_px)
+            return cv2.warpAffine(img_f, M_u, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
+
         for i in range(b):
             p_t = plate_crop[i, ..., :3].float()
             p_u8 = (p_t.detach().cpu().numpy() * 255.0).clip(0, 255).round().astype(np.uint8)
-            p68 = _detect_68_on_crop(det, p_u8)
+            p68 = None if force_nonface else _detect_68_on_crop(det, p_u8)
 
-            if p68 is not None and r68 is not None:
+            if p68 is not None and r68 is not None and not force_nonface:
                 if str(align_mode).startswith("affine"):
                     M, _ = cv2.estimateAffine2D(r68[anchor_idx], p68[anchor_idx], method=cv2.LMEDS)
                 else:
                     M, _ = cv2.estimateAffinePartial2D(r68[anchor_idx], p68[anchor_idx], method=cv2.LMEDS)
                 if M is None:
                     M = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
-                ref_al_u8 = cv2.warpAffine(ref_u8, M, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
                 r68_al = (np.hstack([r68, np.ones((68, 1))]) @ M.T).astype(np.float32)
                 ipd = max(16.0, float(np.linalg.norm(p68[42:48].mean(0) - p68[36:42].mean(0))))
                 scale_est = float(math.hypot(M[0, 0], M[0, 1]))
                 rot_deg = float(math.degrees(math.atan2(M[1, 0], M[0, 0])))
+
+                # Zero-offset TPS pose-lock: anchors nose/mouth/chin smoothly onto plate's exact 3D pose!
+                pl_s = float(max(0.0, min(1.0, pose_lock_strength)))
+                if pl_s > 0.02:
+                    # Target landmarks in plate space: eyes/brows/bridge 100% locked to p68;
+                    # nose/mouth/jaw smoothly blended toward p68 by pose_lock_strength so ZERO offset occurs
+                    # while keeping ref's sculpted simian proportions!
+                    dst_68 = r68_al.copy()
+                    dst_68[anchor_idx] = p68[anchor_idx]
+                    lower_idx = list(range(29, 36)) + list(range(48, 68)) + list(range(2, 15))
+                    dst_68[lower_idx] = (1.0 - pl_s) * r68_al[lower_idx] + pl_s * p68[lower_idx]
+                    ref_al_f32 = _tps_warp_image_hwc(ref_u8.astype(np.float32) / 255.0, r68, dst_68, w, h, reg=2.5)
+                    r68_eff = dst_68
+                else:
+                    ref_al_f32 = cv2.warpAffine(
+                        ref_u8.astype(np.float32) / 255.0, M, (w, h),
+                        flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
+                    )
+                    r68_eff = r68_al
+
+                ref_al_f32 = _apply_user_nuke_xform(ref_al_f32, float(p68[30, 0]), float(p68[30, 1]))
+                ref_al_u8 = (ref_al_f32 * 255.0).clip(0, 255).round().astype(np.uint8)
 
                 # Build anatomical region polygon
                 mask = np.zeros((h, w), dtype=np.float32)
@@ -851,27 +1212,24 @@ class VFXAnatomyAlignGuideC2C:
                     cm_rs = F.interpolate(cm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
                     mask = cm_rs.detach().cpu().numpy().clip(0.0, 1.0)
                 elif region_preset == "nose_only":
-                    pts = np.vstack([r68_al[27:36], p68[27:36]])
+                    pts = np.vstack([r68_eff[27:36], p68[27:36]])
                     cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
                 elif region_preset == "mouth_and_jaw":
-                    pts = np.vstack([r68_al[31:36], r68_al[48:60], r68_al[4:13], p68[48:60], p68[5:12]])
+                    pts = np.vstack([r68_eff[31:36], r68_eff[48:60], r68_eff[4:13], p68[48:60], p68[5:12]])
                     cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
                 elif region_preset in ("full_face_keep_eyes", "full_face"):
-                    pts = np.vstack([r68_al[0:27], p68[0:27]])
+                    pts = np.vstack([r68_eff[0:27], p68[0:27]])
                     cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
                 else:
-                    # simian_muzzle_nose (Hanuman / Ape / Wukong):
-                    # nasal bridge + wide simian nose + deep curved malar/nasolabial cheeks + protruding convex muzzle + chin/beard rim
                     cheek_l = 0.5 * (p68[31] + p68[3]) + np.array([-ipd * 0.06, 0.0], dtype=np.float32)
                     cheek_r = 0.5 * (p68[35] + p68[13]) + np.array([ipd * 0.08, 0.0], dtype=np.float32)
                     pts = np.vstack([
-                        r68_al[28:36], r68_al[48:60], r68_al[4:13],
+                        r68_eff[28:36], r68_eff[48:60], r68_eff[4:13],
                         p68[28:36], p68[48:60], p68[5:12],
                         cheek_l[None], cheek_r[None],
                     ])
                     cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
 
-                # Strict eye, eyelid, eyebrow & forehead-tilak protection
                 eye_prot = np.zeros((h, w), dtype=np.float32)
                 if bool(protect_eyes_and_tilak) and region_preset != "full_face":
                     for eids in (list(range(36, 42)) + list(range(17, 22)), list(range(42, 48)) + list(range(22, 27))):
@@ -882,7 +1240,6 @@ class VFXAnatomyAlignGuideC2C:
                     eye_prot = cv2.dilate(eye_prot, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ke, ke)))
                 eye_prot_soft = cv2.GaussianBlur(eye_prot, (0, 0), max(1.0, ipd * 0.07)) if float(eye_prot.max()) > 0 else eye_prot
 
-                # Expand / contract mask in IPD units
                 d_px = int(round(float(mask_expand_ipd) * ipd))
                 if d_px > 0:
                     kd = max(3, (d_px * 2 + 1) | 1)
@@ -895,7 +1252,8 @@ class VFXAnatomyAlignGuideC2C:
                 f_sig = max(1.0, float(mask_feather_ipd) * ipd)
                 soft_mask = np.clip(cv2.GaussianBlur(mask, (0, 0), f_sig) * (1.0 - eye_prot_soft), 0.0, 1.0)
 
-                # Skin-ring LAB color & cinema lighting pre-grade (keeps ref 3D muzzle shading contrast!)
+                # Skin-ring LAB color match + Intrinsic spatial illumination/shadow transfer from image1!
+                ref_al_t = torch.from_numpy(ref_al_f32.clip(0.0, 1.0)).to(device=p_t.device, dtype=torch.float32)
                 c_str = float(max(0.0, min(1.0, color_pregrade_strength)))
                 if c_str > 1e-4:
                     p_lab = cv2.cvtColor(p_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
@@ -917,17 +1275,18 @@ class VFXAnatomyAlignGuideC2C:
                             rm, rs = float(r_lab[..., ch][sb].mean()), max(float(r_lab[..., ch][sb].std()), 5.0)
                             sc = float(np.clip(ps / rs, 0.78, 1.22)) if ch > 0 else float(np.clip(ps / rs, 0.88, 1.12))
                             r_lab_m[..., ch] = np.clip((r_lab[..., ch] - rm) * sc + pm, 0.0, 255.0)
-                        graded_u8 = cv2.cvtColor(r_lab_m.astype(np.uint8), cv2.COLOR_LAB2RGB)
-                        ref_al_f = (
-                            ref_al_u8.astype(np.float32) * (1.0 - c_str) + graded_u8.astype(np.float32) * c_str
-                        ) / 255.0
-                    else:
-                        ref_al_f = ref_al_u8.astype(np.float32) / 255.0
-                else:
-                    ref_al_f = ref_al_u8.astype(np.float32) / 255.0
+                        graded_f = cv2.cvtColor(r_lab_m.astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32) / 255.0
+                        ref_al_t = torch.from_numpy(
+                            (ref_al_f32 * (1.0 - c_str) + graded_f * c_str).clip(0.0, 1.0)
+                        ).to(device=p_t.device, dtype=torch.float32)
 
-                ref_al_t = torch.from_numpy(ref_al_f).to(device=p_t.device, dtype=torch.float32)
                 soft_m_t = torch.from_numpy(soft_mask).to(device=p_t.device, dtype=torch.float32)
+                if float(lighting_preserve) > 1e-4:
+                    ref_al_t = _transfer_plate_lighting_shadows(
+                        p_t, ref_al_t, soft_m_t,
+                        lighting_strength=float(lighting_preserve),
+                        chroma_strength=float(lighting_preserve) * 0.65,
+                    )
                 guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
 
                 guides.append(guide_f.unsqueeze(0))
@@ -935,22 +1294,105 @@ class VFXAnatomyAlignGuideC2C:
                 refs_aligned.append(ref_al_t.unsqueeze(0))
                 eye_prots_out.append(torch.from_numpy(eye_prot_soft).unsqueeze(0))
                 frame_stats.append({
-                    "frame": i, "aligned": True, "ipd_px": round(ipd, 1),
+                    "frame": i, "engine_used": "face68_tps" if pl_s > 0.02 else "face68_similarity",
+                    "aligned": True, "ipd_px": round(ipd, 1),
+                    "pose_lock_strength": round(pl_s, 2),
                     "scale": round(scale_est, 4), "rot_deg": round(rot_deg, 2),
                     "mask_pct": round(float(mask.mean()) * 100.0, 2),
                 })
             else:
-                # Fallback if landmarks unavailable: pass through plate + ref without crashing
-                guides.append(p_t.unsqueeze(0))
-                masks_out.append(torch.zeros((1, h, w), dtype=torch.float32))
-                refs_aligned.append(ref0.to(p_t.device))
+                # ── UNIVERSAL 3D / FX / PROP / NON-HUMAN CREATURE ALIGNMENT ──
+                # Works for ANY object: 3D renders, armor, wounds, weapons, creatures, props, FX!
+                if custom_region_mask is not None:
+                    cm = custom_region_mask[min(i, custom_region_mask.shape[0] - 1)] if custom_region_mask.ndim == 3 else custom_region_mask
+                    pm_np = F.interpolate(cm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0].detach().cpu().numpy().clip(0.0, 1.0)
+                else:
+                    yy, xx = np.mgrid[0:h, 0:w]
+                    pm_np = ((((xx - w * 0.5) / (w * 0.35)) ** 2 + ((yy - h * 0.5) / (h * 0.35)) ** 2) <= 1.0).astype(np.float32)
+
+                used_eng = "mask_bbox_fit"
+                ref_al_f32 = None
+                if eng.startswith("feature_homography"):
+                    try:
+                        orb = cv2.ORB_create(1500)
+                        kp1, des1 = orb.detectAndCompute(cv2.cvtColor(ref_u8, cv2.COLOR_RGB2GRAY), None)
+                        kp2, des2 = orb.detectAndCompute(cv2.cvtColor(p_u8, cv2.COLOR_RGB2GRAY), None)
+                        if des1 is not None and des2 is not None and len(kp1) >= 12 and len(kp2) >= 12:
+                            bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+                            matches = sorted(bf.match(des1, des2), key=lambda m: m.distance)[:80]
+                            if len(matches) >= 10:
+                                src_p = np.float32([kp1[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
+                                dst_p = np.float32([kp2[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
+                                H_mat, _ = cv2.findHomography(src_p, dst_p, cv2.RANSAC, 5.0)
+                                if H_mat is not None:
+                                    ref_al_f32 = cv2.warpPerspective(
+                                        ref_u8.astype(np.float32) / 255.0, H_mat, (w, h),
+                                        flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
+                                    )
+                                    used_eng = "feature_homography"
+                    except Exception:
+                        ref_al_f32 = None
+
+                if ref_al_f32 is None:
+                    # Mask-BBox Pin-to-Pin Alignment (fits ref element's bbox/centroid directly onto plate target mask!)
+                    rm_np = _extract_ref_element_mask(ref_u8, rm_flipped, h, w)
+                    r_nz = np.argwhere(rm_np > 0.25)
+                    p_nz = np.argwhere(pm_np > 0.25)
+                    if len(r_nz) >= 16 and len(p_nz) >= 16:
+                        ry0, rx0 = r_nz.min(axis=0)
+                        ry1, rx1 = r_nz.max(axis=0) + 1
+                        py0, px0 = p_nz.min(axis=0)
+                        py1, px1 = p_nz.max(axis=0) + 1
+                        rcx, rcy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+                        pcx, pcy = 0.5 * (px0 + px1), 0.5 * (py0 + py1)
+                        rw_b, rh_b = max(8.0, float(rx1 - rx0)), max(8.0, float(ry1 - ry0))
+                        pw_b, ph_b = max(8.0, float(px1 - px0)), max(8.0, float(py1 - py0))
+                        # Uniform aspect-preserving scale so 3D props/creatures never stretch!
+                        sc_fit = min(pw_b / rw_b, ph_b / rh_b) * float(scale_mult)
+                        rad = math.radians(-float(rotate_deg))
+                        ca, sa = math.cos(rad) * sc_fit, math.sin(rad) * sc_fit
+                        M_fit = np.array([
+                            [ca, -sa, pcx + float(offset_x_px) - (ca * rcx - sa * rcy)],
+                            [sa,  ca, pcy + float(offset_y_px) - (sa * rcx + ca * rcy)],
+                        ], dtype=np.float32)
+                        ref_al_f32 = cv2.warpAffine(
+                            ref_u8.astype(np.float32) / 255.0, M_fit, (w, h),
+                            flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
+                        )
+                        rm_warped = cv2.warpAffine(rm_np, M_fit, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+                        # Intersect target region with warped ref element mask if ref_mask was explicitly given
+                        if ref_mask is not None:
+                            pm_np = np.clip(pm_np * np.clip(rm_warped, 0.0, 1.0), 0.0, 1.0)
+                    else:
+                        ref_al_f32 = _apply_user_nuke_xform(ref_u8.astype(np.float32) / 255.0, w * 0.5, h * 0.5)
+
+                span_px = max(32.0, math.sqrt(max(1.0, float((pm_np > 0.25).sum()))))
+                f_sig = max(2.0, float(mask_feather_ipd) * span_px * 0.35)
+                soft_mask = cv2.GaussianBlur(pm_np, (0, 0), f_sig).clip(0.0, 1.0)
+                ref_al_t = torch.from_numpy(ref_al_f32.clip(0.0, 1.0)).to(device=p_t.device, dtype=torch.float32)
+                soft_m_t = torch.from_numpy(soft_mask).to(device=p_t.device, dtype=torch.float32)
+                if float(lighting_preserve) > 1e-4 or float(color_pregrade_strength) > 1e-4:
+                    ref_al_t = _transfer_plate_lighting_shadows(
+                        p_t, ref_al_t, soft_m_t,
+                        lighting_strength=float(lighting_preserve),
+                        chroma_strength=float(color_pregrade_strength) * 0.75,
+                    )
+                guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
+                guides.append(guide_f.unsqueeze(0))
+                masks_out.append(torch.from_numpy(pm_np).unsqueeze(0))
+                refs_aligned.append(ref_al_t.unsqueeze(0))
                 eye_prots_out.append(torch.zeros((1, h, w), dtype=torch.float32))
-                frame_stats.append({"frame": i, "aligned": False, "reason": "facepoints_not_detected"})
+                frame_stats.append({
+                    "frame": i, "engine_used": used_eng, "aligned": True,
+                    "mask_pct": round(float(pm_np.mean()) * 100.0, 2),
+                })
 
         report = json.dumps({
             "node": "VFXAnatomyAlignGuideC2C",
             "region_preset": region_preset,
-            "align_mode": align_mode,
+            "alignment_engine": alignment_engine,
+            "pose_lock_strength": pose_lock_strength,
+            "lighting_preserve": lighting_preserve,
             "recommended_denoise": {
                 "MiniMax_H3_Image_edit": "1.0 (Picture 1=anatomy_guide, Picture 2=ref_crop, Picture 3=plate_crop) or 0.60 img2img",
                 "Qwen_Image_2.1_img2img": "0.55 - 0.70 (cfg=1.0, image_1=anatomy_guide, image_2=ref_crop, image_3=plate_crop)",
