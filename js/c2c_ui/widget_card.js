@@ -169,6 +169,27 @@ const CSS = `
   background:repeating-conic-gradient(#1a1a28 0% 25%,#10101a 0% 50%) 50%/12px 12px}
 .c2c-combo-thumb__cap{font:10px/1.25 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#c2c4de);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c2c-card__label{cursor:help}
+.c2c-card__label:hover{color:#fff;text-decoration:underline dotted color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 70%,transparent);text-underline-offset:2px}
+.c2c-param-info{position:fixed;z-index:100025;width:292px;max-width:calc(100vw - 16px);padding:9px 11px;border-radius:8px;
+  box-sizing:border-box;display:flex;flex-direction:column;gap:5px;
+  background:color-mix(in srgb,var(--cu-panel,#11111d) 98%,#05050a);
+  border:1px solid color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 58%,var(--cu-edge,#2b2c3d));
+  box-shadow:0 14px 36px rgba(0,0,0,.78),0 0 0 1px rgba(155,92,255,.14);
+  color:var(--cu-ink,#f2f3fb);font:11.5px/1.4 var(--cu-font-ui,system-ui,sans-serif)}
+.c2c-param-info__head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.c2c-param-info__title{font:700 12.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:#fff}
+.c2c-param-info__key{font:500 10px var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#888aa8)}
+.c2c-param-info__meta{display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px var(--cu-font-mono,monospace)}
+.c2c-param-info__pill{padding:1px 6px;border-radius:4px;background:rgba(155,92,255,.14);
+  border:1px solid rgba(155,92,255,.32);color:#d7c2ff}
+.c2c-param-info__pill--def{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.14);color:var(--cu-ink-soft,#b8bbd4)}
+.c2c-param-info__desc{color:#d5d7ee;white-space:pre-wrap;word-break:break-word}
+.c2c-param-info__foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:4px;
+  border-top:1px solid rgba(255,255,255,.08);font:10px var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#888aa8)}
+.c2c-param-info__reset{border:1px solid rgba(155,92,255,.5);background:rgba(155,92,255,.18);color:#fff;
+  border-radius:4px;padding:1px 7px;font:600 10px var(--cu-font-mono,monospace);cursor:pointer}
+.c2c-param-info__reset:hover{background:rgba(155,92,255,.35)}
 .c2c-card__text{width:100%;height:22px;padding:0 7px;border:1px solid var(--cu-edge);border-radius:5px;
   background:var(--cu-ground);color:var(--cu-ink);font:11.5px var(--cu-font-mono);min-width:0;cursor:default;
   box-shadow:inset 0 1px 2px rgba(0,0,0,.4);text-overflow:ellipsis;transition:border-color .12s ease}
@@ -932,8 +953,88 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         const line = el("div", "c2c-card__row");
         const label = el("span", "c2c-card__label", (w.label && w.label !== row.widget) ? w.label : (row.label ?? prettyLabel(row.widget)));
         const tip = row.title ?? widgetTooltip(def, row.widget, w);
-        label.title = tip ? `${tip}\n(double-click to edit)` : "double-click to edit";
         label.addEventListener("dblclick", (e) => { e.stopPropagation(); state.editors.get(row.widget)?.(); });
+        // Rich instant Parameter Info Preview card on hover (every parameter on every C2C & H3 node!)
+        const showParamInfo = () => {
+            if (typeof globalThis.__c2cCloseParamInfo === "function") globalThis.__c2cCloseParamInfo();
+            const spec = def?.input?.required?.[row.widget] ?? def?.input?.optional?.[row.widget];
+            const cfg = (Array.isArray(spec) && spec[1] && typeof spec[1] === "object") ? spec[1] : (w.options || {});
+            const rawType = Array.isArray(spec?.[0]) ? `COMBO (${spec[0].length})`
+                : String(spec?.[0] || w.__c2cCardType || w.type || "VALUE").toUpperCase();
+            const defVal = cfg.default !== undefined ? cfg.default : (Array.isArray(spec?.[0]) ? spec[0][0] : undefined);
+            const curVal = w.value;
+            const rangeTxt = (cfg.min !== undefined && cfg.max !== undefined)
+                ? `${cfg.min} .. ${cfg.max}${cfg.step ? ` (step ${cfg.step})` : ""}`
+                : "";
+
+            const card = el("div", "c2c-param-info");
+            card.style.setProperty("--cw-accent", root.style.getPropertyValue("--cw-accent") || "var(--cu-accent)");
+            const hd = el("div", "c2c-param-info__head");
+            hd.append(el("span", "c2c-param-info__title", label.textContent || row.widget));
+            hd.append(el("span", "c2c-param-info__key", row.widget));
+            const meta = el("div", "c2c-param-info__meta");
+            meta.append(el("span", "c2c-param-info__pill", rawType));
+            if (rangeTxt) meta.append(el("span", "c2c-param-info__pill c2c-param-info__pill--def", rangeTxt));
+            if (defVal !== undefined) meta.append(el("span", "c2c-param-info__pill c2c-param-info__pill--def", `default: ${String(defVal)}`));
+
+            const autoDesc = tip || `Controls "${label.textContent || row.widget}" (${rawType.toLowerCase()}) on ${node.title || node.comfyClass || "this node"}.`;
+            const desc = el("div", "c2c-param-info__desc", autoDesc);
+
+            const foot = el("div", "c2c-param-info__foot");
+            const curShort = String(curVal ?? "").length > 26 ? `${String(curVal).slice(0, 25)}…` : String(curVal ?? "");
+            foot.append(el("span", "", `Now: ${curShort}`));
+            const modified = defVal !== undefined && String(curVal) !== String(defVal);
+            if (modified) {
+                const rbtn = el("button", "c2c-param-info__reset", "Reset");
+                rbtn.type = "button";
+                rbtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+                rbtn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    setWidget(row.widget, defVal);
+                    closeInfo();
+                });
+                foot.append(rbtn);
+            } else {
+                foot.append(el("span", "", "dbl-click to edit"));
+            }
+            card.append(hd, meta, desc, foot);
+            document.body.append(card);
+
+            const r = label.getBoundingClientRect();
+            const vw = window.innerWidth, vh = window.innerHeight;
+            const cw = card.offsetWidth || 292, ch = card.offsetHeight || 110;
+            const left = (r.left - cw - 10 >= 8) ? (r.left - cw - 10) : Math.min(vw - cw - 8, r.right + 10);
+            const top = Math.max(8, Math.min(vh - ch - 8, r.top - 6));
+            card.style.left = `${Math.round(left)}px`;
+            card.style.top = `${Math.round(top)}px`;
+
+            let hideT = 0;
+            const closeInfo = () => {
+                clearTimeout(hideT);
+                if (globalThis.__c2cCloseParamInfo === closeInfo) globalThis.__c2cCloseParamInfo = null;
+                card.remove();
+            };
+            const scheduleHide = () => { clearTimeout(hideT); hideT = setTimeout(closeInfo, 180); };
+            card.addEventListener("pointerenter", () => clearTimeout(hideT));
+            card.addEventListener("pointerleave", scheduleHide);
+            card.addEventListener("pointerdown", (e) => e.stopPropagation());
+            globalThis.__c2cCloseParamInfo = closeInfo;
+            return scheduleHide;
+        };
+        let hoverTimer = 0;
+        let hideFn = null;
+        label.addEventListener("pointerenter", () => {
+            clearTimeout(hoverTimer);
+            hoverTimer = setTimeout(() => { hideFn = showParamInfo(); }, 220);
+        });
+        label.addEventListener("pointerleave", () => {
+            clearTimeout(hoverTimer);
+            if (typeof hideFn === "function") hideFn();
+        });
+        label.addEventListener("pointerdown", () => {
+            clearTimeout(hoverTimer);
+            if (typeof globalThis.__c2cCloseParamInfo === "function") globalThis.__c2cCloseParamInfo();
+        });
         const ctl = el("div", "c2c-card__ctl");
         let sync;
         if (kind === "scrub") sync = buildScrub(row, w, ctl);
