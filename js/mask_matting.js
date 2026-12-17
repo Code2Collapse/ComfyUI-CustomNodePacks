@@ -1627,7 +1627,140 @@ function openMaskOpsWindow(node, initialStep = null) {
     if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
     // L9.560: Sapiens2 body-part ID layers, Cryptomatte EXR, & Normals/Pointmap/Depth (gated live while off)
     const sapPartRow = mkSelect("Part Layers (Sapiens2)", "part_layers");
-    const sapSelectRow = mkText("Part Select", "part_select", "e.g. face, hair, torso (empty = all)");
+    const sapSelectRow = mkText("Part Select", "part_select", "Click chips below or type e.g. @skin, -@clothes");
+    const sapPickerBox = document.createElement("div");
+    sapPickerBox.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:var(--cu-ground,#030206); border:1px solid var(--cu-edge,#211936);";
+    const sapGroupsWrap = document.createElement("div");
+    sapGroupsWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px;";
+    const sapHint = document.createElement("div");
+    sapHint.style.cssText = "font-size:10px; color:var(--cu-ink-soft,#a79ec0);";
+    sapHint.textContent = "Click chip = include (+) · Alt-click / Right-click = exclude (−)";
+
+    const parseSelectTokens = () => String(getW("part_select")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const writeSelectTokens = (toks) => {
+        const next = toks.join(", ");
+        setW("part_select", next);
+        const inp = sapSelectRow?.querySelector?.("input");
+        if (inp && inp.value !== next) inp.value = next;
+    };
+    const toggleSapToken = (name, exclude = false) => {
+        const toks = parseSelectTokens();
+        const key = name.replace(/^-/, "").toLowerCase();
+        const wanted = exclude ? `-${name.replace(/^-/, "")}` : name.replace(/^-/, "");
+        const idx = toks.findIndex((t) => t.replace(/^-/, "").toLowerCase() === key);
+        if (idx >= 0) {
+            if (toks[idx].toLowerCase() === wanted.toLowerCase()) toks.splice(idx, 1);
+            else toks[idx] = wanted;
+        } else {
+            toks.push(wanted);
+        }
+        writeSelectTokens(toks);
+        refreshSapChips();
+    };
+    const chipEls = [];
+    const makeSapChip = (label, token, colorHex = null, pctText = "") => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.tok = token;
+        b.style.cssText = "display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer; border:1px solid rgba(168,85,247,0.3); background:rgba(20,16,32,0.9); color:#d8d0ec;";
+        if (colorHex) {
+            const dot = document.createElement("span");
+            dot.style.cssText = `width:8px; height:8px; border-radius:50%; background:${colorHex}; flex:0 0 auto;`;
+            b.appendChild(dot);
+        }
+        const txt = document.createElement("span");
+        txt.textContent = pctText ? `${label} ${pctText}` : label;
+        b.appendChild(txt);
+        b.onclick = (e) => toggleSapToken(token, e.altKey);
+        b.oncontextmenu = (e) => { e.preventDefault(); toggleSapToken(token, true); };
+        chipEls.push(b);
+        return b;
+    };
+    for (const grp of ["@skin", "@head", "@mouth", "@hands", "@arms", "@legs", "@clothes", "@body"]) {
+        sapGroupsWrap.appendChild(makeSapChip(grp, grp));
+    }
+    const refreshSapChips = () => {
+        const toks = parseSelectTokens();
+        const map = new Map();
+        for (const t of toks) {
+            const neg = t.startsWith("-");
+            map.set(t.replace(/^-/, "").toLowerCase(), neg ? "neg" : "pos");
+        }
+        for (const b of chipEls) {
+            const st = map.get(String(b.dataset.tok || "").toLowerCase());
+            if (st === "pos") {
+                b.style.borderColor = "#a855f7";
+                b.style.background = "rgba(168,85,247,0.28)";
+                b.style.color = "#f5ecff";
+            } else if (st === "neg") {
+                b.style.borderColor = "#ff2a4b";
+                b.style.background = "rgba(255,42,75,0.24)";
+                b.style.color = "#ffd6de";
+            } else {
+                b.style.borderColor = "rgba(168,85,247,0.28)";
+                b.style.background = "rgba(20,16,32,0.9)";
+                b.style.color = "#d8d0ec";
+            }
+        }
+    };
+    sapSelectRow?.querySelector?.("input")?.addEventListener?.("input", refreshSapChips);
+
+    const sapPreviewBtn = button("Preview Sapiens2 Parts (1f)", {
+        onClick: async () => {
+            const cvs = centre?.querySelector?.("canvas");
+            let pngB64 = null;
+            try {
+                if (cvs && cvs.width > 0 && cvs.height > 0) {
+                    pngB64 = cvs.toDataURL("image/png").split(",")[1];
+                }
+            } catch (_e) { /* ignore tainted */ }
+            if (!pngB64) {
+                sapPreviewStatus.textContent = "Load a plate frame in the viewer first.";
+                return;
+            }
+            sapPreviewBtn.disabled = true;
+            sapPreviewStatus.textContent = "Running Sapiens2 on current frame…";
+            try {
+                const model = String(getW("part_layers")?.value || "0.4b");
+                const resp = await api.fetchApi("/c2c/mask_matting/sapiens_preview", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        image: { png_base64: pngB64 },
+                        model: model === "off" ? "0.4b" : model,
+                        part_select: String(getW("part_select")?.value || ""),
+                    }),
+                });
+                const j = await resp.json();
+                if (!resp.ok || !j?.ok) {
+                    sapPreviewStatus.textContent = j?.error || `HTTP ${resp.status}`;
+                    return;
+                }
+                sapPreviewImg.src = `data:image/png;base64,${j.png_base64}`;
+                sapPreviewImg.hidden = false;
+                sapDetectedWrap.innerHTML = "";
+                for (const p of (j.parts || [])) {
+                    sapDetectedWrap.appendChild(makeSapChip(p.name, p.name, p.color, `${p.pct}%`));
+                }
+                refreshSapChips();
+                sapPreviewStatus.textContent = `Detected ${(j.parts || []).length} parts (${j.model}) in ${j.ms} ms`;
+            } catch (err) {
+                sapPreviewStatus.textContent = `Preview error: ${err?.message || err}`;
+            } finally {
+                sapPreviewBtn.disabled = false;
+            }
+        },
+    });
+    const sapPreviewStatus = document.createElement("div");
+    sapPreviewStatus.style.cssText = "font-size:10px; color:var(--cu-ink-soft,#a79ec0);";
+    const sapPreviewImg = document.createElement("img");
+    sapPreviewImg.hidden = true;
+    sapPreviewImg.style.cssText = "width:100%; max-height:220px; object-fit:contain; border-radius:5px; border:1px solid var(--cu-edge-strong,#2a243a); background:#08060e;";
+    const sapDetectedWrap = document.createElement("div");
+    sapDetectedWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px;";
+    sapPickerBox.append(sapGroupsWrap, sapHint, sapPreviewBtn, sapPreviewStatus, sapPreviewImg, sapDetectedWrap);
+    refreshSapChips();
+
     const sapApplyRow = mkSelect("Part Apply", "part_apply");
     const sapGeoRow = mkSelect("Geometry Layers", "geometry_layers");
     const sapGeoModelRow = mkSelect("Geometry Model", "geometry_model");
@@ -1636,6 +1769,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const plOn = String(getW("part_layers")?.value || "off").toLowerCase() !== "off";
         const glOn = String(getW("geometry_layers")?.value || "off").toLowerCase() !== "off";
         if (sapSelectRow) sapSelectRow.hidden = !plOn;
+        sapPickerBox.hidden = !plOn;
         if (sapApplyRow) sapApplyRow.hidden = !plOn;
         if (sapGeoModelRow) sapGeoModelRow.hidden = !glOn;
         if (sapCryptoRow) sapCryptoRow.hidden = !plOn && !glOn;
@@ -1646,7 +1780,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     }
     syncSapiensVis();
     const sapiensDrawer = mkDrawer("Sapiens2 Part Layers & Geometry (EXP) ▸",
-        sapPartRow, sapSelectRow, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
+        sapPartRow, sapSelectRow, sapPickerBox, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
     );
     if (sapiensDrawer) pFinish.appendChild(sapiensDrawer);
 
