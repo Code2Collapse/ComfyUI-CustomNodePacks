@@ -1917,6 +1917,7 @@ class MaskOpsMEC:
         if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
             _sap_pipe = "post_filter"
         self._sapiens_pre_matte = None
+        self._sapiens_seed_mask = None
         self._cut_mask = None
         if not _parts_sapiens2.is_off(part_layers):                   # fail fast before 2m matte run
             _sel_ids, _keep_oth = _parts_sapiens2.parse_select(part_select)
@@ -2012,6 +2013,7 @@ class MaskOpsMEC:
                     _ext[_seed_f] = _sap_seed[0]
                     kw["external_mask"] = _ext
                     kw["frame_annotation"] = _seed_f
+                    self._sapiens_seed_mask = (_seed_f, _sap_seed[0].detach().cpu().float())
                     _sap_pipe_info["mode"] = "sapiens_seed_to_sam"
                 elif _sap_pipe == "sapiens_direct":
                     _sap_all, _sap_pipe_info = _parts_sapiens2.sapiens_mask_for_frames(
@@ -2491,6 +2493,18 @@ class MaskOpsMEC:
                 notes.append("the subject is seeded from the viewer's own pick mask" if _cs["hero"] is not None else
                              f"the subject is seeded as the viewer showed it: subject minus {len(_cs['cuts'])} cut "
                              "part(s), each detected on its own")
+            # 2026-12-17: sapiens_seed_to_sam injects the Sapiens2 seed mask even when viewer picks/cuts are active
+            _ssm = getattr(self, "_sapiens_seed_mask", None)
+            if _onyx and not _segment and isinstance(_ssm, tuple) and len(_ssm) == 2:
+                _sf_abs, _sf_mask = _ssm
+                _sf_rel = int(_sf_abs) - int(start)
+                if 0 <= _sf_rel < (stop - start):
+                    _seed = dict(args.get("_seed_edits") or {})
+                    key = (1, _sf_rel)
+                    base = _seed.get(key) or {"pos": [], "neg": [], "boxes": [], "strokes": [], "neg_boxes": []}
+                    _seed[key] = {**base, "hero_tensor": _sf_mask, "keep_point_seed": False}
+                    args["_seed_edits"] = _seed
+                    notes.append(f"Sapiens2 seed mask injected on frame {_sf_abs} (cuts & keyframes preserved)")
             # L9.547 owner triage #6 + multi-keyframe cuts: take-away points on the pick frame AND any keyframe are
             # tracked as cuts and kept out on every frame (skipping the pick frame only if _cs already owns its cuts)
             _npcs = (_picks.neg_point_cuts_all(sel, W, H, start, stop - start)

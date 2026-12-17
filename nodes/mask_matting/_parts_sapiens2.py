@@ -1014,8 +1014,9 @@ def sapiens_mask_for_frames(image: torch.Tensor, alpha_or_none: Optional[torch.T
         else torch.ones((B, H, W), dtype=torch.float32)
     eff_select = str(select or "").strip()
     if not eff_select and click_pts:
-        prev_res = preview_frame(image[0], base_alpha[0] if alpha_or_none is not None else None,
-                                 model_choice, device=device, keep_model_loaded=keep_model_loaded)
+        img0_u8 = (image[0].detach().cpu().float().clamp(0.0, 1.0).numpy() * 255.0 + 0.5).astype(np.uint8)
+        prev_res = preview_frame(img0_u8, model_choice=model_choice, part_select="",
+                                 keep_model_loaded=keep_model_loaded, return_cls_map=True)
         picked = set()
         cls_map = prev_res.get("_cls_map")
         if cls_map is not None:
@@ -1318,7 +1319,8 @@ def _hex_to_rgb(h: str) -> Tuple[int, int, int]:
 
 
 def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", part_select: str = "",
-                  auto_download: bool = False, keep_model_loaded: bool = True) -> Dict[str, Any]:
+                  auto_download: bool = False, keep_model_loaded: bool = True,
+                  return_cls_map: bool = False) -> Dict[str, Any]:
     """Run Sapiens2 on a single uint8 HWC frame and return a color-coded overlay PNG + detected parts list."""
     import base64
     import io as _io
@@ -1340,12 +1342,23 @@ def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", p
     alpha_t = torch.ones((1, h, w), dtype=torch.float32)
 
     with allow_downloads(bool(auto_download)):
-        part_alphas, _names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=bool(keep_model_loaded))
-    # part_alphas has shape [29, H, W]: classes 1..28 at indices 0..27, Other at 28
-    pa = part_alphas[:28].detach().cpu().numpy()  # [28, H, W]
-    top_idx = pa.argmax(axis=0) + 1  # 1..28
-    top_val = pa.max(axis=0)
-    valid = top_val >= 0.20
+        part_alphas, names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=bool(keep_model_loaded))
+    # Map each compacted layer plane back to its TRUE Sapiens2 class ID via `names` (never assume fixed indices 0..27!)
+    pa = part_alphas.detach().cpu().float().numpy()  # [P, H, W]
+    top_idx = np.zeros((h, w), dtype=np.uint8)
+    top_val = np.zeros((h, w), dtype=np.float32)
+    for plane_i, full_name in enumerate(names):
+        if plane_i >= pa.shape[0]:
+            break
+        part_name = str(full_name).rsplit("/", 1)[-1]
+        if part_name == OTHER or part_name not in CLASSES:
+            continue
+        cid = CLASSES.index(part_name)
+        plane = pa[plane_i]
+        better = plane > top_val
+        top_val = np.where(better, plane, top_val)
+        top_idx = np.where(better, np.uint8(cid), top_idx)
+    valid = (top_val >= 0.20) & (top_idx > 0)
 
     overlay = img_hwc_u8.astype(np.float32).copy()
     total_px = max(1, h * w)
@@ -1377,7 +1390,7 @@ def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", p
     Image.fromarray(u8_out, "RGB").save(buf, format="PNG", compress_level=1)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     ms = round((time.perf_counter() - t0) * 1000.0, 1)
-    return {
+    res_dict = {
         "ok": True,
         "png_base64": b64,
         "parts": detected,
@@ -1389,6 +1402,9 @@ def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", p
         "ms": ms,
         "model": choice,
     }
+    if return_cls_map:
+        res_dict["_cls_map"] = np.where(valid, top_idx, np.uint8(0))
+    return res_dict
 
 
 def register_routes() -> bool:

@@ -792,7 +792,7 @@ def _signed_distance(m: np.ndarray) -> np.ndarray:
 
 
 def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tensor, seen_b: torch.Tensor,
-                        objects: Sequence[ObjectSpec], *, mode: str = "nearest", agree_iou: float = 0.5,
+                        objects: Sequence[ObjectSpec], *, mode: str = "nearest", agree_iou: float = 0.70,
                         stats: Optional[Dict[str, Any]] = None) -> torch.Tensor:
     """Per object and frame: the pass whose nearest conditioning keyframe is closer (forward: the latest keyframe at or
     before the frame; backward: the earliest at or after it); a frame only one pass reached keeps that pass.
@@ -1243,11 +1243,22 @@ def ensure_sam31_video_model(
 
 
 def _seed_edits_fp(seed_edits: Dict[Tuple[int, int], Dict[str, Any]]) -> str:
-    """A stage-cache key part for the seed edits (a moved stroke = a new key)."""
+    """A stage-cache key part for the seed edits (a moved stroke or Sapiens2 tensor seed = a new key)."""
     import hashlib
     import json
-    data = sorted([[int(k[0]), int(k[1]), v] for k, v in seed_edits.items()], key=lambda r: (r[0], r[1]))
-    return hashlib.sha1(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+    from . import _stage_cache as _sc
+    rows = []
+    for k, v in sorted(seed_edits.items(), key=lambda kv: (int(kv[0][0]), int(kv[0][1]))):
+        clean = {}
+        for fk, fv in (v or {}).items():
+            if torch.is_tensor(fv):
+                clean[fk] = _sc.fingerprint(fv)
+            elif isinstance(fv, np.ndarray):
+                clean[fk] = hashlib.sha1(fv.tobytes()).hexdigest()
+            else:
+                clean[fk] = fv
+        rows.append([int(k[0]), int(k[1]), clean])
+    return hashlib.sha1(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _seed_detector(seg_inst, seg_one_fn) -> Callable:
@@ -1285,7 +1296,14 @@ def build_seed_masks(img_bhwc: torch.Tensor, seed_edits: Dict[Tuple[int, int], D
             continue
         _ic_check()
         frame = img_bhwc[int(f)].cpu().numpy()
-        if e.get("hero") is not None:                      # L9.547 P0CUT: the viewer's exact pick mask
+        if e.get("hero_tensor") is not None:               # Sapiens2 seed-to-SAM 32-bit float mask
+            hm = e["hero_tensor"]
+            hm_np = hm.detach().cpu().float().numpy() if torch.is_tensor(hm) else np.asarray(hm, np.float32)
+            if hm_np.shape != (H, W):
+                hm_np = torch.nn.functional.interpolate(
+                    torch.from_numpy(hm_np)[None, None], size=(H, W), mode="bilinear", align_corners=False)[0, 0].numpy()
+            masks = [hm_np.astype(np.float32)]
+        elif e.get("hero") is not None:                    # L9.547 P0CUT: the viewer's exact pick mask
             masks = [_picks.decode_rle(e["hero"], H, W).astype(np.float32)]
         else:
             masks = detect(frame, e.get("pos") or [], e.get("neg") or [], e.get("boxes") or []) \
@@ -1897,7 +1915,7 @@ def run_onyx_pipeline(
             pipeline_info["stage_cache"] = {"track": "reused", "edge": "reused"}
             return _onyx_finish(img_bhwc, scene, cached_edge["coarse"], cached_edge["obj_scores"],
                                 cached_edge["trimaps"], cached_edge["alpha_o"], band_scale, external_trimap,
-                                pipeline_info, object_order=object_order)
+                                pipeline_info, object_order=object_order, cut_mask=cached_edge.get("cut_mask"))
         cached_track = stage_cache.get(track_key)
         if cached_track is not None:
             pipeline_info.update(cached_track["info"])
@@ -1916,9 +1934,11 @@ def run_onyx_pipeline(
             pipeline_info.update(edge_info)
             stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
                                        "trimaps": trimaps, "alpha_o": alpha_o,
+                                       "cut_mask": cached_track.get("cut_mask"),
                                        "info": {**cached_track["info"], **edge_info}})
             return _onyx_finish(img_bhwc, scene, cached_track["coarse"], cached_track["obj_scores"], trimaps,
-                                alpha_o, band_scale, external_trimap, pipeline_info, object_order=object_order)
+                                alpha_o, band_scale, external_trimap, pipeline_info, object_order=object_order,
+                                cut_mask=cached_track.get("cut_mask"))
 
     seg_inst = None
     model = video_model
@@ -2096,11 +2116,14 @@ def run_onyx_pipeline(
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
         stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info,
+                                    **({"cut_mask": cut_union} if cut_union is not None else {}),
                                     **({"gate": gate_masks} if gate_masks else {})})
         stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
-                                   "alpha_o": alpha_o, "info": {**track_info, **edge_info}})
+                                   "alpha_o": alpha_o,
+                                   **({"cut_mask": cut_union} if cut_union is not None else {}),
+                                   "info": {**track_info, **edge_info}})
     return _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
-                        pipeline_info, object_order=object_order)
+                        pipeline_info, object_order=object_order, cut_mask=cut_union)
 
 
 def _scene_key(scene: SceneSpec) -> List[Any]:
@@ -2244,7 +2267,8 @@ def _apply_external_trimap(trimaps_obhw: torch.Tensor, external, B: int) -> torc
 
 
 def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
-                 pipeline_info, object_order: str = OBJECT_ORDERS[0]) -> OnyxResult:
+                 pipeline_info, object_order: str = OBJECT_ORDERS[0],
+                 cut_mask: Optional[torch.Tensor] = None) -> OnyxResult:
     """The objects combined into the node's outputs (cheap; runs on every call, cached or not)."""
     B, H, W, _ = img_bhwc.shape
     mask_combined = combined_coarse_mask(coarse, scene.objects)
@@ -2311,5 +2335,5 @@ def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_sca
         segmenter_score=mean_score,
         objects_meta=objects_meta,
         pipeline_info=pipeline_info,
-        cut_mask=cut_union,
+        cut_mask=cut_mask,
     )
