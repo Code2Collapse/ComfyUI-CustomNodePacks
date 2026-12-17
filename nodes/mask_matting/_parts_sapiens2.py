@@ -158,15 +158,34 @@ def _key(s: str) -> str:
 
 _BY_KEY = {_key(n): i for i, n in enumerate(CLASSES) if i > 0}
 
+# Natural friendly aliases so artists never have to guess exact underscores or @ prefixes
+_ALIASES: Dict[str, Tuple[int, ...]] = {
+    "face": (_BY_KEY["faceneck"],),
+    "neck": (_BY_KEY["faceneck"],),
+    "lips": (_BY_KEY["upperlip"], _BY_KEY["lowerlip"]),
+    "lip": (_BY_KEY["upperlip"], _BY_KEY["lowerlip"]),
+    "teeth": (_BY_KEY["upperteeth"], _BY_KEY["lowerteeth"]),
+    "leftarm": (_BY_KEY["leftupperarm"], _BY_KEY["leftlowerarm"]),
+    "rightarm": (_BY_KEY["rightupperarm"], _BY_KEY["rightlowerarm"]),
+    "leftleg": (_BY_KEY["leftupperleg"], _BY_KEY["leftlowerleg"]),
+    "rightleg": (_BY_KEY["rightupperleg"], _BY_KEY["rightlowerleg"]),
+    "feet": (_BY_KEY["leftfoot"], _BY_KEY["rightfoot"]),
+    "shoes": (_BY_KEY["leftshoe"], _BY_KEY["rightshoe"]),
+    "socks": (_BY_KEY["leftsock"], _BY_KEY["rightsock"]),
+    "glasses": (_BY_KEY["eyeglass"],),
+    "eyeglasses": (_BY_KEY["eyeglass"],),
+}
+
 
 def _grammar_error(token: str) -> ValueError:
     return ValueError(f"part_select: unknown part {token!r}. Valid names: {', '.join(CLASSES[1:])}. Groups: "
-                      f"{', '.join('@' + g for g in GROUPS)}. Use -name or -@group to remove.")
+                      f"{', '.join('@' + g for g in GROUPS)} (bare group names like 'arms' also work). Use -name or -@group to remove.")
 
 
 def parse_select(text: str) -> Tuple[Tuple[int, ...], bool]:
     """``part_select`` -> (sorted selected class ids among 1..28, keep the Other layer). Empty = every part + Other.
-    Only removals (e.g. '-@clothes') start from every part."""
+    Accepts class names, @groups, bare group names (e.g. 'arms' -> @arms), and friendly aliases ('lips', 'left arm').
+    Only removals (e.g. '-@clothes' or '-clothes') start from every part."""
     toks = [t.strip() for t in str(text or "").split(",")]
     toks = [t for t in toks if t]
     if not toks:
@@ -182,10 +201,16 @@ def parse_select(text: str) -> Tuple[Tuple[int, ...], bool]:
                 raise _grammar_error(tok)
             ids = set(ids)
         else:
-            i = _BY_KEY.get(_key(body))
-            if i is None:
+            k = _key(body)
+            i = _BY_KEY.get(k)
+            if i is not None:
+                ids = {i}
+            elif k in GROUPS:
+                ids = set(GROUPS[k])
+            elif k in _ALIASES:
+                ids = set(_ALIASES[k])
+            else:
                 raise _grammar_error(tok)
-            ids = {i}
         if neg:
             rem |= ids
         else:
@@ -1073,3 +1098,183 @@ def process_geometry(image, alpha, object_alphas, object_labels, layers_choice, 
     if prefix is not None:
         info["exr"] = write_geometry_exr(prefix, normals, xyz, union, covered)
     return n_img, p_img, depth, info
+
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# 1-frame Sapiens2 visual part-map preview route: POST /c2c/mask_matting/sapiens_preview
+# Distinct high-contrast color per Sapiens2 class (1..28) so artists see every part visually before running a clip.
+PART_COLORS: Dict[int, str] = {
+    1: "#64748b",  # Apparel
+    2: "#fbbf24",  # Face_Neck
+    3: "#a855f7",  # Hair
+    4: "#38bdf8",  # Left_Foot
+    5: "#22c55e",  # Left_Hand
+    6: "#10b981",  # Left_Lower_Arm
+    7: "#0ea5e9",  # Left_Lower_Leg
+    8: "#6366f1",  # Left_Shoe
+    9: "#818cf8",  # Left_Sock
+    10: "#34d399", # Left_Upper_Arm
+    11: "#0284c7", # Left_Upper_Leg
+    12: "#f97316", # Lower_Clothing
+    13: "#06b6d4", # Right_Foot
+    14: "#84cc16", # Right_Hand
+    15: "#4ade80", # Right_Lower_Arm
+    16: "#14b8a6", # Right_Lower_Leg
+    17: "#8b5cf6", # Right_Shoe
+    18: "#a78bfa", # Right_Sock
+    19: "#2dd4bf", # Right_Upper_Arm
+    20: "#0d9488", # Right_Upper_Leg
+    21: "#f59e0b", # Torso
+    22: "#ea580c", # Upper_Clothing
+    23: "#f43f5e", # Lower_Lip
+    24: "#fb7185", # Upper_Lip
+    25: "#fef08a", # Lower_Teeth
+    26: "#fde047", # Upper_Teeth
+    27: "#e11d48", # Tongue
+    28: "#e2e8f0", # Eyeglass
+}
+
+_PREVIEW_ROUTES_REGISTERED: list = []
+
+
+def _hex_to_rgb(h: str) -> Tuple[int, int, int]:
+    s = h.lstrip("#")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "0.4b", part_select: str = "") -> Dict[str, Any]:
+    """Run Sapiens2 on a single uint8 HWC frame and return a color-coded overlay PNG + detected parts list."""
+    import base64
+    import io as _io
+    from PIL import Image
+
+    t0 = time.perf_counter()
+    choice = str(model_choice or "0.4b")
+    if choice == "off" or choice not in REPOS:
+        choice = "0.4b"
+    sel_ids, _keep_other = parse_select(part_select)
+    sel_set = set(sel_ids)
+    has_filter = bool(str(part_select or "").strip())
+
+    h, w = int(img_hwc_u8.shape[0]), int(img_hwc_u8.shape[1])
+    img_t = torch.from_numpy(img_hwc_u8.astype(np.float32) / 255.0).unsqueeze(0)
+    alpha_t = torch.ones((1, h, w), dtype=torch.float32)
+
+    part_alphas, _names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=True)
+    # part_alphas has shape [29, H, W]: classes 1..28 at indices 0..27, Other at 28
+    pa = part_alphas[:28].detach().cpu().numpy()  # [28, H, W]
+    top_idx = pa.argmax(axis=0) + 1  # 1..28
+    top_val = pa.max(axis=0)
+    valid = top_val >= 0.20
+
+    overlay = img_hwc_u8.astype(np.float32).copy()
+    total_px = max(1, h * w)
+    detected = []
+    for cid in range(1, 29):
+        mask = valid & (top_idx == cid)
+        cnt = int(mask.sum())
+        if cnt < 16:
+            continue
+        pct = round(cnt * 100.0 / total_px, 2)
+        col_hex = PART_COLORS.get(cid, "#a855f7")
+        r, g, b = _hex_to_rgb(col_hex)
+        is_sel = cid in sel_set
+        blend = 0.58 if (not has_filter or is_sel) else 0.14
+        overlay[mask, 0] = overlay[mask, 0] * (1.0 - blend) + r * blend
+        overlay[mask, 1] = overlay[mask, 1] * (1.0 - blend) + g * blend
+        overlay[mask, 2] = overlay[mask, 2] * (1.0 - blend) + b * blend
+        detected.append({
+            "id": cid,
+            "name": CLASSES[cid],
+            "color": col_hex,
+            "pct": pct,
+            "selected": is_sel,
+        })
+
+    detected.sort(key=lambda d: d["pct"], reverse=True)
+    u8_out = np.clip(overlay + 0.5, 0, 255).astype(np.uint8)
+    buf = _io.BytesIO()
+    Image.fromarray(u8_out, "RGB").save(buf, format="PNG", compress_level=1)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    return {
+        "ok": True,
+        "png_base64": b64,
+        "parts": detected,
+        "all_classes": list(CLASSES[1:]),
+        "groups": {k: [CLASSES[i] for i in v] for k, v in GROUPS.items()},
+        "colors": {CLASSES[cid]: PART_COLORS.get(cid, "#a855f7") for cid in range(1, 29)},
+        "width": w,
+        "height": h,
+        "ms": ms,
+        "model": choice,
+    }
+
+
+def register_routes() -> bool:
+    if _PREVIEW_ROUTES_REGISTERED:
+        return True
+    try:
+        from aiohttp import web
+        from server import PromptServer
+    except Exception:  # noqa: BLE001
+        return False
+    server = getattr(PromptServer, "instance", None)
+    routes = getattr(server, "routes", None) if server is not None else None
+    if routes is None or getattr(routes, "post", None) is None:
+        return False
+
+    async def sapiens_preview(request):
+        remote = getattr(request, "remote", None) or ""
+        if remote and remote not in ("127.0.0.1", "::1", "localhost"):
+            return web.json_response({"ok": False, "error": "Localhost only."}, status=403)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body."}, status=400)
+
+        import asyncio
+        import base64
+        import io as _io
+        from PIL import Image
+
+        img_spec = body.get("image") or {}
+        img_u8 = None
+        try:
+            if isinstance(img_spec, dict) and img_spec.get("png_base64"):
+                raw = base64.b64decode(img_spec["png_base64"].split(",")[-1])
+                with Image.open(_io.BytesIO(raw)) as im:
+                    img_u8 = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            elif isinstance(img_spec, dict) and img_spec.get("filename"):
+                import folder_paths
+                kind = img_spec.get("type", "input")
+                root = {"input": folder_paths.get_input_directory(),
+                        "output": folder_paths.get_output_directory(),
+                        "temp": folder_paths.get_temp_directory()}.get(kind, folder_paths.get_input_directory())
+                sub = str(img_spec.get("subfolder") or "").strip("/\\")
+                full = os.path.realpath(os.path.join(root, sub, str(img_spec["filename"])))
+                if os.path.commonpath([os.path.realpath(root), full]) != os.path.realpath(root):
+                    return web.json_response({"ok": False, "error": "Path outside root."}, status=403)
+                with Image.open(full) as im:
+                    img_u8 = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"Could not decode preview image: {exc}"}, status=400)
+
+        if img_u8 is None:
+            return web.json_response({"ok": False, "error": "Provide image.png_base64 or image.filename."}, status=400)
+
+        model_choice = str(body.get("model") or "0.4b")
+        part_select = str(body.get("part_select") or "")
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(
+                None, preview_frame, img_u8, model_choice, part_select
+            )
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"Sapiens2 preview failed: {exc}"}, status=500)
+
+    routes.post("/c2c/mask_matting/sapiens_preview")(sapiens_preview)
+    _PREVIEW_ROUTES_REGISTERED.append("/c2c/mask_matting/sapiens_preview")
+    return True
