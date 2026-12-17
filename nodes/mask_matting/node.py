@@ -1965,8 +1965,8 @@ class MaskOpsMEC:
             _anc_notes = _anc_notes + list(_anc_more)
         _anc_notes = _anc_notes + _owner_notes(self, locals())         # L9.547 owner triage: silent no-ops said
         kw = {k: v for k, v in locals().items()
-              if k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "_anc", "_anc_notes", "four",
-                           "_pg", "_pg_info", "_prop", "_prop_info", "_anc_text", "_anc_more") + w2_names}
+              if not k.startswith("_")
+              and k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "four") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": list(_anc_notes),
                     "licence": []}
