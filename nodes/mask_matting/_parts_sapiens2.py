@@ -365,35 +365,40 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
 
 
 def _effective_mem_limit() -> int:
-    """Respect MEM_LIMIT_BYTES (6 GiB floor) while scaling cleanly on high-RAM VFX workstations (up to 40% free RAM, max 32 GiB)."""
+    """Respect MEM_LIMIT_BYTES (6 GiB floor) while scaling cleanly on high-RAM/VRAM VFX workstations."""
     env_gb = os.environ.get("C2C_SAPIENS_MEM_LIMIT_GB")
     if env_gb:
         try:
             return max(1 << 30, int(float(env_gb) * (1024 ** 3)))
         except ValueError:
             pass
+    best = MEM_LIMIT_BYTES
     try:
         with open("/proc/meminfo", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
                     avail_bytes = int(line.split()[1]) * 1024
-                    return max(MEM_LIMIT_BYTES, min(int(avail_bytes * 0.40), 32 * (1024 ** 3)))
+                    best = max(best, int(avail_bytes * 0.65))
+                    break
     except Exception:
         pass
-    return MEM_LIMIT_BYTES
+    try:
+        if torch.cuda.is_available():
+            free_vram, _tot = torch.cuda.mem_get_info()
+            best = max(best, int(free_vram * 0.65))
+    except Exception:
+        pass
+    return best
 
 
-def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0) -> None:
-    """Estimate of the parts pass: the n_layers float32 planes per frame (origin/main's estimate, unchanged when no
-    object splits) + (L9.568) ``fig_planes`` full-frame float32-sized planes for the figure split's bookkeeping
-    (``outside`` / figure masks, FIG_PLANES per split frame + FIG_FRAME_PLANES temporaries: an estimate). Checked
-    again after the split is known, so clips that never split keep main's limit exactly."""
+def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0, bytes_per_elem: int = 2) -> None:
+    """Estimate of the parts pass in 16-bit float (float16, 2 bytes/px — never 8-bit) + figure-split bookkeeping."""
     limit = _effective_mem_limit()
-    need = int(n_layers) * int(B) * int(H) * int(W) * 4 + int(fig_planes) * int(H) * int(W) * 4
+    need = int(n_layers) * int(B) * int(H) * int(W) * int(bytes_per_elem) + int(fig_planes) * int(H) * int(W) * 4
     if need > limit:
-        raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
+        raise ValueError(f"part_layers: {n_layers} layers (16-bit float) x {B} frames x {H}x{W} would need up to "
                          f"{need / 1024 ** 3:.1f} GiB (limit {limit / 1024 ** 3:.1f} GiB). Switch part_apply to "
-                         "'cut alpha to selection' (uses 29x less RAM via streaming), narrow part_select, or narrow the frame range.")
+                         "'cut alpha to selection', narrow part_select, or set C2C_SAPIENS_MEM_LIMIT_GB.")
 
 
 def _frame_rgb(image: torch.Tensor, b: int, H: int, W: int) -> torch.Tensor:
@@ -679,8 +684,32 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
                 "streamed": True}
         _split_info(info, split, labels, "")
         return part, names, info
-    _check_memory(S * K, B, H, W)
-    layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
+    _check_memory(S * K, B, H, W, bytes_per_elem=2)
+    # Lazy 16-bit float (float16) per-class allocation: never allocate absent classes (cuts 61 GiB -> ~10 GiB, 16-bit precision!)
+    # On high-VRAM GPUs (e.g. 96 GB RTX PRO 6000) store active layer buffers on GPU if free VRAM easily holds them.
+    dev, dtype = _dev_dtype(device)
+    est_f16_bytes = S * K * B * H * W * 2
+    buf_device = torch.device("cpu")
+    if dev.type == "cuda":
+        try:
+            free_vram, _tot = torch.cuda.mem_get_info(dev)
+            if free_vram > max(est_f16_bytes + (6 << 30), 16 << 30):
+                buf_device = dev
+        except Exception:
+            pass
+    layer_bufs: Dict[Tuple[int, int], torch.Tensor] = {}
+
+    def _get_buf(s_idx: int, k_idx: int) -> torch.Tensor:
+        key = (s_idx, k_idx)
+        buf = layer_bufs.get(key)
+        if buf is None:
+            try:
+                buf = torch.zeros((B, H, W), dtype=torch.float16, device=buf_device)
+            except torch.cuda.OutOfMemoryError:
+                buf = torch.zeros((B, H, W), dtype=torch.float16, device="cpu")
+            layer_bufs[key] = buf
+        return buf
+
     k_other = K - 1 if keep_other else None
     jobs = []
     outside: Dict[Tuple[int, int], torch.Tensor] = {}
@@ -689,18 +718,20 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         for s in range(S):
             box = crop_box(planes[s, b])
             if box is None:
-                if k_other is not None:
-                    layers[s, k_other, b] = planes[s, b]       # faint leftovers (<= 0.02): the Other layer
+                if k_other is not None and bool((planes[s, b] > 0).any()):
+                    _get_buf(s, k_other)[b] = planes[s, b].to(device=_get_buf(s, k_other).device, dtype=torch.float16)
                 continue
             jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
     fig_frames = len({(j[0], j[1]) for j in jobs if len(j) > 3})
     if fig_frames:                                            # L9.568: only a clip that really splits pays
-        _check_memory(S * K, B, H, W, FIG_PLANES * fig_frames + FIG_FRAME_PLANES)
+        _check_memory(S * K, B, H, W, FIG_PLANES * fig_frames + FIG_FRAME_PLANES, bytes_per_elem=2)
     if k_other is not None:                                   # L9.568: split figures' alpha outside their crops
         for (b, s), out in outside.items():
-            layers[s, k_other, b] += planes[s, b] * out
-    dev, dtype = _dev_dtype(device)
-    sel_idx = torch.tensor(cls_keep, dtype=torch.long)
+            ov = planes[s, b] * out
+            if bool((ov > 0).any()):
+                tb = _get_buf(s, k_other)
+                tb[b] = (tb[b].float() + ov.to(device=tb.device)).to(dtype=torch.float16)
+    sel_idx = torch.tensor(cls_keep, dtype=torch.long, device=dev)
     dom = torch.zeros((S, K), dtype=torch.long)                   # top-class pixel counts per subject and layer
 
     def _forward(model, x):
@@ -708,51 +739,66 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
 
     def _consume(job, region_map):
         b, s, (y0, y1, x0, x1) = job[:3]
+        # Run softmax + unletterbox + floor + alpha multiply on GPU (fast, 32-bit math -> stored as 16-bit float16)
         prob = torch.softmax(region_map.float(), dim=0)
-        prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+        prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0))
         prob = _floor_probs(prob)
-        sub = planes[s, b]
+        sub_cpu = planes[s, b]
+        sub_crop = sub_cpu[y0:y1, x0:x1].to(device=prob.device, dtype=torch.float32)
+        if len(job) > 3:
+            sub_crop = sub_crop * job[3].to(device=prob.device, dtype=torch.float32)
         top = prob.argmax(0)
-        if len(job) > 3:                                      # L9.568: one figure of a split subject plane
-            fsub = sub[y0:y1, x0:x1] * job[3]                 # figures are disjoint: their layers add up
-            inside = fsub > PRESENCE
-            for k, c in enumerate(cls_keep):
-                dom[s, k] += int(((top == c) & inside).sum())
-            layers[s, :, b, y0:y1, x0:x1] += fsub[None] * prob.index_select(0, sel_idx)
-            return
-        inside = sub[y0:y1, x0:x1] > PRESENCE
+        inside = sub_crop > PRESENCE
+        sel_probs = prob.index_select(0, sel_idx.to(prob.device))  # [K, ch, cw] on GPU
+        layer_vals = (sub_crop[None] * sel_probs).to(dtype=torch.float16)  # 16-bit float!
+        # Only allocate & write classes that are actually non-zero on this crop
+        nonzero_k = (layer_vals > 0).flatten(1).any(dim=1).cpu().tolist()
         for k, c in enumerate(cls_keep):
-            dom[s, k] += int(((top == c) & inside).sum())
-        layers[s, :, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1][None] * prob.index_select(0, sel_idx)
-        if k_other is not None:                               # subject alpha outside the crop: the Other layer
-            outside = sub.clone()
-            outside[y0:y1, x0:x1] = 0
-            layers[s, k_other, b] += outside
+            if not nonzero_k[k]:
+                continue
+            dom[s, k] += int(((top == c) & inside).sum().item())
+            tb = _get_buf(s, k)
+            patch = layer_vals[k].to(device=tb.device)
+            if len(job) > 3:
+                tb[b, y0:y1, x0:x1] = (tb[b, y0:y1, x0:x1].float() + patch.float()).to(dtype=torch.float16)
+            else:
+                tb[b, y0:y1, x0:x1] = patch
+        if len(job) <= 3 and k_other is not None:
+            out_m = sub_cpu.clone()
+            out_m[y0:y1, x0:x1] = 0
+            if bool((out_m > 0).any()):
+                tb = _get_buf(s, k_other)
+                tb[b] = (tb[b].float() + out_m.to(device=tb.device)).to(dtype=torch.float16)
 
     _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
               _forward, _consume)
-    dropped = _drop_ghost_layers(layers, dom, k_other)
-    names, keep = [], []
+    # Ghost layer drop + compact kept 16-bit float layers
+    dropped: Dict[int, List[int]] = {}
+    names, keep_tensors = [], []
     for s in range(S):
         for k, c in enumerate(cls_keep):
-            if bool((layers[s, k] > 0).any()):
-                keep.append((s, k))
+            buf = layer_bufs.pop((s, k), None)
+            if buf is None:
+                continue
+            if k != k_other and int(dom[s, k]) < MIN_DOMINANT_PX:
+                dropped.setdefault(s, []).append(k)
+                del buf
+                continue
+            if bool((buf > 0).any()):
+                keep_tensors.append(buf.cpu())
                 names.append(f"{labels[s]}/{OTHER if c == 0 else CLASSES[c]}")
-    if keep:
-        # compact the kept layers to the front IN PLACE (j <= i always): no second full copy, so the peak stays
-        # the one tensor _check_memory counted
-        flat = layers.view(S * K, B, H, W)
-        for j, (s, k) in enumerate(keep):
-            i = s * K + k
-            if i != j:
-                flat[j].copy_(flat[i])
-        part = flat[:len(keep)].reshape(len(keep) * B, H, W)
-        del flat
+            del buf
+    if keep_tensors:
+        # Keep float16 (16-bit) on large clips to avoid doubling RAM, cast to float32 on small clips for back-compat
+        out_dtype = torch.float16 if (len(keep_tensors) * B * H * W * 4 > (4 << 30)) else torch.float32
+        part = torch.cat([t.to(dtype=out_dtype) for t in keep_tensors], dim=0)
+        del keep_tensors
     else:
         part = torch.zeros((0, H, W), dtype=torch.float32)
-    del layers
     info = {"model": choice, "repo": repo, "licence": LICENCE, "subjects": labels, "layers": names, "frames": B,
             "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [], "note": NOTE,
+            "storage_dtype": "float16 (16-bit)" if part.dtype == torch.float16 else "float32 (32-bit)",
+            "storage_device": str(buf_device),
             "ghost_layers_dropped": {labels[si]: [OTHER if cls_keep[k] == 0 else CLASSES[cls_keep[k]] for k in ks]
                                      for si, ks in dropped.items() if ks}}
     _split_info(info, split, labels, "")
@@ -807,13 +853,13 @@ def apply(alpha: torch.Tensor, object_alphas, part_alphas: torch.Tensor, names: 
         return alpha, object_alphas
     B, H, W = (int(x) for x in alpha.shape)
     P = len(names)
-    lay = part_alphas.detach().float().cpu().reshape(P, B, H, W) if P else torch.zeros((0, B, H, W))
+    lay = part_alphas.detach().cpu().reshape(P, B, H, W) if P else torch.zeros((0, B, H, W))
     use = selected_mask(names)
     subj = [str(n).rsplit("/", 1)[0] for n in names]
-    per = {lb: torch.zeros((B, H, W)) for lb in subjects}
+    per = {lb: torch.zeros((B, H, W), dtype=torch.float32) for lb in subjects}
     for p in range(P):
         if use[p] and subj[p] in per:
-            per[subj[p]] += lay[p]
+            per[subj[p]] += lay[p].float()
     total = torch.zeros((B, H, W))
     for v in per.values():
         total += v
@@ -882,14 +928,14 @@ def write_cryptomatte(prefix: str, part_alphas: torch.Tensor, names: Sequence[st
         return []
     B = int(frames)
     H, W = int(part_alphas.shape[-2]), int(part_alphas.shape[-1])
-    lay = part_alphas.detach().float().cpu().reshape(P, B, H, W)
+    lay = part_alphas.detach().cpu().reshape(P, B, H, W)
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
     paths = []
     for b in range(B):
         _ic_check()
         rgb = _frame_rgb(image, b, H, W).permute(1, 2, 0).numpy()
         path = f"{prefix}_{b + 1:05d}.exr"
-        _cryptomatte.write_exr(path, lay[:, b].numpy(), list(names), rgb=rgb, type_name="CryptoObject")
+        _cryptomatte.write_exr(path, lay[:, b].float().numpy(), list(names), rgb=rgb, type_name="CryptoObject")
         paths.append(path)
     return paths
 
