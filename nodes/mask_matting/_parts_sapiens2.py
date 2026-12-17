@@ -1223,16 +1223,20 @@ def _hex_to_rgb(h: str) -> Tuple[int, int, int]:
     return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
 
 
-def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "0.4b", part_select: str = "") -> Dict[str, Any]:
+def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", part_select: str = "",
+                  auto_download: bool = False, keep_model_loaded: bool = True) -> Dict[str, Any]:
     """Run Sapiens2 on a single uint8 HWC frame and return a color-coded overlay PNG + detected parts list."""
     import base64
     import io as _io
     from PIL import Image
+    from .._download_policy import allow_downloads
 
     t0 = time.perf_counter()
-    choice = str(model_choice or "0.4b")
+    choice = str(model_choice or "sapiens2-0.4b").strip()
+    if choice not in REPOS and f"sapiens2-{choice}" in REPOS:
+        choice = f"sapiens2-{choice}"
     if choice == "off" or choice not in REPOS:
-        choice = "0.4b"
+        choice = "sapiens2-0.4b"
     sel_ids, _keep_other = parse_select(part_select)
     sel_set = set(sel_ids)
     has_filter = bool(str(part_select or "").strip())
@@ -1241,7 +1245,8 @@ def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "0.4b", part_selec
     img_t = torch.from_numpy(img_hwc_u8.astype(np.float32) / 255.0).unsqueeze(0)
     alpha_t = torch.ones((1, h, w), dtype=torch.float32)
 
-    part_alphas, _names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=True)
+    with allow_downloads(bool(auto_download)):
+        part_alphas, _names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=bool(keep_model_loaded))
     # part_alphas has shape [29, H, W]: classes 1..28 at indices 0..27, Other at 28
     pa = part_alphas[:28].detach().cpu().numpy()  # [28, H, W]
     top_idx = pa.argmax(axis=0) + 1  # 1..28
@@ -1344,11 +1349,13 @@ def register_routes() -> bool:
         if img_u8 is None:
             return web.json_response({"ok": False, "error": "Provide image.png_base64 or image.filename."}, status=400)
 
-        model_choice = str(body.get("model") or "0.4b")
+        model_choice = str(body.get("model") or "sapiens2-0.4b")
         part_select = str(body.get("part_select") or "")
+        auto_download = bool(body.get("auto_download", False))
+        keep_model_loaded = bool(body.get("keep_model_loaded", True))
         try:
             res = await asyncio.get_running_loop().run_in_executor(
-                None, preview_frame, img_u8, model_choice, part_select
+                None, preview_frame, img_u8, model_choice, part_select, auto_download, keep_model_loaded
             )
             return web.json_response(res)
         except ValueError as exc:
