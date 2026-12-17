@@ -379,16 +379,17 @@ function _rgbToLab(r8, g8, b8) {
     return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 
-/** Perceptual CIELAB ΔE color-key segmenter (5x5 seed patch -> flood-fill or global frame match). */
-export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 14, contiguous = true, lumaWeight = 1.0) {
+/** Perceptual CIELAB ΔE color-key segmenter (3x3 seed patch -> flood-fill or global frame match). */
+export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 10, contiguous = true, lumaWeight = 1.35) {
     if (!rgba || !w || !h) return null;
     const cx = Math.min(w - 1, Math.max(0, Math.round(nx * (w - 1))));
     const cy = Math.min(h - 1, Math.max(0, Math.round(ny * (h - 1))));
+    // 3x3 seed patch (tighter than 5x5 so clicking near ornaments/edges never pollutes the seed colour)
     let lSum = 0, aSum = 0, bSum = 0, sn = 0;
-    for (let dy = -2; dy <= 2; dy += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
         const y = cy + dy;
         if (y < 0 || y >= h) continue;
-        for (let dx = -2; dx <= 2; dx += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
             const x = cx + dx;
             if (x < 0 || x >= w) continue;
             const o = (y * w + x) * 4;
@@ -399,7 +400,7 @@ export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 14, contiguous = tr
     if (!sn) return null;
     const L0 = lSum / sn, a0 = aSum / sn, b0 = bSum / sn;
     const thr2 = tolDeltaE * tolDeltaE;
-    const lw2 = Math.max(0, Math.min(1, Number(lumaWeight))) ** 2;
+    const lw2 = Math.max(0, Math.min(2.5, Number(lumaWeight))) ** 2;
     const match = (idx) => {
         const o = idx * 4;
         const [L, a, b] = _rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);

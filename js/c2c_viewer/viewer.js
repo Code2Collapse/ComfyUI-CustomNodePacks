@@ -305,7 +305,7 @@ export function createViewer(node, opts) {
         wrapper: "", selVer: 0, peek: false,
         // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
-        colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
+        colorTol: 10, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
         keyframeMode: null,
         colorRegions: new Map(),
         preGrade: { enabled: false, split: 0.5, mode: "off", lift: 0, gamma: 1, gain: 1, saturation: 1 },
@@ -591,15 +591,15 @@ export function createViewer(node, opts) {
     const colorBar = el("div", "c2cv-pen-bar");
     colorBar.hidden = true;
     let colorAction = "add"; // "add" | "cut" | "new"
-    let colorChromaOnly = false;
+    let colorSpaceMode = "exact"; // "exact" (L*1.35 separates fair vs dark skin) | "lab" (1.0) | "chroma" (0.35)
     let lastColorClick = null; // { nx, ny, frame, baseMask, baseW, baseH, action }
     const colModeBtn = document.createElement("button");
     colModeBtn.type = "button";
     const colTolLbl = document.createElement("span");
-    colTolLbl.style.cssText = "font-size:10.5px; color:var(--cu-ink,#ece9f6); min-width:38px;";
+    colTolLbl.style.cssText = "font-size:10.5px; color:var(--cu-ink,#ece9f6); min-width:40px;";
     const colTolSlider = document.createElement("input");
     colTolSlider.type = "range";
-    colTolSlider.min = "4"; colTolSlider.max = "48"; colTolSlider.step = "1";
+    colTolSlider.min = "2"; colTolSlider.max = "36"; colTolSlider.step = "0.5";
     colTolSlider.style.cssText = "width:76px; accent-color:#a855f7; cursor:pointer;";
     const colFloodBtn = document.createElement("button");
     colFloodBtn.type = "button";
@@ -615,8 +615,8 @@ export function createViewer(node, opts) {
         colTolLbl.textContent = `ΔE ${st.colorTol}`;
         colFloodBtn.textContent = st.colorContiguous ? "Flood" : "Global";
         colFloodBtn.className = st.colorContiguous ? "is-add" : "";
-        colChromaBtn.textContent = colorChromaOnly ? "Chroma" : "L*a*b*";
-        colChromaBtn.className = colorChromaOnly ? "is-add" : "";
+        colChromaBtn.textContent = colorSpaceMode === "exact" ? "Exact" : colorSpaceMode === "chroma" ? "Chroma" : "L*a*b*";
+        colChromaBtn.className = colorSpaceMode === "exact" || colorSpaceMode === "chroma" ? "is-add" : "";
     };
     colModeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -631,7 +631,7 @@ export function createViewer(node, opts) {
     };
     colTolSlider.addEventListener("input", (e) => {
         e.stopPropagation();
-        st.colorTol = Math.min(60, Math.max(4, Number(colTolSlider.value) || 14));
+        st.colorTol = Math.min(48, Math.max(2, Number(colTolSlider.value) || 10));
         syncColorBar(); updateBrushInfo(); reRunLastColor();
     });
     colFloodBtn.addEventListener("click", (e) => {
@@ -641,7 +641,7 @@ export function createViewer(node, opts) {
     });
     colChromaBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        colorChromaOnly = !colorChromaOnly;
+        colorSpaceMode = colorSpaceMode === "exact" ? "lab" : colorSpaceMode === "lab" ? "chroma" : "exact";
         syncColorBar(); updateBrushInfo(); reRunLastColor();
     });
     colorBar.append(colModeBtn, colTolLbl, colTolSlider, colFloodBtn, colChromaBtn);
@@ -1832,7 +1832,7 @@ export function createViewer(node, opts) {
         const og = oc.getContext("2d", { willReadFrequently: true });
         og.drawImage(img, 0, 0, w, h);
         const rgba = og.getImageData(0, 0, w, h).data;
-        const lumaW = colorChromaOnly ? 0.35 : 1.0;
+        const lumaW = colorSpaceMode === "exact" ? 1.35 : colorSpaceMode === "chroma" ? 0.35 : 1.0;
         const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous, lumaW);
         if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (raise ΔE slider).", "warn"); return; }
         const { label: colorName, hex } = nameLabColor(ck.labMean[0], ck.labMean[1], ck.labMean[2]);
@@ -1946,6 +1946,11 @@ export function createViewer(node, opts) {
         const snap = which === "undo" ? history.undo(st.sel) : history.redo(st.sel);
         if (snap === null) { setStatus(which === "undo" ? "Nothing to undo." : "Nothing to redo."); return; }
         st.sel = snap;
+        lastColorClick = null;
+        if (!hasSelection(st.sel) && st.objects?.[0]?.label === "color") {
+            st.objects = [];
+            tintCache.clear();
+        }
         setStatus(which === "undo" ? "Undone." : "Redone.");
         selectionChanged(false);
     }
