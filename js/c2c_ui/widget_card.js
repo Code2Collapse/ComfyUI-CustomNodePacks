@@ -111,13 +111,56 @@ const CSS = `
 .c2c-card__seg button[aria-checked="true"]{background:var(--cw-accent,var(--cu-accent));color:var(--cu-on-accent);
   box-shadow:0 1px 4px color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 45%,transparent)}
 .c2c-card__select{width:100%;height:22px;padding:0 22px 0 7px;border:1px solid var(--cu-edge);border-radius:5px;
-  background:var(--cu-ground);color:var(--cu-ink);font:500 11.5px var(--cu-font-ui);cursor:pointer;min-width:0;
-  box-shadow:inset 0 1px 2px rgba(0,0,0,.4);text-overflow:ellipsis;appearance:none;-webkit-appearance:none;
+  background:var(--cu-ground);color:var(--cu-ink);font:500 11.5px/20px var(--cu-font-ui);cursor:pointer;min-width:0;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.4);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   background-image:linear-gradient(45deg,transparent 50%,var(--cu-ink-soft) 50%),linear-gradient(135deg,var(--cu-ink-soft) 50%,transparent 50%);
   background-position:calc(100% - 12px) 9px,calc(100% - 8px) 9px;background-size:4px 4px;background-repeat:no-repeat;
   transition:border-color .12s ease}
-.c2c-card__select:hover{border-color:color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 52%,var(--cu-edge))}
-.c2c-card__select option{background:var(--cu-panel);color:var(--cu-ink)}
+.c2c-card__select:hover,.c2c-card__select[aria-expanded="true"]{border-color:color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 65%,var(--cu-edge))}
+.c2c-card__select-dir{color:var(--cu-ink-dim);font-size:10.5px}
+.c2c-combo-pop{position:fixed;z-index:100020;display:flex;flex-direction:column;min-width:220px;max-width:460px;
+  max-height:360px;padding:6px;gap:5px;border-radius:8px;box-sizing:border-box;
+  background:color-mix(in srgb,var(--cu-panel,#12121d) 97%,#06060b);
+  border:1px solid color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 50%,var(--cu-edge,#2b2c3d));
+  box-shadow:0 14px 36px rgba(0,0,0,.72),0 0 0 1px rgba(155,92,255,.12);
+  color:var(--cu-ink,#f2f3fb);font:12px/1.3 var(--cu-font-ui,system-ui,sans-serif)}
+.c2c-combo-pop__head{display:flex;align-items:center;gap:5px;padding:3px 6px;border-radius:5px;
+  background:var(--cu-ground,#0b0b12);border:1px solid var(--cu-edge,#2b2c3d)}
+.c2c-combo-pop__head:focus-within{border-color:var(--cw-accent,var(--cu-accent,#9b5cff))}
+.c2c-combo-pop__search{flex:1 1 auto;min-width:0;border:0;background:transparent;color:var(--cu-ink,#f2f3fb);
+  font:12px var(--cu-font-ui,system-ui,sans-serif);outline:none;padding:2px 0}
+.c2c-combo-pop__search::placeholder{color:var(--cu-ink-dim,#787a98)}
+.c2c-combo-pop__count{flex:none;font:600 10px var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#787a98);font-variant-numeric:tabular-nums}
+.c2c-combo-pop__clear{flex:none;border:0;background:transparent;color:var(--cu-ink-soft,#b8bbd4);cursor:pointer;
+  padding:0 3px;font:600 12px/1 var(--cu-font-ui);border-radius:3px}
+.c2c-combo-pop__clear:hover{color:var(--cu-ink,#fff);background:rgba(255,255,255,.08)}
+.c2c-combo-pop__recents{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:2px 1px}
+.c2c-combo-pop__rlabel{font:600 9.5px var(--cu-font-mono,monospace);text-transform:uppercase;letter-spacing:.05em;
+  color:var(--cu-ink-dim,#787a98);margin-right:2px}
+.c2c-combo-pop__rchip{border:1px solid color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 40%,var(--cu-edge,#2b2c3d));
+  background:color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 12%,var(--cu-ground,#0b0b12));
+  color:var(--cu-ink-soft,#d6d8ee);border-radius:4px;padding:1px 6px;font:500 10.5px/1.4 var(--cu-font-ui);
+  cursor:pointer;max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c2c-combo-pop__rchip:hover{color:#fff;border-color:var(--cw-accent,var(--cu-accent,#9b5cff));
+  background:color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 26%,var(--cu-ground,#0b0b12))}
+.c2c-combo-pop__crumb{display:flex;align-items:center;gap:4px;font:600 10.5px var(--cu-font-mono,monospace);
+  color:var(--cu-ink-dim,#888aa8);padding:1px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c2c-combo-pop__list{overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:1px;min-height:24px;
+  scrollbar-width:thin;scrollbar-color:var(--cu-edge,#2b2c3d) transparent}
+.c2c-combo-pop__item{display:flex;align-items:center;gap:6px;padding:4px 7px;border-radius:4px;border:0;
+  background:transparent;color:var(--cu-ink,#e9eaf8);text-align:left;cursor:pointer;width:100%;
+  font:11.5px/1.35 var(--cu-font-ui,system-ui,sans-serif);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c2c-combo-pop__item:hover,.c2c-combo-pop__item.is-active{
+  background:color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 22%,var(--cu-raised,#1a1b2a));color:#fff}
+.c2c-combo-pop__item.is-selected{font-weight:600}
+.c2c-combo-pop__item.is-selected::before{content:"✓";color:var(--cw-accent,var(--cu-accent,#9b5cff));font-size:10.5px;flex:none}
+.c2c-combo-pop__item.is-folder{color:color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 75%,#fff);font-weight:600}
+.c2c-combo-pop__dir{color:var(--cu-ink-dim,#7e809e);font-size:10.5px;flex-shrink:1;overflow:hidden;text-overflow:ellipsis}
+.c2c-combo-pop__name{overflow:hidden;text-overflow:ellipsis}
+.c2c-combo-pop__item mark{background:color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 38%,transparent);
+  color:#fff;border-radius:2px;padding:0 1px}
+.c2c-combo-pop__empty,.c2c-combo-pop__more{padding:6px 8px;text-align:center;color:var(--cu-ink-dim,#787a98);
+  font:11px var(--cu-font-mono,monospace)}
 .c2c-card__text{width:100%;height:22px;padding:0 7px;border:1px solid var(--cu-edge);border-radius:5px;
   background:var(--cu-ground);color:var(--cu-ink);font:11.5px var(--cu-font-mono);min-width:0;cursor:default;
   box-shadow:inset 0 1px 2px rgba(0,0,0,.4);text-overflow:ellipsis;transition:border-color .12s ease}
@@ -382,32 +425,357 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             }
         };
     };
+    // ── searchable / filterable combo popover (AusBoss + fuzzy + recents + folder browse) ──
+    const RECENT_KEY = "c2c.combo.recents.v1";
+    const MAX_RENDER = 250;
+    const readRecents = (rk) => {
+        try {
+            const all = JSON.parse(localStorage.getItem(RECENT_KEY) || "{}");
+            return Array.isArray(all[rk]) ? all[rk] : [];
+        } catch (_e) { return []; }
+    };
+    const pushRecent = (rk, val) => {
+        try {
+            const all = JSON.parse(localStorage.getItem(RECENT_KEY) || "{}");
+            const cur = Array.isArray(all[rk]) ? all[rk].filter((x) => x !== val) : [];
+            cur.unshift(val);
+            all[rk] = cur.slice(0, 4);
+            localStorage.setItem(RECENT_KEY, JSON.stringify(all));
+        } catch (_e) { /* quota / private mode */ }
+    };
+    const splitPath = (s) => {
+        const norm = String(s ?? "").replace(/\\/g, "/");
+        const i = norm.lastIndexOf("/");
+        return i >= 0 ? { dir: norm.slice(0, i + 1), name: norm.slice(i + 1) } : { dir: "", name: norm };
+    };
+    const fuzzyMatch = (text, q) => {
+        const lo = text.toLowerCase();
+        let ti = 0;
+        for (let qi = 0; qi < q.length; qi++) {
+            const ch = q[qi];
+            if (ch === " ") continue;
+            ti = lo.indexOf(ch, ti);
+            if (ti < 0) return false;
+            ti += 1;
+        }
+        return true;
+    };
+    const appendHighlighted = (parent, text, terms) => {
+        if (!terms.length) { parent.textContent = text; return; }
+        const esc = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).filter(Boolean);
+        if (!esc.length) { parent.textContent = text; return; }
+        const re = new RegExp(`(${esc.join("|")})`, "gi");
+        const parts = text.split(re);
+        for (let i = 0; i < parts.length; i++) {
+            if (!parts[i]) continue;
+            if (i % 2 === 1) { const m = document.createElement("mark"); m.textContent = parts[i]; parent.append(m); }
+            else parent.append(document.createTextNode(parts[i]));
+        }
+    };
     const buildSelect = (row, w, into) => {
-        const sel = el("select", "c2c-card__select");
-        sel.title = row.title ?? widgetTooltip(def, row.widget, w);
-        sel.setAttribute("aria-label", row.label);
-        let shown = null;
-        const fill = (cur) => {
+        const btn = el("button", "c2c-card__select");
+        btn.type = "button";
+        btn.setAttribute("role", "combobox");
+        btn.setAttribute("aria-haspopup", "listbox");
+        btn.setAttribute("aria-expanded", "false");
+        btn.setAttribute("aria-label", row.label);
+        const rk = `${node.comfyClass || node.type || "node"}::${row.widget}`;
+        let currentVal = "";
+
+        const displayFor = (v) => row.labels?.[v] ?? String(v ?? "");
+        const paintTrigger = (cur) => {
+            currentVal = cur ?? "";
+            const label = displayFor(currentVal);
             const opts = comboValues(w);
-            const listed = opts.includes(cur) || cur === undefined || cur === "" ? opts : [...opts, cur];
-            const key = listed.join("\u0001");
-            if (key !== shown) {
-                shown = key;
-                sel.textContent = "";
-                for (const v of listed) { const o = el("option", "", row.labels?.[v] ?? String(v)); o.value = String(v); sel.append(o); }
+            btn.textContent = "";
+            if (label.includes("/") || label.includes("\\")) {
+                const { dir, name } = splitPath(label);
+                if (dir) { const d = el("span", "c2c-card__select-dir", dir); btn.append(d); }
+                btn.append(document.createTextNode(name));
+            } else {
+                btn.textContent = label;
             }
-            sel.value = String(cur ?? "");
-            sel.title = `${String(cur ?? "")}\n${row.title ?? widgetTooltip(def, row.widget, w)}`.trim();
+            const baseTip = row.title ?? widgetTooltip(def, row.widget, w);
+            const cnt = opts.length ? `${opts.length} options · Click to search & filter` : "";
+            btn.title = [label, cnt, baseTip].filter(Boolean).join("\n");
         };
-        sel.addEventListener("pointerdown", (e) => e.stopPropagation());
-        sel.addEventListener("keydown", keepKeyInField);
-        sel.addEventListener("change", () => {
-            const opts = comboValues(w);
-            const hit = opts.find((v) => String(v) === sel.value);
-            setWidget(row.widget, hit !== undefined ? hit : sel.value);
+
+        const openPopover = (initialChar = "") => {
+            // Close any other open C2C combo popover first
+            if (typeof globalThis.__c2cCloseComboPop === "function") globalThis.__c2cCloseComboPop();
+
+            const rawOpts = comboValues(w);
+            const curStr = String(currentVal ?? "");
+            const allOpts = rawOpts.some((v) => String(v) === curStr) || !curStr ? rawOpts : [...rawOpts, currentVal];
+            const hasPaths = allOpts.some((v) => { const s = String(v); return s.includes("/") || s.includes("\\"); });
+
+            // Start inside current selection's folder when browsing paths
+            let dir = [];
+            if (hasPaths && !initialChar && curStr) {
+                const parts = curStr.replace(/\\/g, "/").split("/").filter(Boolean);
+                if (parts.length > 1) dir = parts.slice(0, -1);
+            }
+
+            const pop = el("div", "c2c-combo-pop");
+            pop.style.setProperty("--cw-accent", root.style.getPropertyValue("--cw-accent") || "var(--cu-accent)");
+            const head = el("div", "c2c-combo-pop__head");
+            const search = el("input", "c2c-combo-pop__search");
+            search.type = "text";
+            search.spellcheck = false;
+            search.placeholder = hasPaths ? "Search all folders or filter…" : "Type to search & filter…";
+            search.value = initialChar;
+            const countEl = el("span", "c2c-combo-pop__count");
+            const clearBtn = el("button", "c2c-combo-pop__clear", "×");
+            clearBtn.type = "button";
+            clearBtn.title = "Clear filter";
+            clearBtn.hidden = !initialChar;
+            head.append(search, countEl, clearBtn);
+
+            const recentsWrap = el("div", "c2c-combo-pop__recents");
+            const crumbEl = el("div", "c2c-combo-pop__crumb");
+            const listEl = el("div", "c2c-combo-pop__list");
+            listEl.setAttribute("role", "listbox");
+            pop.append(head, recentsWrap, crumbEl, listEl);
+
+            let rowsNow = [];
+            let activeIdx = 0;
+
+            const close = (restoreFocus = false) => {
+                if (globalThis.__c2cCloseComboPop === close) globalThis.__c2cCloseComboPop = null;
+                pop.remove();
+                btn.setAttribute("aria-expanded", "false");
+                window.removeEventListener("pointerdown", onOutside, true);
+                window.removeEventListener("resize", onReposition);
+                window.removeEventListener("scroll", onOutsideScroll, true);
+                if (restoreFocus) btn.focus();
+            };
+            const commit = (val) => {
+                if (allOpts.length >= 6) pushRecent(rk, String(val));
+                const hit = rawOpts.find((v) => String(v) === String(val));
+                setWidget(row.widget, hit !== undefined ? hit : val);
+                close(true);
+            };
+
+            const renderRecents = (q) => {
+                recentsWrap.textContent = "";
+                if (q || allOpts.length < 6) { recentsWrap.hidden = true; return; }
+                const recs = readRecents(rk).filter((r) => allOpts.some((v) => String(v) === r));
+                if (!recs.length) { recentsWrap.hidden = true; return; }
+                recentsWrap.hidden = false;
+                recentsWrap.append(el("span", "c2c-combo-pop__rlabel", "Recent"));
+                for (const r of recs) {
+                    const { name } = splitPath(displayFor(r));
+                    const chip = el("button", "c2c-combo-pop__rchip", name || displayFor(r));
+                    chip.type = "button";
+                    chip.title = displayFor(r);
+                    chip.addEventListener("pointerdown", (e) => e.stopPropagation());
+                    chip.addEventListener("click", (e) => { e.stopPropagation(); commit(r); });
+                    recentsWrap.append(chip);
+                }
+            };
+
+            const computeRows = (query) => {
+                const q = query.trim();
+                const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+                if (terms.length) {
+                    let hits = allOpts.filter((v) => {
+                        const txt = `${displayFor(v)} ${String(v)}`.toLowerCase();
+                        return terms.every((t) => txt.includes(t));
+                    });
+                    if (!hits.length) {
+                        const joined = terms.join("");
+                        hits = allOpts.filter((v) => fuzzyMatch(`${displayFor(v)} ${String(v)}`, joined));
+                    }
+                    return { items: hits.map((v) => ({ kind: "opt", value: v })), terms, total: hits.length };
+                }
+                if (hasPaths) {
+                    const folders = new Map();
+                    const files = [];
+                    for (const v of allOpts) {
+                        const parts = String(v).replace(/\\/g, "/").split("/").filter(Boolean);
+                        if (!dir.every((p, i) => parts[i] === p)) continue;
+                        const seg = parts[dir.length];
+                        if (!seg) { files.push({ kind: "opt", value: v }); continue; }
+                        if (parts.length > dir.length + 1) {
+                            if (!folders.has(seg)) folders.set(seg, { kind: "dir", label: seg, nextDir: [...dir, seg] });
+                        } else {
+                            files.push({ kind: "opt", value: v });
+                        }
+                    }
+                    const items = [
+                        ...(dir.length ? [{ kind: "back", label: "..", nextDir: dir.slice(0, -1) }] : []),
+                        ...folders.values(),
+                        ...files,
+                    ];
+                    return { items, terms: [], total: allOpts.length };
+                }
+                return { items: allOpts.map((v) => ({ kind: "opt", value: v })), terms: [], total: allOpts.length };
+            };
+
+            const highlightActive = () => {
+                const nodes = listEl.querySelectorAll(".c2c-combo-pop__item");
+                nodes.forEach((n, i) => n.classList.toggle("is-active", i === activeIdx));
+                nodes[activeIdx]?.scrollIntoView?.({ block: "nearest" });
+            };
+
+            const renderList = () => {
+                const q = search.value;
+                clearBtn.hidden = !q;
+                renderRecents(q.trim());
+                crumbEl.hidden = !hasPaths || !!q.trim() || !dir.length;
+                if (!crumbEl.hidden) crumbEl.textContent = `📁 /${dir.join("/")}`;
+
+                const { items, terms, total } = computeRows(q);
+                rowsNow = items.slice(0, MAX_RENDER);
+                countEl.textContent = q.trim() ? `${total} / ${allOpts.length}` : `${allOpts.length}`;
+                listEl.textContent = "";
+
+                if (!rowsNow.length) {
+                    listEl.append(el("div", "c2c-combo-pop__empty", `No match for "${q.trim()}"`));
+                    activeIdx = -1;
+                    return;
+                }
+                const selIdx = rowsNow.findIndex((r) => r.kind === "opt" && String(r.value) === curStr);
+                activeIdx = selIdx >= 0 ? selIdx : 0;
+
+                rowsNow.forEach((item, idx) => {
+                    const rowBtn = el("button", "c2c-combo-pop__item");
+                    rowBtn.type = "button";
+                    rowBtn.setAttribute("role", "option");
+                    if (idx === activeIdx) rowBtn.classList.add("is-active");
+                    if (item.kind === "back") {
+                        rowBtn.classList.add("is-folder");
+                        rowBtn.textContent = "↩ ..";
+                    } else if (item.kind === "dir") {
+                        rowBtn.classList.add("is-folder");
+                        rowBtn.textContent = `📁 ${item.label}/`;
+                    } else {
+                        const lbl = displayFor(item.value);
+                        if (String(item.value) === curStr) rowBtn.classList.add("is-selected");
+                        rowBtn.title = lbl;
+                        if (hasPaths && q.trim()) {
+                            const { dir: d, name } = splitPath(lbl);
+                            if (d) { const ds = el("span", "c2c-combo-pop__dir"); appendHighlighted(ds, d, terms); rowBtn.append(ds); }
+                            const ns = el("span", "c2c-combo-pop__name");
+                            appendHighlighted(ns, name, terms);
+                            rowBtn.append(ns);
+                        } else if (hasPaths && !q.trim()) {
+                            const { name } = splitPath(lbl);
+                            const ns = el("span", "c2c-combo-pop__name", name || lbl);
+                            rowBtn.append(ns);
+                        } else {
+                            const ns = el("span", "c2c-combo-pop__name");
+                            appendHighlighted(ns, lbl, terms);
+                            rowBtn.append(ns);
+                        }
+                    }
+                    rowBtn.addEventListener("pointerenter", () => { activeIdx = idx; highlightActive(); });
+                    rowBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+                    rowBtn.addEventListener("click", (e) => {
+                        e.stopPropagation();
+                        if (item.kind === "dir" || item.kind === "back") {
+                            dir = item.nextDir;
+                            renderList();
+                            search.focus();
+                        } else {
+                            commit(item.value);
+                        }
+                    });
+                    listEl.append(rowBtn);
+                });
+                if (items.length > MAX_RENDER) {
+                    listEl.append(el("div", "c2c-combo-pop__more", `+ ${items.length - MAX_RENDER} more — type to filter`));
+                }
+                highlightActive();
+            };
+
+            const position = () => {
+                const r = btn.getBoundingClientRect();
+                const vw = window.innerWidth, vh = window.innerHeight;
+                const wPop = Math.min(440, Math.max(240, r.width));
+                pop.style.width = `${wPop}px`;
+                const popH = Math.min(360, pop.offsetHeight || 280);
+                const left = Math.max(8, Math.min(vw - wPop - 8, r.left));
+                const below = vh - r.bottom - 10;
+                const top = below >= popH || below >= r.top ? Math.min(vh - popH - 8, r.bottom + 4) : Math.max(8, r.top - popH - 4);
+                pop.style.left = `${Math.round(left)}px`;
+                pop.style.top = `${Math.round(top)}px`;
+            };
+
+            const onOutside = (e) => { if (!pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) close(false); };
+            const onOutsideScroll = (e) => { if (!pop.contains(e.target)) close(false); };
+            const onReposition = () => position();
+
+            pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+            pop.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+            clearBtn.addEventListener("click", (e) => { e.stopPropagation(); search.value = ""; renderList(); search.focus(); });
+            search.addEventListener("input", renderList);
+            search.addEventListener("keydown", (e) => {
+                keepKeyInField(e);
+                if (e.key === "Escape") { e.preventDefault(); close(true); return; }
+                if (e.key === "Tab") { close(false); return; }
+                if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (rowsNow.length) { activeIdx = (activeIdx + 1) % rowsNow.length; highlightActive(); }
+                    return;
+                }
+                if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (rowsNow.length) { activeIdx = (activeIdx - 1 + rowsNow.length) % rowsNow.length; highlightActive(); }
+                    return;
+                }
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    const item = rowsNow[activeIdx];
+                    if (!item) return;
+                    if (item.kind === "dir" || item.kind === "back") { dir = item.nextDir; renderList(); }
+                    else commit(item.value);
+                    return;
+                }
+                if (e.key === "Backspace" && !search.value && dir.length) {
+                    e.preventDefault();
+                    dir = dir.slice(0, -1);
+                    renderList();
+                }
+            });
+
+            document.body.append(pop);
+            btn.setAttribute("aria-expanded", "true");
+            globalThis.__c2cCloseComboPop = close;
+            renderList();
+            position();
+            search.focus();
+            if (initialChar) search.setSelectionRange(initialChar.length, initialChar.length);
+            window.addEventListener("pointerdown", onOutside, true);
+            window.addEventListener("resize", onReposition);
+            window.addEventListener("scroll", onOutsideScroll, true);
+        };
+
+        btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (btn.getAttribute("aria-expanded") === "true") globalThis.__c2cCloseComboPop?.();
+            else openPopover();
         });
-        into.append(sel);
-        return (vals) => fill(vals[row.widget]);
+        btn.addEventListener("wheel", (e) => {
+            if (!e.altKey) return;
+            e.preventDefault(); e.stopPropagation();
+            const opts = comboValues(w);
+            if (!opts.length) return;
+            const i = opts.findIndex((v) => String(v) === String(currentVal));
+            const next = opts[(Math.max(0, i) + (e.deltaY > 0 ? 1 : -1) + opts.length) % opts.length];
+            setWidget(row.widget, next);
+        }, { passive: false });
+        btn.addEventListener("keydown", (e) => {
+            keepKeyInField(e);
+            if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+                e.preventDefault(); openPopover();
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault(); openPopover(e.key);
+            }
+        });
+        into.append(btn);
+        return (vals) => paintTrigger(vals[row.widget]);
     };
     const buildText = (row, w, into) => {
         const input = el("input", "c2c-card__text");
