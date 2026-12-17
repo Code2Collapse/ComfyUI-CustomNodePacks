@@ -355,6 +355,10 @@ def _short(v: Any, n: int = 80) -> str:
     return s if len(s) <= n else s[: n - 3] + "..."
 
 
+# credential shapes (GitHub / OpenAI / HF / Slack / AWS keys, long opaque runs) never reach the slate (L9.580 review)
+_SECRETISH_RE = re.compile(r"^(ghp_|gho_|ghs_|github_pat_|sk-|hf_|xox[abprs]-|AKIA)|[A-Za-z0-9]{24,}")
+
+
 def _core_choices(key: str) -> tuple:
     """comfy.samplers.KSampler.SAMPLERS / SCHEDULERS of the installed ComfyUI (empty when it cannot be read)."""
     attr = _GEN_CHOICE_KEYS.get(key)
@@ -374,7 +378,8 @@ def _core_choices(key: str) -> tuple:
 
 def _literal_gen(key: str, v: Any) -> Any:
     """A literal value usable on the slate, or None (paths, bools are never used). sampler_name / scheduler: a
-    core name or a short [A-Za-z0-9_.+-]{1,40} token, else '?' (free text, e.g. linked from a PrimitiveString)."""
+    name the installed core lists, or a short [A-Za-z0-9_.+-]{1,40} token that does not look like a credential (other
+    packs' sampler names), else '?' (free text or a key, e.g. linked from a PrimitiveString)."""
     if isinstance(v, bool):
         return None
     if key in _GEN_NUMERIC:
@@ -382,7 +387,9 @@ def _literal_gen(key: str, v: Any) -> Any:
     if key in _GEN_CHOICE_KEYS:
         if not isinstance(v, str):
             return None
-        return v if (v in _core_choices(key) or _GEN_TOKEN_RE.fullmatch(v)) else "?"
+        if v in _core_choices(key):
+            return v
+        return v if (_GEN_TOKEN_RE.fullmatch(v) and not _SECRETISH_RE.search(v)) else "?"
     return None
 
 
