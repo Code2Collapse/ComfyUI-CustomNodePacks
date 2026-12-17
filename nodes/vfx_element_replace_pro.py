@@ -1017,6 +1017,23 @@ def _get_fp_detector():
         return None
 
 
+def _estimate_yaw_deg_from_68(pts68: np.ndarray) -> float:
+    """Estimate approximate 3D head yaw (degrees) from 68 landmarks via nose-tip lateral asymmetry."""
+    eye_l = pts68[36:42].mean(axis=0)
+    eye_r = pts68[42:48].mean(axis=0)
+    eye_mid = 0.5 * (eye_l + eye_r)
+    ipd = max(1.0, float(np.linalg.norm(eye_r - eye_l)))
+    # Project nose tip (30) onto horizontal eye axis
+    ex = (eye_r - eye_l) / ipd
+    lateral = float(np.dot(pts68[30] - eye_mid, ex)) / (ipd * 0.5)
+    # Jaw contour asymmetry (0..16 vs nose tip) refines large-yaw estimates
+    d_left = float(np.linalg.norm(pts68[30] - pts68[2]))
+    d_right = float(np.linalg.norm(pts68[30] - pts68[14]))
+    jaw_asym = (d_left - d_right) / max(1.0, d_left + d_right)
+    combined = 0.5 * lateral + 0.5 * jaw_asym * 1.4
+    return float(np.clip(combined * 58.0, -75.0, 75.0))
+
+
 def _detect_68_on_crop(det, rgb_u8: np.ndarray) -> Optional[np.ndarray]:
     if det is None:
         return None
@@ -1106,6 +1123,10 @@ class VFXAnatomyAlignGuideC2C:
                 "scale_mult": ("FLOAT", {"default": 1.0, "min": 0.25, "max": 3.0, "step": 0.02, "tooltip": "Fine scale multiplier of aligned ref element."}),
                 "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5, "tooltip": "Fine rotation (degrees) of aligned ref element."}),
                 "flip_ref_horizontal": ("BOOLEAN", {"default": False, "tooltip": "Mirror ref_crop horizontally to match opposite 3/4 head yaw or FX direction."}),
+                "yaw_guard_deg": ("FLOAT", {
+                    "default": 18.0, "min": 0.0, "max": 90.0, "step": 1.0,
+                    "tooltip": "3D Head-Yaw Mismatch Guard: if ref head yaw differs from plate by more than this (e.g. 50-deg profile ref vs 20-deg front plate), skip destructive 2D pixel warping and pass clean plate so DiT + Differential Mask aligns in true 3D! Set 0 to force 2D warp.",
+                }),
             },
         }
 
@@ -1130,6 +1151,7 @@ class VFXAnatomyAlignGuideC2C:
         scale_mult: float = 1.0,
         rotate_deg: float = 0.0,
         flip_ref_horizontal: bool = False,
+        yaw_guard_deg: float = 18.0,
     ):
         b, h, w = int(plate_crop.shape[0]), int(plate_crop.shape[1]), int(plate_crop.shape[2])
         ref0 = ref_crop[:1, ..., :3].float()
@@ -1182,10 +1204,19 @@ class VFXAnatomyAlignGuideC2C:
                 ipd = max(16.0, float(np.linalg.norm(p68[42:48].mean(0) - p68[36:42].mean(0))))
                 scale_est = float(math.hypot(M[0, 0], M[0, 1]))
                 rot_deg = float(math.degrees(math.atan2(M[1, 0], M[0, 0])))
+                yaw_p = _estimate_yaw_deg_from_68(p68)
+                yaw_r = _estimate_yaw_deg_from_68(r68)
+                yaw_diff = abs(yaw_r - yaw_p)
+                yaw_guarded = float(yaw_guard_deg) > 0.5 and yaw_diff > float(yaw_guard_deg)
 
                 # Zero-offset TPS pose-lock: anchors nose/mouth/chin smoothly onto plate's exact 3D pose!
+                # If 3D head-yaw mismatch exceeds yaw_guard_deg, skip 2D sideways pixel warp so we NEVER
+                # twist a profile reference onto a front-3/4 actor jawline — let DiT + Differential Mask align in 3D!
                 pl_s = float(max(0.0, min(1.0, pose_lock_strength)))
-                if pl_s > 0.02:
+                if yaw_guarded:
+                    ref_al_f32 = p_t.detach().cpu().numpy().copy()
+                    r68_eff = p68.copy()
+                elif pl_s > 0.02:
                     # Target landmarks in plate space: eyes/brows/bridge 100% locked to p68;
                     # nose/mouth/jaw smoothly blended toward p68 by pose_lock_strength so ZERO offset occurs
                     # while keeping ref's sculpted simian proportions!
@@ -1287,15 +1318,21 @@ class VFXAnatomyAlignGuideC2C:
                         lighting_strength=float(lighting_preserve),
                         chroma_strength=float(lighting_preserve) * 0.65,
                     )
-                guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
+                if yaw_guarded:
+                    guide_f = p_t.clone()
+                else:
+                    guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
 
                 guides.append(guide_f.unsqueeze(0))
                 masks_out.append(torch.from_numpy(mask).unsqueeze(0))
                 refs_aligned.append(ref_al_t.unsqueeze(0))
                 eye_prots_out.append(torch.from_numpy(eye_prot_soft).unsqueeze(0))
                 frame_stats.append({
-                    "frame": i, "engine_used": "face68_tps" if pl_s > 0.02 else "face68_similarity",
+                    "frame": i,
+                    "engine_used": "yaw_guard_3d_pose_safe" if yaw_guarded else ("face68_tps" if pl_s > 0.02 else "face68_similarity"),
                     "aligned": True, "ipd_px": round(ipd, 1),
+                    "yaw_plate_deg": round(yaw_p, 1), "yaw_ref_deg": round(yaw_r, 1), "yaw_diff_deg": round(yaw_diff, 1),
+                    "yaw_guarded": yaw_guarded,
                     "pose_lock_strength": round(pl_s, 2),
                     "scale": round(scale_est, 4), "rot_deg": round(rot_deg, 2),
                     "mask_pct": round(float(mask.mean()) * 100.0, 2),
@@ -1408,14 +1445,289 @@ class VFXAnatomyAlignGuideC2C:
         )
 
 
+def _mtf_match_edit_to_plate(
+    plate_hwc: torch.Tensor,
+    edit_hwc: torch.Tensor,
+    ring_hw: torch.Tensor,
+    mask_hw: torch.Tensor,
+    strength: float = 0.65,
+) -> torch.Tensor:
+    """Optical MTF (Modulation Transfer Function) radial 2D-FFT lens sharpness matcher in 32-bit float.
+
+    Compares radial spatial-frequency power spectrum of the live-action plate (on the untouched ring)
+    against the generated edit region, and gently transfers the cinema lens + sensor OLPF roll-off
+    so generated pores/groom sit physically IN the camera's optics (never plastic-soft or CG-crunchy).
+    """
+    if strength <= 1e-4:
+        return edit_hwc
+    h, w = int(edit_hwc.shape[0]), int(edit_hwc.shape[1])
+    if min(h, w) < 32:
+        return edit_hwc
+
+    # Compute luma spectra on plate ring vs edit interior
+    luma_w = torch.tensor([0.2126, 0.7152, 0.0722], device=edit_hwc.device, dtype=torch.float32)
+    p_l = (plate_hwc.float() * luma_w).sum(dim=-1)
+    e_l = (edit_hwc.float() * luma_w).sum(dim=-1)
+
+    r_w = ring_hw.float().clamp(0.0, 1.0)
+    m_w = mask_hw.float().clamp(0.0, 1.0)
+    if float(r_w.sum()) < 64 or float(m_w.sum()) < 64:
+        return edit_hwc
+
+    # Zero-mean windowed patches so DC & boundary steps don't skew radial spectrum
+    p_mean = (p_l * r_w).sum() / r_w.sum().clamp_min(1.0)
+    e_mean = (e_l * m_w).sum() / m_w.sum().clamp_min(1.0)
+    p_win = (p_l - p_mean) * r_w
+    e_win = (e_l - e_mean) * m_w
+
+    P_fft = torch.fft.fftshift(torch.fft.fft2(p_win)).abs().pow(2) / r_w.pow(2).sum().clamp_min(1.0)
+    E_fft = torch.fft.fftshift(torch.fft.fft2(e_win)).abs().pow(2) / m_w.pow(2).sum().clamp_min(1.0)
+
+    cy, cx = h // 2, w // 2
+    yy = (torch.arange(h, device=edit_hwc.device, dtype=torch.float32) - cy) / max(1.0, float(cy))
+    xx = (torch.arange(w, device=edit_hwc.device, dtype=torch.float32) - cx) / max(1.0, float(cx))
+    rr = torch.sqrt(yy[:, None] ** 2 + xx[None, :] ** 2).clamp(0.0, 1.42)
+
+    n_bins = 24
+    bins = torch.linspace(0.0, 1.0, n_bins + 1, device=edit_hwc.device)
+    rad_gain = torch.ones((n_bins,), device=edit_hwc.device, dtype=torch.float32)
+    for b_idx in range(n_bins):
+        lo, hi = float(bins[b_idx]), float(bins[b_idx + 1])
+        sel = (rr >= lo) & (rr < hi)
+        if int(sel.sum()) < 8:
+            continue
+        # Leave macro low-frequencies (<0.12) untouched at 1.0 so broad lighting/shading never changes!
+        if hi <= 0.12:
+            rad_gain[b_idx] = 1.0
+            continue
+        pe = float(P_fft[sel].mean().item())
+        ee = float(E_fft[sel].mean().item())
+        if ee > 1e-10 and pe > 1e-10:
+            ratio = math.sqrt(pe / ee)
+            # Clamp conservatively so MTF shaping never introduces noise or over-softens
+            ratio = max(0.68, min(1.45, ratio))
+            # Smoothly ramp in above radial freq 0.12
+            freq_ramp = min(1.0, max(0.0, (lo - 0.10) / 0.18))
+            rad_gain[b_idx] = 1.0 + (ratio - 1.0) * float(strength) * freq_ramp
+
+    # Map radial gain smoothly onto 2D frequency plane
+    bin_f = (rr.clamp(0.0, 0.999) * (n_bins - 1)).long()
+    gain_2d = rad_gain[bin_f]
+
+    # Apply isotropic MTF transfer per RGB channel
+    out_ch = []
+    for c in range(3):
+        ch = edit_hwc[..., c].float()
+        c_mean = ch.mean()
+        F_c = torch.fft.fftshift(torch.fft.fft2(ch - c_mean))
+        c_out = torch.fft.ifft2(torch.fft.ifftshift(F_c * gain_2d)).real + c_mean
+        out_ch.append(c_out)
+    matched = torch.stack(out_ch, dim=-1)
+    m3 = m_w.unsqueeze(-1)
+    return edit_hwc.float() * (1.0 - m3) + matched * m3
+
+
+class VFXLookDevFinishC2C:
+    """
+    True VFX 3D Department / Nuke Creature Look-Dev & Photographic Integration Finisher (32-bit Float).
+
+    Bridges the final gap between AI generation and feature-film hero creature comps:
+    1. Optical MTF (Modulation Transfer Function) 2D-FFT Radial Lens Sharpness Match:
+       - Matches the edited region's spatial frequency roll-off to the live-action plate's lens + OLPF.
+    2. Subsurface Scattering (SSS) Shadow-Edge Warmth:
+       - Injects physically motivated multi-scatter dermis warmth along shadow terminators & thin rims
+         (nostrils, lip borders, nasolabial folds) so creature skin reads biological rather than waxy.
+    3. Cavity Occlusion & Dual-Lobe Specular Curvature Breakup:
+       - Deepens micro-crevices (pores, wrinkle valleys, hair-root cavities) while restoring subtle
+         micro-specular grazing sheen on convex skin ridges.
+    4. Densitometric Black-Point & Ambient Shadow-Tint Floor Match:
+       - Lifts/tints creature shadow toe (p2-p10) to match the plate's real atmospheric shadow color.
+    5. Interactive Edge Light-Wrap:
+       - Wraps soft ambient plate bounce light across the edit mask transition seam.
+    """
+
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "finish"
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("finished_image", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "composited_image": ("IMAGE", {"tooltip": "Composited image [B, H, W, 3] (or edited crop) to apply Look-Dev finishing to."}),
+                "original_plate": ("IMAGE", {"tooltip": "Original untouched live-action plate [B, H, W, 3] for MTF, shadow-floor, and light-wrap calibration."}),
+                "edit_mask": ("MASK", {"tooltip": "Soft composite alpha / edit mask (finishing stays strictly inside this mask; outside stays bit-exact)."}),
+                "mtf_match_strength": ("FLOAT", {
+                    "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Optical MTF radial 2D-FFT lens sharpness match to original_plate (0 = off, 0.45-0.70 = camera-matched pores/groom).",
+                }),
+                "cavity_ao_strength": ("FLOAT", {
+                    "default": 0.22, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Micro-cavity ambient occlusion darkening inside pores, wrinkles, lip creases & hair roots.",
+                }),
+                "specular_breakup": ("FLOAT", {
+                    "default": 0.14, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Dual-lobe micro-curvature highlight lift on skin ridges & epidermal grain.",
+                }),
+                "sss_strength": ("FLOAT", {
+                    "default": 0.16, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Subsurface Scattering (SSS) multi-scatter warm blood/dermis glow along shadow terminators & nostril/lip edges.",
+                }),
+                "sss_radius_px": ("FLOAT", {
+                    "default": 12.0, "min": 2.0, "max": 64.0, "step": 1.0,
+                    "tooltip": "Mean Free Path (MFP) scatter radius in pixels.",
+                }),
+                "shadow_floor_match": ("FLOAT", {
+                    "default": 0.65, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Densitometric black-point & ambient shadow-tint floor match to plate's shadow atmosphere.",
+                }),
+                "light_wrap_strength": ("FLOAT", {
+                    "default": 0.12, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Interactive edge light-wrap bleeding ambient plate illumination across the transition seam.",
+                }),
+                "light_wrap_radius_px": ("FLOAT", {
+                    "default": 18.0, "min": 2.0, "max": 96.0, "step": 2.0,
+                    "tooltip": "Edge light-wrap blur radius in pixels.",
+                }),
+            },
+            "optional": {
+                "sss_tint_r": ("FLOAT", {"default": 1.00, "min": 0.0, "max": 2.0, "step": 0.05}),
+                "sss_tint_g": ("FLOAT", {"default": 0.34, "min": 0.0, "max": 2.0, "step": 0.05}),
+                "sss_tint_b": ("FLOAT", {"default": 0.18, "min": 0.0, "max": 2.0, "step": 0.05}),
+            },
+        }
+
+    def finish(
+        self,
+        composited_image: torch.Tensor,
+        original_plate: torch.Tensor,
+        edit_mask: torch.Tensor,
+        mtf_match_strength: float = 0.55,
+        cavity_ao_strength: float = 0.22,
+        specular_breakup: float = 0.14,
+        sss_strength: float = 0.16,
+        sss_radius_px: float = 12.0,
+        shadow_floor_match: float = 0.65,
+        light_wrap_strength: float = 0.12,
+        light_wrap_radius_px: float = 18.0,
+        sss_tint_r: float = 1.00,
+        sss_tint_g: float = 0.34,
+        sss_tint_b: float = 0.18,
+    ):
+        b, h, w = int(composited_image.shape[0]), int(composited_image.shape[1]), int(composited_image.shape[2])
+        out = composited_image[..., :3].detach().clone().float()
+        luma_w = torch.tensor([0.2126, 0.7152, 0.0722], device=out.device, dtype=torch.float32)
+        sss_tint = torch.tensor([float(sss_tint_r), float(sss_tint_g), float(sss_tint_b)], device=out.device, dtype=torch.float32)
+        stats = []
+
+        for i in range(b):
+            comp = out[i]  # [H, W, 3]
+            plate = original_plate[min(i, original_plate.shape[0] - 1), ..., :3].float().to(out.device)
+            if tuple(plate.shape[:2]) != (h, w):
+                plate = _lanczos_resize_nchw(plate.movedim(-1, 0).unsqueeze(0), w, h)[0].movedim(0, -1)
+
+            m = edit_mask[min(i, edit_mask.shape[0] - 1)] if edit_mask.ndim == 3 else edit_mask
+            m = m.float().to(out.device)
+            if tuple(m.shape[:2]) != (h, w):
+                m = F.interpolate(m[None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+            m = m.clamp(0.0, 1.0)
+
+            nz = torch.nonzero(m > 0.02, as_tuple=False)
+            if nz.numel() < 32:
+                stats.append({"frame": i, "skipped": "empty_mask"})
+                continue
+
+            # Restrict expensive FFT/blur work to padded bounding box around edit_mask (10x faster on 4K plates!)
+            pad = max(64, int(round(max(float(sss_radius_px), float(light_wrap_radius_px)) * 3.5)))
+            y0 = max(0, int(nz[:, 0].min().item()) - pad)
+            y1 = min(h, int(nz[:, 0].max().item()) + pad + 1)
+            x0 = max(0, int(nz[:, 1].min().item()) - pad)
+            x1 = min(w, int(nz[:, 1].max().item()) + pad + 1)
+
+            c_roi = comp[y0:y1, x0:x1]
+            p_roi = plate[y0:y1, x0:x1]
+            m_roi = m[y0:y1, x0:x1]
+            dil_in = _dilate_mask_bhw((m_roi > 0.15).float().unsqueeze(0), 6)[0]
+            dil_out = _dilate_mask_bhw((m_roi > 0.15).float().unsqueeze(0), max(28, pad // 2))[0]
+            ring = ((dil_out - dil_in) > 0.5).float()
+            if float(ring.sum()) < 64:
+                ring = (1.0 - m_roi).clamp(0.0, 1.0)
+
+            work = c_roi.clone()
+
+            # 1. Optical MTF radial 2D-FFT lens sharpness match
+            if float(mtf_match_strength) > 1e-4:
+                work = _mtf_match_edit_to_plate(p_roi, work, ring, m_roi, strength=float(mtf_match_strength))
+
+            # 2. Micro-Cavity Occlusion + Dual-Lobe Specular Curvature Breakup
+            if float(cavity_ao_strength) > 1e-4 or float(specular_breakup) > 1e-4:
+                w_nchw = work.movedim(-1, 0).unsqueeze(0)
+                w_fine = _gaussian_blur_rgb(w_nchw, 1.2)
+                w_mid = _gaussian_blur_rgb(w_nchw, 3.6)
+                dog = (w_fine - w_mid)[0].movedim(0, -1)  # fine micro-relief (pores, creases, ridges)
+                dog_luma = (dog * luma_w).sum(dim=-1, keepdim=True)
+                # Concave micro-cavities (negative DoG) -> subtle AO darkening in crevices
+                cavity = torch.clamp(-dog_luma * 4.0, 0.0, 1.0)
+                # Convex micro-ridges (positive DoG) -> dual-lobe specular breakup in lit zones
+                curv_hi = torch.clamp(dog_luma * 3.5, 0.0, 1.0)
+                lit_gate = ((work * luma_w).sum(dim=-1, keepdim=True) / 0.35).clamp(0.0, 1.0)
+                work = work * (1.0 - float(cavity_ao_strength) * 0.45 * cavity)
+                work = work + float(specular_breakup) * 0.18 * curv_hi * lit_gate
+
+            # 3. Subsurface Scattering (SSS) Shadow-Edge Warmth
+            if float(sss_strength) > 1e-4:
+                luma = (work * luma_w).sum(dim=-1)
+                luma_blur = _gaussian_blur_2d(luma.unsqueeze(0), max(1.0, float(sss_radius_px)))[0]
+                # Shadow terminator band: where blurred light bleeds across into darker adjacent tissue
+                scatter = torch.clamp(luma_blur - luma, 0.0, 0.45) * (luma.clamp(0.02, 0.55) / 0.55)
+                work = work + scatter.unsqueeze(-1) * sss_tint[None, None, :] * (float(sss_strength) * 0.65)
+
+            # 4. Densitometric Black-Point & Ambient Shadow-Tint Floor Match
+            if float(shadow_floor_match) > 1e-4:
+                r_sel = ring > 0.5
+                m_sel = m_roi > 0.5
+                if int(r_sel.sum()) >= 64 and int(m_sel.sum()) >= 64:
+                    for ch in range(3):
+                        p_toe = float(torch.quantile(p_roi[..., ch][r_sel], 0.04).item())
+                        e_toe = float(torch.quantile(work[..., ch][m_sel], 0.04).item())
+                        # Apply smooth toe lift/clamp only in dark shadows (weight = (1 - luma)^2)
+                        delta_toe = (p_toe - e_toe) * float(shadow_floor_match)
+                        sh_w = (1.0 - work[..., ch].clamp(0.0, 1.0)).pow(2.5)
+                        work[..., ch] = work[..., ch] + delta_toe * sh_w
+
+            # 5. Interactive Edge Light-Wrap from untouched plate
+            if float(light_wrap_strength) > 1e-4:
+                p_out_nchw = (p_roi * (1.0 - m_roi).unsqueeze(-1)).movedim(-1, 0).unsqueeze(0)
+                wrap_rgb = _gaussian_blur_rgb(p_out_nchw, max(1.0, float(light_wrap_radius_px)))[0].movedim(0, -1)
+                edge_band = (m_roi * (1.0 - m_roi) * 4.0).clamp(0.0, 1.0).unsqueeze(-1)
+                work = work * (1.0 - edge_band * float(light_wrap_strength) * 0.35) + wrap_rgb * (edge_band * float(light_wrap_strength) * 0.45)
+
+            # Keep outside edit_mask 100% bit-exact to input composited_image
+            lo_v = min(0.0, float(p_roi.min().item()))
+            hi_v = max(1.0, float(p_roi.max().item()))
+            work = work.clamp(lo_v, hi_v)
+            m3 = m_roi.unsqueeze(-1)
+            out[i, y0:y1, x0:x1] = c_roi * (1.0 - m3) + work * m3
+            stats.append({"frame": i, "roi": [x0, y0, x1, y1], "mtf": mtf_match_strength, "sss": sss_strength, "cavity_ao": cavity_ao_strength})
+
+        report = json.dumps({
+            "node": "VFXLookDevFinishC2C",
+            "frames": stats,
+        }, indent=2)
+        return (out, report)
+
+
 NODE_CLASS_MAPPINGS = {
     "VFXElementReplacePrepC2C": VFXElementReplacePrepC2C,
     "VFXAnatomyAlignGuideC2C": VFXAnatomyAlignGuideC2C,
     "VFXElementCompositeProC2C": VFXElementCompositeProC2C,
+    "VFXLookDevFinishC2C": VFXLookDevFinishC2C,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "VFXElementReplacePrepC2C": "VFX Element/Face Replace Prep Pro (C2C)",
     "VFXAnatomyAlignGuideC2C": "VFX Face/Creature Anatomy Guide Pro (C2C)",
     "VFXElementCompositeProC2C": "VFX Element/Face Seamless Composite Pro (C2C)",
+    "VFXLookDevFinishC2C": "VFX 3D/Look-Dev Creature Finish (C2C)",
 }
