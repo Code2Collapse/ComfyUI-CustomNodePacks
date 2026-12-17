@@ -1213,7 +1213,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const pickTip = document.createElement("div");
     pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#a855f7);";
-    pickTip.textContent = "Tip: Pick = SAM Smart Select (grabs whole object). Use Brush to paint an exact region only, or Alt-click / Erase to cut ornaments.";
+    pickTip.textContent = "Tip: Pick = SAM Smart Select (grabs whole object). To mask a sub-region or keep ornaments out, avoid placing negatives across most of the body — use Brush (B) for exact areas, or Alt-click / Erase / 2 Protect to cut ornaments.";
     const plateMaxF = Math.max(1, (node.__c2cViewer?.getFrameCount?.() || 1001) - 1);
     const anchorFrameRow = sliderRow("Anchor Frame", {
         min: 0, max: plateMaxF, step: 1,

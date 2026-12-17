@@ -28,6 +28,7 @@ import {
     DEFAULT_ASPECT,
     buildDom,
     setLoading,
+    setAlphaChecker,
     renderChips,
     attachPauseObservers,
     reservedHeight,
@@ -634,6 +635,11 @@ function mountSaveWidget(node) {
         aspect = (data.width && data.height) ? (data.width * pa) / data.height : DEFAULT_ASPECT;
         if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
         if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
+        setAlphaChecker(ui, Boolean(
+            data?.has_alpha || data?.alpha || data?.channels === "RGBA"
+            || /\.webm(\?|$)/i.test(data?.preview?.filename || "")
+            || /\.webm(\?|$)/i.test(data?.saved?.filename || "")
+        ));
         renderChips(ui.info, data);
         if (pa !== 1) {                                           // L7.116: the PAR written into the file
             const chip = document.createElement("span");

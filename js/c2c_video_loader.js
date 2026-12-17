@@ -14,6 +14,7 @@ import {
     buildDom,
     setEmpty,
     setLoading,
+    setAlphaChecker,
     renderChips,
     renderTimeline,
     attachPauseObservers,
@@ -286,6 +287,7 @@ function mountLoaderWidget(node, cfg) {
             ui.root.style.setProperty("--c2c-aspect", String(aspect));      // the full-screen view keeps it
 
             renderTimeline(ui, probeJson);
+            setAlphaChecker(ui, Boolean(probeJson?.has_alpha || probeJson?.alpha));
             renderChips(ui.info, probeJson);
             addParChip(ui.info, probeJson.pixel_aspect, probeJson.display_aspect);      // L7.116
             ux?.update(probeJson);

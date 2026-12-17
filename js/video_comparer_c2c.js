@@ -27,6 +27,7 @@ import { holdPlayerWidth } from "./c2c_video_player.js";
 import { setWidgetVisible } from "./_widget_visibility.js";
 import { canvasBackingScale, onZoomChange } from "./c2c_ui/nodes2.js";
 import { comparerPixel, pixelQuery, readoutText, luma709, perChannelGrid } from "./_vc_pixel.js";
+import { checkerPattern } from "./_vfp_alpha.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 // Registered under both "VideoComparerC2C" (new) and "VideoComparerMEC"
@@ -506,6 +507,8 @@ reading…`;
                     const ch = Math.max(180, Math.min(720, Math.round(cw * ar)));
                     sizeCanvas(cw, ch);
                     ctx.clearRect(0, 0, cw, ch);
+                    const chk = checkerPattern(ctx, "#272336", "#16141f");
+                    if (chk) { ctx.fillStyle = chk; ctx.fillRect(0, 0, cw, ch); }
                     ctx.drawImage(img.el, 0, 0, cw, ch);
                     modeBadge.textContent = mode;
                     liveBadge.textContent = "✓ server";
@@ -527,6 +530,8 @@ reading…`;
                 liveBadge.style.background = isLive ? "rgba(40,180,80,0.85)" : "rgba(200,140,40,0.85)";
 
                 ctx.clearRect(0, 0, cw, ch);
+                const chk = checkerPattern(ctx, "#272336", "#16141f");
+                if (chk) { ctx.fillStyle = chk; ctx.fillRect(0, 0, cw, ch); }
 
                 if (!isLive) {
                     if (refA) drawSource(refA, 0, 0, cw, ch);

@@ -23,7 +23,19 @@ export function ensureVloaderStyles() {
     style.textContent = `
 .c2c-vloader { display: flex; flex-direction: column; gap: ${GAP}px; width: 100%; }
 .c2c-vloader__preview .c2c-ui-stage__viewport { position: relative; width: 100%; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; }
+.c2c-vloader__preview--alpha .c2c-ui-stage__viewport {
+  background-color: #16141f;
+  background-image:
+    linear-gradient(45deg, #272336 25%, transparent 25%),
+    linear-gradient(-45deg, #272336 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #272336 75%),
+    linear-gradient(-45deg, transparent 75%, #272336 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
 .c2c-vloader__video { width: 100%; height: 100%; display: block; object-fit: contain; background: var(--cu-ground); }
+.c2c-vloader__preview--alpha .c2c-vloader__video,
+.c2c-vloader__preview--alpha .c2c-ab__b { background: transparent !important; }
 .c2c-vloader__video:not([src]) { display: none; }   /* empty: the message gets the whole viewport, not a sliver (L9.89) */
 .c2c-vloader__loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   background: var(--cu-sunken); }
@@ -40,6 +52,7 @@ export function ensureVloaderStyles() {
 .c2c-vloader__info { display: flex; flex-wrap: wrap; gap: 4px; }
 .c2c-vloader__chip { font-size: 10px; line-height: 1.3; padding: 2px 6px; border-radius: 4px;
   background: var(--cu-raised); border: 1px solid var(--cu-edge-strong); color: var(--cu-ink-soft); white-space: nowrap; }
+.c2c-vloader__chip--hdr { border-color: rgba(255, 42, 75, 0.55); background: rgba(255, 42, 75, 0.14); color: #ff6b84; font-weight: 600; }
 .c2c-vloader__summary { display: flex; flex-direction: column; gap: 4px; }
 .c2c-vloader__summary-lines { font-size: 10px; line-height: 13px; color: var(--cu-ink-soft);
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -173,6 +186,12 @@ export function setLoading(ui, on, aspect) {
     if (on) ui.viewport.querySelector(".c2c-ui-empty")?.remove();
 }
 
+/** L9.404: show an 8px checkerboard behind alpha-carrying video/image previews (VP9 WebM / RGBA). */
+export function setAlphaChecker(ui, on) {
+    if (!ui?.previewWrap) return;
+    ui.previewWrap.classList.toggle("c2c-vloader__preview--alpha", Boolean(on));
+}
+
 export function renderChips(infoEl, data) {
     infoEl.innerHTML = "";
     const sel = data.selection || {};
@@ -199,16 +218,25 @@ export function renderChips(infoEl, data) {
     if (colourBits) chips.push(colourBits);
     if (data.audio) chips.push(`audio ${data.audio.sample_rate} Hz`);
     if (data.rotation) chips.push(`${data.rotation}°`);
-    // L9.282 P2.1 (alpha honesty): the browser preview is an H.264 proxy with no alpha, so say what the user sees
+    // L9.404: VP9 WebM proxy carries real alpha over the checkerboard when FFmpeg supports it
     if (data.has_alpha || data.alpha) {
-        chips.push(["alpha", "This clip has an alpha channel. The preview above is flattened (the browser proxy "
-            + "carries no alpha). The node keeps it: the mask output is 1 - alpha (ComfyUI's LoadImage convention), "
-            + "so invert it for a matte."]);
+        chips.push(["alpha", "This clip has an alpha channel (previewed over checkerboard when VP9 WebM alpha is "
+            + "available). The mask output follows ComfyUI's LoadImage convention (1 - alpha)."]);
+    }
+    // L9.600: HDR / 32f over-range peak badge (reads hdr_peak, peak, or Save Video sanity.peak)
+    const hdrPeak = Number(data.hdr_peak ?? data.peak ?? data.sanity?.peak);
+    if (Number.isFinite(hdrPeak) && hdrPeak > 1.001) {
+        const stops = Math.log2(hdrPeak);
+        chips.push([
+            `HDR ${hdrPeak.toFixed(2)} (+${stops.toFixed(1)} EV)`,
+            `Over-range linear float peak (${hdrPeak.toFixed(4)} > 1.0, +${stops.toFixed(2)} stops headroom).`,
+            "c2c-vloader__chip--hdr",
+        ]);
     }
     for (const item of chips) {
-        const [text, title] = Array.isArray(item) ? item : [item, ""];
+        const [text, title, extraClass] = Array.isArray(item) ? item : [item, "", ""];
         const chip = document.createElement("span");
-        chip.className = "c2c-vloader__chip";
+        chip.className = extraClass ? `c2c-vloader__chip ${extraClass}` : "c2c-vloader__chip";
         chip.textContent = text;
         if (title) chip.title = title;
         infoEl.appendChild(chip);
