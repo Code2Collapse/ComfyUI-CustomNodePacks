@@ -665,6 +665,48 @@ except Exception as _exc:  # pragma: no cover
     )
     _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY = {}, {}
 
+# Olm VFX Color, Curves, 3D LUT & Scopes Suite (32-bit float HDR)
+try:
+    from .nodes.olm_vfx_suite import (
+        NODE_CLASS_MAPPINGS as _OLM_VFX_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _OLM_VFX_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "OlmVFXSuite", _exc,
+        hint="Olm 32-bit float ImageAdjust / CurveEditor / 3D LUT / Scopes; needs torch + numpy.",
+        group="nodes",
+    )
+    _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY = {}, {}
+
+# Pixaroma Pro & Olm DragCrop Suite
+try:
+    from .nodes.pixaroma_olm_pro import (
+        NODE_CLASS_MAPPINGS as _PIXAROMA_OLM_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _PIXAROMA_OLM_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "PixaromaOlmPro", _exc,
+        hint="GroupSwitchDashboard / PromptLibrary / RichNote / OlmDragCrop; needs torch.",
+        group="nodes",
+    )
+    _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY = {}, {}
+
+# 32-bit Float Face Crop & Stitch Back Pro (Any Aspect / Resolution, ONNX-free)
+try:
+    from .nodes.face_crop_pro import (
+        NODE_CLASS_MAPPINGS as _FACE_CROP_PRO_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _FACE_CROP_PRO_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "FaceCropPro", _exc,
+        hint="32-bit float FaceCropProC2C & FaceStitchProC2C; needs torch + opencv.",
+        group="nodes",
+    )
+    _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -945,6 +987,9 @@ _C2C_FAMILIES = [
     ("Facepoints", _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY),
     ("Image Suite", _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY),
     ("Latent Mask Ops", _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY),
+    ("Olm VFX Color/LUT/Scopes", _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY),
+    ("Pixaroma Pro & DragCrop", _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY),
+    ("Face Crop & Stitch Pro", _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
