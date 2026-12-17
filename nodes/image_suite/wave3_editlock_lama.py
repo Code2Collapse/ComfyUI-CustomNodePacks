@@ -1,0 +1,343 @@
+"""
+L9.589 Wave 3: Edit Lock & Fast Inpaint (C2C/Image, C2C/Inpaint).
+
+Nodes:
+- EditLockC2C        ("Edit Lock (C2C)")
+- EditLockRestoreC2C ("Edit Lock Restore (C2C)")
+- LaMaInpaintC2C     ("LaMa Inpaint (C2C)")
+
+# PORTED FROM / inspired by ComfyUI-AusBoss (MIT) — upgraded for HDR float32,
+# [B,H,W,C] video batches, tiled 2K/4K LaMa, and per-frame interrupts.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+try:
+    import cv2
+except Exception:  # pragma: no cover
+    cv2 = None
+
+from ._common import check_interrupt
+from .wave2_precision_vfx import _gaussian_blur_bchw, _prep_mask
+
+
+def _feather_mask(mask_bhw: torch.Tensor, feather_px: float) -> torch.Tensor:
+    if feather_px <= 0.1:
+        return mask_bhw.clamp(0.0, 1.0)
+    m4 = mask_bhw.unsqueeze(1).float()
+    return _gaussian_blur_bchw(m4, float(feather_px)).squeeze(1).clamp(0.0, 1.0)
+
+
+class EditLockC2C:
+    """Locks untouched pixels outside the edit mask during model sampling (when VAE is provided)
+    and bundles original plate + mask into a C2C_EDIT_LOCK payload for EditLockRestoreC2C.
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "lock"
+    RETURN_TYPES = ("MODEL", "C2C_EDIT_LOCK")
+    RETURN_NAMES = ("model", "edit_lock")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "images": ("IMAGE", {"tooltip": "Original plate whose untouched pixels are locked."}),
+                "mask": ("MASK", {"tooltip": "Editable region (white = model may edit, black = locked to original)."}),
+                "feather_px": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 128.0, "step": 1.0}),
+                "lock_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
+            },
+            "optional": {
+                "vae": ("VAE", {"tooltip": "Optional VAE: when wired, also locks untouched latent pixels at every denoising step."}),
+                "invert_mask": ("BOOLEAN", {"default": False}),
+            },
+        }
+
+    def lock(
+        self,
+        model: Any,
+        images: torch.Tensor,
+        mask: torch.Tensor,
+        feather_px: float = 8.0,
+        lock_strength: float = 1.0,
+        vae: Any = None,
+        invert_mask: bool = False,
+    ):
+        b, h, w, _ = images.shape
+        m = _prep_mask(mask, b, h, w, images.device)
+        if invert_mask:
+            m = 1.0 - m
+        m_soft = _feather_mask(m, feather_px)
+
+        patched_model = model
+        if vae is not None and hasattr(model, "clone") and hasattr(model, "set_model_post_cfg_function") and lock_strength > 0.0:
+            try:
+                patched_model = model.clone()
+                ref_lat = vae.encode(images[:, :, :, :3])
+                if isinstance(ref_lat, dict) and "samples" in ref_lat:
+                    ref_lat = ref_lat["samples"]
+                ref_lat = ref_lat.detach().cpu()
+                m_cpu = m_soft.detach().cpu()
+                strength = float(lock_strength)
+
+                def _post_cfg(args):
+                    denoised = args.get("denoised")
+                    if denoised is None or denoised.ndim < 4:
+                        return denoised
+                    target_spatial = denoised.shape[-2:]
+                    rl = ref_lat.to(device=denoised.device, dtype=denoised.dtype)
+                    if rl.shape != denoised.shape:
+                        if rl.ndim == denoised.ndim and rl.shape[1] == denoised.shape[1]:
+                            rl = F.interpolate(rl, size=target_spatial, mode="bilinear", align_corners=False) if rl.ndim == 4 else rl
+                        else:
+                            return denoised
+                    ml = F.interpolate(m_cpu.unsqueeze(1).to(device=denoised.device, dtype=denoised.dtype), size=target_spatial, mode="bilinear", align_corners=False)
+                    while ml.ndim < denoised.ndim:
+                        ml = ml.unsqueeze(2)
+                    # Outside edit mask (1 - ml) -> blend back toward original latent
+                    keep = (1.0 - ml) * strength
+                    return denoised * (1.0 - keep) + rl * keep
+
+                patched_model.set_model_post_cfg_function(_post_cfg)
+            except Exception:
+                patched_model = model
+
+        edit_lock = {
+            "version": 1,
+            "original": images.detach().cpu(),
+            "mask": m.detach().cpu(),
+            "feather_px": float(feather_px),
+            "lock_strength": float(lock_strength),
+        }
+        return (patched_model, edit_lock)
+
+
+class EditLockRestoreC2C:
+    """Restores locked pixels outside the edit mask onto the edited image/video batch
+    and reports pixel drift outside the edit region.
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "restore"
+    RETURN_TYPES = ("IMAGE", "MASK", "STRING")
+    RETURN_NAMES = ("image", "edit_mask", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "edited": ("IMAGE",),
+                "edit_lock": ("C2C_EDIT_LOCK",),
+                "feather_px": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 128.0, "step": 1.0, "tooltip": "-1 = use feather_px from EditLockC2C."}),
+                "strength": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 1.0, "step": 0.05, "tooltip": "-1 = use lock_strength from EditLockC2C."}),
+                "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves HDR > 1.0)."}),
+            },
+        }
+
+    def restore(
+        self,
+        edited: torch.Tensor,
+        edit_lock: Dict[str, Any],
+        feather_px: float = -1.0,
+        strength: float = -1.0,
+        clamp: bool = False,
+    ):
+        orig = edit_lock["original"].to(device=edited.device, dtype=torch.float32)
+        raw_m = edit_lock["mask"].to(device=edited.device, dtype=torch.float32)
+        fpx = float(edit_lock.get("feather_px", 8.0)) if feather_px < 0 else float(feather_px)
+        lstr = float(edit_lock.get("lock_strength", 1.0)) if strength < 0 else float(strength)
+
+        ed = edited.float()
+        b, h, w, c = orig.shape
+        if ed.shape[0] < b:
+            ed = ed.expand(b, -1, -1, -1) if ed.shape[0] == 1 else torch.cat([ed, ed[-1:].expand(b - ed.shape[0], -1, -1, -1)], dim=0)
+        elif ed.shape[0] > b:
+            orig = orig.expand(ed.shape[0], -1, -1, -1) if b == 1 else torch.cat([orig, orig[-1:].expand(ed.shape[0] - b, -1, -1, -1)], dim=0)
+            raw_m = raw_m.expand(ed.shape[0], -1, -1) if raw_m.shape[0] == 1 else torch.cat([raw_m, raw_m[-1:].expand(ed.shape[0] - raw_m.shape[0], -1, -1)], dim=0)
+            b = ed.shape[0]
+
+        if ed.shape[1:3] != (h, w):
+            ed = F.interpolate(ed.permute(0, 3, 1, 2), size=(h, w), mode="bicubic", align_corners=False).permute(0, 2, 3, 1)
+
+        m_soft = _feather_mask(raw_m, fpx)
+        locked = raw_m < 0.05
+        if locked.any():
+            diff_out = (ed[:, :, :, :3] - orig[:, :, :, :3]).abs()[locked.unsqueeze(-1).expand(-1, -1, -1, 3)]
+            mean_delta = float(diff_out.mean().item())
+            max_delta = float(diff_out.max().item())
+        else:
+            mean_delta = max_delta = 0.0
+
+        # Where edit mask = 1 -> keep edited; where edit mask = 0 -> restore original by lstr
+        blend = (m_soft + (1.0 - m_soft) * (1.0 - lstr)).unsqueeze(-1)
+        out = orig * (1.0 - blend) + ed * blend
+        if clamp:
+            out = out.clamp(0.0, 1.0)
+
+        report = (
+            f"EditLockRestore: {b}f {w}x{h} | feather={fpx:.1f}px strength={lstr:.2f} | "
+            f"outside-mask drift before restore: mean={mean_delta:.4f}, max={max_delta:.4f}"
+        )
+        return (out.contiguous(), m_soft.contiguous(), report)
+
+
+_LAMA_CACHE: Dict[str, Any] = {}
+_BIG_LAMA_URL = "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt"
+
+
+def _find_lama_model(auto_download: bool = False) -> Optional[str]:
+    candidates = []
+    try:
+        import folder_paths
+        for key in ("inpaint", "upscale_models", "checkpoints"):
+            for d in folder_paths.get_folder_paths(key):
+                candidates.append(os.path.join(d, "big-lama.pt"))
+        inpaint_dir = os.path.join(folder_paths.models_dir, "inpaint")
+        candidates.insert(0, os.path.join(inpaint_dir, "big-lama.pt"))
+    except Exception:
+        inpaint_dir = os.path.expanduser("~/.cache/c2c_lama")
+        candidates.append(os.path.join(inpaint_dir, "big-lama.pt"))
+
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+
+    if auto_download:
+        import urllib.request
+        os.makedirs(inpaint_dir, exist_ok=True)
+        dest = os.path.join(inpaint_dir, "big-lama.pt")
+        tmp = dest + ".part"
+        urllib.request.urlretrieve(_BIG_LAMA_URL, tmp)
+        os.replace(tmp, dest)
+        return dest
+    return None
+
+
+def _run_lama_patch(model: Any, img_hwc: np.ndarray, mask_hw: np.ndarray, device: torch.device) -> np.ndarray:
+    h, w = img_hwc.shape[:2]
+    pad_h = (8 - h % 8) % 8
+    pad_w = (8 - w % 8) % 8
+    im_t = torch.from_numpy(np.clip(img_hwc[:, :, :3], 0.0, 1.0)).permute(2, 0, 1).unsqueeze(0).to(device=device, dtype=torch.float32)
+    mk_t = torch.from_numpy((mask_hw >= 0.5).astype(np.float32)).unsqueeze(0).unsqueeze(0).to(device=device, dtype=torch.float32)
+    if pad_h or pad_w:
+        im_t = F.pad(im_t, (0, pad_w, 0, pad_h), mode="reflect")
+        mk_t = F.pad(mk_t, (0, pad_w, 0, pad_h), mode="constant", value=0.0)
+    with torch.no_grad():
+        out = model(im_t, mk_t)
+    out = out[0, :, :h, :w].permute(1, 2, 0).detach().cpu().numpy()
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def _fallback_cv2_inpaint(img_hwc: np.ndarray, mask_hw: np.ndarray, radius: int = 5) -> np.ndarray:
+    if cv2 is None:
+        return img_hwc[:, :, :3].copy()
+    u8 = np.round(np.clip(img_hwc[:, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
+    m8 = (mask_hw >= 0.5).astype(np.uint8) * 255
+    bgr = cv2.inpaint(u8[:, :, ::-1], m8, max(3, int(radius)), cv2.INPAINT_TELEA)
+    return (bgr[:, :, ::-1].astype(np.float32) / 255.0)
+
+
+class LaMaInpaintC2C:
+    """Fast single-step LaMa / Big-LaMa object, rig & watermark removal on [B, H, W, C] + mask
+    with tiled 2K/4K processing, explicit auto_download consent, and OpenCV Telea fallback.
+    """
+
+    CATEGORY = "C2C/Inpaint"
+    FUNCTION = "inpaint"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "mask": ("MASK", {"tooltip": "White = region to remove/inpaint."}),
+                "mask_grow_px": ("INT", {"default": 6, "min": 0, "max": 64, "step": 1}),
+                "feather_px": ("FLOAT", {"default": 4.0, "min": 0.0, "max": 64.0, "step": 0.5}),
+                "tile_size": ("INT", {"default": 1024, "min": 256, "max": 4096, "step": 64, "tooltip": "Crop/tile window around the masked region for 2K/4K plates."}),
+                "auto_download": ("BOOLEAN", {"default": False, "tooltip": "Consent to download big-lama.pt (~196 MB) into models/inpaint/ if missing. When False, falls back to OpenCV Telea."}),
+            },
+        }
+
+    def inpaint(
+        self,
+        images: torch.Tensor,
+        mask: torch.Tensor,
+        mask_grow_px: int = 6,
+        feather_px: float = 4.0,
+        tile_size: int = 1024,
+        auto_download: bool = False,
+    ):
+        b, h, w, c = images.shape
+        m_b = _prep_mask(mask, b, h, w, images.device)
+        if mask_grow_px > 0:
+            k = int(mask_grow_px) * 2 + 1
+            m_b = F.max_pool2d(m_b.unsqueeze(1), kernel_size=k, stride=1, padding=int(mask_grow_px)).squeeze(1)
+
+        m_blend = _feather_mask(m_b, feather_px)
+        model_path = _find_lama_model(auto_download=auto_download)
+        lama_model = None
+        run_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if model_path:
+            if model_path not in _LAMA_CACHE:
+                _LAMA_CACHE[model_path] = torch.jit.load(model_path, map_location=run_device).eval()
+            lama_model = _LAMA_CACHE[model_path]
+
+        out_frames: List[np.ndarray] = []
+        for i in range(b):
+            check_interrupt()
+            img_np = images[i].detach().cpu().numpy().astype(np.float32)
+            m_np = m_b[i].detach().cpu().numpy().astype(np.float32)
+            mb_np = m_blend[i].detach().cpu().numpy().astype(np.float32)
+
+            if m_np.max() < 0.05:
+                out_frames.append(img_np)
+                continue
+
+            # Crop to padded bounding box of mask if plate > tile_size (fast 2K/4K handling)
+            ys, xs = np.where(m_np >= 0.5)
+            y0, y1 = int(ys.min()), int(ys.max()) + 1
+            x0, x1 = int(xs.min()), int(xs.max()) + 1
+            pad = max(64, int(tile_size // 4))
+            cy0, cy1 = max(0, y0 - pad), min(h, y1 + pad)
+            cx0, cx1 = max(0, x0 - pad), min(w, x1 + pad)
+
+            sub_img = img_np[cy0:cy1, cx0:cx1, :3]
+            sub_m = m_np[cy0:cy1, cx0:cx1]
+            if lama_model is not None:
+                filled_sub = _run_lama_patch(lama_model, sub_img, sub_m, run_device)
+            else:
+                filled_sub = _fallback_cv2_inpaint(sub_img, sub_m, radius=max(5, int(mask_grow_px) + 3))
+
+            filled = img_np[:, :, :3].copy()
+            filled[cy0:cy1, cx0:cx1] = filled_sub
+            blended_rgb = img_np[:, :, :3] * (1.0 - mb_np[:, :, None]) + filled * mb_np[:, :, None]
+            if c > 3:
+                out_frames.append(np.concatenate([blended_rgb, img_np[:, :, 3:]], axis=2).astype(np.float32))
+            else:
+                out_frames.append(blended_rgb.astype(np.float32))
+
+        out_t = torch.from_numpy(np.stack(out_frames, axis=0)).to(device=images.device, dtype=torch.float32)
+        return (out_t,)
+
+
+NODE_CLASS_MAPPINGS = {
+    "EditLockC2C": EditLockC2C,
+    "EditLockRestoreC2C": EditLockRestoreC2C,
+    "LaMaInpaintC2C": LaMaInpaintC2C,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "EditLockC2C": "Edit Lock (C2C)",
+    "EditLockRestoreC2C": "Edit Lock Restore (C2C)",
+    "LaMaInpaintC2C": "LaMa Inpaint (C2C)",
+}
