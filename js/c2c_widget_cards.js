@@ -132,6 +132,9 @@ export const CARDS = {
     MaskByTouchC2C: (d) => autoRows(d, {
         units: { expand_px: "px", feather_px: "px" },
     }),
+    LatentMaskOpsC2C: (d) => autoRows(d, {
+        units: { expand_px: "px", feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f" },
+    }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {
         units: { width: "px", height: "px", line_width: "px", face_line_width: "px", mask_feather: "px" },

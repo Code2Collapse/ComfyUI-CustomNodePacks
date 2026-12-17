@@ -1627,6 +1627,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
     // L9.560: Sapiens2 body-part ID layers, Cryptomatte EXR, & Normals/Pointmap/Depth (gated live while off)
     const sapPartRow = mkSelect("Part Layers (Sapiens2)", "part_layers");
+    const sapPipelineRow = mkSelect("Sapiens2 Pipeline Mode", "sapiens_pipeline");
     const sapSelectRow = mkText("Part Select", "part_select", "Click chips below or type e.g. @skin, -@clothes");
     const sapPickerBox = document.createElement("div");
     sapPickerBox.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:var(--cu-ground,#030206); border:1px solid var(--cu-edge,#211936);";
@@ -1770,6 +1771,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const syncSapiensVis = () => {
         const plOn = String(getW("part_layers")?.value || "off").toLowerCase() !== "off";
         const glOn = String(getW("geometry_layers")?.value || "off").toLowerCase() !== "off";
+        if (sapPipelineRow) sapPipelineRow.hidden = !plOn;
         if (sapSelectRow) sapSelectRow.hidden = !plOn;
         sapPickerBox.hidden = !plOn;
         if (sapApplyRow) sapApplyRow.hidden = !plOn;
@@ -1782,7 +1784,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     }
     syncSapiensVis();
     const sapiensDrawer = mkDrawer("Sapiens2 Part Layers & Geometry (EXP) ▸",
-        sapPartRow, sapSelectRow, sapPickerBox, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
+        sapPartRow, sapPipelineRow, sapSelectRow, sapPickerBox, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
     );
     if (sapiensDrawer) pFinish.appendChild(sapiensDrawer);
 
