@@ -1988,42 +1988,42 @@ class MaskOpsMEC:
             _sf_global = max(_win_s, min(_win_e - 1, int(_sel_ct.frame if _sel_ct is not None else (frame_annotation or 0))))
             _key_masks: Dict[int, torch.Tensor] = {}
 
-            def _mask_from_prompt(pr_obj, hero_rle_val=None) -> Optional[torch.Tensor]:
+            def _mask_from_strokes_or_box(strokes_list, neg_boxes_list, pos_box=None, hero_rle_val=None) -> Optional[torch.Tensor]:
                 if hero_rle_val is not None:
                     return torch.from_numpy(_picks.decode_rle(hero_rle_val, _H_img, _W_img).astype(np.float32))
-                _pe = {"strokes": [s for s in pr_obj.strokes if s.get("mode") in ("paint", "erase")],
-                       "neg_boxes": list(pr_obj.neg_boxes)}
+                _pe = {"strokes": [s for s in (strokes_list or []) if s.get("mode") in ("paint", "erase")],
+                       "neg_boxes": list(neg_boxes_list or [])}
                 if _pe["strokes"]:
                     m = torch.from_numpy(_picks.hero_mask([], _pe, _H_img, _W_img))
                     if float(m.max()) >= 0.05:
                         return m
-                if pr_obj.pos_boxes:
+                if pos_box is not None and len(pos_box) >= 4:
                     m = torch.zeros((_H_img, _W_img), dtype=torch.float32)
-                    for bx in pr_obj.pos_boxes:
-                        x0, y0, x1, y1 = [int(round(v)) for v in bx[:4]]
-                        m[max(0, y0):min(_H_img, y1), max(0, x0):min(_W_img, x1)] = 1.0
-                    for nb in pr_obj.neg_boxes:
-                        x0, y0, x1, y1 = [int(round(v)) for v in nb[:4]]
-                        m[max(0, y0):min(_H_img, y1), max(0, x0):min(_W_img, x1)] = 0.0
+                    x0, y0, x1, y1 = [int(round(v)) for v in pos_box[:4]]
+                    m[max(0, y0):min(_H_img, y1), max(0, x0):min(_W_img, x1)] = 1.0
+                    for nb in (neg_boxes_list or []):
+                        nx0, ny0, nx1, ny1 = [int(round(v)) for v in nb[:4]]
+                        m[max(0, ny0):min(_H_img, ny1), max(0, nx0):min(_W_img, nx1)] = 0.0
                     if float(m.max()) >= 0.05:
                         return m
                 return None
 
             if _sel_ct is not None:
-                _m0 = _mask_from_prompt(_picks.prompts(_sel_ct, _W_img, _H_img, 0), _sel_ct.hero_rle)
+                _pr0 = _picks.prompts(_sel_ct, _W_img, _H_img, _win_s)
+                _m0 = _mask_from_strokes_or_box(_pr0.strokes, _pr0.neg_boxes, _pr0.box, _sel_ct.hero_rle)
                 if _m0 is not None:
                     _key_masks[_sf_global - _win_s] = _m0
-                # Collect any additional multi-frame keyframe annotations inside the active window
-                for _kf_raw in (getattr(_sel_ct, "keyframes", None) or {}):
-                    try:
-                        _kf_i = int(_kf_raw)
-                    except Exception:
-                        continue
-                    if _win_s <= _kf_i < _win_e and (_kf_i - _win_s) not in _key_masks:
-                        _kpr = _picks.prompts(_sel_ct, _W_img, _H_img, 0, frame=_kf_i)
-                        _km = _mask_from_prompt(_kpr, None)
+                # Collect ALL additional multi-frame keyframe strokes / boxes from Prompts.frame_strokes!
+                _kf_local_keys = sorted(set((_pr0.frame_strokes or {}).keys()) | set((_pr0.frame_neg_boxes or {}).keys()))
+                for _kf_loc in _kf_local_keys:
+                    if 0 <= int(_kf_loc) < _B_win and int(_kf_loc) not in _key_masks:
+                        _km = _mask_from_strokes_or_box(
+                            (_pr0.frame_strokes or {}).get(_kf_loc, []),
+                            (_pr0.frame_neg_boxes or {}).get(_kf_loc, []),
+                            None, None,
+                        )
                         if _km is not None:
-                            _key_masks[_kf_i - _win_s] = _km
+                            _key_masks[int(_kf_loc)] = _km
 
             if not _key_masks and external_mask is not None:
                 _em = external_mask.detach().cpu().float()
@@ -2919,6 +2919,15 @@ class MaskOpsMEC:
                 if mat_cls is None:
                     raise ValueError(f"Unknown matter '{mat_key}'.")
             seg_cls = None
+        elif seg_key == "none" and external_mask is not None:
+            seg_cls = None
+            mat_cls = None
+            if mat_key == "auto":
+                mat_key = "vitmatte" if get_matter_cls("vitmatte") is not None else "guided_filter"
+            if mat_key not in ("none", ""):
+                mat_cls = get_matter_cls(mat_key)
+                if mat_cls is None:
+                    raise ValueError(f"Unknown matter '{mat_key}'.")
         else:
             seg_cls = get_segmenter_cls(seg_key)
             if seg_cls is None:
@@ -3062,7 +3071,24 @@ class MaskOpsMEC:
                 # L7.114: TRACK stage behind the stage cache (viewer-driven runs; _cache is None otherwise)
                 _s1 = _s2 = _k1 = _k2 = None
                 _n_reasons, _n_trail = len(_auto_route_reasons), len(_cascade_trail)
-                if _cache is not None:
+                if seg_cls is None and seg_key == "none" and external_mask is not None:
+                    # Direct pre-tracked external mask bypass (cotracker3_patch / sapiens_direct)
+                    mask_t = _fit_mask(to_mask(external_mask), (H, W), "external_mask").float().clamp(0, 1)
+                    if mask_t.ndim == 2:
+                        mask_t = mask_t.unsqueeze(0)
+                    if mask_t.shape[0] == 1 and B > 1:
+                        mask_t = mask_t.expand(B, H, W).clone()
+                    elif mask_t.shape[0] > B:
+                        mask_t = mask_t[:B]
+                    score = 1.0
+                    mode = "external_mask"
+                    seg_out = {}
+                    auto_q_info = {"enabled": False, "skipped": "external_mask_direct"}
+                    luma_mask_t = None
+                    robust_info = {"enabled": False, "skipped": "external_mask_direct"}
+                    _vstage["track"] = "external"
+                    _s1 = {"_bypass": True}
+                if _s1 is None and _cache is not None:
                     from . import _stage_cache as _sc
                     _k1 = _sc.make_key("cascade.track", _plate_fp, seg_key, model, precision, attention, offload,
                                        _sc.installed(getattr(seg_cls, "MODELS_KEY", "") or ""),
@@ -3580,7 +3606,7 @@ class MaskOpsMEC:
                         except Exception:
                             pass
                         free_vram()
-                else:
+                elif not _s1.get("_bypass"):
                     _vstage["track"] = "reused"
                     mask_t, score, mode, seg_key = _s1["mask_t"], _s1["score"], _s1["mode"], _s1["seg_key"]
                     seg_out = dict(_s1["seg_out"])

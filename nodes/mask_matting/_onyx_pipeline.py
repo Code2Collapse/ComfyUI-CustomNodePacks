@@ -2133,6 +2133,12 @@ def run_onyx_pipeline(
     alpha_o, qc = seed_fidelity_gate(alpha_o, scene, gate_masks, band_px(H, W, band_scale))
     if qc:
         edge_info["qc"] = qc
+    if cut_union is not None:
+        # Prevent ViTMatte trimap dilation from bleeding alpha back into explicitly guarded cut ornaments/exclusions,
+        # while leaving rejected-guard frames and non-cut outer hair/skin matte edges 100% untouched.
+        _cu = cut_union.to(device=alpha_o.device, dtype=alpha_o.dtype).clamp(0.0, 1.0)
+        _c_off = (1.0 - coarse.to(device=alpha_o.device, dtype=alpha_o.dtype).clamp(0.0, 1.0))
+        alpha_o = (alpha_o * (1.0 - (_cu[None] * _c_off))).clamp(0.0, 1.0)
     pipeline_info.update(edge_info)
     if stage_cache is not None:
         pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
