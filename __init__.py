@@ -721,6 +721,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY = {}, {}
 
+# 32-bit Float VFX Element / Face / Mouth Seamless Replace Prep & Multi-Band Laplacian Composite Pro
+try:
+    from .nodes.vfx_element_replace_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_ELEM_REPLACE_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_ELEM_REPLACE_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFXElementReplacePro", _exc,
+        hint="32-bit float VFXElementReplacePrepC2C & VFXElementCompositeProC2C; needs torch + opencv.",
+        group="nodes",
+    )
+    _VFX_ELEM_REPLACE_MAPPINGS, _VFX_ELEM_REPLACE_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -1005,6 +1019,7 @@ _C2C_FAMILIES = [
     ("Pixaroma Pro & DragCrop", _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY),
     ("Face Crop & Stitch Pro", _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY),
     ("VFX Comp & Optics Pro", _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY),
+    ("VFX Element Replace Pro", _VFX_ELEM_REPLACE_MAPPINGS, _VFX_ELEM_REPLACE_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
