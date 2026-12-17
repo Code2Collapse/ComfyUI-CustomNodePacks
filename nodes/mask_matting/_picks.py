@@ -606,9 +606,9 @@ def _prompt_marks(m: Marks) -> bool:
 
 
 def _keep_marks(m: Marks) -> bool:
-    """A positive object's marks that say where it IS (a keep point, a positive box or a find stroke)."""
+    """A positive object's marks that say where it IS (keep point, positive box, find stroke, or paint/lasso stroke)."""
     return bool(any(l == 1 for _x, _y, l in m.points) or any(l == 1 for _b, l in m.boxes)
-                or any(s.mode == "find" for s in m.strokes))
+                or any(s.mode in ("find", "paint") for s in m.strokes))
 
 
 def keyframes_in(p: Picks, start: int = 0, stop: Optional[int] = None) -> List[int]:
@@ -787,8 +787,21 @@ def scene_json(p: Picks, width: int, height: int, frame_offset: int, frames: int
         kfs = []
         for f in fs:
             pr = prompts(p, width, height, frame_offset, at_frame=f, object_ids=[oid])
+            pos_pts = [[round(x, 2), round(y, 2)] for x, y in pr.positive]
+            # Brush-only / Lasso-only seed: provide a valid interior point from the paint stroke so scene_prompts
+            # parses cleanly (ONYX still seeds from the exact painted mask via seed_edits -> hero_mask -> add_mask!)
+            if not pos_pts and not pr.box:
+                rf_local = int(f - frame_offset)
+                st_list = pr.strokes if f == p.frame else pr.frame_strokes.get(rf_local, [])
+                for s in st_list:
+                    if s.get("mode") == "paint" and s.get("pts"):
+                        pts_s = s["pts"]
+                        cx = sum(pt[0] for pt in pts_s) / len(pts_s)
+                        cy = sum(pt[1] for pt in pts_s) / len(pts_s)
+                        pos_pts.append([round(float(cx), 2), round(float(cy), 2)])
+                        break
             kf: Dict[str, Any] = {"frame": int(f - frame_offset), "points": {
-                "positive": [[round(x, 2), round(y, 2)] for x, y in pr.positive],
+                "positive": pos_pts,
                 "negative": [[round(x, 2), round(y, 2)] for x, y in pr.negative]}}
             if pr.box:
                 kf["box"] = list(pr.box)

@@ -988,6 +988,54 @@ GEO_NOTE = ("experimental; per-frame, no temporal smoothing. XYZ is in each subj
 GEO_PLANES = 18
 
 
+PIPELINE_MODES = ("post_filter", "sapiens_seed_to_sam", "sam_plus_sapiens_per_frame", "sapiens_direct")
+
+
+def pipeline_inputs():
+    return {
+        "sapiens_pipeline": (list(PIPELINE_MODES), {
+            "default": "post_filter",
+            "tooltip": "How Sapiens2 combines with SAM 3.1 and ViTMatte (requires part_layers != off): "
+                       "post_filter = SAM 3.1 -> ViTMatte -> Sapiens2 (default); "
+                       "sapiens_seed_to_sam = Sapiens2 isolates exact body parts on Frame 0 / keyframes -> SAM 3.1 tracks at full speed -> ViTMatte; "
+                       "sam_plus_sapiens_per_frame = SAM 3.1 tracks + Sapiens2 intersects every frame BEFORE ViTMatte (zero dhoti/cloth bleed); "
+                       "sapiens_direct = Sapiens2 directly on single frame or full video -> ViTMatte (no SAM 3.1 needed).",
+        }),
+    }
+
+
+def sapiens_mask_for_frames(image: torch.Tensor, alpha_or_none: Optional[torch.Tensor], model_choice: str,
+                            select: str, device=None, keep_model_loaded: bool = True,
+                            click_pts: Optional[Sequence[Tuple[float, float]]] = None) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Run Sapiens2 in streaming GPU-first mode on ``image`` [B,H,W,3] to produce a single 32-bit float mask [B,H,W]
+    for ``select`` (defaulting to the class under ``click_pts`` if ``select`` is empty and clicks are given, else ``@body``)."""
+    B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+    base_alpha = alpha_or_none if (isinstance(alpha_or_none, torch.Tensor) and tuple(alpha_or_none.shape) == (B, H, W)) \
+        else torch.ones((B, H, W), dtype=torch.float32)
+    eff_select = str(select or "").strip()
+    if not eff_select and click_pts:
+        prev_res = preview_frame(image[0], base_alpha[0] if alpha_or_none is not None else None,
+                                 model_choice, device=device, keep_model_loaded=keep_model_loaded)
+        picked = set()
+        cls_map = prev_res.get("_cls_map")
+        if cls_map is not None:
+            mh, mw = int(cls_map.shape[0]), int(cls_map.shape[1])
+            for cx, cy in click_pts:
+                xi = max(0, min(mw - 1, int(round(cx * (mw - 1) if cx <= 1.0 else cx * mw / max(1, W)))))
+                yi = max(0, min(mh - 1, int(round(cy * (mh - 1) if cy <= 1.0 else cy * mh / max(1, H)))))
+                cid = int(cls_map[yi, xi])
+                if 0 < cid < len(CLASSES):
+                    picked.add(CLASSES[cid])
+        if picked:
+            eff_select = ", ".join(sorted(picked))
+    if not eff_select:
+        eff_select = "@body"
+    part, _names, info = run(image, base_alpha, None, ["Subject"], model_choice, eff_select,
+                             device=device, keep_model_loaded=keep_model_loaded, stream_cut_only=True)
+    info["resolved_select"] = eff_select
+    return part.clamp(0.0, 1.0).float(), info
+
+
 def geometry_inputs():
     return {
         "geometry_layers": (list(GEO_CHOICES), {

@@ -651,6 +651,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY = {}, {}
 
+# Universal Protect-Aware Latent Mask Ops (C2C)
+try:
+    from .nodes.latent_mask_ops import (
+        NODE_CLASS_MAPPINGS as _LATENT_MASK_OPS_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _LATENT_MASK_OPS_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "LatentMaskOps", _exc,
+        hint="Universal Protect-Aware Latent Mask Ops (C2C); needs torch.",
+        group="nodes",
+    )
+    _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -930,6 +944,7 @@ _C2C_FAMILIES = [
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),
     ("Facepoints", _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY),
     ("Image Suite", _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY),
+    ("Latent Mask Ops", _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),

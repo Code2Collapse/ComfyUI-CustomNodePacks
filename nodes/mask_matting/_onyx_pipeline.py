@@ -149,6 +149,7 @@ class OnyxResult:
     segmenter_score: float
     objects_meta: List[Dict[str, Any]]
     pipeline_info: Dict[str, Any]
+    cut_mask: Optional[torch.Tensor] = None
 
 
 def _clamp_frame(f: int, B: int) -> int:
@@ -1852,6 +1853,7 @@ def run_onyx_pipeline(
     object_order: str = OBJECT_ORDERS[0],
     seed_edits: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None,
     seed_detect_fn: Optional[Callable] = None,
+    sapiens_pre_matte: Optional[Dict[str, Any]] = None,
     hard_edge_band: bool = False,
     colour_band_matte: bool = False,
 ) -> OnyxResult:
@@ -1964,6 +1966,7 @@ def run_onyx_pipeline(
         offload_video_to_cpu=(B >= 8),
     )
     gate_masks: Dict[Tuple[int, int], np.ndarray] = {}
+    cut_union: Optional[torch.Tensor] = None
     try:
         seed_masks = None
         cut_objs: List[Dict[str, Any]] = []
@@ -2019,8 +2022,27 @@ def run_onyx_pipeline(
             prog.add(1)
             coarse, cut_report = subtract_cut_objects(coarse, scene, cut_objs, cut_tracks)
             pipeline_info["cut_tracking"] = cut_report
+            # Union all tracked cut objects into a single [B, H, W] 32-bit float cut_mask for latent protection
+            if cut_tracks:
+                cu = torch.zeros((B, H, W), dtype=torch.float32)
+                for _cid, _ct in cut_tracks.items():
+                    cu = torch.maximum(cu, _ct.detach().cpu().float())
+                cut_union = cu.clamp(0.0, 1.0)
             _stage_done("cut subtraction", t_cut, f"{len(cut_objs)} cuts x {int(B)} frames")
             prog.step(send=False)                          # shown with the edge stage's first update
+        if sapiens_pre_matte and sapiens_pre_matte.get("model"):
+            from . import _parts_sapiens2 as _ps2
+            t_sap = time.time()
+            _coarse_u = coarse.max(dim=0).values.clamp(0.0, 1.0)
+            _sap_m, _sap_info = _ps2.sapiens_mask_for_frames(
+                img_bhwc, _coarse_u, str(sapiens_pre_matte["model"]),
+                str(sapiens_pre_matte.get("select") or ""),
+                device=device,
+                keep_model_loaded=bool(sapiens_pre_matte.get("keep_model_loaded", True)),
+            )
+            coarse = coarse * _sap_m.to(device=coarse.device, dtype=coarse.dtype)[None]
+            pipeline_info["sapiens_pre_matte"] = _sap_info
+            _stage_done("sapiens2 pre-matte fusion", t_sap, f"{int(B)} frames ({_sap_info.get('resolved_select', '')})")
         _sfw = merge_info.pop("start_frame_window", None)
         if _sfw:                                           # L9.547 XC#3
             pipeline_info["start_frame_window"] = _sfw
@@ -2289,4 +2311,5 @@ def _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_sca
         segmenter_score=mean_score,
         objects_meta=objects_meta,
         pipeline_info=pipeline_info,
+        cut_mask=cut_union,
     )

@@ -1295,6 +1295,8 @@ class MaskOpsMEC:
         "MASK", "STRING",
         # L9.560 slice 2 (2026-12-16): appended, the first 25 never move
         "IMAGE", "IMAGE", "MASK",
+        # 2026-12-17: appended last, the first 28 never move (tracked ornament/holdout cuts for latent protection)
+        "MASK",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -1308,6 +1310,7 @@ class MaskOpsMEC:
         "interface_band",
         "part_alphas", "part_names",
         "normals", "pointmap", "depth",
+        "cut_mask",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -1348,6 +1351,8 @@ class MaskOpsMEC:
         "Experimental (geometry_layers): pointmap Z normalised over the whole clip PER SUBJECT (body relief, not "
         "which person is nearer), near = 1 inside, 0 outside (metric ranges in info.geometry.z_range_m). One empty "
         "frame without a pointmap.",
+        "Tracked union of all subtracted cut objects / Protect holdouts (B,H,W 32-bit float). Wire straight into "
+        "LatentMaskOpsC2C.protect_mask or MiniMaxH3_SetAVNoiseMask.protect_mask so subtracted ornaments never bleed in latent space.",
     )
 
     @classmethod
@@ -1777,6 +1782,8 @@ class MaskOpsMEC:
                 **_parts_sapiens2.appended_inputs(),
                 # L9.560 slice 2 (2026-12-16): appended last; off = exactly as before
                 **_parts_sapiens2.geometry_inputs(),
+                # 2026-12-17: Sapiens2 + SAM 3.1 combined pipeline mode (appended last; post_filter = as before)
+                **_parts_sapiens2.pipeline_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1896,7 +1903,8 @@ class MaskOpsMEC:
                 min_blob_px=0, keep_largest_n=0, max_hole_px=0,
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
-                cryptomatte_path="", geometry_layers="off", geometry_model="0.4b"):
+                cryptomatte_path="", geometry_layers="off", geometry_model="0.4b",
+                sapiens_pipeline="post_filter"):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -1904,10 +1912,15 @@ class MaskOpsMEC:
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
-            + _parts_sapiens2.ALL_NAMES                               # L9.560: read only by the finishing pass
+            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline",)       # L9.560: read only by the finishing pass
+        _sap_pipe = str(sapiens_pipeline or "post_filter").strip().lower()
+        if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
+            _sap_pipe = "post_filter"
+        self._sapiens_pre_matte = None
+        self._cut_mask = None
         if not _parts_sapiens2.is_off(part_layers):                   # fail fast before 2m matte run
             _sel_ids, _keep_oth = _parts_sapiens2.parse_select(part_select)
-            if str(part_apply or "layers only") != "cut alpha to selection" or str(cryptomatte_path or "").strip():
+            if _sap_pipe == "post_filter" and (str(part_apply or "layers only") != "cut alpha to selection" or str(cryptomatte_path or "").strip()):
                 _parts_sapiens2._check_memory(len(_sel_ids) + (1 if _keep_oth else 0),
                                               int(image.shape[0]), int(image.shape[1]), int(image.shape[2]))
         if not _parts_sapiens2.geo_is_off(geometry_layers):           # L9.560 slice 2: fail before the matte run
@@ -1961,6 +1974,55 @@ class MaskOpsMEC:
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
                 self._w2["licence"].append(line)
+        # 2026-12-17: Sapiens2 + SAM 3.1 combined pipeline modes (sapiens_seed_to_sam / sam_plus_sapiens_per_frame / sapiens_direct)
+        _sap_pipe_info = None
+        if _sap_pipe != "post_filter" and not _parts_sapiens2.is_off(part_layers):
+            from .._download_policy import allow_downloads as _sap_allow_dl
+            with _sap_allow_dl(bool(auto_download)):
+                if _sap_pipe == "sam_plus_sapiens_per_frame":
+                    self._sapiens_pre_matte = {
+                        "model": str(part_layers),
+                        "select": str(part_select or ""),
+                        "keep_model_loaded": bool(keep_model_loaded),
+                    }
+                elif _sap_pipe == "sapiens_seed_to_sam":
+                    _seed_f = max(0, min(int(image.shape[0]) - 1, int(frame_annotation or 0)))
+                    _click_pts = []
+                    _sel_tmp = _picks.parse(picks) if str(picks or "").strip() else None
+                    if _sel_tmp is not None:
+                        _seed_f = max(0, min(int(image.shape[0]) - 1, int(_sel_tmp.frame)))
+                        _pr_tmp = _picks.prompts(_sel_tmp, int(image.shape[2]), int(image.shape[1]), 0)
+                        _click_pts = list(_pr_tmp.positive)
+                    _sap_seed, _sap_pipe_info = _parts_sapiens2.sapiens_mask_for_frames(
+                        image[_seed_f:_seed_f + 1], None, str(part_layers), str(part_select or ""),
+                        keep_model_loaded=bool(keep_model_loaded), click_pts=_click_pts or None,
+                    )
+                    # If the artist painted a Brush/Lasso region or drew a Box on the seed frame, intersect with Sapiens2
+                    # so you can isolate e.g. just a small shoulder patch or area within beads!
+                    if _sel_tmp is not None and _pr_tmp.strokes:
+                        _paint_e = {"strokes": [s for s in _pr_tmp.strokes if s.get("mode") in ("paint", "erase")],
+                                    "neg_boxes": list(_pr_tmp.neg_boxes)}
+                        if _paint_e["strokes"]:
+                            _hm = torch.from_numpy(_picks.hero_mask([], _paint_e, int(image.shape[1]), int(image.shape[2])))
+                            if float(_hm.sum()) > 0:
+                                _sap_seed[0] = _sap_seed[0] * _hm
+                                _sap_pipe_info["brush_intersected"] = True
+                    # Build a full-clip external_mask with the Sapiens2 seed on _seed_f (ONYX seeds SAM 3.1 from it)
+                    _ext = torch.zeros((int(image.shape[0]), int(image.shape[1]), int(image.shape[2])), dtype=torch.float32)
+                    _ext[_seed_f] = _sap_seed[0]
+                    kw["external_mask"] = _ext
+                    kw["frame_annotation"] = _seed_f
+                    _sap_pipe_info["mode"] = "sapiens_seed_to_sam"
+                elif _sap_pipe == "sapiens_direct":
+                    _sap_all, _sap_pipe_info = _parts_sapiens2.sapiens_mask_for_frames(
+                        image, external_mask, str(part_layers), str(part_select or ""),
+                        keep_model_loaded=bool(keep_model_loaded),
+                    )
+                    _sap_pipe_info["mode"] = "sapiens_direct"
+                    kw["external_mask"] = _sap_all
+                    kw["segmenter"] = "none"
+                    kw["picks"] = ""
+                    kw["pipeline"] = "cascade (legacy)"
         try:
             out = self._execute_main(**kw)
             if str(refine_mode or "off") != "off":      # L9.530 a: "off" never enters (bit-identical outputs)
@@ -1995,7 +2057,8 @@ class MaskOpsMEC:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
         _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
-        _parts = dict(part_layers=part_layers, part_select=part_select, part_apply=part_apply,     # L9.560
+        _parts = dict(part_layers=("off" if _sap_pipe != "post_filter" else part_layers),
+                      part_select=part_select, part_apply=part_apply,     # L9.560
                       cryptomatte_path=cryptomatte_path, auto_download=auto_download,
                       geometry_layers=geometry_layers, geometry_model=geometry_model,
                       keep_model_loaded=keep_model_loaded)
@@ -2021,6 +2084,7 @@ class MaskOpsMEC:
         self._pre_grade_miss = []
         out = _with_pre_grade_info(out, _pg_info)                                # L9.535 (None = unchanged)
         out = _with_info_key(out, "propagate", _prop_info)                       # L9.536 (None = unchanged)
+        _pp_saved = getattr(self, "_protect_pair", None)
         band, band_info = self._interface_band(out, int(interface_band_px or 0), float(interface_feather_px or 0.0))
         out = _with_info_key(out, "interface_band", band_info)
         out = _with_info_key(out, "warnings", _redundancy_warnings(dict(            # L9.567 (None = unchanged)
@@ -2050,8 +2114,18 @@ class MaskOpsMEC:
         else:
             geo_n, geo_p, geo_d, _ginfo = _geo
             out = _with_info_key(out, "geometry", _ginfo)
+        _cut_out = getattr(self, "_cut_mask", None)
+        if isinstance(_pp_saved, tuple) and len(_pp_saved) >= 2 and isinstance(_pp_saved[1], torch.Tensor):
+            _pm = _pp_saved[1].detach().cpu().float()
+            _cut_out = _pm if _cut_out is None else torch.maximum(_cut_out.to(dtype=_pm.dtype), _pm)
+        self._cut_mask = None
+        if _cut_out is None:
+            _a = out[1] if len(out) > 1 and isinstance(out[1], torch.Tensor) else None
+            _cut_out = torch.zeros_like(_a[:1], dtype=torch.float32) if _a is not None else torch.zeros(1, 64, 64, dtype=torch.float32)
+        if _sap_pipe_info is not None:
+            out = _with_info_key(out, "sapiens_pipeline", _sap_pipe_info)
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
-                             part_alphas, part_names, geo_n, geo_p, geo_d)
+                             part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float())
 
     def _interface_band(self, out, band_px, feather):
         """L9.536: (interface_band [B,H,W], info or None). Zeros like alpha when band_px = 0 / no Protect pass."""
@@ -2385,10 +2459,12 @@ class MaskOpsMEC:
                 scene, plan = _picks.scene_json(
                     sel, W, H, start, stop - start, direction=str(args.get("tracking_direction") or "forward"),
                     start_frame=int(args.get("start_frame") or 0), max_frames=int(args.get("max_frames_to_track") or 0))
-                first = min(k["frame"] for o in scene["objects"] for k in o["keyframes"])
-                if first > 0 and str(args.get("tracking_direction")) == "forward":
-                    scene["tracking"]["direction"] = "both"
-                args["scene_prompts"] = json.dumps(scene)
+                _all_kf_frames = [k["frame"] for o in scene["objects"] for k in o["keyframes"]]
+                if _all_kf_frames:
+                    first = min(_all_kf_frames)
+                    if first > 0 and str(args.get("tracking_direction")) == "forward":
+                        scene["tracking"]["direction"] = "both"
+                    args["scene_prompts"] = json.dumps(scene)
                 used = sorted({f for fs in plan.values() for f in fs if f != sel.frame})
                 if kf_re:
                     kf_info = {"used": used, "how": "onyx: one tracker session, each object re-seeded at its "
@@ -2829,6 +2905,7 @@ class MaskOpsMEC:
                     bidirectional_merge=str(getattr(self, "_bidir_merge", "nearest")),
                     object_order=str(getattr(self, "_obj_order", _ONYX_OBJECT_ORDERS[0])),
                     seed_edits=(_viewer or {}).get("seed_edits"),
+                    sapiens_pre_matte=getattr(self, "_sapiens_pre_matte", None),
                     hard_edge_band=bool(getattr(self, "_hard_edge", False)),
                     colour_band_matte=bool(getattr(self, "_colour_band", False)),
                     post_refine=str(post_refine),
@@ -2845,6 +2922,8 @@ class MaskOpsMEC:
                 alpha_t = onyx.alpha_combined
                 trimap_t = onyx.trimap_combined
                 object_alphas_out = onyx.object_alphas
+                if onyx.cut_mask is not None:
+                    self._cut_mask = onyx.cut_mask
                 score = float(onyx.segmenter_score)
                 mode = "onyx"
                 auto_q_info = {"enabled": False, "skipped": "onyx pipeline"}
