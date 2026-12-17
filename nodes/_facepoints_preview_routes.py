@@ -180,7 +180,7 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
     image = torch.from_numpy(rgb.astype(np.float32) / 255.0)[None]
     with _lock:
         try:
-            with torch.inference_mode():              # L9.575: the mode ComfyUI runs the node in (execution.py)
+            with torch.no_grad():                     # L9.575: the detector re-normalises weights a queued run left
                 res = FacepointsLandmarksC2C().run(image, **kw)
         except (TypeError, ValueError) as exc:
             raise PreviewError(400, "bad_value", str(exc), "", label="Check the settings")
