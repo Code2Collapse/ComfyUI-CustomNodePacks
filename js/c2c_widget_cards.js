@@ -91,7 +91,7 @@ export const CARDS = {
         }),
     }),
     SaveVideoC2C: (d) => autoRows(d, {
-        units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", tile_size: "px" },
+        units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", review_slate_frames: "f", tile_size: "px" },
     }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {

@@ -280,11 +280,13 @@ function applyVisibility(node, info) {
     // closed sections fold the rest at the end
     for (const w of node.widgets || []) if (sectionOf(node, w.name) !== null) setHidden(w, false);
     setHidden(W(node, "follow_load"), true);             // L9.55: the Load ▾ picker writes it
-    // L9.57: the burn-in settings only with a review copy; the template and artist only for a custom burn-in
+    // L9.57 + L9.580: burn-in and slate settings only with a review copy; burn_in_artist also shows whenever review_slate_frames > 0
     const review = !!val(node, "review_copy", false), customBurn = val(node, "burn_in", "standard") === "custom";
+    const slateFrames = Number(val(node, "review_slate_frames", 0)) || 0;
     setHidden(W(node, "burn_in"), !review);
     setHidden(W(node, "burn_in_template"), !(review && customBurn));
-    setHidden(W(node, "burn_in_artist"), !(review && customBurn));
+    setHidden(W(node, "review_slate_frames"), !review);
+    setHidden(W(node, "burn_in_artist"), !(review && (customBurn || slateFrames > 0)));
     // L7.116: the custom PAR value only for pixel_aspect = custom
     setHidden(W(node, "pixel_aspect_custom"), val(node, "pixel_aspect", "auto (from Load)") !== "custom");
     const custom = val(node, "format") === CUSTOM;
@@ -802,7 +804,7 @@ if (!globalThis.__c2cSaveVideoExt) {
                     api_.refreshFormat();
                 });
                 for (const n of [...FIVE, "handles_trim", "tile_mode", "review_copy", "burn_in",   // + L9.57
-                                 "pixel_aspect"]) {                                                  // + L7.116
+                                 "review_slate_frames", "pixel_aspect"]) {                           // + L9.580 + L7.116
                     hook(node, n, () => {
                         if (FIVE.includes(n)) node._c2cSavePreset = null;
                         api_.refreshFormat();

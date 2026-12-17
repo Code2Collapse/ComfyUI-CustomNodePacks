@@ -434,12 +434,24 @@ export function openFacepointsInspector(node) {
             });
             if (!resp.ok) {
                 let errText = `HTTP ${resp.status}`;
+                let errCode = null;
                 let fix = null;
                 try {
                     const j = await resp.json();
                     if (j?.error) errText = j.error;
+                    if (j?.code) errCode = j.code;
                     if (j?.fix) fix = j.fix;
                 } catch (_e) { /* ignore */ }
+                // L9.583: 409 code="busy" when a queued run holds the shared detector lock -> soft retry, not an error
+                if (resp.status === 409 && errCode === "busy") {
+                    ed?.clearError?.();
+                    ed?.setStatus?.("Model busy (queued run active) — retrying…");
+                    if (!closed) {
+                        if (debounceTimer) clearTimeout(debounceTimer);
+                        debounceTimer = setTimeout(renderPreview, 2500);
+                    }
+                    return;
+                }
                 ed?.showError?.(errText, fix);
                 return;
             }
@@ -472,6 +484,7 @@ export function openFacepointsInspector(node) {
         else debounceTimer = setTimeout(renderPreview, 100);
     }
 
+    let closed = false;
     ed = openEditor({
         title: `${node?.title || "Facepoints Landmarks"} — 620-pt Live Inspector`,
         node,
@@ -482,6 +495,7 @@ export function openFacepointsInspector(node) {
         onPrimaryAction: () => scheduleRender(true),
         onSave: () => true,
         onClose: () => {
+            closed = true;
             if (debounceTimer) clearTimeout(debounceTimer);
             if (aborter) aborter.abort();
             if (objectUrl) URL.revokeObjectURL(objectUrl);
