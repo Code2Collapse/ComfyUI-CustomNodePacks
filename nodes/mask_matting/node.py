@@ -1904,7 +1904,7 @@ class MaskOpsMEC:
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
                 cryptomatte_path="", geometry_layers="off", geometry_model="0.4b",
-                sapiens_pipeline="post_filter"):
+                sapiens_pipeline="post_filter", sapiens_op="keep_only"):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -1912,7 +1912,7 @@ class MaskOpsMEC:
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
-            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline",)       # L9.560: read only by the finishing pass
+            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op")  # L9.560: read only by the finishing pass
         _sap_pipe = str(sapiens_pipeline or "post_filter").strip().lower()
         if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
             _sap_pipe = "post_filter"
@@ -1975,15 +1975,49 @@ class MaskOpsMEC:
             cls = reg.get(_normalize_legacy_choice(kind, val))
             for line in _wave2.licence_notes(cls, None):
                 self._w2["licence"].append(line)
-        # 2026-12-17: Sapiens2 + SAM 3.1 combined pipeline modes (sapiens_seed_to_sam / sam_plus_sapiens_per_frame / sapiens_direct)
+        # 2026-12-17: CoTracker3 dense patch / Pen spline tracker mode (works even with part_layers = off!)
         _sap_pipe_info = None
-        if _sap_pipe != "post_filter" and not _parts_sapiens2.is_off(part_layers):
+        if _sap_pipe == "cotracker3_patch":
+            from . import _cotracker3
+            _B_img, _H_img, _W_img = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+            _sf = max(0, min(_B_img - 1, int(frame_annotation or 0)))
+            _seed_hw = None
+            _sel_ct = _picks.parse(picks) if str(picks or "").strip() else None
+            if _sel_ct is not None:
+                _sf = max(0, min(_B_img - 1, int(_sel_ct.frame)))
+                if _sel_ct.hero_rle is not None:
+                    _seed_hw = torch.from_numpy(_picks.decode_rle(_sel_ct.hero_rle, _H_img, _W_img).astype(np.float32))
+                else:
+                    _pr_ct = _picks.prompts(_sel_ct, _W_img, _H_img, 0)
+                    _pe = {"strokes": [s for s in _pr_ct.strokes if s.get("mode") in ("paint", "erase")],
+                           "neg_boxes": list(_pr_ct.neg_boxes)}
+                    if _pe["strokes"]:
+                        _seed_hw = torch.from_numpy(_picks.hero_mask([], _pe, _H_img, _W_img))
+            if _seed_hw is None and external_mask is not None:
+                _em = external_mask.detach().cpu().float()
+                if _em.ndim == 2:
+                    _seed_hw = _em
+                elif _em.ndim == 3:
+                    _seed_hw = _em[min(_sf, int(_em.shape[0]) - 1)]
+            if _seed_hw is None or float(_seed_hw.max()) < 0.05:
+                raise ValueError("cotracker3_patch: paint a Brush/Pen/Lasso patch in the viewer (or wire external_mask) "
+                                 "on the seed frame to track.")
+            _ct_masks, _ct_info = _cotracker3.track_patch_video(
+                image, _seed_hw, seed_frame=_sf, auto_download=bool(auto_download),
+            )
+            _sap_pipe_info = {"mode": "cotracker3_patch", **_ct_info}
+            kw["external_mask"] = _ct_masks
+            kw["segmenter"] = "none"
+            kw["picks"] = ""
+            kw["pipeline"] = "cascade (legacy)"
+        elif _sap_pipe != "post_filter" and not _parts_sapiens2.is_off(part_layers):
             from .._download_policy import allow_downloads as _sap_allow_dl
             with _sap_allow_dl(bool(auto_download)):
                 if _sap_pipe == "sam_plus_sapiens_per_frame":
                     self._sapiens_pre_matte = {
                         "model": str(part_layers),
                         "select": str(part_select or ""),
+                        "op": str(sapiens_op or "keep_only"),
                         "keep_model_loaded": bool(keep_model_loaded),
                     }
                 elif _sap_pipe == "sapiens_seed_to_sam":

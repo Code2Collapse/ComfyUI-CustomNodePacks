@@ -988,18 +988,27 @@ GEO_NOTE = ("experimental; per-frame, no temporal smoothing. XYZ is in each subj
 GEO_PLANES = 18
 
 
-PIPELINE_MODES = ("post_filter", "sapiens_seed_to_sam", "sam_plus_sapiens_per_frame", "sapiens_direct")
+PIPELINE_MODES = ("post_filter", "sapiens_seed_to_sam", "sam_plus_sapiens_per_frame", "sapiens_direct", "cotracker3_patch")
+SAPIENS_OPS = ("keep_only", "subtract", "add")
 
 
 def pipeline_inputs():
     return {
         "sapiens_pipeline": (list(PIPELINE_MODES), {
             "default": "post_filter",
-            "tooltip": "How Sapiens2 combines with SAM 3.1 and ViTMatte (requires part_layers != off): "
+            "tooltip": "Tracking & Sapiens2 pipeline mode: "
                        "post_filter = SAM 3.1 -> ViTMatte -> Sapiens2 (default); "
-                       "sapiens_seed_to_sam = Sapiens2 isolates exact body parts on Frame 0 / keyframes -> SAM 3.1 tracks at full speed -> ViTMatte; "
-                       "sam_plus_sapiens_per_frame = SAM 3.1 tracks + Sapiens2 intersects every frame BEFORE ViTMatte (zero dhoti/cloth bleed); "
-                       "sapiens_direct = Sapiens2 directly on single frame or full video -> ViTMatte (no SAM 3.1 needed).",
+                       "sapiens_seed_to_sam = Sapiens2 isolates exact body parts on Frame 0 -> SAM 3.1 tracks -> ViTMatte; "
+                       "sam_plus_sapiens_per_frame = SAM 3.1 tracks + Sapiens2 Keep/Subtract/Add BEFORE ViTMatte; "
+                       "sapiens_direct = Sapiens2 directly on single frame or full video -> ViTMatte; "
+                       "cotracker3_patch = CoTracker3 dense point tracker for Pen spline / Brush patch / small skin regions (zero bleed).",
+        }),
+        "sapiens_op": (list(SAPIENS_OPS), {
+            "default": "keep_only",
+            "tooltip": "How Sapiens2 modifies SAM 3.1's mask in sam_plus_sapiens_per_frame: "
+                       "keep_only = keep ONLY selected parts (SAM n Sapiens2); "
+                       "subtract = cut selected parts out of SAM (and add them to cut_mask for latent protection); "
+                       "add = union selected Sapiens2 parts onto SAM.",
         }),
     }
 

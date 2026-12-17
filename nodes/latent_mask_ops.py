@@ -1,10 +1,16 @@
 """
-LatentMaskOpsC2C — Universal Protect-Aware Latent Mask Ops for any diffusion model
-(MiniMax H3 32px/4-5t, Wan 8px/4t, LTX 32px/8t, Flux/SDXL/Qwen 8px/1t, Auto from LATENT).
+LatentMaskOpsC2C — Universal NKD-Grade GPU Mask Ops + Protect-Aware Latent Mask Reducer
+for ALL video & image diffusion models (MiniMax H3, Wan 2.1/2.2, LTX-Video/LTX-2, Hunyuan,
+CogVideoX, Flux, SDXL, Qwen, SD3, or any model via connected VAE + MODEL / LATENT).
 
-All math is strictly 32-bit float (zero 8-bit truncation). Preserves subtracted elements
-(ornaments, necklaces, eyes, holdouts) at latent token resolution so 32x32 or 8x8 pooling
-never smears over subtracted regions, while outputting a matching 32-bit pixel `comp_mask`.
+Fixed non-destructive 32-bit float GPU pass order (anything at 0 is skipped):
+  1. Clean:     Invert -> Black/White Point -> Despeckle -> Fill Holes -> Close Gaps
+  2. Stabilize: Temporal Expand -> Temporal Smooth
+  3. Shape:     Expand/Contract -> Protect Subtraction -> Blockify / Latent Grid Reduction
+  4. Soften:    Feather -> Edge Low/High Band Remap (pure 0 and pure 1 untouched)
+
+Zero 8-bit truncation anywhere. Preserves subtracted ornaments/holdouts (`protect_mask`
+or `auto_detect_holes`) at latent token resolution so 32x32 / 8x8 pooling never smears them.
 """
 from __future__ import annotations
 
@@ -16,6 +22,11 @@ import torch
 import torch.nn.functional as F
 
 try:
+    from comfy import model_management as _mm
+except Exception:
+    _mm = None
+
+try:
     from comfy.nested_tensor import NestedTensor as _NestedTensor
 except Exception:
     _NestedTensor = None
@@ -23,10 +34,11 @@ except Exception:
 H3_FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
 
 MODEL_PRESETS = [
-    "auto (from LATENT)",
-    "MiniMax H3 (32px, 4-5t)",
+    "auto (from VAE/MODEL/LATENT)",
+    "MiniMax H3 (32px, 1,4,4,4,4)",
     "Wan 2.1 / 2.2 (8px, 4t)",
     "LTX-Video / LTX-2 (32px, 8t)",
+    "HunyuanVideo (8px, 4t)",
     "Flux / SDXL / Qwen / SD3 (8px, 1t)",
     "Custom (manual stride)",
 ]
@@ -59,7 +71,7 @@ def _norm_mask_bhw(mask: torch.Tensor) -> torch.Tensor:
 
 
 def _morph_2d(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
-    """Exact 32-bit float circular/box dilate (radius > 0) or erode (radius < 0)."""
+    """Exact 32-bit float GPU dilate (radius > 0) or erode (radius < 0)."""
     r = int(radius)
     if r == 0:
         return m_bhw
@@ -70,6 +82,48 @@ def _morph_2d(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
     else:
         out = -F.max_pool2d(-x, kernel_size=k, stride=1, padding=abs(r))
     return out.squeeze(1).clamp(0.0, 1.0)
+
+
+def _despeckle_2d(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
+    """Morphological opening (erode then dilate) in 32-bit float: removes isolated specks without growing mask."""
+    r = abs(int(radius))
+    if r <= 0:
+        return m_bhw
+    return _morph_2d(_morph_2d(m_bhw, -r), r)
+
+
+def _close_gaps_2d(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
+    """Morphological closing (dilate then erode) in 32-bit float: bridges cracks/notches without growing mask."""
+    r = abs(int(radius))
+    if r <= 0:
+        return m_bhw
+    return _morph_2d(_morph_2d(m_bhw, r), -r)
+
+
+def _temporal_expand(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
+    """Each frame covers max over [t - r, t + r] in 32-bit float."""
+    r = abs(int(radius))
+    B = int(m_bhw.shape[0])
+    if r <= 0 or B <= 1:
+        return m_bhw
+    H, W = int(m_bhw.shape[1]), int(m_bhw.shape[2])
+    x = m_bhw.reshape(B, H * W).transpose(0, 1).unsqueeze(1)  # [HW, 1, B]
+    x = F.pad(x, (r, r), mode="replicate")
+    x = F.max_pool1d(x, kernel_size=2 * r + 1, stride=1)
+    return x.squeeze(1).transpose(0, 1).reshape(B, H, W).clamp(0.0, 1.0)
+
+
+def _temporal_smooth(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
+    """Box-average each frame with [t - r, t + r] in 32-bit float to stop flicker."""
+    r = abs(int(radius))
+    B = int(m_bhw.shape[0])
+    if r <= 0 or B <= 1:
+        return m_bhw
+    H, W = int(m_bhw.shape[1]), int(m_bhw.shape[2])
+    x = m_bhw.reshape(B, H * W).transpose(0, 1).unsqueeze(1)  # [HW, 1, B]
+    x = F.pad(x, (r, r), mode="replicate")
+    x = F.avg_pool1d(x, kernel_size=2 * r + 1, stride=1)
+    return x.squeeze(1).transpose(0, 1).reshape(B, H, W).clamp(0.0, 1.0)
 
 
 def _gaussian_blur_2d(m_bhw: torch.Tensor, radius: float) -> torch.Tensor:
@@ -88,6 +142,17 @@ def _gaussian_blur_2d(m_bhw: torch.Tensor, radius: float) -> torch.Tensor:
     x = F.conv2d(x, kern.view(1, 1, 1, ks))
     x = F.conv2d(x, kern.view(1, 1, ks, 1))
     return x.squeeze(1).clamp(0.0, 1.0)
+
+
+def _remap_edge_band(m_bhw: torch.Tensor, edge_low: float, edge_high: float) -> torch.Tensor:
+    """NKD-style soft edge band remap: leaves pure 0 and pure 1 untouched while mapping (0, 1) -> [edge_low, edge_high]."""
+    lo = float(max(0.0, min(1.0, edge_low)))
+    hi = float(max(lo, min(1.0, edge_high)))
+    if lo <= 1e-6 and hi >= 1.0 - 1e-6:
+        return m_bhw
+    soft = (m_bhw > 1e-5) & (m_bhw < 1.0 - 1e-5)
+    mapped = lo + m_bhw * (hi - lo)
+    return torch.where(soft, mapped, m_bhw).clamp(0.0, 1.0)
 
 
 def _detect_interior_holes(m_bhw: torch.Tensor, thresh: float = 0.5) -> torch.Tensor:
@@ -129,14 +194,68 @@ def _unpack_latent(latent: Optional[Dict[str, Any]]) -> Tuple[Optional[torch.Ten
     return None, None, False
 
 
-def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int) -> List[Tuple[int, int]]:
+def _detect_grid_from_vae_model(vae: Any, model: Any) -> Tuple[Optional[int], Optional[int], Optional[Tuple[int, ...]]]:
+    """Ask connected ComfyUI VAE & MODEL for exact (spatial_stride, temporal_stride, pattern_or_none).
+    Works universally across MiniMax H3, Wan, LTX, Hunyuan, Flux, SDXL, Qwen, SD3."""
+    spatial: Optional[int] = None
+    temporal: Optional[int] = None
+    pattern: Optional[Tuple[int, ...]] = None
+    if vae is not None:
+        # ComfyUI VAEs expose downscale_ratio (int or callable) and downscale_index_formula
+        dr = getattr(vae, "downscale_ratio", None)
+        if callable(dr):
+            try:
+                dr = dr()
+            except Exception:
+                dr = None
+        if isinstance(dr, int) and dr >= 1:
+            spatial = dr
+        sp = getattr(vae, "spacial_compression_encode", None)
+        if callable(sp) and spatial is None:
+            try:
+                v = sp()
+                if isinstance(v, int) and v >= 1:
+                    spatial = v
+            except Exception:
+                pass
+        tc = getattr(vae, "temporal_compression_encode", None)
+        if callable(tc):
+            try:
+                v = tc()
+                if isinstance(v, int) and v >= 1:
+                    temporal = v
+            except Exception:
+                pass
+        # Check for H3 chunked 1,4,4,4,4 VAE
+        cls_name = f"{type(vae).__name__} {type(getattr(vae, 'first_stage_model', None)).__name__}".lower()
+        if "minimax" in cls_name or "h3" in cls_name:
+            spatial = spatial or 16
+            pattern = H3_FRAME_PER_TOKEN
+    if model is not None:
+        inner = getattr(model, "model", model)
+        mname = f"{type(inner).__name__} {type(getattr(inner, 'diffusion_model', None)).__name__}".lower()
+        # Models with 2x2 patchification over 16px latents (MiniMax H3) operate on 32px tokens!
+        if "minimax" in mname or "h3" in mname:
+            spatial = max(spatial or 32, 32)
+            pattern = H3_FRAME_PER_TOKEN
+        elif "ltx" in mname:
+            spatial = spatial or 32
+            temporal = temporal or 8
+        elif "wan" in mname or "hunyuan" in mname:
+            spatial = spatial or 8
+            temporal = temporal or 4
+    return spatial, temporal, pattern
+
+
+def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int,
+                     vae_pattern: Optional[Tuple[int, ...]] = None,
+                     vae_temporal: Optional[int] = None) -> List[Tuple[int, int]]:
     """Build [(start_frame, end_frame)] temporal spans for each latent step."""
     if B <= 1:
         return [(0, 1)]
     if target_t is not None and target_t >= 1:
         if target_t == B:
             return [(i, i + 1) for i in range(B)]
-        # Check exact H3 5-step pattern
         h3_lens = [H3_FRAME_PER_TOKEN[k % 5] for k in range(target_t)]
         if sum(h3_lens) == B:
             groups, acc = [], 0
@@ -144,7 +263,6 @@ def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int
                 groups.append((acc, acc + ln))
                 acc += ln
             return groups
-        # Check 1 + stride*(t-1) pattern (Wan 4t / LTX 8t)
         if target_t > 1 and (B - 1) % (target_t - 1) == 0:
             st = (B - 1) // (target_t - 1)
             groups = [(0, 1)]
@@ -153,7 +271,6 @@ def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int
                 groups.append((acc, min(B, acc + st)))
                 acc += st
             return groups
-        # General proportional grouping
         groups = []
         for k in range(target_t):
             f0 = int(round(k * B / target_t))
@@ -161,16 +278,18 @@ def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int
             groups.append((min(f0, B - 1), min(f1, B)))
         return groups
 
-    # No target_t from latent: derive from preset
-    if "MiniMax H3" in preset:
+    if vae_pattern is not None or "MiniMax H3" in preset:
+        pat = vae_pattern or H3_FRAME_PER_TOKEN
         groups, acc, k = [], 0, 0
         while acc < B:
-            ln = H3_FRAME_PER_TOKEN[k % 5]
+            ln = pat[k % len(pat)]
             groups.append((acc, min(B, acc + ln)))
             acc += ln
             k += 1
         return groups
-    if "Wan" in preset:
+    if vae_temporal is not None and vae_temporal > 1:
+        st = int(vae_temporal)
+    elif "Wan" in preset or "Hunyuan" in preset:
         st = 4
     elif "LTX" in preset:
         st = 8
@@ -197,7 +316,6 @@ def _spatial_pool(m_bhw: torch.Tensor, lh: int, lw: int, mode: str) -> torch.Ten
         return F.adaptive_max_pool2d(x, (lh, lw)).squeeze(1)
     if mode == "min":
         return (-F.adaptive_max_pool2d(-x, (lh, lw))).squeeze(1)
-    # "mean" / area coverage (exact pixel fraction inside each block)
     return F.adaptive_avg_pool2d(x, (lh, lw)).squeeze(1)
 
 
@@ -246,7 +364,6 @@ def reduce_to_latent_mask(
         if has_prot:
             m = m * (1.0 - _morph_2d(prot, r))
 
-    # Spatial pooling per frame
     if pooling_mode == "conservative":
         sp_edit = _spatial_pool(m, lh, lw, "min")
         sp_prot = _spatial_pool(prot, lh, lw, "max") if has_prot else torch.zeros_like(sp_edit)
@@ -257,26 +374,20 @@ def reduce_to_latent_mask(
         sp_edit = _spatial_pool(m, lh, lw, "mean")
         sp_prot = _spatial_pool(prot, lh, lw, "mean") if has_prot else torch.zeros_like(sp_edit)
     else:
-        # protect_priority: full area coverage for edit, plus exact area fraction for protect
         sp_edit_max = _spatial_pool(m, lh, lw, "max")
         sp_edit_avg = _spatial_pool(m, lh, lw, "mean")
-        # Pure edit tokens keep strong coverage; border tokens follow smooth area coverage
         sp_edit = torch.where(sp_edit_avg >= 0.85, sp_edit_max, sp_edit_avg)
         sp_prot = _spatial_pool(prot, lh, lw, "mean") if has_prot else torch.zeros_like(sp_edit)
 
-    # Temporal pooling
     t_edit_mode = "mean" if temporal_mode == "protect_priority" else temporal_mode
     t_edit = _reduce_temporal(sp_edit, groups, t_edit_mode)
     t_prot = _reduce_temporal(sp_prot, groups, "max" if temporal_mode in ("protect_priority", "max") else temporal_mode)
 
-    # Apply protect_priority / protect subtraction at latent token level
     p_thr = float(max(0.01, min(0.99, protect_threshold)))
     p_str = float(max(0.0, min(1.0, protect_strength)))
     saved_tokens = 0
     if has_prot and p_str > 0.0:
         if pooling_mode == "protect_priority":
-            # Any token where protect_cov >= protect_threshold is locked to (1 - p_str) * 0 (hard 0 at p_str=1.0),
-            # while tokens with trace protect_cov < p_thr are softly damped proportionally.
             hard_prot = t_prot >= p_thr
             saved_tokens = int(((t_edit > 0.05) & hard_prot).sum().item())
             soft_damp = (1.0 - p_str * (t_prot / p_thr).clamp(0.0, 1.0)).clamp(0.0, 1.0)
@@ -287,7 +398,6 @@ def reduce_to_latent_mask(
     else:
         lat_m = t_edit.clamp(0.0, 1.0)
 
-    # Remap [0, 1] -> [min_denoise, max_denoise]
     lo = float(max(0.0, min(1.0, min_denoise)))
     hi = float(max(lo, min(1.0, max_denoise)))
     if lo > 0.0 or hi < 1.0:
@@ -305,17 +415,17 @@ def reduce_to_latent_mask(
 
 
 class LatentMaskOpsC2C:
-    """Universal Protect-Aware Latent Mask Ops (replaces NKD Mask Ops + MVEx latent mask for ANY model)."""
+    """Universal NKD-Grade GPU Mask Ops + Protect-Aware Latent Mask Reducer for ANY video/image diffusion model."""
 
     CATEGORY = "C2C/Masks"
     FUNCTION = "execute"
     RETURN_TYPES = ("LATENT", "MASK", "MASK", "MASK", "STRING")
-    RETURN_NAMES = ("latent", "latent_mask", "comp_mask", "protect_latent_mask", "report")
+    RETURN_NAMES = ("latent", "latent_mask", "comp_mask", "mask_inverted", "report")
     OUTPUT_TOOLTIPS = (
-        "Input LATENT with protect-aware noise_mask attached (supports both standard latents and H3 AV NestedTensor latents).",
+        "Input LATENT with protect-aware noise_mask attached (supports standard latents & H3 AV NestedTensor latents).",
         "32-bit float MASK at exact latent grid resolution [T, h, w] (subtracted ornaments protected from 32px/8px bleed).",
-        "32-bit float full-resolution pixel compositing mask [B, H, W] (feathered edit mask minus protect_mask).",
-        "32-bit float visualization of protected latent tokens [T, h, w] (1.0 = ornament/holdout token locked).",
+        "32-bit float full-resolution pixel compositing mask [B, H, W] (NKD-cleaned, feathered, protect_mask hard-subtracted).",
+        "32-bit float inverted pixel compositing mask (1.0 - comp_mask).",
         "JSON report: latent grid, pooling mode, % active tokens, protected tokens saved from bleed.",
     )
 
@@ -325,8 +435,8 @@ class LatentMaskOpsC2C:
             "required": {
                 "mask": ("MASK", {"tooltip": "Primary edit / subject mask (B,H,W 16/32-bit float)."}),
                 "model_preset": (MODEL_PRESETS, {
-                    "default": "auto (from LATENT)",
-                    "tooltip": "Target diffusion model grid. 'auto (from LATENT)' reads exact T, h, w from the connected LATENT.",
+                    "default": "auto (from VAE/MODEL/LATENT)",
+                    "tooltip": "Target diffusion model grid. Connect vae, model, or latent for automatic grid detection across ANY video/image model.",
                 }),
                 "pooling_mode": (POOLING_MODES, {
                     "default": "protect_priority",
@@ -338,9 +448,34 @@ class LatentMaskOpsC2C:
                     "default": "protect_priority",
                     "tooltip": "How frames inside each temporal latent group (4t / 5t / 8t) are combined.",
                 }),
+                # NKD-grade GPU cleanup & shaping (0 = skipped, fixed non-destructive order)
+                "invert": ("BOOLEAN", {"default": False, "tooltip": "Swap masked and unmasked before cleanup runs."}),
+                "black_point": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                          "tooltip": "Values at or below this become 0.0 (cuts faint segmentation halos)."}),
+                "white_point": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                          "tooltip": "Values at or above this become 1.0 (set equal to black_point for hard threshold)."}),
+                "despeckle_px": ("INT", {"default": 0, "min": 0, "max": 128, "step": 1,
+                                         "tooltip": "Remove isolated specks narrower than ~2x this radius without shrinking real details."}),
+                "fill_holes": ("BOOLEAN", {"default": False,
+                                           "tooltip": "Fill interior holes in mask (leave OFF when you want subtracted ornaments preserved!)."}),
+                "close_gaps_px": ("INT", {"default": 0, "min": 0, "max": 128, "step": 1,
+                                          "tooltip": "Bridge narrow cracks/notches without expanding the overall silhouette."}),
+                "temporal_expand": ("INT", {"default": 0, "min": 0, "max": 32, "step": 1,
+                                            "tooltip": "Video: each frame also covers max of N frames before/after (prevents motion lag)."}),
+                "temporal_smooth": ("INT", {"default": 0, "min": 0, "max": 32, "step": 1,
+                                            "tooltip": "Video: average mask across N neighbouring frames to stop edge flicker."}),
+                "expand_px": ("INT", {"default": 0, "min": -256, "max": 256, "step": 1,
+                                      "tooltip": "Expand (+) or contract (-) in pixel space before latent reduction (respects protect_mask)."}),
+                "feather_px": ("FLOAT", {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.5,
+                                         "tooltip": "32-bit float Gaussian feather applied last to comp_mask."}),
+                "edge_low": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                       "tooltip": "Remap soft feathered edge start (pure 0 and pure 1 stay untouched — great for video models)."}),
+                "edge_high": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                                        "tooltip": "Remap soft feathered edge end."}),
+                # Protect-aware latent controls
                 "protect_threshold": ("FLOAT", {
                     "default": 0.15, "min": 0.01, "max": 0.95, "step": 0.01,
-                    "tooltip": "Fraction of a latent token (e.g. 0.15 = 15% of a 32x32 block) covered by protect_mask that locks the token.",
+                    "tooltip": "Fraction of a latent token (e.g. 0.15 = 15% of a 32x32 block) covered by protect_mask that locks it to 0.0.",
                 }),
                 "protect_strength": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
@@ -348,19 +483,7 @@ class LatentMaskOpsC2C:
                 }),
                 "auto_detect_holes": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "When ON, interior holes cut out of `mask` (e.g. necklaces/beads) are automatically added to protect_mask.",
-                }),
-                "expand_px": ("INT", {
-                    "default": 0, "min": -64, "max": 64, "step": 1,
-                    "tooltip": "Pixel-space expand (+) or erode (-) applied before pooling (respects protect_mask).",
-                }),
-                "feather_px": ("FLOAT", {
-                    "default": 4.0, "min": 0.0, "max": 64.0, "step": 0.5,
-                    "tooltip": "32-bit float Gaussian feather applied to the pixel-space comp_mask output.",
-                }),
-                "fill_holes": ("BOOLEAN", {
-                    "default": False,
-                    "tooltip": "Fill interior holes in `mask` before pooling (leave OFF when you want subtracted ornaments preserved!).",
+                    "tooltip": "Automatically treat enclosed holes cut out of `mask` (necklaces/beads) as protected regions.",
                 }),
                 "min_denoise": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
                 "max_denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
@@ -369,10 +492,16 @@ class LatentMaskOpsC2C:
             },
             "optional": {
                 "protect_mask": ("MASK", {
-                    "tooltip": "Subtracted ornaments / holdout mask (wire MaskOpsMEC.cut_mask here!). Locked out of latent denoise.",
+                    "tooltip": "Wire MaskOpsMEC `cut_mask` (subtracted ornaments / holdouts) here! Locked out of latent denoise.",
                 }),
                 "latent": ("LATENT", {
-                    "tooltip": "Optional target LATENT (standard or H3 AV NestedTensor). Auto-detects exact T, h, w and attaches noise_mask.",
+                    "tooltip": "Optional target LATENT (standard or H3 AV NestedTensor). Auto-detects exact T,h,w and attaches noise_mask.",
+                }),
+                "vae": ("VAE", {
+                    "tooltip": "Optional VAE (just like NKD Mask Ops): auto-reads exact spatial & temporal compression grid for any model.",
+                }),
+                "model": ("MODEL", {
+                    "tooltip": "Optional MODEL (just like NKD Mask Ops): detects 32px token-grid models (MiniMax H3, LTX) automatically.",
                 }),
             },
         }
@@ -380,53 +509,89 @@ class LatentMaskOpsC2C:
     def execute(
         self,
         mask: torch.Tensor,
-        model_preset: str = "auto (from LATENT)",
+        model_preset: str = "auto (from VAE/MODEL/LATENT)",
         pooling_mode: str = "protect_priority",
         temporal_mode: str = "protect_priority",
+        invert: bool = False,
+        black_point: float = 0.0,
+        white_point: float = 1.0,
+        despeckle_px: int = 0,
+        fill_holes: bool = False,
+        close_gaps_px: int = 0,
+        temporal_expand: int = 0,
+        temporal_smooth: int = 0,
+        expand_px: int = 0,
+        feather_px: float = 4.0,
+        edge_low: float = 0.0,
+        edge_high: float = 1.0,
         protect_threshold: float = 0.15,
         protect_strength: float = 1.0,
         auto_detect_holes: bool = True,
-        expand_px: int = 0,
-        feather_px: float = 4.0,
-        fill_holes: bool = False,
         min_denoise: float = 0.0,
         max_denoise: float = 1.0,
         custom_spatial_stride: int = 8,
         custom_temporal_stride: int = 1,
         protect_mask: Optional[torch.Tensor] = None,
         latent: Optional[Dict[str, Any]] = None,
+        vae: Any = None,
+        model: Any = None,
     ):
-        m = _norm_mask_bhw(mask)
+        dev = _mm.get_torch_device() if _mm is not None else (
+            torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+        )
+        m = _norm_mask_bhw(mask).to(dev)
         B, H, W = int(m.shape[0]), int(m.shape[1]), int(m.shape[2])
 
+        # 1. Clean: Invert -> Black/White Point -> Despeckle -> Fill Holes -> Close Gaps
+        if invert:
+            m = 1.0 - m
+        bp, wp = float(black_point), float(white_point)
+        if bp > 0.0 or wp < 1.0:
+            if wp <= bp + 1e-6:
+                m = (m >= bp).float()
+            else:
+                m = ((m - bp) / (wp - bp)).clamp(0.0, 1.0)
+        if int(despeckle_px) > 0:
+            m = _despeckle_2d(m, int(despeckle_px))
+
+        # Gather protect_mask (explicit + optional auto-detected interior ornament holes)
         prot = torch.zeros_like(m)
         if protect_mask is not None:
-            pm = _norm_mask_bhw(protect_mask)
+            pm = _norm_mask_bhw(protect_mask).to(dev)
             if pm.shape[0] == 1 and B > 1:
                 pm = pm.expand(B, -1, -1)
             elif pm.shape[0] != B:
                 pm = pm[:B] if pm.shape[0] > B else torch.cat([pm, pm[-1:].expand(B - pm.shape[0], -1, -1)], dim=0)
             if tuple(pm.shape[1:]) != (H, W):
                 pm = F.interpolate(pm.unsqueeze(1), size=(H, W), mode="bilinear", align_corners=False).squeeze(1)
-            prot = torch.maximum(prot, pm.to(device=m.device))
+            prot = torch.maximum(prot, pm)
 
         if auto_detect_holes and not fill_holes:
-            holes = _detect_interior_holes(m)
-            prot = torch.maximum(prot, holes)
-
+            prot = torch.maximum(prot, _detect_interior_holes(m))
         if fill_holes:
             m = _fill_holes_bhw(m)
+        if int(close_gaps_px) > 0:
+            m = _close_gaps_2d(m, int(close_gaps_px))
 
-        # Build pixel-space comp_mask (32-bit float, feathered, with protect_mask hard-subtracted)
+        # 2. Stabilize: Temporal Expand -> Temporal Smooth
+        if int(temporal_expand) > 0:
+            m = _temporal_expand(m, int(temporal_expand))
+        if int(temporal_smooth) > 0:
+            m = _temporal_smooth(m, int(temporal_smooth))
+
+        # 3. Shape: Expand/Contract + Protect Subtraction + Feather + Edge Band
         m_work = _morph_2d(m, int(expand_px)) if int(expand_px) != 0 else m
-        if bool((prot > 1e-4).any()):
+        has_prot = bool((prot > 1e-4).any())
+        if has_prot:
             m_work = (m_work * (1.0 - prot)).clamp(0.0, 1.0)
         comp_mask = _gaussian_blur_2d(m_work, float(feather_px))
-        if bool((prot > 1e-4).any()):
+        if has_prot:
             comp_mask = (comp_mask * (1.0 - prot)).clamp(0.0, 1.0)
+        comp_mask = _remap_edge_band(comp_mask, float(edge_low), float(edge_high))
 
-        # Resolve latent grid dims
+        # 4. Latent Grid Resolution (auto from LATENT -> VAE+MODEL -> Preset -> Custom)
         vid_lat, aud_lat, is_av = _unpack_latent(latent)
+        vae_sp, vae_t, vae_pat = _detect_grid_from_vae_model(vae, model)
         target_t: Optional[int] = None
         if vid_lat is not None:
             if vid_lat.ndim == 5:
@@ -434,9 +599,12 @@ class LatentMaskOpsC2C:
             elif vid_lat.ndim == 4:
                 target_t, lh, lw = int(vid_lat.shape[0]), int(vid_lat.shape[2]), int(vid_lat.shape[3])
             else:
-                lh, lw = max(1, H // 8), max(1, W // 8)
+                stride = vae_sp or 8
+                lh, lw = max(1, (H + stride - 1) // stride), max(1, (W + stride - 1) // stride)
         else:
-            if "MiniMax H3" in model_preset or "LTX" in model_preset:
+            if vae_sp is not None and "Custom" not in model_preset:
+                stride = vae_sp
+            elif "MiniMax H3" in model_preset or "LTX" in model_preset:
                 stride = 32
             elif "Custom" in model_preset:
                 stride = max(1, int(custom_spatial_stride))
@@ -444,8 +612,9 @@ class LatentMaskOpsC2C:
                 stride = 8
             lh, lw = max(1, (H + stride - 1) // stride), max(1, (W + stride - 1) // stride)
 
-        groups = _temporal_groups(B, target_t, model_preset, int(custom_temporal_stride))
-        lat_mask, prot_lat_mask, stats = reduce_to_latent_mask(
+        groups = _temporal_groups(B, target_t, model_preset, int(custom_temporal_stride),
+                                  vae_pattern=vae_pat, vae_temporal=vae_t)
+        lat_mask, _prot_lat, stats = reduce_to_latent_mask(
             m_work, prot,
             lh=lh, lw=lw, groups=groups,
             pooling_mode=str(pooling_mode),
@@ -458,14 +627,13 @@ class LatentMaskOpsC2C:
         )
         stats["preset"] = model_preset
         stats["input_shape"] = [B, H, W]
+        stats["device"] = str(dev)
         stats["auto_detect_holes"] = bool(auto_detect_holes)
 
-        # Attach noise_mask to cloned LATENT if provided
         if isinstance(latent, dict) and "samples" in latent:
             out_latent = {k: v for k, v in latent.items() if k != "noise_mask"}
             if is_av and vid_lat is not None and aud_lat is not None and _NestedTensor is not None:
                 v_nm = lat_mask[None, None].to(device=vid_lat.device, dtype=vid_lat.dtype)
-                # Preserve existing audio noise_mask if present, else keep audio locked (0.0) or match shape
                 existing_nm = latent.get("noise_mask")
                 a_nm = None
                 if existing_nm is not None and hasattr(existing_nm, "unbind"):
@@ -485,10 +653,11 @@ class LatentMaskOpsC2C:
                 stats["attached_to_latent"] = "standard LATENT"
         else:
             out_latent = {"samples": torch.zeros((1, 4, int(lat_mask.shape[0]), lh, lw), dtype=torch.float32),
-                          "noise_mask": lat_mask[None, None]}
+                          "noise_mask": lat_mask[None, None].cpu()}
             stats["attached_to_latent"] = "placeholder (no LATENT wired)"
 
-        return (out_latent, lat_mask.cpu(), comp_mask.cpu(), prot_lat_mask.cpu(), json.dumps(stats))
+        comp_cpu = comp_mask.cpu()
+        return (out_latent, lat_mask.cpu(), comp_cpu, (1.0 - comp_cpu).clamp(0.0, 1.0), json.dumps(stats))
 
 
 NODE_CLASS_MAPPINGS = {

@@ -2053,16 +2053,27 @@ def run_onyx_pipeline(
         if sapiens_pre_matte and sapiens_pre_matte.get("model"):
             from . import _parts_sapiens2 as _ps2
             t_sap = time.time()
+            _sap_op = str(sapiens_pre_matte.get("op") or "keep_only").strip().lower()
             _coarse_u = coarse.max(dim=0).values.clamp(0.0, 1.0)
+            _sap_base = None if _sap_op == "add" else _coarse_u
             _sap_m, _sap_info = _ps2.sapiens_mask_for_frames(
-                img_bhwc, _coarse_u, str(sapiens_pre_matte["model"]),
+                img_bhwc, _sap_base, str(sapiens_pre_matte["model"]),
                 str(sapiens_pre_matte.get("select") or ""),
                 device=device,
                 keep_model_loaded=bool(sapiens_pre_matte.get("keep_model_loaded", True)),
             )
-            coarse = coarse * _sap_m.to(device=coarse.device, dtype=coarse.dtype)[None]
+            _sm = _sap_m.to(device=coarse.device, dtype=coarse.dtype)[None]
+            if _sap_op == "subtract":
+                coarse = (coarse * (1.0 - _sm)).clamp(0.0, 1.0)
+                _sm_cpu = _sap_m.detach().cpu().float()
+                cut_union = _sm_cpu if cut_union is None else torch.maximum(cut_union, _sm_cpu)
+            elif _sap_op == "add":
+                coarse = torch.maximum(coarse, _sm).clamp(0.0, 1.0)
+            else:
+                coarse = (coarse * _sm).clamp(0.0, 1.0)
+            _sap_info["op"] = _sap_op
             pipeline_info["sapiens_pre_matte"] = _sap_info
-            _stage_done("sapiens2 pre-matte fusion", t_sap, f"{int(B)} frames ({_sap_info.get('resolved_select', '')})")
+            _stage_done("sapiens2 pre-matte fusion", t_sap, f"{int(B)} frames ({_sap_op}: {_sap_info.get('resolved_select', '')})")
         _sfw = merge_info.pop("start_frame_window", None)
         if _sfw:                                           # L9.547 XC#3
             pipeline_info["start_frame_window"] = _sfw
