@@ -1153,8 +1153,10 @@ export function createViewer(node, opts) {
             selectionChanged();
             return;
         }
-        // Keyframe mode on frame N != sel.frame: Pick W clicks add marks into keyframes["N"] (NEVER move sel.frame!).
-        if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0) && st.keyframeMode === st.frame) {
+        // Multi-frame anchor on ANY frame N != sel.frame: Pick W clicks automatically add/refine marks in keyframes["N"]
+        // (NEVER wipe sel.frame or refuse Alt-click on frame N!).
+        if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0)) {
+            st.keyframeMode = st.frame;
             if (mods.alt) {
                 commit(addMark(st.sel, st.frame, "points", { x, y, label: 0 }),
                     `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`);
@@ -1513,10 +1515,10 @@ export function createViewer(node, opts) {
                 } catch (_e) { /* fall through to click-to-seed */ }
             }
         }
-        // No rendered Result matte on frame `target`: jump to frame `target`, stay in KF N mode for Pick / Point / Box!
+        // No rendered Result matte on frame `target`: jump to frame `target`, stay in Pick mode so clicking runs SAM live!
         st.tab = "pick";
-        setTool("point");
-        setStatus(`KF ${target} mode: click the subject on frame ${target} (Point/Pick/Box) to anchor frame ${target}. Frame ${st.sel.frame | 0} stays intact.`, "warn");
+        setTool("pick");
+        setStatus(`KF ${target} ready: click the subject on frame ${target} to anchor it (Alt-click to cut). Frame ${st.sel.frame | 0} stays intact.`, "warn");
         update();
         return { ok: false, mode: "await_click", frame: target };
     }
