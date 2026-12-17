@@ -337,6 +337,9 @@ _MODEL_KEY_RE = re.compile(r"^(ckpt|unet|lora|vae|clip|model|clip_vision|control
 _MODEL_KIND = (("ckpt", "checkpoint"), ("unet", "diffusion model"), ("lora", "LoRA"), ("vae", "VAE"),
                ("clip_vision", "CLIP vision"), ("clip", "text encoder"), ("control_net", "ControlNet"),
                ("upscale_model", "upscale model"))
+#: a sampler / scheduler name that is not in core's lists is printed only when it is a short token like this
+_GEN_TOKEN_RE = re.compile(r"[A-Za-z0-9_.+-]{1,40}")
+_GEN_CHOICE_KEYS = {"sampler_name": "SAMPLERS", "scheduler": "SCHEDULERS"}
 GEN_MAX_NODES = 2048
 GEN_MAX_SAMPLERS = 6
 GEN_MAX_MODELS = 8
@@ -352,20 +355,40 @@ def _short(v: Any, n: int = 80) -> str:
     return s if len(s) <= n else s[: n - 3] + "..."
 
 
+def _core_choices(key: str) -> tuple:
+    """comfy.samplers.KSampler.SAMPLERS / SCHEDULERS of the installed ComfyUI (empty when it cannot be read)."""
+    attr = _GEN_CHOICE_KEYS.get(key)
+    if attr is None:
+        return ()
+    mod = sys.modules.get("comfy.samplers")
+    if mod is None:
+        try:
+            import comfy.samplers as mod  # noqa: PLC0415 - already loaded inside the server
+        except Exception:  # noqa: BLE001 - outside ComfyUI: only the token rule applies
+            return ()
+    try:
+        return tuple(str(x) for x in getattr(mod.KSampler, attr))
+    except Exception:  # noqa: BLE001
+        return ()
+
+
 def _literal_gen(key: str, v: Any) -> Any:
-    """A literal value usable on the slate, or None (free text, paths, bools are never used)."""
+    """A literal value usable on the slate, or None (paths, bools are never used). sampler_name / scheduler: a
+    core name or a short [A-Za-z0-9_.+-]{1,40} token, else '?' (free text, e.g. linked from a PrimitiveString)."""
     if isinstance(v, bool):
         return None
     if key in _GEN_NUMERIC:
         return v if isinstance(v, (int, float)) else None
-    if isinstance(v, str) and _safe_combo_value(v):
-        return _short(v, 40)
+    if key in _GEN_CHOICE_KEYS:
+        if not isinstance(v, str):
+            return None
+        return v if (v in _core_choices(key) or _GEN_TOKEN_RE.fullmatch(v)) else "?"
     return None
 
 
 def _one_hop(prompt: dict, link: Any, key: str) -> Any:
-    """The literal behind a linked input, one node back: same key, else 'value', else the single numeric input
-    (returned as the string '~N', since a lone number under another name may not be the seed / steps / cfg)."""
+    """The literal behind a linked input, one node back, read only from a source input of the same name (seed and
+    noise_seed count as one) or 'value' (Primitive nodes). Anything else - a lone width, index... - stays 'linked'."""
     src = prompt.get(str(link[0]))
     inputs = (src or {}).get("inputs") if isinstance(src, dict) else None
     if not isinstance(inputs, dict):
@@ -376,11 +399,6 @@ def _one_hop(prompt: dict, link: Any, key: str) -> Any:
             got = _literal_gen(key, inputs[k])
             if got is not None:
                 return got
-    if key in _GEN_NUMERIC:
-        nums = [v for k, v in inputs.items() if not _is_link(v) and isinstance(v, (int, float))
-                and not isinstance(v, bool) and not SECRET_RE.search(str(k))]
-        if len(nums) == 1:     # a guess (the source's only number, under another name): marked '~' on the slate
-            return "~" + (f"{nums[0]:g}" if isinstance(nums[0], float) else str(nums[0]))
     return "linked"
 
 
@@ -402,8 +420,10 @@ def generation_summary(prompt: Any, unique_id: Any) -> dict:
     """What the graph says made this clip, for the review slate (L9.580).
 
     -> {"available", "scope" ("upstream" | "whole graph"), "samplers": [...], "models": [...], "more_samplers",
-    "more_models", "why"}. Reads PROMPT only (the API prompt as queued). Never reads prompt text, paths beyond a
-    file's basename, or inputs whose name looks like a secret; never hashes or opens a file."""
+    "more_models", "why"}. Reads PROMPT only (the API prompt as queued). Model names come only from inputs whose
+    NAME is a model-key (ckpt_name, unet_name, lora_name, vae_name, clip_name, model_name ...), printed as the
+    basename with any URL query / fragment cut; URL values, free text inputs (prompt text, notes) and inputs whose
+    name or value looks like a secret are never read. Never hashes or opens a file."""
     if not isinstance(prompt, dict):
         return {"available": False, "scope": None, "samplers": [], "models": [], "more_samplers": 0,
                 "more_models": 0, "why": "no graph (called without a prompt)"}
@@ -468,15 +488,14 @@ def generation_summary(prompt: Any, unique_id: Any) -> dict:
                         fed.add(str(v[0]))
             samplers.append(rec)
         for k, v in sorted(inputs.items()):
-            if not isinstance(v, str) or SECRET_RE.search(str(k)):
+            if not isinstance(v, str) or not _MODEL_KEY_RE.match(str(k)) or SECRET_RE.search(str(k)):
                 continue
             if "://" in v:                                  # a URL (may carry a token): never on the slate
                 continue
             base = re.split(r"[?#]", os.path.basename(v.replace("\\", "/")), maxsplit=1)[0]
             if SECRET_RE.search(base):                      # a token-looking file name: left out too
                 continue
-            if not base or base.lower() in ("none", "null") \
-                    or not (_MODEL_KEY_RE.match(str(k)) or os.path.splitext(base)[1].lower() in MODEL_EXTS):
+            if not base or base.lower() in ("none", "null") or not _MODEL_KEY_RE.match(str(k)):
                 continue
             kind = _model_kind(str(k))
             m: dict[str, Any] = {"kind": kind, "name": _short(base)}
