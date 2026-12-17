@@ -854,6 +854,14 @@ export function createViewer(node, opts) {
         if (o1 && o1.polarity === "neg") return false;          // a take-away object has nothing to preview as a keep region
         const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
         const pts = (m?.points || []).map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 }));
+        for (const s of m?.strokes || []) {
+            if (s?.mode !== "find" || !Array.isArray(s.pts) || !s.pts.length) continue;
+            const n = Math.min(5, s.pts.length);
+            for (let i = 0; i < n; i += 1) {
+                const idx = n === 1 ? 0 : Math.round((i * (s.pts.length - 1)) / (n - 1));
+                pts.push({ x: s.pts[idx][0], y: s.pts[idx][1], label: 1 });
+            }
+        }
         const boxes = (m?.boxes || []).filter((b) => b.label).map((b) => b.box.slice(0, 4));
         if (!pts.length && !boxes.length) return false;
         if (auto) {
@@ -1088,9 +1096,11 @@ export function createViewer(node, opts) {
         }
     }
 
-    /** Pick-drag: sample up to 5 points along the stroke, run SAM detect live so the user sees the exact mask immediately,
-     *  and store the subject + stroke so Render carries the exact dragged region. */
-    async function onPickDrag(pts) {
+    /** Pick-drag: sample up to 5 points along the stroke.
+     *  - Alt-drag: cuts the dragged region (on seed frame: SAM cutPart with RLE; on keyframe N: take-away (-) points in keyframes["N"]).
+     *  - Normal / Shift drag on keyframe N != sel.frame: adds a "find" stroke to keyframes["N"] without touching Frame 0!
+     *  - Normal drag on seed frame (or first pick): runs SAM detect live and preserves existing cuts & keyframes. */
+    async function onPickDrag(pts, mods = {}) {
         if (!st.plate || !pickStep() || !pts?.length) return;
         if (st.busy) {
             setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn", { holdMs: 3200, toast: true });
@@ -1102,6 +1112,76 @@ export function createViewer(node, opts) {
             const idx = n === 1 ? 0 : Math.round((i * (pts.length - 1)) / (n - 1));
             sampled.push({ x: pts[idx][0], y: pts[idx][1], label: 1 });
         }
+        const onKeyframe = hasSelection(st.sel) && st.frame !== (st.sel.frame | 0);
+        // 1. Alt-drag = CUT along the stroke (works on BOTH seed frame and any keyframe!)
+        if (mods.alt) {
+            if (!hasSelection(st.sel)) {
+                setStatus("Click or drag the subject first, then Alt-drag to cut ornaments/regions away.", "warn");
+                return;
+            }
+            if (onKeyframe) {
+                st.keyframeMode = st.frame;
+                let nextSel = withMarks(st.sel, st.sel.frame);
+                for (const q of sampled) nextSel = addMark(nextSel, st.frame, "points", { x: q.x, y: q.y, label: 0 });
+                commit(nextSel, `KF ${st.frame}: ${sampled.length} cut (−) points added along drag (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
+            const mid = sampled[Math.floor(sampled.length / 2)];
+            let reg = null;
+            try {
+                const r = await detect({ points: sampled }, "Finding dragged region to cut…");
+                reg = r.objects?.[0] || null;
+            } catch (e) {
+                setStatus(humanError(e), "warn");
+            }
+            if (reg) {
+                const cutBox = reg.box || (reg.mask ? maskTightBox(reg.mask, reg.w, reg.h) : null);
+                const cr = cutPart(st.sel, mid.x, mid.y, reg.mask || null, cutBox);
+                if (!cr.ok) { setStatus(cr.reason, "warn"); update(); return; }
+                if (cr.sel.cut?.length) {
+                    const last = cr.sel.cut[cr.sel.cut.length - 1];
+                    if (last && reg.w && reg.h) { last.rleW = reg.w; last.rleH = reg.h; }
+                }
+                commit(cr.sel, `Drag-cut region (${sampled.length} SAM points along stroke).`, "ok");
+                return;
+            }
+            let nextSel = st.sel;
+            for (const q of sampled) {
+                const cr = cutPart(nextSel, q.x, q.y, null, null);
+                if (cr.ok) nextSel = cr.sel;
+            }
+            commit(nextSel, `Drag-cut added (${sampled.length} cut points along stroke).`, "ok");
+            return;
+        }
+        // 2. Normal / Shift drag on ANY keyframe N != sel.frame: NEVER wipe Frame 0!
+        if (onKeyframe) {
+            st.keyframeMode = st.frame;
+            const nextSel = addMark(st.sel, st.frame, "strokes", makeStroke("find", pts));
+            commit(nextSel, `KF ${st.frame}: drag-pick added (frame ${st.sel.frame | 0} untouched). Alt-click/drag to cut.`, "ok");
+            scheduleLiveMarkPreview();
+            return;
+        }
+        // 3. Shift-drag on seed frame: add region to existing subject without wiping cuts/keyframes
+        if (mods.shift && hasSelection(st.sel)) {
+            const mid = sampled[Math.floor(sampled.length / 2)];
+            try {
+                const r = await detect({ points: sampled }, "Finding dragged part to add…");
+                const reg = r.objects?.[0] || null;
+                if (reg) {
+                    const objs = st.detFrame === st.frame ? st.objects : [];
+                    const ar = addPart(st.sel, objs, mid.x, mid.y, reg.mask || null);
+                    if (ar.ok) {
+                        commit(addMark(ar.sel, st.frame, "strokes", makeStroke("find", pts)),
+                            `Shift-drag added part (${sampled.length} SAM points).`, "ok");
+                        return;
+                    }
+                }
+            } catch (e) { setStatus(humanError(e), "warn"); }
+            commit(addMark(st.sel, st.frame, "strokes", makeStroke("find", pts)), "Find stroke added on seed frame.", "ok");
+            return;
+        }
+        // 4. Plain drag on seed frame (or first pick)
         const prevCuts = (st.sel && (st.sel.frame | 0) === st.frame && Array.isArray(st.sel.cut) && st.sel.cut.length)
             ? [...st.sel.cut] : [];
         try {
@@ -1120,7 +1200,7 @@ export function createViewer(node, opts) {
                 let nextSel = st.sel?.objects ? { ...cs.sel, objects: st.sel.objects, active: st.sel.active } : cs.sel;
                 if (prevCuts.length) nextSel = { ...nextSel, cut: prevCuts };
                 nextSel = addMark(nextSel, st.frame, "strokes", makeStroke("find", pts));
-                commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click ornaments to cut.`);
+                commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click/drag ornaments to cut.`);
                 return;
             }
         } catch (e) {
@@ -1154,31 +1234,18 @@ export function createViewer(node, opts) {
             return;
         }
         // Multi-frame anchor on ANY frame N != sel.frame: Pick W clicks automatically add/refine marks in keyframes["N"]
-        // (NEVER wipe sel.frame or refuse Alt-click on frame N!).
+        // (NEVER wipe sel.frame, NEVER auto-inject a full-character bounding box that swallows ornaments/cuts!).
         if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0)) {
             st.keyframeMode = st.frame;
             if (mods.alt) {
                 commit(addMark(st.sel, st.frame, "points", { x, y, label: 0 }),
-                    `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`);
+                    `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
                 return;
             }
-            const reg = await regionAt(x, y, `Finding subject for KF ${st.frame}…`);
-            let nextSel = withMarks(st.sel, st.sel.frame);
-            if (reg) {
-                reg.id = 0;
-                reg.label = "points_preview";
-                st.objects = [reg];
-                st.detFrame = st.frame;
-                tintCache.clear();
-                const box = reg.box || (reg.mask ? maskTightBox(reg.mask, reg.w, reg.h) : null);
-                const pt = reg.mask ? (interiorPoint(reg.mask, reg.w, reg.h) || { x, y }) : { x, y };
-                if (box) nextSel = addMark(nextSel, st.frame, "boxes", { box, label: 1 });
-                nextSel = addMark(nextSel, st.frame, "points", { x: pt.x, y: pt.y, label: 1 });
-                commit(nextSel, `KF ${st.frame}: subject anchored (box + point; frame ${st.sel.frame | 0} untouched). Alt-click to add cut points.`, "ok");
-            } else {
-                nextSel = addMark(nextSel, st.frame, "points", { x, y, label: 1 });
-                commit(nextSel, `KF ${st.frame}: keep (+) point added (frame ${st.sel.frame | 0} untouched).`, "ok");
-            }
+            const nextSel = addMark(st.sel, st.frame, "points", { x, y, label: 1 });
+            commit(nextSel, `KF ${st.frame}: keep (+) point added (frame ${st.sel.frame | 0} untouched). Alt-click/drag to cut.`, "ok");
+            scheduleLiveMarkPreview();
             return;
         }
         if (mods.shift || mods.alt) {
@@ -1501,16 +1568,18 @@ export function createViewer(node, opts) {
                     const sc = Math.min(1, 256 / Math.max(1, pw, ph));
                     const mw = Math.max(1, Math.round(pw * sc)), mh = Math.max(1, Math.round(ph * sc));
                     const hm = await hitMapOf(viewUrl(api, rf.alpha), mw, mh);
-                    const box = maskTightBox(hm.mask, hm.w, hm.h);
                     const pt = interiorPoint(hm.mask, hm.w, hm.h);
-                    if (box && pt) {
+                    if (pt) {
                         let nextSel = withMarks(st.sel, st.sel.frame);
                         nextSel = { ...nextSel, active: 0 };
-                        nextSel = addMark(nextSel, target, "boxes", { box, label: 1 });
+                        // NEVER add a full-character bounding box here (it swallows ornaments/cuts on the keyframe);
+                        // seed only the interior keep (+) point and let the artist add + / Alt-cut marks on frame `target`.
                         nextSel = addMark(nextSel, target, "points", { x: pt.x, y: pt.y, label: 1 });
                         st.tab = "pick";
-                        commit(nextSel, `KF ${target} added from rendered matte (box + centre; frame ${st.sel.frame | 0} untouched). Click to refine or Render.`, "ok");
-                        return { ok: true, mode: "auto_from_result", frame: target, box, point: pt };
+                        setTool("pick");
+                        commit(nextSel, `KF ${target} added from rendered matte (centre + point; frame ${st.sel.frame | 0} untouched). Click to add +, Alt-click/drag to cut.`, "ok");
+                        scheduleLiveMarkPreview();
+                        return { ok: true, mode: "auto_from_result", frame: target, point: pt };
                     }
                 } catch (_e) { /* fall through to click-to-seed */ }
             }
@@ -1654,6 +1723,13 @@ export function createViewer(node, opts) {
         const pct = Math.round((ck.count / (ck.w * ck.h)) * 100);
         if (isCut) {
             if (!hasContent) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
+            if (st.frame !== (st.sel?.frame | 0)) {
+                st.keyframeMode = st.frame;
+                commit(addMark(st.sel, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 0 }),
+                    `KF ${st.frame}: colour cut (−) "${colorName}" added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
             if (st.sel?.subject) {
                 const r = cutPart(st.sel, nx, ny, regMask, ck.box);
                 if (!r.ok) { setStatus(r.reason, "warn"); return; }
@@ -1799,8 +1875,8 @@ export function createViewer(node, opts) {
         if (d.kind === "pick") {
             const r = curRect();
             const len = d.pts.reduce((acc, q, i) => i ? acc + Math.hypot((q[0] - d.pts[i - 1][0]) * r.w, (q[1] - d.pts[i - 1][1]) * r.h) : 0, 0);
-            if (len < 6 || d.mods.shift || d.mods.alt || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
-            onPickDrag(d.pts);
+            if (len < 6 || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
+            onPickDrag(d.pts, d.mods);
             return;
         }
         if (d.kind === "box") {

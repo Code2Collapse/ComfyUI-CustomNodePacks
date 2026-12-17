@@ -1022,7 +1022,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             if (anchorFrameSliderNum) anchorFrameSliderNum.value = String(f);
             renderAnchors();
             if (res?.mode === "auto_from_result") {
-                ed?.setStatus?.(`Keyframe anchor added at frame ${f} (box + centre from matte, bidirectional)`);
+                ed?.setStatus?.(`Keyframe anchor added at frame ${f} (centre + point from matte, bidirectional — Alt-click/drag to cut)`);
                 ed?.setDirty(true);
             } else if (res?.mode === "await_click") {
                 ed?.setStatus?.(`Frame ${f}: click the subject in the viewer (left=keep, right=cut) to seed keyframe ${f}`);
