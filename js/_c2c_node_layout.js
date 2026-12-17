@@ -49,7 +49,7 @@ import { parseInputRule, ruleAllows, watchedBy } from "./_c2c_layout_rules.js";
 const OWNER = "CNP";
 const OTHER_ENGINE = "MiniMaxH3.NodeLayout";       // the same engine in the other pack
 
-const ENGINE_VERSION = 3;          // raise it in BOTH packs when the engine changes
+const ENGINE_VERSION = 4;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
@@ -207,15 +207,21 @@ function barHeight(node, width) {
     const est = 2 * PAD_Y + rows * CHIP_H + (rows - 1) * GAP;
     const barEl = node.widgets?.find((x) => x.name === BAR)?.element;
     if (barEl && barEl.isConnected && barEl.clientWidth > 20) {
-        // Measure from children (NEVER barEl.scrollHeight: ComfyUI stretches barEl to the slot height -> infinite growth loop!)
-        let contentBottom = 0;
-        for (const ch of barEl.children) {
-            const b = (ch.offsetTop || 0) + (ch.offsetHeight || 0);
-            if (b > contentBottom) contentBottom = b;
-        }
-        if (contentBottom > 0) {
-            const measured = Math.ceil(contentBottom + PAD_Y + 2);
-            if (measured > est) return measured;
+        // Measure strictly relative to barEl's own top edge via getBoundingClientRect (NEVER ch.offsetTop without
+        // position:relative — ch.offsetParent was the outer DOM overlay, causing exponential height growth on tab switch!).
+        const br = barEl.getBoundingClientRect();
+        const scale = br.width > 0 ? br.width / barEl.clientWidth : 1;
+        if (scale > 0.05) {
+            let contentBottom = 0;
+            for (const ch of barEl.children) {
+                const cr = ch.getBoundingClientRect();
+                const b = (cr.bottom - br.top) / scale;
+                if (Number.isFinite(b) && b > contentBottom) contentBottom = b;
+            }
+            if (contentBottom > 0) {
+                const measured = Math.ceil(contentBottom + PAD_Y + 2);
+                if (measured > est && measured <= est + 120) return measured;
+            }
         }
     }
     return est;
@@ -226,7 +232,7 @@ function ensureBar(node) {
     if (w) return w;
     const root = document.createElement("div");
     root.className = "c2c-sections-bar c2c-layout-sections";
-    Object.assign(root.style, { display: "flex", flexWrap: "wrap", gap: `${GAP}px`, alignItems: "center",
+    Object.assign(root.style, { position: "relative", display: "flex", flexWrap: "wrap", gap: `${GAP}px`, alignItems: "center",
         alignContent: "flex-start", padding: `${PAD_Y}px ${PAD_X}px`, boxSizing: "border-box",
         font: CHIP_FONT, lineHeight: "16px", color: "var(--input-text, #ddd)" });
     w = node.addDOMWidget(BAR, "c2c-sections", root, { serialize: false, margin: BAR_MARGIN });
