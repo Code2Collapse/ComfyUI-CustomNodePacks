@@ -259,6 +259,48 @@ def _warp(img: np.ndarray, flow: np.ndarray) -> np.ndarray:
     return cv2.remap(img, gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
+#: L9.593: a BINARY (hard) matte can follow sub-pixel motion only by flipping whole edge pixels, and the bilinear warp of
+#: the previous binary frame is fractional there, so a perfect hard matte of a smoothly turning subject read RED
+#: (measured: 0.043 at 2 deg/frame on the 320 x 180 calibration scale, 0.044 even with the EXACT motion field instead of
+#: the flow - the error is the resampling of a binary edge, not the flow). For a pair where both frames are binary in
+#: the edge band (at most HARD_SOFT_SHARE of the band pixels between HARD_LO and HARD_HI), a pixel counts only by how
+#: far it lies outside the range the previous frame takes under a shift of up to HARD_TOL_PX px (half a pixel = the
+#: quantisation of a binary edge). Soft mattes keep the calibrated measure unchanged; a binary edge that jumps by a
+#: whole pixel or more (the calibration 'edge jitter') stays red.
+HARD_LO, HARD_HI = 0.02, 0.98
+HARD_SOFT_SHARE = 0.02
+HARD_TOL_PX = 0.5
+
+
+def _hard_pair(prev_a: np.ndarray, cur_a: np.ndarray, band: np.ndarray) -> bool:
+    n = int(band.sum())
+    if n == 0:
+        return False
+    for x in (prev_a, cur_a):
+        v = x[band]
+        if float(((v > HARD_LO) & (v < HARD_HI)).sum()) / n > HARD_SOFT_SHARE:
+            return False
+    return True
+
+
+def _hard_change(prev_a: np.ndarray, cur_a: np.ndarray, flow: np.ndarray) -> np.ndarray:
+    """Per-pixel |change| of a binary matte beyond the range [lo, hi] its previous frame takes when warped by the flow
+    plus any shift of up to HARD_TOL_PX px in x and y (L9.593)."""
+    import cv2
+    h, w = prev_a.shape[:2]
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    mx, my = gx + flow[..., 0], gy + flow[..., 1]
+    src = prev_a.astype(np.float32)
+    lo = hi = None
+    for dy in (-HARD_TOL_PX, 0.0, HARD_TOL_PX):
+        for dx in (-HARD_TOL_PX, 0.0, HARD_TOL_PX):
+            wv = cv2.remap(src, mx + dx, my + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            lo = wv if lo is None else np.minimum(lo, wv)
+            hi = wv if hi is None else np.maximum(hi, wv)
+    cur = cur_a.astype(np.float32)
+    return np.maximum(cur - hi, 0.0) + np.maximum(lo - cur, 0.0)
+
+
 def pairs(n: int, max_pairs: int = MAX_PAIRS) -> List[int]:
     """Indices t (1..n-1) of the consecutive pairs (t-1, t) that are measured: all, or spread evenly."""
     if n < 2:
@@ -343,7 +385,10 @@ def flicker(plate: torch.Tensor, alpha: torch.Tensor, band: torch.Tensor,
             tick(1)
             continue
         prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
-        d = float(np.abs(a[t] - prev)[bt].mean())
+        if have_flow and _hard_pair(a[t - 1], a[t], bt):
+            d = float(_hard_change(a[t - 1], a[t], fl)[bt].mean())         # L9.593: binary matte, see HARD_TOL_PX
+        else:
+            d = float(np.abs(a[t] - prev)[bt].mean())
         # L9.401: when a rigid shift explains the plate better than the flow (a flat region sliding as one piece),
         # measure the alpha change with that shift instead
         g0 = gray[t - 1].astype(np.float32)
@@ -425,7 +470,10 @@ def flicker_where(gray: np.ndarray, a: np.ndarray, band: torch.Tensor, t: int, h
     bt = band[t].cpu().numpy()
     fl = (flow if flow is not None else _flow(gray[t - 1], gray[t])) if have_flow else None
     prev = _warp(a[t - 1], fl) if have_flow else a[t - 1]
-    diff = np.abs(a[t] - prev) * bt
+    if have_flow and _hard_pair(a[t - 1], a[t], bt):           # L9.593: the same change flicker() counted
+        diff = _hard_change(a[t - 1], a[t], fl) * bt
+    else:
+        diff = np.abs(a[t] - prev) * bt
     total = float(diff.sum())
     if total <= 0:
         return {}

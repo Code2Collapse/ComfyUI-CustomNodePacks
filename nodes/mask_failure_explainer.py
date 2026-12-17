@@ -1336,6 +1336,24 @@ class MaskFailureExplainerMEC:
         preview_fix: str = "none",
         fix_radius_px: int = 3,
     ) -> tuple:
+        """L9.593: one progress session (ONE terminal bar) per analysis, also for MaskOps / the ONYX engine, which call
+        this directly: without it every _PB.track below (the analyse loop and the per-frame helpers, once per chunk)
+        printed its own "MaskFailure" tqdm bar - ~8 a run. Inside a caller's session this is a no-op view of it."""
+        with _PB.session("MaskFailure", expected_phases=1):
+            return self._analyze_body(image, mask, ring_width, blur_threshold, brightness_threshold,
+                                      area_jump_threshold, preview_fix, fix_radius_px)
+
+    def _analyze_body(
+        self,
+        image: torch.Tensor,
+        mask: torch.Tensor,
+        ring_width: int = 5,
+        blur_threshold: float = 50.0,
+        brightness_threshold: float = 0.15,
+        area_jump_threshold: float = 0.25,
+        preview_fix: str = "none",
+        fix_radius_px: int = 3,
+    ) -> tuple:
         try:
             B, H, W, C = image.shape
 
