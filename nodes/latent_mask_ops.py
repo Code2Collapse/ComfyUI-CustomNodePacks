@@ -58,6 +58,12 @@ TEMPORAL_MODES = [
     "max",
 ]
 
+SMALL_DETAIL_MODES = [
+    "subtoken_hybrid (VFX comp)",
+    "any_pixel_lock (latent lock)",
+    "area_mean (legacy)",
+]
+
 
 def _norm_mask_bhw(mask: torch.Tensor) -> torch.Tensor:
     m = mask.detach().float()
@@ -344,19 +350,23 @@ def reduce_to_latent_mask(
     groups: List[Tuple[int, int]],
     pooling_mode: str = "protect_priority",
     temporal_mode: str = "protect_priority",
+    small_detail_mode: str = "subtoken_hybrid (VFX comp)",
     protect_threshold: float = 0.15,
     protect_strength: float = 1.0,
     erode_px: int = 0,
     min_denoise: float = 0.0,
     max_denoise: float = 1.0,
-) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, Any]]:
     """Core protect-aware 32-bit float spatial+temporal latent mask reducer.
 
-    Returns (latent_mask [T, lh, lw], protect_latent_mask [T, lh, lw], stats dict).
+    Returns (latent_mask [T, lh, lw], protect_latent_mask [T, lh, lw],
+             subtoken_restore_mask [B, H, W], stats dict).
     """
     m = mask_bhw.float().clamp(0.0, 1.0)
     prot = protect_bhw.float().clamp(0.0, 1.0) if protect_bhw is not None else torch.zeros_like(m)
     has_prot = bool((prot > 1e-4).any())
+    is_any_pixel_lock = small_detail_mode.startswith("any_pixel_lock")
+    is_subtoken_hybrid = small_detail_mode.startswith("subtoken_hybrid")
 
     if pooling_mode == "erode_then_coverage":
         r = max(1, abs(int(erode_px))) if erode_px != 0 else 4
@@ -364,20 +374,21 @@ def reduce_to_latent_mask(
         if has_prot:
             m = m * (1.0 - _morph_2d(prot, r))
 
+    prot_pool_op = "max" if is_any_pixel_lock else "mean"
     if pooling_mode == "conservative":
         sp_edit = _spatial_pool(m, lh, lw, "min")
         sp_prot = _spatial_pool(prot, lh, lw, "max") if has_prot else torch.zeros_like(sp_edit)
     elif pooling_mode == "aggressive":
         sp_edit = _spatial_pool(m, lh, lw, "max")
-        sp_prot = _spatial_pool(prot, lh, lw, "mean") if has_prot else torch.zeros_like(sp_edit)
+        sp_prot = _spatial_pool(prot, lh, lw, prot_pool_op) if has_prot else torch.zeros_like(sp_edit)
     elif pooling_mode in ("soft_coverage", "erode_then_coverage"):
         sp_edit = _spatial_pool(m, lh, lw, "mean")
-        sp_prot = _spatial_pool(prot, lh, lw, "mean") if has_prot else torch.zeros_like(sp_edit)
+        sp_prot = _spatial_pool(prot, lh, lw, prot_pool_op) if has_prot else torch.zeros_like(sp_edit)
     else:
         sp_edit_max = _spatial_pool(m, lh, lw, "max")
         sp_edit_avg = _spatial_pool(m, lh, lw, "mean")
         sp_edit = torch.where(sp_edit_avg >= 0.85, sp_edit_max, sp_edit_avg)
-        sp_prot = _spatial_pool(prot, lh, lw, "mean") if has_prot else torch.zeros_like(sp_edit)
+        sp_prot = _spatial_pool(prot, lh, lw, prot_pool_op) if has_prot else torch.zeros_like(sp_edit)
 
     t_edit_mode = "mean" if temporal_mode == "protect_priority" else temporal_mode
     t_edit = _reduce_temporal(sp_edit, groups, t_edit_mode)
@@ -387,7 +398,19 @@ def reduce_to_latent_mask(
     p_str = float(max(0.0, min(1.0, protect_strength)))
     saved_tokens = 0
     if has_prot and p_str > 0.0:
-        if pooling_mode == "protect_priority":
+        if is_any_pixel_lock:
+            # Any single protected pixel (even a 4x4 bead) locks its latent token
+            hard_prot = t_prot >= 0.01
+            saved_tokens = int(((t_edit > 0.05) & hard_prot).sum().item())
+            lat_m = torch.where(hard_prot, t_edit * (1.0 - p_str), t_edit)
+        elif is_subtoken_hybrid:
+            # Large/medium protected areas (>= p_thr) lock their latent tokens;
+            # tiny sub-token beads (< p_thr) stay clean in latent (avoiding 32x32 halo blocks)
+            # and are restored cleanly at exact 1:1 pixel resolution via comp_mask / subtoken_restore_mask.
+            hard_prot = t_prot >= p_thr
+            saved_tokens = int(((t_edit > 0.05) & hard_prot).sum().item())
+            lat_m = torch.where(hard_prot, t_edit * (1.0 - p_str), t_edit)
+        elif pooling_mode == "protect_priority":
             hard_prot = t_prot >= p_thr
             saved_tokens = int(((t_edit > 0.05) & hard_prot).sum().item())
             soft_damp = (1.0 - p_str * (t_prot / p_thr).clamp(0.0, 1.0)).clamp(0.0, 1.0)
@@ -403,15 +426,47 @@ def reduce_to_latent_mask(
     if lo > 0.0 or hi < 1.0:
         lat_m = lo + lat_m * (hi - lo)
 
+    # Identify exact full-resolution protected pixels that live inside still-denoised latent tokens
+    # (i.e. tiny beads/chains smaller than 1 latent token that MUST be composited back from the plate).
+    B_px, H_px, W_px = int(m.shape[0]), int(m.shape[1]), int(m.shape[2])
+    if has_prot:
+        # Map per-token lat_m back to [B_px, H_px, W_px] via nearest-neighbor to match exact token cells
+        frame_lat = torch.zeros((B_px, lh, lw), device=m.device, dtype=torch.float32)
+        for tidx, (f0, f1) in enumerate(groups):
+            if tidx < int(lat_m.shape[0]):
+                frame_lat[f0:f1] = lat_m[tidx].unsqueeze(0)
+        denoised_px = F.interpolate(frame_lat.unsqueeze(1), size=(H_px, W_px), mode="nearest").squeeze(1)
+        subtoken_restore = (prot * (denoised_px > 0.05).float()).clamp(0.0, 1.0)
+        subtoken_px_count = int((subtoken_restore > 0.1).sum().item())
+        subtoken_tok_count = int(((t_prot > 1e-4) & (lat_m > 0.05)).sum().item())
+    else:
+        subtoken_restore = torch.zeros_like(m)
+        subtoken_px_count = 0
+        subtoken_tok_count = 0
+
+    if subtoken_px_count > 0:
+        vfx_note = (
+            f"{subtoken_px_count} sub-token bead/detail px across {subtoken_tok_count} latent tokens: "
+            "comp generated output with original plate using comp_mask (or subtoken_restore_mask) to preserve crisp beads with zero 32px halo."
+        )
+    elif is_any_pixel_lock and saved_tokens > 0:
+        vfx_note = f"any_pixel_lock active: {saved_tokens} latent tokens hard-locked to protect every bead/detail pixel."
+    else:
+        vfx_note = "All protected regions fit cleanly on the latent grid."
+
     stats = {
         "grid": [int(lat_m.shape[0]), int(lh), int(lw)],
         "pooling_mode": pooling_mode,
         "temporal_mode": temporal_mode,
+        "small_detail_mode": small_detail_mode,
         "edit_tokens_pct": round(float((lat_m > 0.05).float().mean().item()) * 100.0, 2),
         "protected_tokens_saved": saved_tokens,
+        "subtoken_protected_pixels": subtoken_px_count,
+        "subtoken_tokens_count": subtoken_tok_count,
         "mean_denoise": round(float(lat_m.mean().item()), 4),
+        "vfx_note": vfx_note,
     }
-    return lat_m.clamp(0.0, 1.0), t_prot.clamp(0.0, 1.0), stats
+    return lat_m.clamp(0.0, 1.0), t_prot.clamp(0.0, 1.0), subtoken_restore, stats
 
 
 class LatentMaskOpsC2C:
@@ -419,14 +474,15 @@ class LatentMaskOpsC2C:
 
     CATEGORY = "C2C/Masks"
     FUNCTION = "execute"
-    RETURN_TYPES = ("LATENT", "MASK", "MASK", "MASK", "STRING")
-    RETURN_NAMES = ("latent", "latent_mask", "comp_mask", "mask_inverted", "report")
+    RETURN_TYPES = ("LATENT", "MASK", "MASK", "MASK", "STRING", "MASK")
+    RETURN_NAMES = ("latent", "latent_mask", "comp_mask", "mask_inverted", "report", "subtoken_restore_mask")
     OUTPUT_TOOLTIPS = (
         "Input LATENT with protect-aware noise_mask attached (supports standard latents & H3 AV NestedTensor latents).",
         "32-bit float MASK at exact latent grid resolution [T, h, w] (subtracted ornaments protected from 32px/8px bleed).",
-        "32-bit float full-resolution pixel compositing mask [B, H, W] (NKD-cleaned, feathered, protect_mask hard-subtracted).",
+        "32-bit float full-resolution pixel compositing mask [B, H, W] (NKD-cleaned, feathered, protect_mask hard-subtracted — composite generated over plate with this to keep tiny beads 100% crisp!).",
         "32-bit float inverted pixel compositing mask (1.0 - comp_mask).",
-        "JSON report: latent grid, pooling mode, % active tokens, protected tokens saved from bleed.",
+        "JSON report: latent grid, pooling mode, % active tokens, protected tokens saved, and sub-token bead stats.",
+        "32-bit float full-resolution MASK [B, H, W] of tiny protected details (beads/chains smaller than 1 latent token) to restore cleanly from the original plate after VAE decode.",
     )
 
     @classmethod
@@ -503,6 +559,17 @@ class LatentMaskOpsC2C:
                 "model": ("MODEL", {
                     "tooltip": "Optional MODEL (just like NKD Mask Ops): detects 32px token-grid models (MiniMax H3, LTX) automatically.",
                 }),
+                "small_detail_mode": (SMALL_DETAIL_MODES, {
+                    "default": "subtoken_hybrid (VFX comp)",
+                    "tooltip": "How to handle tiny protected items (beads/chains smaller than one 32x32 latent token): "
+                               "subtoken_hybrid = lets sampler generate clean skin around tiny beads without 32px halos and restores beads at exact 1:1 pixel res via comp_mask / subtoken_restore_mask; "
+                               "any_pixel_lock = max-pools protect_mask so even a 2x2 bead locks its entire latent token to 0.0; "
+                               "area_mean = legacy area-average pooling.",
+                }),
+                "bead_feather_px": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 8.0, "step": 0.25,
+                    "tooltip": "Sub-pixel optical anti-alias feather (px) on protect_mask edges in comp_mask so restored beads sit naturally on generated skin.",
+                }),
             },
         }
 
@@ -535,6 +602,8 @@ class LatentMaskOpsC2C:
         latent: Optional[Dict[str, Any]] = None,
         vae: Any = None,
         model: Any = None,
+        small_detail_mode: str = "subtoken_hybrid (VFX comp)",
+        bead_feather_px: float = 0.5,
     ):
         dev = _mm.get_torch_device() if _mm is not None else (
             torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
@@ -586,7 +655,8 @@ class LatentMaskOpsC2C:
             m_work = (m_work * (1.0 - prot)).clamp(0.0, 1.0)
         comp_mask = _gaussian_blur_2d(m_work, float(feather_px))
         if has_prot:
-            comp_mask = (comp_mask * (1.0 - prot)).clamp(0.0, 1.0)
+            prot_comp = _gaussian_blur_2d(prot, float(bead_feather_px)) if float(bead_feather_px) > 0.05 else prot
+            comp_mask = (comp_mask * (1.0 - prot_comp)).clamp(0.0, 1.0)
         comp_mask = _remap_edge_band(comp_mask, float(edge_low), float(edge_high))
 
         # 4. Latent Grid Resolution (auto from LATENT -> VAE+MODEL -> Preset -> Custom)
@@ -614,11 +684,12 @@ class LatentMaskOpsC2C:
 
         groups = _temporal_groups(B, target_t, model_preset, int(custom_temporal_stride),
                                   vae_pattern=vae_pat, vae_temporal=vae_t)
-        lat_mask, _prot_lat, stats = reduce_to_latent_mask(
+        lat_mask, _prot_lat, subtoken_restore, stats = reduce_to_latent_mask(
             m_work, prot,
             lh=lh, lw=lw, groups=groups,
             pooling_mode=str(pooling_mode),
             temporal_mode=str(temporal_mode),
+            small_detail_mode=str(small_detail_mode),
             protect_threshold=float(protect_threshold),
             protect_strength=float(protect_strength),
             erode_px=abs(int(expand_px)) if int(expand_px) < 0 else 4,
@@ -657,7 +728,14 @@ class LatentMaskOpsC2C:
             stats["attached_to_latent"] = "placeholder (no LATENT wired)"
 
         comp_cpu = comp_mask.cpu()
-        return (out_latent, lat_mask.cpu(), comp_cpu, (1.0 - comp_cpu).clamp(0.0, 1.0), json.dumps(stats))
+        return (
+            out_latent,
+            lat_mask.cpu(),
+            comp_cpu,
+            (1.0 - comp_cpu).clamp(0.0, 1.0),
+            json.dumps(stats),
+            subtoken_restore.cpu(),
+        )
 
 
 NODE_CLASS_MAPPINGS = {
