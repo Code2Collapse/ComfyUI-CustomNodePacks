@@ -136,9 +136,15 @@ const CSS = `
 .c2cv-spacer { flex:1 1 auto; }
 .c2cv [hidden] { display:none !important; }
 /* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
-.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 5px; }
-/* content-sized columns: equal 1fr columns cut "Brush B" to "Brush..." at the Nodes 2.0 default width */
-.c2cv-toolbox .c2c-ui-pillbar { grid-template-columns:repeat(7, auto) !important; }
+.c2cv-toolbox .c2c-ui-pill { font-size:10.5px; padding:2px 5px; white-space:nowrap; }
+/* single-line content-sized tool bar: never wraps onto 2 rows */
+.c2cv-toolbox .c2c-ui-pillbar { display:inline-flex !important; flex-wrap:nowrap !important; gap:2px; align-items:center; }
+.c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge,#211936); font-size:10.5px; color:var(--cu-ink,#ece9f6); }
+.c2cv-pen-bar[hidden] { display:none; }
+.c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge,#211936); background:var(--cu-well,#0d0917); color:var(--cu-ink,#ece9f6); font-size:10.5px; cursor:pointer; }
+.c2cv-pen-bar button.is-add { background:rgba(168,85,247,0.28); border-color:#a855f7; color:#f3e8ff; }
+.c2cv-pen-bar button.is-cut { background:rgba(239,68,68,0.28); border-color:#ef4444; color:#fee2e2; }
+.c2cv-pen-bar button.is-ok { background:rgba(124,58,237,0.45); border-color:#a855f7; color:#ffffff; font-weight:600; }
 /* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
 .c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
@@ -525,6 +531,62 @@ export function createViewer(node, opts) {
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
     brushInfo.hidden = true;
     view.append(brushInfo);
+    // Floating Photoshop-style Pen control bar (Add/Cut toggle + Finish + Undo Pt + Cancel)
+    const penBar = el("div", "c2cv-pen-bar");
+    penBar.hidden = true;
+    let penDefaultMode = "paint";
+    const penModeBtn = document.createElement("button");
+    penModeBtn.type = "button";
+    const penFinishBtn = document.createElement("button");
+    penFinishBtn.type = "button";
+    penFinishBtn.textContent = "Finish (Enter)";
+    penFinishBtn.className = "is-ok";
+    const penPopBtn = document.createElement("button");
+    penPopBtn.type = "button";
+    penPopBtn.textContent = "Undo Pt (⌫)";
+    const penCancelBtn = document.createElement("button");
+    penCancelBtn.type = "button";
+    penCancelBtn.textContent = "Cancel (Esc)";
+    const syncPenBar = () => {
+        const show = st.tab === "pick" && st.tool === "pen" && !qcMode;
+        penBar.hidden = !show;
+        if (!show) return;
+        const mode = pen ? pen.mode : penDefaultMode;
+        const isCut = mode === "erase";
+        penModeBtn.textContent = isCut ? "− Subtract (X)" : "+ Add (X)";
+        penModeBtn.className = isCut ? "is-cut" : "is-add";
+        const cnt = pen?.nodes?.length || 0;
+        penFinishBtn.hidden = cnt < 3;
+        penPopBtn.hidden = cnt < 1;
+        penCancelBtn.hidden = cnt < 1;
+    };
+    penModeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = (pen ? pen.mode : penDefaultMode) === "erase" ? "paint" : "erase";
+        penDefaultMode = next;
+        if (pen) pen.mode = next;
+        syncPenBar();
+        updateBrushInfo();
+        draw();
+    });
+    penFinishBtn.addEventListener("click", (e) => { e.stopPropagation(); commitPenSpline(); syncPenBar(); updateBrushInfo(); });
+    penPopBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (pen?.nodes?.length) {
+            pen.nodes.pop();
+            if (!pen.nodes.length) pen = null;
+            syncPenBar(); updateBrushInfo(); draw();
+        }
+    });
+    penCancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pen = null;
+        syncPenBar(); updateBrushInfo();
+        setStatus("Pen spline cancelled.");
+        draw();
+    });
+    penBar.append(penModeBtn, penFinishBtn, penPopBtn, penCancelBtn);
+    view.append(penBar);
     const undoBtn = button("↶", { onClick: () => undoRedo("undo") });
     undoBtn.classList.add("c2cv-icon");
     undoBtn.title = "Undo (Ctrl+Z)";
@@ -1677,6 +1739,7 @@ export function createViewer(node, opts) {
         setPill(toolBar, t);
         canvas.style.cursor = t === "brush" || t === "erase" ? "none" : "crosshair";
         updateBrushInfo();
+        syncPenBar();
         draw();
     }
     function updateBrushInfo() {
@@ -1686,9 +1749,10 @@ export function createViewer(node, opts) {
             brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
         } else if (st.tool === "pen") {
             const cnt = pen?.nodes?.length || 0;
-            const modeLbl = pen ? (pen.mode === "erase" ? "Subtract (−)" : "Add (+)") : "Add (+) / Alt=Cut (−)";
+            const mode = pen ? pen.mode : penDefaultMode;
+            const modeLbl = mode === "erase" ? "Subtract (−)" : "Add (+)";
             brushInfo.textContent = cnt ? `Pen ${modeLbl} · ${cnt} pt${cnt === 1 ? "" : "s"}` : `Pen ${modeLbl}`;
-            brushInfo.title = "Photoshop Bezier Pen: click for corner, drag for smooth handles, click first point or press Enter to close, Backspace undoes last point, Esc cancels.";
+            brushInfo.title = "Photoshop Bezier Pen: click for corner, drag for smooth handles, drag any anchor/handle to edit, Alt+drag breaks tangent, click curve to insert point, right-click anchor to delete, X flips Add/Cut, Enter closes.";
         } else if (st.tool === "color") {
             brushInfo.textContent = `Color ΔE ${st.colorTol} · ${st.colorContiguous ? "flood" : "global"}`;
             brushInfo.title = "CIELAB colour tolerance: [ ] adjusts ΔE, Shift+[ ] toggles flood-fill vs whole frame. Click adds colour, Alt-click or right-click cuts colour.";
@@ -1855,31 +1919,82 @@ export function createViewer(node, opts) {
         }
         if (a.action === "pen") {
             if (pen && pen.frame !== st.frame) pen = null;
-            if (!pen) {
-                pen = { mode: a.mode, frame: st.frame, nodes: [] };
-            }
             const rr = curRect();
             const pxDist = (nx, ny) => Math.hypot((nx - pt.x) * rr.w, (ny - pt.y) * rr.h);
-            // Snap to first anchor to close when >= 3 points, OR double-click to close
-            if (pen.nodes.length >= 3 && (pxDist(pen.nodes[0].x, pen.nodes[0].y) <= 11 || e.detail >= 2)) {
-                commitPenSpline();
-                updateBrushInfo();
-                return;
-            }
-            // Shift+drag on an existing anchor moves it
-            if (e.shiftKey) {
+            if (pen && pen.nodes.length) {
+                // 1. Hit existing tangent handle knob -> drag to refine curve (Alt breaks symmetry like Photoshop!)
+                for (let i = 0; i < pen.nodes.length; i += 1) {
+                    const nd = pen.nodes[i];
+                    if (Math.hypot(nd.outX - nd.x, nd.outY - nd.y) > 1e-4 && pxDist(nd.outX, nd.outY) <= 9) {
+                        drag = { kind: "pen_handle_edit", idx: i, which: "out", breakSym: e.altKey };
+                        draw();
+                        return;
+                    }
+                    if (Math.hypot(nd.inX - nd.x, nd.inY - nd.y) > 1e-4 && pxDist(nd.inX, nd.inY) <= 9) {
+                        drag = { kind: "pen_handle_edit", idx: i, which: "in", breakSym: e.altKey };
+                        draw();
+                        return;
+                    }
+                }
+                // 2. Hit existing anchor square
                 const hitIdx = pen.nodes.findIndex((nd) => pxDist(nd.x, nd.y) <= 10);
                 if (hitIdx >= 0) {
-                    drag = { kind: "pen_move", idx: hitIdx, orig: { ...pen.nodes[hitIdx] } };
+                    // Right-click or Alt+click on an existing anchor deletes it (Photoshop Pen −)
+                    if (e.button === 2 || e.altKey) {
+                        pen.nodes.splice(hitIdx, 1);
+                        if (!pen.nodes.length) pen = null;
+                        syncPenBar(); updateBrushInfo(); draw();
+                        return;
+                    }
+                    // Click first anchor when >= 3 points -> close & commit!
+                    if (hitIdx === 0 && pen.nodes.length >= 3) {
+                        commitPenSpline();
+                        syncPenBar(); updateBrushInfo();
+                        return;
+                    }
+                    // Double-click on last anchor when >= 3 points -> close & commit!
+                    if (e.detail >= 2 && hitIdx === pen.nodes.length - 1 && pen.nodes.length >= 3) {
+                        commitPenSpline();
+                        syncPenBar(); updateBrushInfo();
+                        return;
+                    }
+                    // Otherwise drag anchor to reposition it smoothly!
+                    drag = { kind: "pen_move", idx: hitIdx };
                     draw();
                     return;
                 }
+                // 3. Click on an existing curve segment -> insert anchor point (Photoshop Pen +)
+                if (e.button === 0 && pen.nodes.length >= 2) {
+                    let bestSeg = -1, bestD = 8;
+                    for (let i = 0; i < pen.nodes.length - 1; i += 1) {
+                        const a0 = pen.nodes[i], b0 = pen.nodes[i + 1];
+                        for (let s = 1; s < 16; s += 1) {
+                            const t = s / 16, u = 1 - t;
+                            const sx = u * u * u * a0.x + 3 * u * u * t * a0.outX + 3 * u * t * t * b0.inX + t * t * t * b0.x;
+                            const sy = u * u * u * a0.y + 3 * u * u * t * a0.outY + 3 * u * t * t * b0.inY + t * t * t * b0.y;
+                            const d0 = pxDist(sx, sy);
+                            if (d0 < bestD) { bestD = d0; bestSeg = i; }
+                        }
+                    }
+                    if (bestSeg >= 0) {
+                        const ins = { x: pt.x, y: pt.y, inX: pt.x, inY: pt.y, outX: pt.x, outY: pt.y };
+                        pen.nodes.splice(bestSeg + 1, 0, ins);
+                        drag = { kind: "pen_handle", idx: bestSeg + 1 };
+                        syncPenBar(); updateBrushInfo(); draw();
+                        return;
+                    }
+                }
+            }
+            if (!pen) {
+                const startMode = (e.button === 2 || e.altKey || e.ctrlKey) ? "erase" : penDefaultMode;
+                pen = { mode: startMode, frame: st.frame, nodes: [] };
             }
             const nd = { x: pt.x, y: pt.y, inX: pt.x, inY: pt.y, outX: pt.x, outY: pt.y };
             pen.nodes.push(nd);
             drag = { kind: "pen_handle", idx: pen.nodes.length - 1 };
+            syncPenBar();
             updateBrushInfo();
-            setStatus(`Pen ${pen.mode === "paint" ? "Add (+)" : "Subtract (−)"}: ${pen.nodes.length} point(s). Drag for curve, click first point or Enter to close.`, "ok");
+            setStatus(`Pen ${pen.mode === "paint" ? "Add (+)" : "Subtract (−)"}: ${pen.nodes.length} pt(s). Drag for curve, click 1st point or Enter to close.`, "ok");
             draw();
         }
     });
@@ -1888,7 +2003,7 @@ export function createViewer(node, opts) {
         if (wiping) { const pt = platePoint(e); if (pt) { st.wipe = pt.x; draw(); } return; }
         if (!drag) {
             hoverTag(e);
-            if (st.tool === "brush" || st.tool === "erase") draw();
+            if (st.tool === "brush" || st.tool === "erase" || st.tool === "pen") draw();
             return;
         }
         const pt = platePoint(e);
@@ -1912,8 +2027,22 @@ export function createViewer(node, opts) {
             if (nd) {
                 nd.outX = pt.x;
                 nd.outY = pt.y;
-                nd.inX = nd.x - (pt.x - nd.x);
-                nd.inY = nd.y - (pt.y - nd.y);
+                if (!e.altKey) {
+                    nd.inX = nd.x - (pt.x - nd.x);
+                    nd.inY = nd.y - (pt.y - nd.y);
+                }
+            }
+        } else if (drag.kind === "pen_handle_edit" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                const breakSym = drag.breakSym || e.altKey;
+                if (drag.which === "out") {
+                    nd.outX = pt.x; nd.outY = pt.y;
+                    if (!breakSym) { nd.inX = nd.x - (pt.x - nd.x); nd.inY = nd.y - (pt.y - nd.y); }
+                } else {
+                    nd.inX = pt.x; nd.inY = pt.y;
+                    if (!breakSym) { nd.outX = nd.x - (pt.x - nd.x); nd.outY = nd.y - (pt.y - nd.y); }
+                }
             }
         } else if (drag.kind === "pen_move" && pen && pt) {
             const nd = pen.nodes[drag.idx];
@@ -1974,7 +2103,7 @@ export function createViewer(node, opts) {
                 `Lasso ${d.mode === "paint" ? "added" : "taken away"}.`);
             return;
         }
-        if (d.kind === "pen_handle" || d.kind === "pen_move") {
+        if (d.kind === "pen_handle" || d.kind === "pen_handle_edit" || d.kind === "pen_move") {
             draw();
             return;
         }
@@ -2024,13 +2153,22 @@ export function createViewer(node, opts) {
             if (pen && pen.nodes.length) {
                 pen.nodes.pop();
                 if (!pen.nodes.length) pen = null;
+                syncPenBar();
                 updateBrushInfo();
                 draw();
             }
             return;
         }   // never deletes the node from here
-        if (pen && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commitPenSpline(); updateBrushInfo(); return; }
-        if (pen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pen = null; updateBrushInfo(); setStatus("Pen spline cancelled."); draw(); return; }
+        if (st.tool === "pen" && (e.key === "x" || e.key === "X") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            e.preventDefault(); e.stopPropagation();
+            const next = (pen ? pen.mode : penDefaultMode) === "erase" ? "paint" : "erase";
+            penDefaultMode = next;
+            if (pen) pen.mode = next;
+            syncPenBar(); updateBrushInfo(); draw();
+            return;
+        }
+        if (pen && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commitPenSpline(); syncPenBar(); updateBrushInfo(); return; }
+        if (pen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pen = null; syncPenBar(); updateBrushInfo(); setStatus("Pen spline cancelled."); draw(); return; }
         if (st.tab !== "pick" || qcMode) return;
         const t = toolKey(e);
         if (t) { e.preventDefault(); e.stopPropagation(); setTool(t); return; }
@@ -2363,29 +2501,29 @@ export function createViewer(node, opts) {
             g.strokeStyle = col;
             g.lineWidth = 2;
             g.stroke();
-            // Rubber-band preview from last anchor to cursor
-            if (hover && !drag) {
-                const cur = platePoint({ clientX: box.getBoundingClientRect().left + hover[0], clientY: box.getBoundingClientRect().top + hover[1] });
-                if (cur) {
-                    const last = pen.nodes[pen.nodes.length - 1];
-                    g.save();
-                    g.setLineDash([5, 4]);
-                    g.strokeStyle = col;
-                    g.globalAlpha = 0.75;
-                    g.lineWidth = 1.5;
+            // Rubber-band preview from last anchor to cursor (exact under zoom/pan using r)
+            if (hover && !drag && r.w > 0 && r.h > 0) {
+                const curX = Math.max(0, Math.min(1, (hover[0] - r.x) / r.w));
+                const curY = Math.max(0, Math.min(1, (hover[1] - r.y) / r.h));
+                const last = pen.nodes[pen.nodes.length - 1];
+                g.save();
+                g.setLineDash([5, 4]);
+                g.strokeStyle = col;
+                g.globalAlpha = 0.8;
+                g.lineWidth = 1.5;
+                g.beginPath();
+                g.moveTo(X(last.x), Y(last.y));
+                g.bezierCurveTo(X(last.outX), Y(last.outY), X(curX), Y(curY), X(curX), Y(curY));
+                g.stroke();
+                // Snap-to-close ring around first anchor
+                if (pen.nodes.length >= 3 && Math.hypot(X(pen.nodes[0].x) - hover[0], Y(pen.nodes[0].y) - hover[1]) <= 12) {
+                    g.setLineDash([]);
+                    g.lineWidth = 2;
                     g.beginPath();
-                    g.moveTo(X(last.x), Y(last.y));
-                    g.bezierCurveTo(X(last.outX), Y(last.outY), X(cur.x), Y(cur.y), X(cur.x), Y(cur.y));
+                    g.arc(X(pen.nodes[0].x), Y(pen.nodes[0].y), 9, 0, Math.PI * 2);
                     g.stroke();
-                    // Snap-to-close ring around first anchor
-                    if (pen.nodes.length >= 3 && Math.hypot(X(pen.nodes[0].x) - hover[0], Y(pen.nodes[0].y) - hover[1]) <= 12) {
-                        g.setLineDash([]);
-                        g.beginPath();
-                        g.arc(X(pen.nodes[0].x), Y(pen.nodes[0].y), 9, 0, Math.PI * 2);
-                        g.stroke();
-                    }
-                    g.restore();
                 }
+                g.restore();
             }
             // Tangent handles & anchor squares (Photoshop Pen look)
             for (let i = 0; i < pen.nodes.length; i += 1) {
