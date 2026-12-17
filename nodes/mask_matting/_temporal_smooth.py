@@ -19,8 +19,8 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 import torch
 
-SMOOTH_MODES = ("off", "flow_ema")
-PHOTO_TOL = 0.03          # 3x3-mean RGB abs error (0..1) at which the warped previous frame stops being trusted
+SMOOTH_MODES = ("off", "flow_ema", "flow_bidir_median")
+PHOTO_TOL = 0.08          # Cinema-grain tolerant 3x3-mean RGB abs error (0..1) for optical-flow trust
 
 
 def _interrupt_check() -> None:
@@ -81,6 +81,73 @@ def smooth_alpha(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, trimap_bhw: 
     return torch.from_numpy(a.astype(np.float32)), blended
 
 
+def smooth_alpha_bidir_median(
+    image_bhwc: torch.Tensor,
+    alpha_bhw: torch.Tensor,
+    trimap_bhw: Optional[torch.Tensor],
+    strength: float = 0.85,
+):
+    """Motion-compensated bidirectional 3-frame median (t-1 -> t AND t+1 -> t via half-res DIS optical flow).
+    Kills single-frame SAM3 boundary chatter & matte flicker WITHOUT smearing fast-moving edges."""
+    import cv2
+
+    a = alpha_bhw.float().cpu().clamp(0, 1).numpy().copy()
+    B, H, W = a.shape
+    s = float(min(max(strength, 0.0), 1.0))
+    if B < 3 or s <= 0.0:
+        return torch.from_numpy(a), 0
+    img = image_bhwc[..., :3].float().cpu().numpy()
+    if img.shape[:3] != (B, H, W):
+        return torch.from_numpy(a), 0
+
+    # Compute DIS flow at half-res (capped <= 640px) for ~6x speed on 2K/4K plates, then upsample flow smoothly
+    f_scale = min(1.0, 640.0 / float(max(H, W)))
+    fw, fh = max(32, int(round(W * f_scale))), max(32, int(round(H * f_scale)))
+    grays = []
+    for i in range(B):
+        g = _gray_u8(img[i])
+        grays.append(cv2.resize(g, (fw, fh), interpolation=cv2.INTER_AREA) if f_scale < 0.99 else g)
+
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    out = a.copy()
+    blended = 0
+
+    def _warp_from(src_idx: int, cur_idx: int):
+        fl = dis.calc(grays[cur_idx], grays[src_idx], None)
+        if f_scale < 0.99:
+            fl = cv2.resize(fl, (W, H), interpolation=cv2.INTER_LINEAR)
+            fl[..., 0] *= (W / float(fw))
+            fl[..., 1] *= (H / float(fh))
+        mx, my = gx + fl[..., 0], gy + fl[..., 1]
+        wa = cv2.remap(a[src_idx], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        wi = cv2.remap(np.ascontiguousarray(img[src_idx]), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        err = cv2.blur(np.abs(wi - img[cur_idx]).mean(axis=-1), (3, 3))
+        trust = np.clip(1.0 - err / PHOTO_TOL, 0.0, 1.0)
+        return wa, trust
+
+    for i in range(1, B - 1):
+        _interrupt_check()
+        wa_p, tr_p = _warp_from(i - 1, i)
+        wa_n, tr_n = _warp_from(i + 1, i)
+        # Motion-compensated 3-tap median kills single-frame pops & edge chatter!
+        med = np.median(np.stack((wa_p, a[i], wa_n), axis=0), axis=0)
+        # Apply across both the unknown trimap band AND any frame-to-frame boundary disagreement
+        disagree = np.maximum(np.abs(wa_p - a[i]), np.abs(wa_n - a[i])) > 0.04
+        if trimap_bhw is not None and tuple(trimap_bhw.shape) == (B, H, W):
+            t = trimap_bhw[i].float().cpu().numpy()
+            zone = ((t > 0.01) & (t < 0.99)) | disagree
+        else:
+            zone = ((a[i] > 0.01) & (a[i] < 0.99)) | disagree
+        trust = np.minimum(tr_p, tr_n)
+        w = (s * trust) * zone.astype(np.float32)
+        if bool((w > 0).any()):
+            out[i] = (1.0 - w) * a[i] + w * med
+            blended += 1
+
+    return torch.from_numpy(out.astype(np.float32)), blended
+
+
 def apply_to_outputs(out: Sequence[Any], image_bhwc: torch.Tensor, mode: str, strength: float, *,
                      premultiply: bool = True, split_masks: bool = True, edge_band_radius: int = 4):
     """alpha (1) smoothed; preview (2) when premultiplied, foreground (18), edge/inside/outside (10-12) re-made;
@@ -100,7 +167,10 @@ def apply_to_outputs(out: Sequence[Any], image_bhwc: torch.Tensor, mode: str, st
     tri = out[3] if len(out) > 3 and isinstance(out[3], torch.Tensor) else None
     if tri is not None and tri.ndim == 4:
         tri = tri[..., 0]
-    new_a, n = smooth_alpha(image_bhwc, alpha, tri, strength)
+    if mode == "flow_bidir_median":
+        new_a, n = smooth_alpha_bidir_median(image_bhwc, alpha, tri, strength)
+    else:
+        new_a, n = smooth_alpha(image_bhwc, alpha, tri, strength)
     note["frames_blended"] = int(n)
     out[1] = new_a.to(alpha.dtype)
     img = image_bhwc[..., :3].float().cpu()

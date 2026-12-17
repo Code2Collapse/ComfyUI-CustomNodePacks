@@ -1137,14 +1137,24 @@ def stabilise_alpha_unknown(
     trimap_obhw: torch.Tensor,
     *,
     enabled: bool,
+    image_bhwc: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     if not enabled or alpha_obhw.ndim != 4 or alpha_obhw.shape[1] < 3:
         return alpha_obhw
     from ._auto_quality import temporal_alpha_median
+    from ._temporal_smooth import smooth_alpha_bidir_median
+
     out = alpha_obhw.clone()
     O = alpha_obhw.shape[0]
+    use_flow = image_bhwc is not None and int(image_bhwc.shape[0]) == int(alpha_obhw.shape[1])
     for o in range(O):
         _ic_check()  # L9.562: Stop between objects
+        if use_flow:
+            try:
+                out[o], _ = smooth_alpha_bidir_median(image_bhwc, alpha_obhw[o], trimap_obhw[o], strength=0.85)
+                continue
+            except Exception:
+                pass
         med = temporal_alpha_median(alpha_obhw[o])
         unk = (trimap_obhw[o] > 0.25) & (trimap_obhw[o] < 0.75)
         out[o] = torch.where(unk, med, alpha_obhw[o])
@@ -2227,7 +2237,7 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
         t0 = _stage_done("colour band", t0, f"{O} objects x {int(B)} frames")
         progress.step()
 
-    alpha_o = stabilise_alpha_unknown(alpha_o, trimaps, enabled=bool(temporal_stabilise))
+    alpha_o = stabilise_alpha_unknown(alpha_o, trimaps, enabled=bool(temporal_stabilise), image_bhwc=img_bhwc)
     if temporal_stabilise:
         _stage_done("temporal stabilise", t0, f"{O} objects x {int(B)} frames")
     progress.step()

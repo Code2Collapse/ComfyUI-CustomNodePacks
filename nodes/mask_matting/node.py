@@ -1980,32 +1980,66 @@ class MaskOpsMEC:
         if _sap_pipe == "cotracker3_patch":
             from . import _cotracker3
             _B_img, _H_img, _W_img = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
-            _sf = max(0, min(_B_img - 1, int(frame_annotation or 0)))
-            _seed_hw = None
             _sel_ct = _picks.parse(picks) if str(picks or "").strip() else None
+            # Honor viewer preview window (e.g. Preview 17 frames) so output frame count always matches _run_plate!
+            _win_s, _win_e = _run_window(_sel_ct, _B_img) if _sel_ct is not None else (0, _B_img)
+            _ct_img = image[_win_s:_win_e]
+            _B_win = int(_ct_img.shape[0])
+            _sf_global = max(_win_s, min(_win_e - 1, int(_sel_ct.frame if _sel_ct is not None else (frame_annotation or 0))))
+            _key_masks: Dict[int, torch.Tensor] = {}
+
+            def _mask_from_prompt(pr_obj, hero_rle_val=None) -> Optional[torch.Tensor]:
+                if hero_rle_val is not None:
+                    return torch.from_numpy(_picks.decode_rle(hero_rle_val, _H_img, _W_img).astype(np.float32))
+                _pe = {"strokes": [s for s in pr_obj.strokes if s.get("mode") in ("paint", "erase")],
+                       "neg_boxes": list(pr_obj.neg_boxes)}
+                if _pe["strokes"]:
+                    m = torch.from_numpy(_picks.hero_mask([], _pe, _H_img, _W_img))
+                    if float(m.max()) >= 0.05:
+                        return m
+                if pr_obj.pos_boxes:
+                    m = torch.zeros((_H_img, _W_img), dtype=torch.float32)
+                    for bx in pr_obj.pos_boxes:
+                        x0, y0, x1, y1 = [int(round(v)) for v in bx[:4]]
+                        m[max(0, y0):min(_H_img, y1), max(0, x0):min(_W_img, x1)] = 1.0
+                    for nb in pr_obj.neg_boxes:
+                        x0, y0, x1, y1 = [int(round(v)) for v in nb[:4]]
+                        m[max(0, y0):min(_H_img, y1), max(0, x0):min(_W_img, x1)] = 0.0
+                    if float(m.max()) >= 0.05:
+                        return m
+                return None
+
             if _sel_ct is not None:
-                _sf = max(0, min(_B_img - 1, int(_sel_ct.frame)))
-                if _sel_ct.hero_rle is not None:
-                    _seed_hw = torch.from_numpy(_picks.decode_rle(_sel_ct.hero_rle, _H_img, _W_img).astype(np.float32))
-                else:
-                    _pr_ct = _picks.prompts(_sel_ct, _W_img, _H_img, 0)
-                    _pe = {"strokes": [s for s in _pr_ct.strokes if s.get("mode") in ("paint", "erase")],
-                           "neg_boxes": list(_pr_ct.neg_boxes)}
-                    if _pe["strokes"]:
-                        _seed_hw = torch.from_numpy(_picks.hero_mask([], _pe, _H_img, _W_img))
-            if _seed_hw is None and external_mask is not None:
+                _m0 = _mask_from_prompt(_picks.prompts(_sel_ct, _W_img, _H_img, 0), _sel_ct.hero_rle)
+                if _m0 is not None:
+                    _key_masks[_sf_global - _win_s] = _m0
+                # Collect any additional multi-frame keyframe annotations inside the active window
+                for _kf_raw in (getattr(_sel_ct, "keyframes", None) or {}):
+                    try:
+                        _kf_i = int(_kf_raw)
+                    except Exception:
+                        continue
+                    if _win_s <= _kf_i < _win_e and (_kf_i - _win_s) not in _key_masks:
+                        _kpr = _picks.prompts(_sel_ct, _W_img, _H_img, 0, frame=_kf_i)
+                        _km = _mask_from_prompt(_kpr, None)
+                        if _km is not None:
+                            _key_masks[_kf_i - _win_s] = _km
+
+            if not _key_masks and external_mask is not None:
                 _em = external_mask.detach().cpu().float()
                 if _em.ndim == 2:
-                    _seed_hw = _em
+                    _key_masks[_sf_global - _win_s] = _em
                 elif _em.ndim == 3:
-                    _seed_hw = _em[min(_sf, int(_em.shape[0]) - 1)]
-            if _seed_hw is None or float(_seed_hw.max()) < 0.05:
-                raise ValueError("cotracker3_patch: paint a Brush/Pen/Lasso patch in the viewer (or wire external_mask) "
+                    _key_masks[_sf_global - _win_s] = _em[min(_sf_global, int(_em.shape[0]) - 1)]
+
+            if not _key_masks:
+                raise ValueError("cotracker3_patch: paint a Brush/Pen/Lasso/Box patch in the viewer (or wire external_mask) "
                                  "on the seed frame to track.")
-            _ct_masks, _ct_info = _cotracker3.track_patch_video(
-                image, _seed_hw, seed_frame=_sf, auto_download=bool(auto_download),
+            _ct_masks, _ct_info = _cotracker3.track_patch_video_multikey(
+                _ct_img, _key_masks, auto_download=bool(auto_download),
             )
-            _sap_pipe_info = {"mode": "cotracker3_patch", **_ct_info}
+            _sap_pipe_info = {"mode": "cotracker3_patch", "window": [_win_s, _win_e], **_ct_info}
+            kw["image"] = _ct_img
             kw["external_mask"] = _ct_masks
             kw["segmenter"] = "none"
             kw["picks"] = ""

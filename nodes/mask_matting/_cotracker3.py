@@ -232,3 +232,59 @@ def track_patch_video(image: torch.Tensor, seed_mask_hw: torch.Tensor, seed_fram
         "seconds": round(time.perf_counter() - t0, 3),
     }
     return out, info
+
+
+def track_patch_video_multikey(
+    image: torch.Tensor,
+    key_masks: Dict[int, torch.Tensor],
+    device: Optional[torch.device] = None,
+    auto_download: bool = False,
+    max_pts: int = 128,
+) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Multi-keyframe patch / Pen-spline tracker in 32-bit float.
+    Hits every annotated keyframe 100.0% pixel-exact and smoothly blends forward/backward warps between adjacent keyframes."""
+    t0 = time.perf_counter()
+    B, H, W, _ = image.shape
+    keys = sorted(k for k in key_masks.keys() if 0 <= int(k) < B)
+    if not keys:
+        return torch.zeros((B, H, W), dtype=torch.float32), {"engine": "none", "keyframes": 0}
+    if len(keys) == 1:
+        k0 = keys[0]
+        return track_patch_video(image, key_masks[k0], seed_frame=k0, device=device,
+                                 auto_download=auto_download, max_pts=max_pts)
+
+    per_key: Dict[int, torch.Tensor] = {}
+    engines = set()
+    total_pts = 0
+    for kf in keys:
+        m_seq, inf = track_patch_video(image, key_masks[kf], seed_frame=kf, device=device,
+                                       auto_download=auto_download, max_pts=max_pts)
+        per_key[kf] = m_seq
+        engines.add(str(inf.get("engine", "")))
+        total_pts += int(inf.get("points", 0))
+
+    out = torch.zeros((B, H, W), dtype=torch.float32)
+    # Before first keyframe: backward from keys[0]
+    first_k, last_k = keys[0], keys[-1]
+    if first_k > 0:
+        out[:first_k] = per_key[first_k][:first_k]
+    # After last keyframe: forward from keys[-1]
+    if last_k < B - 1:
+        out[last_k + 1 :] = per_key[last_k][last_k + 1 :]
+    # Exact keyframes + smooth linear interpolation between adjacent keyframes
+    for idx, ka in enumerate(keys):
+        out[ka] = key_masks[ka].detach().cpu().float().clamp(0.0, 1.0)
+        if idx + 1 < len(keys):
+            kb = keys[idx + 1]
+            span = float(kb - ka)
+            for t in range(ka + 1, kb):
+                w = (t - ka) / span
+                out[t] = (1.0 - w) * per_key[ka][t] + w * per_key[kb][t]
+
+    info = {
+        "engine": "+".join(sorted(engines)),
+        "keyframes": keys,
+        "points_total": total_pts,
+        "seconds": round(time.perf_counter() - t0, 3),
+    }
+    return out.clamp(0.0, 1.0), info
