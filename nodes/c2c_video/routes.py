@@ -376,6 +376,39 @@ def _colour_plan(raw: C2CVideo, params: dict[str, Any]) -> dict[str, Any] | None
     return None if c is None else c.record
 
 
+# L9.600: the HDR / over-range badge (Neon's widget card reads ``hdr_peak``). Float EXR sources only: one full-size
+# frame (the first selected one) is read once per source + frame and cached; a scaled read would average speculars away.
+_HDR_PEAK_CACHE: dict[tuple, float | None] = {}
+_HDR_PEAK_LOCK = threading.Lock()
+
+
+def _hdr_peak(raw: C2CVideo, loaded: C2CVideo) -> float | None:
+    """Largest finite colour value of the first loaded frame of a float EXR source (None for every other source,
+    for an empty selection, or when the read fails: the badge then just stays hidden)."""
+    if str(raw.pix_fmt) not in ("exr_half", "exr_float"):
+        return None
+    sel = list(loaded.selected_indices())
+    if not sel or sel[0] < 0:
+        return None
+    src = raw.source.path if raw.source.kind == "file" else raw.source.pattern
+    key = (str(src), int(sel[0]), int(raw.frame_count), int(loaded.width), int(loaded.height))
+    with _HDR_PEAK_LOCK:
+        if key in _HDR_PEAK_CACHE:
+            return _HDR_PEAK_CACHE[key]
+    try:
+        rgb = np.asarray(read(loaded, [0], fmt="float32"))[..., :3]
+        finite = rgb[np.isfinite(rgb)]
+        peak = float(finite.max()) if finite.size else None
+    except Exception as exc:  # noqa: BLE001 - the probe still answers; the badge stays hidden
+        log.debug("hdr peak failed: %s", exc)
+        peak = None
+    with _HDR_PEAK_LOCK:
+        if len(_HDR_PEAK_CACHE) >= 64:
+            _HDR_PEAK_CACHE.pop(next(iter(_HDR_PEAK_CACHE)))
+        _HDR_PEAK_CACHE[key] = peak
+    return peak
+
+
 def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
     raw, loaded = build_handle_from_params(params)
     media = None
@@ -417,6 +450,7 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
         "pix_fmt": raw.pix_fmt,
         "bit_depth": int(raw.bit_depth),
         "has_alpha": bool(raw.has_alpha),
+        "hdr_peak": _hdr_peak(raw, loaded),                    # L9.600: float EXR sources only, else None
         "colour": _colour_dict(raw),
         "rotation": int(raw.rotation),
         "audio": (
