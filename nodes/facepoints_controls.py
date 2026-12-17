@@ -551,47 +551,183 @@ def fang_polys(p68: np.ndarray, cp: dict) -> List[np.ndarray]:
     return polys
 
 
+def _catmull_rom_closed(pts: np.ndarray, samples_per_seg: int = 12) -> np.ndarray:
+    """Evaluate a smooth closed Catmull-Rom spline through control points (N, 2) -> (N*samples_per_seg, 2).
+    Produces organic prosthetic / anatomical silhouettes instead of sharp geometric convex hulls."""
+    p = np.asarray(pts, np.float64)
+    n = len(p)
+    if n < 3:
+        return p
+    out = []
+    ts = np.linspace(0.0, 1.0, max(2, int(samples_per_seg)), endpoint=False)
+    t2 = ts * ts
+    t3 = t2 * ts
+    for i in range(n):
+        p0 = p[(i - 1) % n]
+        p1 = p[i]
+        p2 = p[(i + 1) % n]
+        p3 = p[(i + 2) % n]
+        seg = 0.5 * (
+            (2.0 * p1)[None, :]
+            + (-p0 + p2)[None, :] * ts[:, None]
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3)[None, :] * t2[:, None]
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3)[None, :] * t3[:, None]
+        )
+        out.append(seg)
+    return np.concatenate(out, axis=0)
+
+
+def _draw_smooth_spline(mask: np.ndarray, ctrl_pts: np.ndarray, smoothing: int = 0) -> None:
+    """Fill a smooth closed anatomical spline directly into uint8 `mask` (NO convex hull flattening!)."""
+    import cv2
+    curve = _catmull_rom_closed(ctrl_pts, samples_per_seg=14)
+    pts_i = np.round(curve).astype(np.int32).reshape(-1, 1, 2)
+    cv2.fillPoly(mask, [pts_i], 255, lineType=cv2.LINE_AA)
+    if smoothing > 0:
+        r = max(1, int(smoothing))
+        k = 2 * r + 1
+        cv2.GaussianBlur(mask, (k, k), 0, dst=mask)
+
+
 def creature_part_mask(part: str, shape, p68: np.ndarray, cp: dict, smoothing: int = 0) -> np.ndarray:
-    """uint8 mask of one creature / prosthetic zone (PARTS_CREATURE) for one face. cp = CREATURE_DEFAULTS keys."""
+    """uint8 mask of one pin-to-pin anatomical creature / prosthetic zone (PARTS_CREATURE) for one face.
+    Uses smooth closed Catmull-Rom splines anchored to 68 facial landmarks (never crude convex-hull triangles),
+    tracking 3D head yaw/roll and dynamic jaw opening so AI inpainting replaces prosthetics cleanly."""
     m = np.zeros(shape, np.uint8)
     p = np.asarray(p68, np.float64)
     fr = face_frame(p)
     k = float(cp["intensity"])
+    # 3D head yaw estimate in [-1, 1]: positive when actor faces image-right
+    face_mid = 0.5 * (p[0] + p[16])
+    yaw = float(np.clip(np.dot(p[30] - face_mid, fr.right) / max(1e-6, fr.W * 0.5), -1.0, 1.0))
+
     if part == "simian muzzle (ape mouth)":
-        mouth = p[48:60].mean(0)
-        s = 1.0 + (float(cp["muzzle_scale"]) - 1.0) * k
-        region = np.concatenate([p[31:36], p[48:60], p[5:12], p[[3, 13]] * 0.5 + mouth * 0.5])
-        _poly(m, _grown(region, max(0.2, 1.1 * s), mouth), smoothing)
+        # Real anatomical simian / vanara muzzle prosthetic contour:
+        # Wraps smoothly under the nose tip & around nostrils -> curves outward along nasolabial folds ->
+        # rounded protruding muzzle cheeks outside mouth corners -> wraps lower lip & chin dynamically with jaw!
+        s = max(0.5, 1.0 + (float(cp["muzzle_scale"]) - 1.0) * k)
+        mouth_c = p[48:60].mean(0)
+        nose_base = p[33]
+        nose_tip = p[30]
+        chin = p[8]
+        jaw_drop = max(0.0, inner_gap(p) / max(1e-6, fr.H))
+        # Foreshortening per side for 3D head turns
+        w_l = (0.14 + 0.08 * s) * fr.W * (1.0 - 0.25 * max(0.0, -yaw))
+        w_r = (0.14 + 0.08 * s) * fr.W * (1.0 - 0.25 * max(0.0, yaw))
+        # Ordered clockwise control ring around the anatomical simian muzzle:
+        top_center = nose_base + fr.up * (0.045 * s * fr.H) + (nose_tip - nose_base) * 0.25
+        top_l = p[31] + fr.up * (0.03 * s * fr.H) - fr.right * (0.055 * s * fr.W)
+        nasolab_l = 0.5 * (p[31] + p[48]) - fr.right * (w_l * 0.85) + fr.up * (0.015 * fr.H)
+        cheek_l = p[48] - fr.right * w_l - fr.up * (0.015 * fr.H)
+        marionette_l = 0.5 * (p[48] + p[6]) - fr.right * (w_l * 0.62) - fr.up * (0.03 * s * fr.H)
+        chin_l = p[7] - fr.up * ((0.035 * s + 0.25 * jaw_drop) * fr.H) - fr.right * (0.03 * s * fr.W)
+        chin_c = chin - fr.up * ((0.045 * s + 0.35 * jaw_drop) * fr.H)
+        chin_r = p[9] - fr.up * ((0.035 * s + 0.25 * jaw_drop) * fr.H) + fr.right * (0.03 * s * fr.W)
+        marionette_r = 0.5 * (p[54] + p[10]) + fr.right * (w_r * 0.62) - fr.up * (0.03 * s * fr.H)
+        cheek_r = p[54] + fr.right * w_r - fr.up * (0.015 * fr.H)
+        nasolab_r = 0.5 * (p[35] + p[54]) + fr.right * (w_r * 0.85) + fr.up * (0.015 * fr.H)
+        top_r = p[35] + fr.up * (0.03 * s * fr.H) + fr.right * (0.055 * s * fr.W)
+        ctrl = np.stack([
+            top_center, top_r, nasolab_r, cheek_r, marionette_r,
+            chin_r, chin_c, chin_l, marionette_l, cheek_l, nasolab_l, top_l,
+        ])
+        _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "canine teeth / fangs":
-        _poly(m, p[60:68], smoothing)
-        for t in fang_polys(p, cp):
-            _poly(m, t, 0)
+        # Inner mouth + sculpted curved canine fangs (gated cleanly when mouth is closed unless fang_length > 0.65)
+        gap = inner_gap(p)
+        _draw_smooth_spline(m, p[60:68], smoothing)
+        if gap > CLOSED_GAP * fr.H or float(cp["fang_length"]) * k > 0.65:
+            L = float(cp["fang_length"]) * k * 0.22 * fr.H
+            w = 0.032 * fr.W
+            for upper, lower in ((p[61], p[67]), (p[63], p[65])):
+                for base, d in ((upper, -fr.up), (lower, fr.up)):
+                    side = fr.right * w
+                    # Curved tapered fang spline
+                    ctrl = np.stack([
+                        base - side,
+                        base - side * 0.55 + d * (L * 0.55),
+                        base + d * L,
+                        base + side * 0.55 + d * (L * 0.55),
+                        base + side,
+                    ])
+                    _draw_smooth_spline(m, ctrl, 0)
     elif part == "pointy ears (elf / monster)":
-        for ear in ear_tips(p, cp):
-            if ear is not None:                           # a hidden (far-side) ear gets no zone
-                _poly(m, np.stack(ear), smoothing)
+        # Sculpted curved elf/monster ear silhouette (concave upper helix -> sharp tip -> convex lower lobe)
+        for (ear, sgn) in zip(ear_tips(p, cp), (-1.0, 1.0)):
+            if ear is None:
+                continue
+            low, high, tip = ear
+            mid_hi = 0.5 * (high + tip) + fr.up * (0.025 * k * fr.H)
+            mid_lo = 0.5 * (low + tip) - fr.up * (0.035 * k * fr.H) + fr.right * (sgn * 0.02 * fr.W)
+            root_in = 0.5 * (low + high) - fr.right * (sgn * 0.025 * fr.W)
+            ctrl = np.stack([high, mid_hi, tip, mid_lo, low, root_in])
+            _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "long nose / snout":
-        nose = p[27:36]
+        # Sculpted organic nasal bridge -> protruding tip -> flared nostril wings
         d = _unit(p[30] - p[27])
         ext = float(cp["nose_length"]) * k * fr.H
         tip = p[30] + d * ext
-        _poly(m, np.concatenate([_grown(nose, 1.15), tip[None], (p[31:36] + d * ext * 0.6)]), smoothing)
+        wing_w = (0.05 + 0.03 * k) * fr.W
+        ctrl = np.stack([
+            p[27] - fr.right * (0.04 * fr.W),
+            p[27] + fr.right * (0.04 * fr.W),
+            p[29] + fr.right * (0.065 * fr.W),
+            p[35] + d * (ext * 0.55) + fr.right * wing_w,
+            p[34] + d * (ext * 0.78) + fr.right * (wing_w * 0.5),
+            tip,
+            p[32] + d * (ext * 0.78) - fr.right * (wing_w * 0.5),
+            p[31] + d * (ext * 0.55) - fr.right * wing_w,
+            p[29] - fr.right * (0.065 * fr.W),
+        ])
+        _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "heavy brow ridge":
-        t = (0.06 + 0.06 * k) * fr.H
-        for b in (p[17:22], p[22:27]):
-            _poly(m, np.concatenate([b + fr.up * t, b - fr.up * t * 1.2]), smoothing)
-        _poly(m, np.stack([p[21] + fr.up * t, p[22] + fr.up * t, p[22] - fr.up * t, p[21] - fr.up * t]), 0)
+        # Continuous sculpted supraorbital brow arch curving organically over both brows & glabella
+        t_up = (0.055 + 0.055 * k) * fr.H
+        t_dn = (0.045 + 0.035 * k) * fr.H
+        glab = 0.5 * (p[21] + p[22])
+        ctrl = np.stack([
+            p[17] - fr.right * (0.03 * fr.W),
+            p[19] + fr.up * t_up,
+            p[21] + fr.up * (t_up * 0.85),
+            glab + fr.up * (t_up * 0.55),
+            p[22] + fr.up * (t_up * 0.85),
+            p[24] + fr.up * t_up,
+            p[26] + fr.right * (0.03 * fr.W),
+            p[24] - fr.up * t_dn,
+            glab - fr.up * (t_dn * 0.85),
+            p[19] - fr.up * t_dn,
+        ])
+        _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "monster jaw / chin":
-        mouth = p[48:60].mean(0)
-        jaw = np.concatenate([p[2:15], p[48:60]])
-        _poly(m, np.concatenate([_grown(jaw, 1.0 + 0.2 * k, mouth), p[5:12] - fr.up * 0.12 * k * fr.H]), smoothing)
+        # Smooth sculpted heavy mandible + protruding chin contour
+        jaw_ext = (0.08 + 0.10 * k) * fr.H
+        w_ext = (0.06 + 0.06 * k) * fr.W
+        ctrl = np.stack([
+            p[3] - fr.right * w_ext,
+            p[48] - fr.right * (w_ext * 0.6) + fr.up * (0.02 * fr.H),
+            p[51] + fr.up * (0.02 * fr.H),
+            p[54] + fr.right * (w_ext * 0.6) + fr.up * (0.02 * fr.H),
+            p[13] + fr.right * w_ext,
+            p[11] + fr.right * (w_ext * 0.7) - fr.up * (jaw_ext * 0.5),
+            p[9] - fr.up * (jaw_ext * 0.9),
+            p[8] - fr.up * jaw_ext,
+            p[7] - fr.up * (jaw_ext * 0.9),
+            p[5] - fr.right * (w_ext * 0.7) - fr.up * (jaw_ext * 0.5),
+        ])
+        _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "forehead horns (estimated)":
-        L = 0.5 * k * fr.H
-        for brow_end, sgn in ((p[17], -1.0), (p[26], 1.0)):
-            base = brow_end + fr.up * 0.35 * fr.H - fr.right * sgn * 0.08 * fr.W
-            d = _unit(fr.up * np.cos(np.radians(30)) + fr.right * sgn * np.sin(np.radians(30)))
-            w = 0.06 * fr.W
-            _poly(m, np.stack([base - fr.right * w, base + fr.right * w, base + d * L]), 0)
+        # Sculpted curved tapered horns rising from the supraorbital brow ridges
+        L = 0.52 * k * fr.H
+        for brow_end, sgn in ((p[18], -1.0), (p[25], 1.0)):
+            base = brow_end + fr.up * 0.26 * fr.H
+            d_out = _unit(fr.up * np.cos(np.radians(24)) + fr.right * sgn * np.sin(np.radians(24)))
+            d_curve = _unit(fr.up * np.cos(np.radians(42)) + fr.right * sgn * np.sin(np.radians(42)))
+            w = 0.055 * fr.W
+            tip = base + d_out * (L * 0.55) + d_curve * (L * 0.45)
+            mid_in = base + d_out * (L * 0.5) - fr.right * (sgn * w * 0.45)
+            mid_out = base + d_out * (L * 0.45) + fr.right * (sgn * w * 0.55)
+            ctrl = np.stack([base - fr.right * (sgn * w), mid_in, tip, mid_out, base + fr.right * (sgn * w)])
+            _draw_smooth_spline(m, ctrl, smoothing)
     else:
         raise ValueError(f"mask_part: unknown creature part {part!r}; one of {', '.join(PARTS_CREATURE)}")
     return m
@@ -617,10 +753,21 @@ def creature_offsets(p68: np.ndarray, parts: Sequence[str], cp: dict) -> np.ndar
     off = np.zeros_like(p)
     parts = set(parts)
     if "simian muzzle (ape mouth)" in parts:
+        # Anatomical simian muzzle landmark deformation: wider outer mouth & fuller philtrum/lips,
+        # flared nostrils, rounded projecting chin — while keeping inner lips (60-67) 100% locked for lip-sync!
         mouth = p[48:60].mean(0)
         s = (float(cp["muzzle_scale"]) - 1.0) * k
-        for i in list(range(31, 36)) + list(range(48, 60)) + list(range(5, 12)):
-            off[i] += (p[i] - mouth) * s
+        for i in range(48, 60):
+            dv = p[i] - mouth
+            # Widen laterally slightly more than vertically for authentic simian lip/muzzle fullness
+            lat = np.dot(dv, fr.right) * fr.right
+            vrt = dv - lat
+            off[i] += lat * (s * 1.15) + vrt * (s * 0.85)
+        for i in range(31, 36):
+            dv = p[i] - p[33]
+            off[i] += dv * (s * 0.65)
+        for i in range(5, 12):
+            off[i] += (p[i] - mouth) * (s * 0.55) - fr.up * (0.025 * s * fr.H)
     if "long nose / snout" in parts:
         d = _unit(p[30] - p[27])
         ext = float(cp["nose_length"]) * k * fr.H
