@@ -587,6 +587,65 @@ export function createViewer(node, opts) {
     });
     penBar.append(penModeBtn, penFinishBtn, penPopBtn, penCancelBtn);
     view.append(penBar);
+    // Floating Color K control bar: +Add / −Cut / +New Obj + live ΔE slider + Flood/Global + Chroma mode
+    const colorBar = el("div", "c2cv-pen-bar");
+    colorBar.hidden = true;
+    let colorAction = "add"; // "add" | "cut" | "new"
+    let colorChromaOnly = false;
+    let lastColorClick = null; // { nx, ny, frame, baseMask, baseW, baseH, action }
+    const colModeBtn = document.createElement("button");
+    colModeBtn.type = "button";
+    const colTolLbl = document.createElement("span");
+    colTolLbl.style.cssText = "font-size:10.5px; color:var(--cu-ink,#ece9f6); min-width:38px;";
+    const colTolSlider = document.createElement("input");
+    colTolSlider.type = "range";
+    colTolSlider.min = "4"; colTolSlider.max = "48"; colTolSlider.step = "1";
+    colTolSlider.style.cssText = "width:76px; accent-color:#a855f7; cursor:pointer;";
+    const colFloodBtn = document.createElement("button");
+    colFloodBtn.type = "button";
+    const colChromaBtn = document.createElement("button");
+    colChromaBtn.type = "button";
+    const syncColorBar = () => {
+        const show = st.tab === "pick" && st.tool === "color" && !qcMode;
+        colorBar.hidden = !show;
+        if (!show) return;
+        colModeBtn.textContent = colorAction === "cut" ? "− Cut" : colorAction === "new" ? "+ New Obj" : "+ Add";
+        colModeBtn.className = colorAction === "cut" ? "is-cut" : "is-add";
+        colTolSlider.value = String(st.colorTol);
+        colTolLbl.textContent = `ΔE ${st.colorTol}`;
+        colFloodBtn.textContent = st.colorContiguous ? "Flood" : "Global";
+        colFloodBtn.className = st.colorContiguous ? "is-add" : "";
+        colChromaBtn.textContent = colorChromaOnly ? "Chroma" : "L*a*b*";
+        colChromaBtn.className = colorChromaOnly ? "is-add" : "";
+    };
+    colModeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        colorAction = colorAction === "add" ? "cut" : colorAction === "cut" ? "new" : "add";
+        syncColorBar(); updateBrushInfo();
+    });
+    const reRunLastColor = () => {
+        if (!lastColorClick || lastColorClick.frame !== st.frame) return;
+        onColorPick(lastColorClick.nx, lastColorClick.ny, lastColorClick.action === "cut", {
+            liveAdjust: true, forcedAction: lastColorClick.action,
+        });
+    };
+    colTolSlider.addEventListener("input", (e) => {
+        e.stopPropagation();
+        st.colorTol = Math.min(60, Math.max(4, Number(colTolSlider.value) || 14));
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colFloodBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        st.colorContiguous = !st.colorContiguous;
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colChromaBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        colorChromaOnly = !colorChromaOnly;
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colorBar.append(colModeBtn, colTolLbl, colTolSlider, colFloodBtn, colChromaBtn);
+    view.append(colorBar);
     const undoBtn = button("↶", { onClick: () => undoRedo("undo") });
     undoBtn.classList.add("c2cv-icon");
     undoBtn.title = "Undo (Ctrl+Z)";
@@ -1740,6 +1799,7 @@ export function createViewer(node, opts) {
         canvas.style.cursor = t === "brush" || t === "erase" ? "none" : "crosshair";
         updateBrushInfo();
         syncPenBar();
+        syncColorBar();
         draw();
     }
     function updateBrushInfo() {
@@ -1761,9 +1821,10 @@ export function createViewer(node, opts) {
         }
         brushInfo.hidden = !brushInfo.textContent || !st.plate || st.tab !== "pick";
     }
-    function onColorPick(nx, ny, isCut) {
+    function onColorPick(nx, ny, isCut, opts = {}) {
         const img = plateImageAt(st.frame);
         if (!img) { setStatus("Wait for the plate frame to load first.", "warn"); return; }
+        const effAction = opts.forcedAction || (isCut ? "cut" : colorAction);
         const w = Math.min(512, img.naturalWidth || img.width || 512);
         const h = Math.max(1, Math.round(w * ((img.naturalHeight || img.height || 512) / Math.max(1, img.naturalWidth || img.width || 512))));
         const oc = document.createElement("canvas");
@@ -1771,11 +1832,12 @@ export function createViewer(node, opts) {
         const og = oc.getContext("2d", { willReadFrequently: true });
         og.drawImage(img, 0, 0, w, h);
         const rgba = og.getImageData(0, 0, w, h).data;
-        const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous);
-        if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (try raising ΔE with ]).", "warn"); return; }
+        const lumaW = colorChromaOnly ? 0.35 : 1.0;
+        const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous, lumaW);
+        if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (raise ΔE slider).", "warn"); return; }
         const { label: colorName, hex } = nameLabColor(ck.labMean[0], ck.labMean[1], ck.labMean[2]);
         const seedPt = interiorPoint(ck.mask, ck.w, ck.h) || { x: nx, y: ny };
-        // Keep object dimensions aligned if an existing SAM detection is loaded on this frame
+        // Keep object dimensions aligned if an existing detection is loaded on this frame
         const o0 = st.detFrame === st.frame && st.objects.length ? st.objects[0] : null;
         let regMask = ck.mask, rw = ck.w, rh = ck.h;
         if (o0 && (o0.w !== rw || o0.h !== rh)) {
@@ -1789,8 +1851,11 @@ export function createViewer(node, opts) {
             }
             regMask = res; rw = o0.w; rh = o0.h;
         }
-        // Helper: create a NEW named Cryptomatte v2 object for a colour pick. It never touches an existing object's
-        // points / boxes / label (owner order 2026-12-16: a Color K click must not turn the skin-only Subject into skin + dhoti).
+        // Snapshot the mask before this click so dragging ΔE slider live-recomputes cleanly without accumulating!
+        if (!opts.liveAdjust) {
+            const baseMask = (o0?.mask && o0.w === rw && o0.h === rh) ? new Uint8Array(o0.mask) : null;
+            lastColorClick = { nx, ny, frame: st.frame, baseMask, baseW: rw, baseH: rh, action: effAction };
+        }
         const appendNamedColorObject = (baseSel, polarity) => {
             const s0 = withMarks(baseSel, baseSel?.frame ?? st.frame);
             const keepActive = s0.active;
@@ -1799,18 +1864,17 @@ export function createViewer(node, opts) {
             let s1 = addObject(s0, polarity, objLabel);
             const idx = s1.active;
             if (s1.objects[idx]) s1.objects[idx] = { ...s1.objects[idx], color: hex, labMean: ck.labMean };
+            // Seed with exact interior point (NO giant bounding box that swallows background/ornaments!)
             s1 = addMark(s1, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 });
-            if (ck.box) s1 = addMark(s1, st.frame, "boxes", { box: ck.box, label: 1 });
             const newId = s1.objects[idx]?.id;
             if (newId != null) st.colorRegions.set(newId, { frame: st.frame, mask: regMask, w: rw, h: rh, color: hex, polarity });
-            // the object you were marking stays the active one: later Point / Box marks must not land on the colour object
             return { sel: { ...s1, active: Math.min(keepActive, s1.objects.length - 1) }, objLabel };
         };
         const hasContent = !!st.sel?.subject || (st.sel?.objects || []).some((o) =>
             (o.points?.length || 0) + (o.boxes?.length || 0) + (o.strokes?.length || 0) + Object.keys(o.keyframes || {}).length > 0);
         const pct = Math.round((ck.count / (ck.w * ck.h)) * 100);
-        if (isCut) {
-            if (!hasContent) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
+        if (effAction === "cut") {
+            if (!hasContent) { setStatus("Pick or colour-select the subject first, then cut a colour.", "warn"); return; }
             if (st.frame !== (st.sel?.frame | 0)) {
                 st.keyframeMode = st.frame;
                 commit(addMark(st.sel, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 0 }),
@@ -1819,38 +1883,64 @@ export function createViewer(node, opts) {
                 return;
             }
             if (st.sel?.subject) {
-                const r = cutPart(st.sel, nx, ny, regMask, ck.box);
+                const baseSel = opts.liveAdjust && st.sel.cut?.length ? { ...st.sel, cut: st.sel.cut.slice(0, -1) } : st.sel;
+                const r = cutPart(baseSel, nx, ny, regMask, ck.box);
                 if (!r.ok) { setStatus(r.reason, "warn"); return; }
+                if (r.sel.cut?.length) {
+                    const last = r.sel.cut[r.sel.cut.length - 1];
+                    if (last) { last.rleW = rw; last.rleH = rh; }
+                }
                 st.sel = r.sel;
-                setStatus(`Colour cut: ${colorName} (ΔE ${st.colorTol}, ${pct}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
+                setStatus(`Colour cut: ${colorName} (ΔE ${st.colorTol}, ${pct}% of frame). Adjust ΔE slider to fine-tune.`, "ok");
             } else {
                 const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "neg");
                 st.sel = withObj;
-                setStatus(`Excluded colour "${objLabel}" as a take-away object (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
+                setStatus(`Excluded colour "${objLabel}" (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
             }
             tintCache.clear();
-            selectionChanged();
+            selectionChanged(!opts.liveAdjust);
             return;
         }
-        if (!hasContent) {
-            const obj = { id: 0, label: "color", score: 1, box: ck.box, mask: regMask, w: rw, h: rh, count: ck.count };
+        // First click OR "+ Add" mode on an existing Subject: UNION cleanly into the Subject hero_mask (no duplicate Skin #2!)
+        if (!hasContent || effAction === "add") {
+            const onKf = hasContent && st.frame !== (st.sel?.frame | 0);
+            if (onKf) {
+                st.keyframeMode = st.frame;
+                commit(addMark(st.sel, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 }),
+                    `KF ${st.frame}: colour keep (+) "${colorName}" added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
+            let merged = new Uint8Array(regMask);
+            const prevBase = opts.liveAdjust ? lastColorClick?.baseMask : (o0?.mask && o0.w === rw && o0.h === rh ? o0.mask : null);
+            if (hasContent && prevBase && prevBase.length === merged.length) {
+                for (let i = 0; i < merged.length; i += 1) if (prevBase[i]) merged[i] = 1;
+            }
+            let mergedCount = 0;
+            for (let i = 0; i < merged.length; i += 1) if (merged[i]) mergedCount += 1;
+            const obj = { id: 0, label: "color", score: 1, box: maskTightBox(merged, rw, rh), mask: merged, w: rw, h: rh, count: mergedCount };
             st.objects = [obj];
             st.detFrame = st.frame;
             tintCache.clear();
-            const r = clickSubject(st.objects, nx, ny, st.frame);
-            let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
-            // Nothing was picked yet: the colour becomes the Subject (named + swatch for the Cryptomatte id)
-            nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
-            st.sel = nextSel;
-            setStatus(`Subject "${colorName}" selected by colour (ΔE ${st.colorTol}, ${pct}% of frame). Click another colour for a separate Cryptomatte object, or Alt-click to cut.`, "ok");
-            selectionChanged();
-        } else {
-            const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "pos");
-            st.sel = withObj;
-            tintCache.clear();
-            setStatus(`New object "${objLabel}" from colour (ΔE ${st.colorTol}, ${pct}% of frame). Your existing picks were not changed.`, "ok");
-            selectionChanged();
+            if (!hasContent) {
+                const r = clickSubject(st.objects, nx, ny, st.frame);
+                let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
+                nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
+                st.sel = nextSel;
+                setStatus(`Subject "${colorName}" selected (ΔE ${st.colorTol}, ${pct}% of frame). Click more areas to add, or adjust ΔE slider.`, "ok");
+            } else {
+                const mergedPct = Math.round((mergedCount / (rw * rh)) * 100);
+                setStatus(`Added "${colorName}" to Subject (ΔE ${st.colorTol}, total ${mergedPct}% of frame).`, "ok");
+            }
+            selectionChanged(!opts.liveAdjust);
+            return;
         }
+        // Explicit "+ New Obj" mode: separate Cryptomatte object
+        const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "pos");
+        st.sel = withObj;
+        tintCache.clear();
+        setStatus(`New object "${objLabel}" from colour (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
+        selectionChanged();
     }
     function undoRedo(which) {
         const snap = which === "undo" ? history.undo(st.sel) : history.redo(st.sel);

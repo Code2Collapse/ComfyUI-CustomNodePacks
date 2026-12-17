@@ -380,7 +380,7 @@ function _rgbToLab(r8, g8, b8) {
 }
 
 /** Perceptual CIELAB ΔE color-key segmenter (5x5 seed patch -> flood-fill or global frame match). */
-export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 18, contiguous = true) {
+export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 14, contiguous = true, lumaWeight = 1.0) {
     if (!rgba || !w || !h) return null;
     const cx = Math.min(w - 1, Math.max(0, Math.round(nx * (w - 1))));
     const cy = Math.min(h - 1, Math.max(0, Math.round(ny * (h - 1))));
@@ -399,11 +399,12 @@ export function colorKeyMask(rgba, w, h, nx, ny, tolDeltaE = 18, contiguous = tr
     if (!sn) return null;
     const L0 = lSum / sn, a0 = aSum / sn, b0 = bSum / sn;
     const thr2 = tolDeltaE * tolDeltaE;
+    const lw2 = Math.max(0, Math.min(1, Number(lumaWeight))) ** 2;
     const match = (idx) => {
         const o = idx * 4;
         const [L, a, b] = _rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);
         const dL = L - L0, da = a - a0, db = b - b0;
-        return (dL * dL + da * da + db * db) <= thr2;
+        return (lw2 * dL * dL + da * da + db * db) <= thr2;
     };
     const mask = new Uint8Array(w * h);
     let count = 0;
