@@ -133,7 +133,10 @@ export const CARDS = {
         units: { expand_px: "px", feather_px: "px" },
     }),
     LatentMaskOpsC2C: (d) => autoRows(d, {
-        units: { expand_px: "px", feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f" },
+        units: {
+            despeckle_px: "px", close_gaps_px: "px", temporal_expand: "f", temporal_smooth: "f",
+            expand_px: "px", feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f",
+        },
     }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {

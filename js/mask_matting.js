@@ -1145,6 +1145,12 @@ function openMaskOpsWindow(node, initialStep = null) {
                 enable_diagnose: false, auto_quality: false },
             note: "no matter, 2 px feather, temporal stabilise",
         },
+        patch_roto: {
+            label: "CoTracker3 Patch",
+            set: { sapiens_pipeline: "cotracker3_patch", matter: "none", finish_mode: "feathered_blend",
+                edge_feather: 2, enable_diagnose: false, auto_quality: false },
+            note: "CoTracker3 dense point tracker for Brush / Pen spline sub-regions (zero ornament bleed)",
+        },
     };
     const applyPreset = (kind) => {
         const p = PRESETS[kind];
@@ -1164,21 +1170,22 @@ function openMaskOpsWindow(node, initialStep = null) {
     };
 
     const presetBar = document.createElement("div");
-    presetBar.style.cssText = "display:grid; grid-template-columns:repeat(3,1fr); gap:4px;";
+    presetBar.style.cssText = "display:grid; grid-template-columns:repeat(2,1fr); gap:4px;";
     presetBar.append(
         button("H3 Binary", { onClick: () => applyPreset("h3_binary") }),
         button("Hair Comp", { onClick: () => applyPreset("hair_comp") }),
         button("Fast Roto", { onClick: () => applyPreset("fast_roto") }),
+        button("Patch Roto (CT3)", { onClick: () => applyPreset("patch_roto") }),
     );
     right.appendChild(section("Quick VFX Presets", presetBar));
 
-    // 4-Step Pipeline Tabs + All Settings inside window (never exploding onto node)
+    // 4-Step Pipeline Tabs + All Settings inside window (Sapiens2 promoted to its own top-level tab!)
     const STEPS = [
-        { id: "target",  label: "1 Target" },
-        { id: "protect", label: "2 Protect" },
-        { id: "matting", label: "3 Matte" },
-        { id: "finish",  label: "4 Finish" },
-        { id: "all",     label: "All" },
+        { id: "target",   label: "1 Target" },
+        { id: "sapiens",  label: "2 Sapiens2" },
+        { id: "protect",  label: "3 Protect" },
+        { id: "finish",   label: "4 Matte/Out" },
+        { id: "all",      label: "All" },
     ];
     let activeStep = STEPS.some((s) => s.id === initialStep)
         ? initialStep
@@ -1213,7 +1220,8 @@ function openMaskOpsWindow(node, initialStep = null) {
     pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const pickTip = document.createElement("div");
     pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#a855f7);";
-    pickTip.textContent = "Tip: Pick = SAM Smart Select (grabs whole object). To mask a sub-region or keep ornaments out, avoid placing negatives across most of the body — use Brush (B) for exact areas, or Alt-click / Erase / 2 Protect to cut ornaments.";
+    pickTip.textContent = "Tip: Pick (W) = SAM whole object. For a small skin patch / forearm / area between beads, paint with Brush (B) or Pen (N) and pick 'Patch Roto (CT3)' (CoTracker3) or use 2 Sapiens2!";
+    const targetPipeRow = mkSelect("Track / Pipeline Mode", "sapiens_pipeline");
     const plateMaxF = Math.max(1, (node.__c2cViewer?.getFrameCount?.() || 1001) - 1);
     const anchorFrameRow = sliderRow("Anchor Frame", {
         min: 0, max: plateMaxF, step: 1,
@@ -1236,6 +1244,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     anchorFrameSliderInput = anchorFrameRow?.querySelector?.('input[type="range"]') || null;
     anchorFrameSliderNum = anchorFrameRow?.querySelector?.('input[type="number"]') || null;
     pTarget.appendChild(section("1. What to Mask (Target)",
+        targetPipeRow,
         mkText("Target Prompt", "text_prompt", "e.g. skin, face, chest, person"),
         anchorFrameRow,
         pickTip,
@@ -1625,9 +1634,12 @@ function openMaskOpsWindow(node, initialStep = null) {
         mkSlider("Extend Down", "extend_down", -128, 256, 1),
     );
     if (finishAdvDrawer) pFinish.appendChild(finishAdvDrawer);
-    // L9.560: Sapiens2 body-part ID layers, Cryptomatte EXR, & Normals/Pointmap/Depth (gated live while off)
-    const sapPartRow = mkSelect("Part Layers (Sapiens2)", "part_layers");
-    const sapPipelineRow = mkSelect("Sapiens2 Pipeline Mode", "sapiens_pipeline");
+    // Step 2: Dedicated Sapiens2 Body-Part Modifier Tab (promoted out of collapsed drawer!)
+    const pSapiens = document.createElement("div");
+    pSapiens.style.cssText = "display:flex; flex-direction:column; gap:10px;";
+    const sapPartRow = mkSelect("Sapiens2 Model", "part_layers");
+    const sapPipelineRow = mkSelect("Pipeline Mode", "sapiens_pipeline");
+    const sapOpRow = mkSelect("Body-Part Operation", "sapiens_op");
     const sapSelectRow = mkText("Part Select", "part_select", "Click chips below or type e.g. @skin, -@clothes");
     const sapPickerBox = document.createElement("div");
     sapPickerBox.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:var(--cu-ground,#030206); border:1px solid var(--cu-edge,#211936);";
@@ -1772,6 +1784,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const plOn = String(getW("part_layers")?.value || "off").toLowerCase() !== "off";
         const glOn = String(getW("geometry_layers")?.value || "off").toLowerCase() !== "off";
         if (sapPipelineRow) sapPipelineRow.hidden = !plOn;
+        if (sapOpRow) sapOpRow.hidden = !plOn;
         if (sapSelectRow) sapSelectRow.hidden = !plOn;
         sapPickerBox.hidden = !plOn;
         if (sapApplyRow) sapApplyRow.hidden = !plOn;
@@ -1783,10 +1796,14 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (sel) sel.addEventListener("change", syncSapiensVis);
     }
     syncSapiensVis();
-    const sapiensDrawer = mkDrawer("Sapiens2 Part Layers & Geometry (EXP) ▸",
-        sapPartRow, sapPipelineRow, sapSelectRow, sapPickerBox, sapApplyRow, sapGeoRow, sapGeoModelRow, sapCryptoRow,
-    );
-    if (sapiensDrawer) pFinish.appendChild(sapiensDrawer);
+    pSapiens.appendChild(section("2. Sapiens2 Body Parts (Add / Keep / Subtract)",
+        sapPartRow, sapPipelineRow, sapOpRow, sapSelectRow, sapPickerBox, sapApplyRow,
+    ));
+    pSapiens.appendChild(section("Sapiens2 Geometry & Cryptomatte EXR",
+        sapGeoRow, sapGeoModelRow, sapCryptoRow,
+    ));
+    // Combine Matte + Finish cleanly into Step 4 (Matte/Out)
+    pFinish.prepend(pMatting);
 
     // Step 5: All Settings (searchable full widget list inside the window, never dumped onto the node)
     const pAll = document.createElement("div");
@@ -1827,8 +1844,8 @@ function openMaskOpsWindow(node, initialStep = null) {
     pAll.appendChild(section("All Settings (Inside Window)", allFilter, allList));
 
     panels.set("target", pTarget);
+    panels.set("sapiens", pSapiens);
     panels.set("protect", pProtect);
-    panels.set("matting", pMatting);
     panels.set("finish", pFinish);
     panels.set("all", pAll);
 
