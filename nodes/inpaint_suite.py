@@ -2593,6 +2593,11 @@ class InpaintStitchProMEC:
                     "tooltip": ("[blend] seam_qc: frames whose seam error differs from the median by more than this "
                                 "(0-1 image units) are flagged and repaired on the ring only, from the nearest "
                                 "unflagged frames before / after. 0 = report only.")}),
+                # L9.589 W1-E: appended last, default False keeps all existing workflows bit-identical
+                "undo_transform": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": ("When stitching from LoadImageC2C / ImageCropRotatePadC2C, undo crop, rotation, "
+                                "and padding back onto the original canvas.")}),
             },
         }
 
@@ -2618,7 +2623,14 @@ class InpaintStitchProMEC:
                        roto_quality_override: str = "from_crop",
                        stitch_mode: str = "blend", original_image=None, mask=None,
                        registration: str = "off", registration_max_shift: int = 16, seam_qc: bool = False,
-                       seam_repair_threshold: float = 0.0, **mode_values):
+                       seam_repair_threshold: float = 0.0, undo_transform: bool = False, **mode_values):
+        # L9.589 W1-E: reversible undo for LoadImageC2C / ImageCropRotatePadC2C stitchers
+        if undo_transform and isinstance(stitcher, dict) and "c2c_transform" in stitcher:
+            if inpainted_image is None:
+                raise ValueError("Inpaint Stitch Pro: connect inpainted_image when undo_transform is enabled.")
+            from .image_suite._common import undo_crop_rotate_pad
+            with torch.no_grad():
+                return undo_crop_rotate_pad(inpainted_image, stitcher)
         unknown = set(mode_values) - set(_PASTE_KEYS) - set(_SMART_STITCH_KEYS) - set(_CONTEXT_KEYS)
         if unknown:
             raise TypeError(f"inpaint_stitch() got unexpected keyword arguments: {sorted(unknown)}")

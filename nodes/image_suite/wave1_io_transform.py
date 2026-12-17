@@ -1,0 +1,442 @@
+"""
+L9.589 Wave 1: Image IO & Transform Pack (C2C/Image).
+
+Nodes:
+- LoadImageC2C          ("Load Image (C2C)")
+- SaveImageC2C          ("Save Image (C2C)")
+- ImageCropRotatePadC2C ("Image Crop + Rotate + Pad (C2C)")
+- ImageResizeC2C        ("Image Resize (C2C)")
+
+# PORTED FROM / inspired by ComfyUI-AusBoss (MIT) — upgraded for HDR float32,
+# straight alpha, video batches [B,H,W,C], and ComfyUI STITCHER interop.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from typing import Any, Dict, Optional, Tuple
+
+import numpy as np
+import torch
+
+from ._common import (
+    DIVISIBLE_OPTIONS,
+    FILL_MODES,
+    INTERP_MODES,
+    RESIZE_MODES,
+    apply_crop_rotate_pad,
+    check_interrupt,
+    get_output_dir,
+    list_input_images,
+    load_image_float32,
+    resize_image_batch,
+    resolve_image_path,
+    save_image_float32,
+)
+
+SAVE_FORMATS = [
+    "PNG (8-bit)",
+    "PNG (16-bit)",
+    "WebP (lossless)",
+    "WebP (lossy)",
+    "JPEG",
+    "JPEG XL (.jxl)",
+    "EXR (16-bit half)",
+    "EXR (32-bit float)",
+    "TIFF (16-bit)",
+]
+
+_FORMAT_EXT = {
+    "PNG (8-bit)": ".png",
+    "PNG (16-bit)": ".png",
+    "WebP (lossless)": ".webp",
+    "WebP (lossy)": ".webp",
+    "JPEG": ".jpg",
+    "JPEG XL (.jxl)": ".jxl",
+    "EXR (16-bit half)": ".exr",
+    "EXR (32-bit float)": ".exr",
+    "TIFF (16-bit)": ".tiff",
+}
+
+
+class LoadImageC2C:
+    """Single image + straight-alpha loader (PNG 8/16, WebP, JPG, JXL, TIFF, EXR 16f/32f)
+    with optional integrated Crop / Rotate / Pad and reversible STITCHER output.
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "load"
+    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT", "STRING", "INT", "INT", "STITCHER")
+    RETURN_NAMES = ("image", "mask", "width", "height", "filename", "original_width", "original_height", "stitcher")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        files = list_input_images()
+        return {
+            "required": {
+                # No core image_upload widget — UI uses our own upload bar + POST /c2c/media/upload
+                "image": (files, {"default": files[0], "tooltip": "Image file from ComfyUI input/ (or upload via the C2C bar)."}),
+                "transform_mode": (["none", "crop", "pad", "crop_rotate_pad"], {
+                    "default": "none",
+                    "tooltip": "Apply optional crop, pad, or full crop + rotate + pad directly on load.",
+                }),
+                "keep_hdr_float": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Preserve linear float32 values > 1.0 on EXR / 32-bit TIFF instead of clamping to [0, 1].",
+                }),
+            },
+            "optional": {
+                "custom_path": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional absolute file path (overrides the dropdown when non-empty).",
+                    "c2c_section": "Advanced",
+                }),
+                "invert_alpha": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "ComfyUI LoadImage convention: mask = 1 - alpha (disable for raw alpha matte).",
+                    "c2c_section": "Advanced",
+                }),
+                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
+                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
+                "crop_w": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining width.", "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
+                "crop_h": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining height.", "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
+                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5, "c2c_show_if": {"transform_mode": ["crop_rotate_pad"]}}),
+                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "fill_mode": (FILL_MODES, {"default": "edge_extend", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "fill_color": ("STRING", {"default": "#000000", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 1, "c2c_show_if": {"transform_mode": ["crop", "pad", "crop_rotate_pad"]}}),
+            },
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, image="", custom_path="", **kwargs):
+        try:
+            p = resolve_image_path(custom_path.strip() or image)
+            st = os.stat(p)
+            return hashlib.sha256(f"{p}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()
+        except Exception:
+            return float("nan")
+
+    def load(
+        self,
+        image: str,
+        transform_mode: str = "none",
+        keep_hdr_float: bool = True,
+        custom_path: str = "",
+        invert_alpha: bool = True,
+        crop_x: int = 0,
+        crop_y: int = 0,
+        crop_w: int = 0,
+        crop_h: int = 0,
+        rotate_deg: float = 0.0,
+        pad_left: int = 0,
+        pad_right: int = 0,
+        pad_top: int = 0,
+        pad_bottom: int = 0,
+        fill_mode: str = "edge_extend",
+        fill_color: str = "#000000",
+        divisible_by: int = 1,
+    ):
+        path = resolve_image_path(custom_path.strip() or image)
+        img_t, mask_t, meta = load_image_float32(path, keep_hdr_float=keep_hdr_float, invert_alpha=invert_alpha)
+        orig_w, orig_h = int(meta["width"]), int(meta["height"])
+
+        if transform_mode == "none":
+            out_img, out_mask = img_t, mask_t
+            stitcher = {
+                "c2c_transform": {
+                    "version": 1,
+                    "orig_w": orig_w, "orig_h": orig_h,
+                    "crop_x": 0, "crop_y": 0, "crop_w": orig_w, "crop_h": orig_h,
+                    "rotate_deg": 0.0, "rot_w": orig_w, "rot_h": orig_h,
+                    "pad_left": 0, "pad_right": 0, "pad_top": 0, "pad_bottom": 0,
+                    "out_w": orig_w, "out_h": orig_h,
+                    "original": img_t.detach().cpu(),
+                }
+            }
+        else:
+            cx = crop_x if transform_mode in ("crop", "crop_rotate_pad") else 0
+            cy = crop_y if transform_mode in ("crop", "crop_rotate_pad") else 0
+            cw = crop_w if transform_mode in ("crop", "crop_rotate_pad") else 0
+            ch = crop_h if transform_mode in ("crop", "crop_rotate_pad") else 0
+            rot = rotate_deg if transform_mode == "crop_rotate_pad" else 0.0
+            pl = pad_left if transform_mode in ("pad", "crop_rotate_pad") else 0
+            pr = pad_right if transform_mode in ("pad", "crop_rotate_pad") else 0
+            pt = pad_top if transform_mode in ("pad", "crop_rotate_pad") else 0
+            pb = pad_bottom if transform_mode in ("pad", "crop_rotate_pad") else 0
+            out_img, out_mask, stitcher = apply_crop_rotate_pad(
+                img_t, mask_t,
+                crop_x=cx, crop_y=cy, crop_w=cw, crop_h=ch,
+                rotate_deg=rot,
+                pad_left=pl, pad_right=pr, pad_top=pt, pad_bottom=pb,
+                fill_mode=fill_mode, fill_color=fill_color,
+                divisible_by=divisible_by,
+                clamp=not keep_hdr_float,
+            )
+
+        out_h, out_w = int(out_img.shape[1]), int(out_img.shape[2])
+        ui_info = {
+            "filename": meta["filename"],
+            "width": out_w,
+            "height": out_h,
+            "original_width": orig_w,
+            "original_height": orig_h,
+            "has_alpha": meta["has_alpha"],
+            "bit_depth": meta["bit_depth"],
+            "hdr_peak": meta["hdr_peak"],
+        }
+        return {
+            "ui": {"c2c_load_image": [ui_info]},
+            "result": (out_img, out_mask, out_w, out_h, meta["filename"], orig_w, orig_h, stitcher),
+        }
+
+
+class SaveImageC2C:
+    """Production image saver: PNG 8/16-bit, WebP lossless/lossy, JPEG, JXL, TIFF 16-bit,
+    and EXR 16-bit half / 32-bit float with HDR headroom preservation and metadata control.
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    RETURN_TYPES = ("STRING", "IMAGE")
+    RETURN_NAMES = ("file_path", "images")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "filename_prefix": ("STRING", {"default": "C2C_img", "tooltip": "Filename prefix (supports subfolder/prefix)."}),
+                "format": (SAVE_FORMATS, {"default": "PNG (16-bit)"}),
+                "quality": ("INT", {"default": 95, "min": 1, "max": 100, "step": 1, "tooltip": "Quality for JPEG, WebP (lossy), and JPEG XL."}),
+            },
+            "optional": {
+                "subfolder": ("STRING", {"default": "", "c2c_section": "Advanced"}),
+                "embed_metadata": ("BOOLEAN", {"default": True, "tooltip": "Embed ComfyUI workflow/prompt metadata in PNG.", "c2c_section": "Advanced"}),
+                "save_alpha": ("BOOLEAN", {"default": True, "tooltip": "Write alpha channel when mask is wired or image has 4 channels.", "c2c_section": "Advanced"}),
+                "mask": ("MASK", {"tooltip": "Optional mask written as straight alpha (white = opaque)."}),
+                "clamp_sdr": ("BOOLEAN", {"default": False, "tooltip": "Clamp EXR output to [0, 1] (default False preserves HDR > 1.0).", "c2c_section": "Advanced"}),
+                "overwrite": ("BOOLEAN", {"default": False, "tooltip": "Overwrite existing file instead of auto-incrementing counter.", "c2c_section": "Advanced"}),
+            },
+            "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
+        }
+
+    def _next_path(self, out_dir: str, stem: str, ext: str, overwrite: bool, batch_idx: int, batch_len: int) -> str:
+        os.makedirs(out_dir, exist_ok=True)
+        if overwrite:
+            suffix = f"_{batch_idx:05d}" if batch_len > 1 else ""
+            return os.path.join(out_dir, f"{stem}{suffix}{ext}")
+        pat = re.compile(rf"^{re.escape(stem)}_(\d+){re.escape(ext)}$")
+        max_n = 0
+        for name in os.listdir(out_dir):
+            m = pat.match(name)
+            if m:
+                max_n = max(max_n, int(m.group(1)))
+        return os.path.join(out_dir, f"{stem}_{max_n + 1:05d}{ext}")
+
+    def save(
+        self,
+        images: torch.Tensor,
+        filename_prefix: str = "C2C_img",
+        format: str = "PNG (16-bit)",
+        quality: int = 95,
+        subfolder: str = "",
+        embed_metadata: bool = True,
+        save_alpha: bool = True,
+        mask: Optional[torch.Tensor] = None,
+        clamp_sdr: bool = False,
+        overwrite: bool = False,
+        prompt: Any = None,
+        extra_pnginfo: Any = None,
+    ):
+        ext = _FORMAT_EXT.get(format, ".png")
+        base_out = get_output_dir()
+        prefix_clean = filename_prefix.replace("\\", "/").strip("/") or "C2C_img"
+        sub_parts = [p for p in [subfolder.replace("\\", "/").strip("/"), os.path.dirname(prefix_clean)] if p]
+        rel_sub = "/".join(sub_parts)
+        stem = os.path.basename(prefix_clean) or "C2C_img"
+        out_dir = os.path.join(base_out, rel_sub) if rel_sub else base_out
+
+        meta: Optional[Dict[str, Any]] = None
+        if embed_metadata:
+            meta = {}
+            if prompt is not None:
+                meta["prompt"] = prompt
+            if isinstance(extra_pnginfo, dict):
+                meta.update(extra_pnginfo)
+
+        b = images.shape[0]
+        saved_paths = []
+        ui_images = []
+        hdr_peak = float(images.max().item()) if images.numel() else 0.0
+
+        for i in range(b):
+            check_interrupt()
+            frame = images[i].detach().cpu().numpy()
+            alpha_hw = None
+            if save_alpha:
+                if mask is not None:
+                    mi = min(i, mask.shape[0] - 1)
+                    alpha_hw = mask[mi].detach().cpu().numpy()
+                elif frame.shape[-1] == 4:
+                    alpha_hw = frame[:, :, 3]
+            out_path = self._next_path(out_dir, stem, ext, overwrite, i, b)
+            save_image_float32(frame, out_path, format, quality=quality, alpha_hw=alpha_hw, metadata=meta, clamp_sdr=clamp_sdr)
+            saved_paths.append(out_path)
+            if ext in (".png", ".webp", ".jpg"):
+                ui_images.append({
+                    "filename": os.path.basename(out_path),
+                    "subfolder": rel_sub,
+                    "type": "output",
+                })
+
+        joined_paths = "\n".join(saved_paths)
+        return {
+            "ui": {
+                "images": ui_images,
+                "c2c_save_image": [{
+                    "file_path": saved_paths[0] if saved_paths else "",
+                    "count": len(saved_paths),
+                    "format": format,
+                    "hdr_peak": hdr_peak,
+                }],
+            },
+            "result": (joined_paths, images),
+        }
+
+
+class ImageCropRotatePadC2C:
+    """Float32 / HDR-safe Crop + Rotate + Pad on any [B, H, W, C] image batch,
+    returning a reversible STITCHER compatible with InpaintStitchProMEC(undo_transform=True).
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "transform"
+    RETURN_TYPES = ("IMAGE", "MASK", "STITCHER", "IMAGE", "INT", "INT")
+    RETURN_NAMES = ("image", "mask", "stitcher", "original", "width", "height")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1}),
+                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1}),
+                "crop_w": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining width."}),
+                "crop_h": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining height."}),
+                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5}),
+                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
+                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
+                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
+                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
+                "fill_mode": (FILL_MODES, {"default": "edge_extend"}),
+                "fill_color": ("STRING", {"default": "#000000"}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
+                "clamp": ("BOOLEAN", {"default": True, "tooltip": "Clamp output to [0, 1] (disable for HDR > 1.0)."}),
+            },
+            "optional": {
+                "mask": ("MASK",),
+            },
+        }
+
+    def transform(
+        self,
+        images: torch.Tensor,
+        crop_x: int = 0,
+        crop_y: int = 0,
+        crop_w: int = 0,
+        crop_h: int = 0,
+        rotate_deg: float = 0.0,
+        pad_left: int = 0,
+        pad_right: int = 0,
+        pad_top: int = 0,
+        pad_bottom: int = 0,
+        fill_mode: str = "edge_extend",
+        fill_color: str = "#000000",
+        divisible_by: int = 16,
+        clamp: bool = True,
+        mask: Optional[torch.Tensor] = None,
+    ):
+        out_img, out_mask, stitcher = apply_crop_rotate_pad(
+            images, mask,
+            crop_x=crop_x, crop_y=crop_y, crop_w=crop_w, crop_h=crop_h,
+            rotate_deg=rotate_deg,
+            pad_left=pad_left, pad_right=pad_right, pad_top=pad_top, pad_bottom=pad_bottom,
+            fill_mode=fill_mode, fill_color=fill_color,
+            divisible_by=divisible_by, clamp=clamp,
+        )
+        h, w = int(out_img.shape[1]), int(out_img.shape[2])
+        return (out_img, out_mask, stitcher, images, w, h)
+
+
+class ImageResizeC2C:
+    """Float32 / HDR-safe batch image + mask resize (fit / cover / exact / megapixels / scale_by)
+    with divisible-by grid snapping and Lanczos/bicubic/bilinear/area/nearest interpolation.
+    """
+
+    CATEGORY = "C2C/Image"
+    FUNCTION = "resize"
+    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT")
+    RETURN_NAMES = ("image", "mask", "width", "height")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "mode": (RESIZE_MODES, {"default": "fit"}),
+                "width": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]}}),
+                "height": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]}}),
+                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 64.0, "step": 0.05, "c2c_show_if": {"mode": ["megapixels"]}}),
+                "scale_by": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05, "c2c_show_if": {"mode": ["scale_by"]}}),
+                "interpolation": (INTERP_MODES, {"default": "lanczos"}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
+                "clamp": ("BOOLEAN", {"default": True, "tooltip": "Clamp output to [0, 1] (disable to preserve HDR > 1.0)."}),
+            },
+            "optional": {
+                "mask": ("MASK",),
+            },
+        }
+
+    def resize(
+        self,
+        images: torch.Tensor,
+        mode: str = "fit",
+        width: int = 1024,
+        height: int = 1024,
+        megapixels: float = 1.0,
+        scale_by: float = 1.0,
+        interpolation: str = "lanczos",
+        divisible_by: int = 16,
+        clamp: bool = True,
+        mask: Optional[torch.Tensor] = None,
+    ):
+        out_img, out_mask, w, h = resize_image_batch(
+            images,
+            mode=mode, width=width, height=height,
+            megapixels=megapixels, scale_by=scale_by,
+            interpolation=interpolation, divisible_by=divisible_by,
+            clamp=clamp, mask=mask,
+        )
+        return (out_img, out_mask, w, h)
+
+
+NODE_CLASS_MAPPINGS = {
+    "LoadImageC2C": LoadImageC2C,
+    "SaveImageC2C": SaveImageC2C,
+    "ImageCropRotatePadC2C": ImageCropRotatePadC2C,
+    "ImageResizeC2C": ImageResizeC2C,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "LoadImageC2C": "Load Image (C2C)",
+    "SaveImageC2C": "Save Image (C2C)",
+    "ImageCropRotatePadC2C": "Image Crop + Rotate + Pad (C2C)",
+    "ImageResizeC2C": "Image Resize (C2C)",
+}

@@ -637,6 +637,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY = {}, {}
 
+# C2C Image & Fast-Mask Suite (L9.589)
+try:
+    from .nodes.image_suite import (
+        NODE_CLASS_MAPPINGS as _IMAGE_SUITE_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _IMAGE_SUITE_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "ImageSuite", _exc,
+        hint="C2C Image & Fast-Mask Suite (L9.589); needs torch, numpy, Pillow/OpenCV.",
+        group="nodes",
+    )
+    _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -915,6 +929,7 @@ _C2C_FAMILIES = [
     ("LocateAnything", _LOCATE_MAPPINGS, _LOCATE_DISPLAY),
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),
     ("Facepoints", _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY),
+    ("Image Suite", _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
