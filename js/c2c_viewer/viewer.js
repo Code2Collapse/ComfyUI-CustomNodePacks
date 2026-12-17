@@ -42,7 +42,7 @@ import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrush
 import {
     addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, listExcludeEntries,
     listKeyframes, lookMatte, makeStroke, marksOn, panBy, pressAction, proxySize, removeExcludeEntry, removeKeyframe,
-    removeNearestMark, removeObject, resizeBox, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
+    removeNearestMark, removeObject, resizeBox, sampleBezierSpline, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
     toolKey, viewRect, withMarks, zoomAt, keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
@@ -515,10 +515,11 @@ export function createViewer(node, opts) {
         brush: "Brush (B): paint the matte exactly. [ ] size, Shift+[ ] softness, Alt+right-drag sets both, right button or Ctrl erases",
         erase: "Erase (E): erase from the matte. [ ] size, Shift+[ ] softness, right button or Ctrl paints",
         lasso: "Lasso (L): draw a closed shape - left adds it, right (or Ctrl) takes it away",
+        pen: "Pen (N): Photoshop Bezier spline — click for corner, drag for smooth curve; Alt-click or right-click starts Subtract (−); click first point or Enter to close, Backspace removes last point, Esc cancels",
         color: "Color (K): click any colour (skin, cloth, ornament) to segment by CIELAB ΔE; Alt-click or right-click cuts that colour; [ ] tolerance, Shift+[ ] flood/global",
     };
     const toolBar = pillBar([["pick", "Pick W"], ["point", "Point P"], ["box", "Box R"], ["brush", "Brush B"],
-        ["erase", "Erase E"], ["lasso", "Lasso L"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
+        ["erase", "Erase E"], ["lasso", "Lasso L"], ["pen", "Pen N"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
     { value: "pick", onChange: (v) => setTool(v) });
     for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
@@ -1624,6 +1625,23 @@ export function createViewer(node, opts) {
     // ── canvas interaction ──────────────────────────────────────────────────────────────────────────────────────
     let wiping = false;
     let drag = null;                                // L9.428: the tool gesture in progress
+    let pen = null;                                 // Photoshop-style cubic Bezier spline in progress: { mode, frame, nodes: [{x,y,inX,inY,outX,outY}] }
+
+    function commitPenSpline() {
+        if (!pen || pen.nodes.length < 3) {
+            setStatus("Pen spline needs at least 3 anchor points before closing.", "warn");
+            return false;
+        }
+        const poly = sampleBezierSpline(pen.nodes, true, 16);
+        const mode = pen.mode;
+        const targetFrame = pen.frame;
+        const nAnchors = pen.nodes.length;
+        pen = null;
+        if (hasSelection(st.sel) && targetFrame !== (st.sel.frame | 0)) st.keyframeMode = targetFrame;
+        commit(addMark(st.sel, targetFrame, "strokes", makeStroke(mode, poly, { r: 0, soft: 0, closed: true })),
+            `Pen spline ${mode === "paint" ? "added (+)" : "subtracted (−)"} (${nAnchors} anchors, frame ${targetFrame}).`, "ok");
+        return true;
+    }
     let space = false;
     let hover = null;                               // last pointer position (box px) for the brush ring
     const boxSize = () => ({ cw: Math.max(1, canvas.clientWidth), ch: Math.max(1, canvas.clientHeight) });
@@ -1654,6 +1672,7 @@ export function createViewer(node, opts) {
         selectionChanged();
     }
     function setTool(t) {
+        if (pen && t !== "pen") pen = null;
         st.tool = t;
         setPill(toolBar, t);
         canvas.style.cursor = t === "brush" || t === "erase" ? "none" : "crosshair";
@@ -1665,6 +1684,11 @@ export function createViewer(node, opts) {
         if (st.tool === "brush" || st.tool === "erase") {
             brushInfo.textContent = `${b.size}px · soft ${b.soft}%`;
             brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
+        } else if (st.tool === "pen") {
+            const cnt = pen?.nodes?.length || 0;
+            const modeLbl = pen ? (pen.mode === "erase" ? "Subtract (−)" : "Add (+)") : "Add (+) / Alt=Cut (−)";
+            brushInfo.textContent = cnt ? `Pen ${modeLbl} · ${cnt} pt${cnt === 1 ? "" : "s"}` : `Pen ${modeLbl}`;
+            brushInfo.title = "Photoshop Bezier Pen: click for corner, drag for smooth handles, click first point or press Enter to close, Backspace undoes last point, Esc cancels.";
         } else if (st.tool === "color") {
             brushInfo.textContent = `Color ΔE ${st.colorTol} · ${st.colorContiguous ? "flood" : "global"}`;
             brushInfo.title = "CIELAB colour tolerance: [ ] adjusts ΔE, Shift+[ ] toggles flood-fill vs whole frame. Click adds colour, Alt-click or right-click cuts colour.";
@@ -1829,6 +1853,35 @@ export function createViewer(node, opts) {
             drag = { kind: a.action, mode: a.mode, pts: [[pt.x, pt.y]] };
             draw();
         }
+        if (a.action === "pen") {
+            if (pen && pen.frame !== st.frame) pen = null;
+            if (!pen) {
+                pen = { mode: a.mode, frame: st.frame, nodes: [] };
+            }
+            const rr = curRect();
+            const pxDist = (nx, ny) => Math.hypot((nx - pt.x) * rr.w, (ny - pt.y) * rr.h);
+            // Snap to first anchor to close when >= 3 points, OR double-click to close
+            if (pen.nodes.length >= 3 && (pxDist(pen.nodes[0].x, pen.nodes[0].y) <= 11 || e.detail >= 2)) {
+                commitPenSpline();
+                updateBrushInfo();
+                return;
+            }
+            // Shift+drag on an existing anchor moves it
+            if (e.shiftKey) {
+                const hitIdx = pen.nodes.findIndex((nd) => pxDist(nd.x, nd.y) <= 10);
+                if (hitIdx >= 0) {
+                    drag = { kind: "pen_move", idx: hitIdx, orig: { ...pen.nodes[hitIdx] } };
+                    draw();
+                    return;
+                }
+            }
+            const nd = { x: pt.x, y: pt.y, inX: pt.x, inY: pt.y, outX: pt.x, outY: pt.y };
+            pen.nodes.push(nd);
+            drag = { kind: "pen_handle", idx: pen.nodes.length - 1 };
+            updateBrushInfo();
+            setStatus(`Pen ${pen.mode === "paint" ? "Add (+)" : "Subtract (−)"}: ${pen.nodes.length} point(s). Drag for curve, click first point or Enter to close.`, "ok");
+            draw();
+        }
     });
     canvas.addEventListener("pointermove", (e) => {
         hover = boxXY(e);
@@ -1854,6 +1907,22 @@ export function createViewer(node, opts) {
             const m = marksOn(drag.base, drag.base.objects[drag.h.oi], st.frame);
             const box = resizeBox(m.boxes[drag.h.bi].box, drag.h.corner, pt.x, pt.y);
             st.sel = setBox(drag.base, st.frame, drag.h.oi, drag.h.bi, box);
+        } else if (drag.kind === "pen_handle" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                nd.outX = pt.x;
+                nd.outY = pt.y;
+                nd.inX = nd.x - (pt.x - nd.x);
+                nd.inY = nd.y - (pt.y - nd.y);
+            }
+        } else if (drag.kind === "pen_move" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                const dx = pt.x - nd.x, dy = pt.y - nd.y;
+                nd.x = pt.x; nd.y = pt.y;
+                nd.inX += dx; nd.inY += dy;
+                nd.outX += dx; nd.outY += dy;
+            }
         } else if (pt) {
             drag.pts.push([pt.x, pt.y]);
         }
@@ -1905,6 +1974,10 @@ export function createViewer(node, opts) {
                 `Lasso ${d.mode === "paint" ? "added" : "taken away"}.`);
             return;
         }
+        if (d.kind === "pen_handle" || d.kind === "pen_move") {
+            draw();
+            return;
+        }
         draw();
     };
     canvas.addEventListener("pointerup", endDrag);
@@ -1945,7 +2018,19 @@ export function createViewer(node, opts) {
         const ed = editKey(e);
         if (ed === "undo" || ed === "redo") { e.preventDefault(); e.stopPropagation(); undoRedo(ed); return; }
         if (ed === "fit") { e.preventDefault(); e.stopPropagation(); st.vw = fitView(); draw(); return; }
-        if (ed === "delete") { e.preventDefault(); e.stopPropagation(); return; }   // never deletes the node from here
+        if (ed === "delete") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (pen && pen.nodes.length) {
+                pen.nodes.pop();
+                if (!pen.nodes.length) pen = null;
+                updateBrushInfo();
+                draw();
+            }
+            return;
+        }   // never deletes the node from here
+        if (pen && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commitPenSpline(); updateBrushInfo(); return; }
+        if (pen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pen = null; updateBrushInfo(); setStatus("Pen spline cancelled."); draw(); return; }
         if (st.tab !== "pick" || qcMode) return;
         const t = toolKey(e);
         if (t) { e.preventDefault(); e.stopPropagation(); setTool(t); return; }
@@ -2253,6 +2338,81 @@ export function createViewer(node, opts) {
             drawStroke({ mode: d.mode, r: rr, pts: d.pts }, true);
         } else if (d?.kind === "lasso" || d?.kind === "pick") {
             if (d.pts.length > 1) drawStroke({ mode: d.kind === "pick" ? "find" : d.mode, closed: d.kind === "lasso", pts: d.pts, r: 0 }, true);
+        }
+        if (pen && pen.frame === st.frame && pen.nodes.length) {
+            const isCut = pen.mode === "erase";
+            const col = isCut ? T.danger : T.accent;
+            g.save();
+            // Smooth cubic Bezier path preview
+            g.beginPath();
+            g.moveTo(X(pen.nodes[0].x), Y(pen.nodes[0].y));
+            for (let i = 1; i < pen.nodes.length; i += 1) {
+                const a = pen.nodes[i - 1], b = pen.nodes[i];
+                g.bezierCurveTo(X(a.outX), Y(a.outY), X(b.inX), Y(b.inY), X(b.x), Y(b.y));
+            }
+            if (pen.nodes.length >= 3) {
+                g.save();
+                const last = pen.nodes[pen.nodes.length - 1], first = pen.nodes[0];
+                g.bezierCurveTo(X(last.outX), Y(last.outY), X(first.inX), Y(first.inY), X(first.x), Y(first.y));
+                g.closePath();
+                g.fillStyle = col;
+                g.globalAlpha = 0.16;
+                g.fill();
+                g.restore();
+            }
+            g.strokeStyle = col;
+            g.lineWidth = 2;
+            g.stroke();
+            // Rubber-band preview from last anchor to cursor
+            if (hover && !drag) {
+                const cur = platePoint({ clientX: box.getBoundingClientRect().left + hover[0], clientY: box.getBoundingClientRect().top + hover[1] });
+                if (cur) {
+                    const last = pen.nodes[pen.nodes.length - 1];
+                    g.save();
+                    g.setLineDash([5, 4]);
+                    g.strokeStyle = col;
+                    g.globalAlpha = 0.75;
+                    g.lineWidth = 1.5;
+                    g.beginPath();
+                    g.moveTo(X(last.x), Y(last.y));
+                    g.bezierCurveTo(X(last.outX), Y(last.outY), X(cur.x), Y(cur.y), X(cur.x), Y(cur.y));
+                    g.stroke();
+                    // Snap-to-close ring around first anchor
+                    if (pen.nodes.length >= 3 && Math.hypot(X(pen.nodes[0].x) - hover[0], Y(pen.nodes[0].y) - hover[1]) <= 12) {
+                        g.setLineDash([]);
+                        g.beginPath();
+                        g.arc(X(pen.nodes[0].x), Y(pen.nodes[0].y), 9, 0, Math.PI * 2);
+                        g.stroke();
+                    }
+                    g.restore();
+                }
+            }
+            // Tangent handles & anchor squares (Photoshop Pen look)
+            for (let i = 0; i < pen.nodes.length; i += 1) {
+                const nd = pen.nodes[i];
+                const ax = X(nd.x), ay = Y(nd.y);
+                const hasIn = Math.hypot(nd.inX - nd.x, nd.inY - nd.y) > 1e-4;
+                const hasOut = Math.hypot(nd.outX - nd.x, nd.outY - nd.y) > 1e-4;
+                if (hasIn || hasOut) {
+                    g.strokeStyle = T.ink;
+                    g.globalAlpha = 0.65;
+                    g.lineWidth = 1;
+                    g.beginPath();
+                    if (hasIn) { g.moveTo(ax, ay); g.lineTo(X(nd.inX), Y(nd.inY)); }
+                    if (hasOut) { g.moveTo(ax, ay); g.lineTo(X(nd.outX), Y(nd.outY)); }
+                    g.stroke();
+                    g.globalAlpha = 1;
+                    g.fillStyle = col;
+                    if (hasIn) { g.beginPath(); g.arc(X(nd.inX), Y(nd.inY), 3, 0, Math.PI * 2); g.fill(); }
+                    if (hasOut) { g.beginPath(); g.arc(X(nd.outX), Y(nd.outY), 3, 0, Math.PI * 2); g.fill(); }
+                }
+                g.fillStyle = i === 0 ? col : "#ffffff";
+                g.strokeStyle = i === 0 ? "#ffffff" : col;
+                g.lineWidth = 1.5;
+                g.fillRect(ax - 3.5, ay - 3.5, 7, 7);
+                g.strokeRect(ax - 3.5, ay - 3.5, 7, 7);
+            }
+            g.restore();
         }
         if ((st.tool === "brush" || st.tool === "erase") && (hover || d?.kind === "adjust")) {
             const [hx, hy] = d?.kind === "adjust" ? d.s.origin : hover;

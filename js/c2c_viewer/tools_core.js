@@ -18,9 +18,9 @@
 import { brushAdjusts, brushFlips } from "../c2c_ui/brush_core.js";
 import { emptySelection, encodeMaskRle, restoreCutRegions, toPicks } from "./core.js";
 
-export const TOOLS = ["pick", "point", "box", "brush", "erase", "lasso", "color"];
-export const TOOL_LETTERS = { w: "pick", p: "point", r: "box", b: "brush", e: "erase", l: "lasso", k: "color" };
-const TOOL_CODES = { KeyW: "w", KeyP: "p", KeyR: "r", KeyB: "b", KeyE: "e", KeyL: "l", KeyK: "k" };
+export const TOOLS = ["pick", "point", "box", "brush", "erase", "lasso", "pen", "color"];
+export const TOOL_LETTERS = { w: "pick", p: "point", r: "box", b: "brush", e: "erase", l: "lasso", n: "pen", k: "color" };
+const TOOL_CODES = { KeyW: "w", KeyP: "p", KeyR: "r", KeyB: "b", KeyE: "e", KeyL: "l", KeyN: "n", KeyK: "k" };
 /** Stroke radius is stored as a share of the plate's SHORT side (picks v2 "r"). */
 export const ZOOM_MIN = 1;
 export const ZOOM_MAX = 32;
@@ -80,12 +80,43 @@ export function pressAction(tool, e, { space = false, onHandle = false } = {}) {
         case "lasso":
             return b === 0 ? { action: "lasso", mode: e.ctrlKey ? "erase" : "paint" }
                 : b === 2 ? { action: "lasso", mode: "erase" } : { action: "none" };
+        case "pen":
+            return b === 0 ? { action: "pen", mode: (e.altKey || e.ctrlKey) ? "erase" : "paint" }
+                : b === 2 ? { action: "pen", mode: "erase" } : { action: "none" };
         case "color":
             if (b === 2 || (b === 0 && e.altKey)) return { action: "color", cut: true };
             return b === 0 ? { action: "color", cut: false } : { action: "none" };
         default:
             return { action: "none" };
     }
+}
+
+/** Sample a Photoshop-style cubic Bezier spline [{x,y,inX,inY,outX,outY}] into a smooth polygon [[x,y], ...]. */
+export function sampleBezierSpline(nodes, closed = true, stepsPerSeg = 16) {
+    if (!Array.isArray(nodes) || nodes.length < 2) return (nodes || []).map((n) => [n.x, n.y]);
+    const pts = [];
+    const count = closed ? nodes.length : nodes.length - 1;
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    for (let i = 0; i < count; i += 1) {
+        const a = nodes[i];
+        const b = nodes[(i + 1) % nodes.length];
+        const c1x = a.outX ?? a.x, c1y = a.outY ?? a.y;
+        const c2x = b.inX ?? b.x, c2y = b.inY ?? b.y;
+        const straight = Math.hypot(c1x - a.x, c1y - a.y) < 1e-5 && Math.hypot(c2x - b.x, c2y - b.y) < 1e-5;
+        const segs = straight ? 1 : Math.max(4, stepsPerSeg | 0);
+        for (let s = 0; s < segs; s += 1) {
+            const t = s / segs;
+            const u = 1 - t;
+            const x = u * u * u * a.x + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * b.x;
+            const y = u * u * u * a.y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * b.y;
+            pts.push([clamp01(x), clamp01(y)]);
+        }
+    }
+    if (!closed) {
+        const last = nodes[nodes.length - 1];
+        pts.push([clamp01(last.x), clamp01(last.y)]);
+    }
+    return pts;
 }
 
 // ── the view: pan / zoom at the cursor / fit ────────────────────────────────────────────────────────────────────
