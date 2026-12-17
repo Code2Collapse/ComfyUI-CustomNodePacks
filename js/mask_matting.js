@@ -1721,14 +1721,16 @@ function openMaskOpsWindow(node, initialStep = null) {
             sapPreviewBtn.disabled = true;
             sapPreviewStatus.textContent = "Running Sapiens2 on current frame…";
             try {
-                const model = String(getW("part_layers")?.value || "0.4b");
+                const model = String(getW("part_layers")?.value || "sapiens2-0.4b");
                 const resp = await api.fetchApi("/c2c/mask_matting/sapiens_preview", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         image: { png_base64: pngB64 },
-                        model: model === "off" ? "0.4b" : model,
+                        model: model === "off" ? "sapiens2-0.4b" : model,
                         part_select: String(getW("part_select")?.value || ""),
+                        auto_download: Boolean(getW("auto_download")?.value),
+                        keep_model_loaded: getW("keep_model_loaded")?.value !== false,
                     }),
                 });
                 const j = await resp.json();
