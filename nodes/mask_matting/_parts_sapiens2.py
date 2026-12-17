@@ -185,9 +185,23 @@ def _grammar_error(token: str) -> ValueError:
 def parse_select(text: str) -> Tuple[Tuple[int, ...], bool]:
     """``part_select`` -> (sorted selected class ids among 1..28, keep the Other layer). Empty = every part + Other.
     Accepts class names, @groups, bare group names (e.g. 'arms' -> @arms), and friendly aliases ('lips', 'left arm').
+    Supports both comma-separated and space-separated tokens (e.g. '@skin -@hands' or 'skin, -hands').
     Only removals (e.g. '-@clothes' or '-clothes') start from every part."""
-    toks = [t.strip() for t in str(text or "").split(",")]
-    toks = [t for t in toks if t]
+    raw = str(text or "").strip()
+    if not raw:
+        return tuple(range(1, 29)), True
+    # Split on commas/semicolons first; within each segment split on whitespace before +/- or @ or known tokens
+    toks: List[str] = []
+    for seg in re.split(r"[,;]+", raw):
+        s = seg.strip()
+        if not s:
+            continue
+        # If the whole segment is a known multi-word alias like "left arm", keep it intact
+        k_whole = _key(s.lstrip("+-@"))
+        if k_whole in _BY_KEY or k_whole in GROUPS or k_whole in _ALIASES:
+            toks.append(s)
+        else:
+            toks.extend(p for p in s.split() if p)
     if not toks:
         return tuple(range(1, 29)), True
     add, rem = set(), set()

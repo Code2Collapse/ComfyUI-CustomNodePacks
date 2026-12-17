@@ -589,60 +589,89 @@ def _draw_smooth_spline(mask: np.ndarray, ctrl_pts: np.ndarray, smoothing: int =
         cv2.GaussianBlur(mask, (k, k), 0, dst=mask)
 
 
+def rigid_skull_scale(p68: np.ndarray) -> Tuple[float, float, float]:
+    """Rigid craniofacial reference metrics that NEVER pump/stretch when the actor opens their mouth:
+      - ipd: Interpupillary Distance ||eye_R - eye_L|| (anthropometric canon ~63 mm)
+      - ufh: Upper-Face Height ||glabella - subnasale|| (rigid naso-maxillary unit)
+      - yaw: 3D head yaw estimate in [-1, 1] (+ = facing image-right)
+    """
+    p = np.asarray(p68, np.float64)
+    fr = face_frame(p)
+    eye_l = p[36:42].mean(0)
+    eye_r = p[42:48].mean(0)
+    ipd = max(4.0, float(np.hypot(*(eye_r - eye_l))))
+    glabella = 0.5 * (p[21] + p[22])
+    subnasale = p[33]
+    ufh = max(4.0, float(np.hypot(*(glabella - subnasale))))
+    face_mid = 0.5 * (p[0] + p[16])
+    yaw = float(np.clip(np.dot(p[30] - face_mid, fr.right) / max(1e-6, fr.W * 0.5), -1.0, 1.0))
+    return ipd, ufh, yaw
+
+
 def creature_part_mask(part: str, shape, p68: np.ndarray, cp: dict, smoothing: int = 0) -> np.ndarray:
     """uint8 mask of one pin-to-pin anatomical creature / prosthetic zone (PARTS_CREATURE) for one face.
-    Uses smooth closed Catmull-Rom splines anchored to 68 facial landmarks (never crude convex-hull triangles),
-    tracking 3D head yaw/roll and dynamic jaw opening so AI inpainting replaces prosthetics cleanly."""
+
+    Anchored to rigid craniofacial skull scales (Interpupillary Distance IPD & Upper-Face Height UFH)
+    so talking/jaw-opening NEVER causes non-jaw prosthetics (muzzle upper arch, nose, ears, brow, horns)
+    to pump or breathe, while the mandibular chin tracks dynamic speech 1:1. Uses smooth closed
+    Catmull-Rom splines with 3D yaw foreshortening (never crude convex-hull polygons).
+    """
     m = np.zeros(shape, np.uint8)
     p = np.asarray(p68, np.float64)
     fr = face_frame(p)
     k = float(cp["intensity"])
-    # 3D head yaw estimate in [-1, 1]: positive when actor faces image-right
-    face_mid = 0.5 * (p[0] + p[16])
-    yaw = float(np.clip(np.dot(p[30] - face_mid, fr.right) / max(1e-6, fr.W * 0.5), -1.0, 1.0))
+    ipd, ufh, yaw = rigid_skull_scale(p)
+    # 3D yaw foreshortening factors for left (image-left) and right (image-right) hemifaces
+    fs_l = 1.0 - 0.30 * max(0.0, -yaw)
+    fs_r = 1.0 - 0.30 * max(0.0, yaw)
 
     if part == "simian muzzle (ape mouth)":
-        # Real anatomical simian / vanara muzzle prosthetic contour:
-        # Wraps smoothly under the nose tip & around nostrils -> curves outward along nasolabial folds ->
-        # rounded protruding muzzle cheeks outside mouth corners -> wraps lower lip & chin dynamically with jaw!
+        # True craniofacial simian / vanara prosthetic appliance contour (anchored to rigid IPD & UFH):
+        #  - Upper boundary: starts at subnasale (p[33]) + 0.16*UFH along the nasal sill, hugging the alar wings
+        #    (p[31], p[35]) so the nasal bridge & eyes remain 100% untouched.
+        #  - Lateral boundary: follows the real nasolabial sulcus past the modiolus (p[48], p[54]) with
+        #    premaxillary half-width ~ 0.68..0.82 * IPD (proportional to human/simian prosthetic canon).
+        #  - Lower boundary: wraps the mentalis (p[7], p[8], p[9]) dynamically with real mandibular drop.
         s = max(0.5, 1.0 + (float(cp["muzzle_scale"]) - 1.0) * k)
-        mouth_c = p[48:60].mean(0)
         nose_base = p[33]
         nose_tip = p[30]
         chin = p[8]
-        jaw_drop = max(0.0, inner_gap(p) / max(1e-6, fr.H))
-        # Foreshortening per side for 3D head turns
-        w_l = (0.14 + 0.08 * s) * fr.W * (1.0 - 0.25 * max(0.0, -yaw))
-        w_r = (0.14 + 0.08 * s) * fr.W * (1.0 - 0.25 * max(0.0, yaw))
-        # Ordered clockwise control ring around the anatomical simian muzzle:
-        top_center = nose_base + fr.up * (0.045 * s * fr.H) + (nose_tip - nose_base) * 0.25
-        top_l = p[31] + fr.up * (0.03 * s * fr.H) - fr.right * (0.055 * s * fr.W)
-        nasolab_l = 0.5 * (p[31] + p[48]) - fr.right * (w_l * 0.85) + fr.up * (0.015 * fr.H)
-        cheek_l = p[48] - fr.right * w_l - fr.up * (0.015 * fr.H)
-        marionette_l = 0.5 * (p[48] + p[6]) - fr.right * (w_l * 0.62) - fr.up * (0.03 * s * fr.H)
-        chin_l = p[7] - fr.up * ((0.035 * s + 0.25 * jaw_drop) * fr.H) - fr.right * (0.03 * s * fr.W)
-        chin_c = chin - fr.up * ((0.045 * s + 0.35 * jaw_drop) * fr.H)
-        chin_r = p[9] - fr.up * ((0.035 * s + 0.25 * jaw_drop) * fr.H) + fr.right * (0.03 * s * fr.W)
-        marionette_r = 0.5 * (p[54] + p[10]) + fr.right * (w_r * 0.62) - fr.up * (0.03 * s * fr.H)
-        cheek_r = p[54] + fr.right * w_r - fr.up * (0.015 * fr.H)
-        nasolab_r = 0.5 * (p[35] + p[54]) + fr.right * (w_r * 0.85) + fr.up * (0.015 * fr.H)
-        top_r = p[35] + fr.up * (0.03 * s * fr.H) + fr.right * (0.055 * s * fr.W)
+        jaw_drop = max(0.0, inner_gap(p) / max(1e-6, ufh))
+        lat_l = (0.22 + 0.14 * s) * ipd * fs_l
+        lat_r = (0.22 + 0.14 * s) * ipd * fs_r
+        top_center = nose_base + fr.up * (0.14 * s * ufh) + (nose_tip - nose_base) * 0.22
+        top_l = p[31] + fr.up * (0.09 * s * ufh) - fr.right * (0.11 * s * ipd * fs_l)
+        nasolab_l = 0.5 * (p[31] + p[48]) - fr.right * (lat_l * 0.88) + fr.up * (0.04 * ufh)
+        cheek_l = p[48] - fr.right * lat_l - fr.up * (0.03 * ufh)
+        marionette_l = 0.5 * (p[48] + p[6]) - fr.right * (lat_l * 0.58) - fr.up * (0.08 * s * ufh)
+        chin_l = p[7] - fr.up * ((0.10 * s + 0.22 * jaw_drop) * ufh) - fr.right * (0.06 * s * ipd * fs_l)
+        chin_c = chin - fr.up * ((0.13 * s + 0.30 * jaw_drop) * ufh)
+        chin_r = p[9] - fr.up * ((0.10 * s + 0.22 * jaw_drop) * ufh) + fr.right * (0.06 * s * ipd * fs_r)
+        marionette_r = 0.5 * (p[54] + p[10]) + fr.right * (lat_r * 0.58) - fr.up * (0.08 * s * ufh)
+        cheek_r = p[54] + fr.right * lat_r - fr.up * (0.03 * ufh)
+        nasolab_r = 0.5 * (p[35] + p[54]) + fr.right * (lat_r * 0.88) + fr.up * (0.04 * ufh)
+        top_r = p[35] + fr.up * (0.09 * s * ufh) + fr.right * (0.11 * s * ipd * fs_r)
         ctrl = np.stack([
             top_center, top_r, nasolab_r, cheek_r, marionette_r,
             chin_r, chin_c, chin_l, marionette_l, cheek_l, nasolab_l, top_l,
         ])
         _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "canine teeth / fangs":
-        # Inner mouth + sculpted curved canine fangs (gated cleanly when mouth is closed unless fang_length > 0.65)
+        # Inner mouth + anatomically placed maxillary & mandibular canines (inter-canine width = 0.62 * mouth width)
         gap = inner_gap(p)
         _draw_smooth_spline(m, p[60:68], smoothing)
         if gap > CLOSED_GAP * fr.H or float(cp["fang_length"]) * k > 0.65:
-            L = float(cp["fang_length"]) * k * 0.22 * fr.H
-            w = 0.032 * fr.W
-            for upper, lower in ((p[61], p[67]), (p[63], p[65])):
-                for base, d in ((upper, -fr.up), (lower, fr.up)):
-                    side = fr.right * w
-                    # Curved tapered fang spline
+            L = float(cp["fang_length"]) * k * 0.48 * ufh
+            w = 0.065 * ipd
+            mouth_mid_u = p[62]
+            mouth_mid_l = p[66]
+            comm_w = float(np.hypot(*(p[54] - p[48])))
+            ic_half = 0.31 * comm_w  # 0.62 * oral commissure width (dental canon)
+            for sgn, fs in ((-1.0, fs_l), (1.0, fs_r)):
+                up_root = mouth_mid_u + fr.right * (sgn * ic_half * fs)
+                lo_root = mouth_mid_l + fr.right * (sgn * ic_half * 0.90 * fs)
+                for base, d in ((up_root, -fr.up), (lo_root, fr.up)):
+                    side = fr.right * (w * fs)
                     ctrl = np.stack([
                         base - side,
                         base - side * 0.55 + d * (L * 0.55),
@@ -652,77 +681,79 @@ def creature_part_mask(part: str, shape, p68: np.ndarray, cp: dict, smoothing: i
                     ])
                     _draw_smooth_spline(m, ctrl, 0)
     elif part == "pointy ears (elf / monster)":
-        # Sculpted curved elf/monster ear silhouette (concave upper helix -> sharp tip -> convex lower lobe)
-        for (ear, sgn) in zip(ear_tips(p, cp), (-1.0, 1.0)):
+        # Sculpted curved pinna/helix silhouette anchored to rigid IPD & UFH (zero pump during speech)
+        for (ear, sgn, fs) in zip(ear_tips(p, cp), (-1.0, 1.0), (fs_l, fs_r)):
             if ear is None:
                 continue
             low, high, tip = ear
-            mid_hi = 0.5 * (high + tip) + fr.up * (0.025 * k * fr.H)
-            mid_lo = 0.5 * (low + tip) - fr.up * (0.035 * k * fr.H) + fr.right * (sgn * 0.02 * fr.W)
-            root_in = 0.5 * (low + high) - fr.right * (sgn * 0.025 * fr.W)
+            mid_hi = 0.5 * (high + tip) + fr.up * (0.07 * k * ufh)
+            mid_lo = 0.5 * (low + tip) - fr.up * (0.10 * k * ufh) + fr.right * (sgn * 0.05 * ipd * fs)
+            root_in = 0.5 * (low + high) - fr.right * (sgn * 0.05 * ipd * fs)
             ctrl = np.stack([high, mid_hi, tip, mid_lo, low, root_in])
             _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "long nose / snout":
-        # Sculpted organic nasal bridge -> protruding tip -> flared nostril wings
+        # Rigid skull-scaled nasal bridge -> protruding tip -> flared alar wings
         d = _unit(p[30] - p[27])
-        ext = float(cp["nose_length"]) * k * fr.H
+        ext = float(cp["nose_length"]) * k * 1.9 * ufh
         tip = p[30] + d * ext
-        wing_w = (0.05 + 0.03 * k) * fr.W
+        wing_w = (0.11 + 0.06 * k) * ipd
         ctrl = np.stack([
-            p[27] - fr.right * (0.04 * fr.W),
-            p[27] + fr.right * (0.04 * fr.W),
-            p[29] + fr.right * (0.065 * fr.W),
-            p[35] + d * (ext * 0.55) + fr.right * wing_w,
-            p[34] + d * (ext * 0.78) + fr.right * (wing_w * 0.5),
+            p[27] - fr.right * (0.09 * ipd * fs_l),
+            p[27] + fr.right * (0.09 * ipd * fs_r),
+            p[29] + fr.right * (0.14 * ipd * fs_r),
+            p[35] + d * (ext * 0.55) + fr.right * (wing_w * fs_r),
+            p[34] + d * (ext * 0.78) + fr.right * (wing_w * 0.5 * fs_r),
             tip,
-            p[32] + d * (ext * 0.78) - fr.right * (wing_w * 0.5),
-            p[31] + d * (ext * 0.55) - fr.right * wing_w,
-            p[29] - fr.right * (0.065 * fr.W),
+            p[32] + d * (ext * 0.78) - fr.right * (wing_w * 0.5 * fs_l),
+            p[31] + d * (ext * 0.55) - fr.right * (wing_w * fs_l),
+            p[29] - fr.right * (0.14 * ipd * fs_l),
         ])
         _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "heavy brow ridge":
-        # Continuous sculpted supraorbital brow arch curving organically over both brows & glabella
-        t_up = (0.055 + 0.055 * k) * fr.H
-        t_dn = (0.045 + 0.035 * k) * fr.H
+        # Rigid supraorbital torus curving cleanly above the orbital rim (never covers eyelids/blinks)
+        t_up = (0.14 + 0.14 * k) * ufh
+        t_dn = (0.10 + 0.08 * k) * ufh
         glab = 0.5 * (p[21] + p[22])
         ctrl = np.stack([
-            p[17] - fr.right * (0.03 * fr.W),
+            p[17] - fr.right * (0.07 * ipd * fs_l),
             p[19] + fr.up * t_up,
             p[21] + fr.up * (t_up * 0.85),
             glab + fr.up * (t_up * 0.55),
             p[22] + fr.up * (t_up * 0.85),
             p[24] + fr.up * t_up,
-            p[26] + fr.right * (0.03 * fr.W),
+            p[26] + fr.right * (0.07 * ipd * fs_r),
             p[24] - fr.up * t_dn,
             glab - fr.up * (t_dn * 0.85),
             p[19] - fr.up * t_dn,
         ])
         _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "monster jaw / chin":
-        # Smooth sculpted heavy mandible + protruding chin contour
-        jaw_ext = (0.08 + 0.10 * k) * fr.H
-        w_ext = (0.06 + 0.06 * k) * fr.W
+        # Heavy mandibular ramus + gonial flare + protruding chin (tracks real jaw opening)
+        jaw_ext = (0.20 + 0.24 * k) * ufh
+        w_l = (0.14 + 0.14 * k) * ipd * fs_l
+        w_r = (0.14 + 0.14 * k) * ipd * fs_r
         ctrl = np.stack([
-            p[3] - fr.right * w_ext,
-            p[48] - fr.right * (w_ext * 0.6) + fr.up * (0.02 * fr.H),
-            p[51] + fr.up * (0.02 * fr.H),
-            p[54] + fr.right * (w_ext * 0.6) + fr.up * (0.02 * fr.H),
-            p[13] + fr.right * w_ext,
-            p[11] + fr.right * (w_ext * 0.7) - fr.up * (jaw_ext * 0.5),
+            p[3] - fr.right * w_l,
+            p[48] - fr.right * (w_l * 0.6) + fr.up * (0.05 * ufh),
+            p[51] + fr.up * (0.05 * ufh),
+            p[54] + fr.right * (w_r * 0.6) + fr.up * (0.05 * ufh),
+            p[13] + fr.right * w_r,
+            p[11] + fr.right * (w_r * 0.7) - fr.up * (jaw_ext * 0.5),
             p[9] - fr.up * (jaw_ext * 0.9),
             p[8] - fr.up * jaw_ext,
             p[7] - fr.up * (jaw_ext * 0.9),
-            p[5] - fr.right * (w_ext * 0.7) - fr.up * (jaw_ext * 0.5),
+            p[5] - fr.right * (w_l * 0.7) - fr.up * (jaw_ext * 0.5),
         ])
         _draw_smooth_spline(m, ctrl, smoothing)
     elif part == "forehead horns (estimated)":
-        # Sculpted curved tapered horns rising from the supraorbital brow ridges
-        L = 0.52 * k * fr.H
-        for brow_end, sgn in ((p[18], -1.0), (p[25], 1.0)):
-            base = brow_end + fr.up * 0.26 * fr.H
-            d_out = _unit(fr.up * np.cos(np.radians(24)) + fr.right * sgn * np.sin(np.radians(24)))
-            d_curve = _unit(fr.up * np.cos(np.radians(42)) + fr.right * sgn * np.sin(np.radians(42)))
-            w = 0.055 * fr.W
+        # Rigid skull-anchored frontal eminence horns (+/- 0.42 * IPD from midline, +0.48 * UFH above glabella)
+        L = 1.25 * k * ufh
+        glab = 0.5 * (p[21] + p[22])
+        for sgn, fs in ((-1.0, fs_l), (1.0, fs_r)):
+            base = glab + fr.up * (0.48 * ufh) + fr.right * (sgn * 0.42 * ipd * fs)
+            d_out = _unit(fr.up * np.cos(np.radians(24)) + fr.right * (sgn * np.sin(np.radians(24)) * fs))
+            d_curve = _unit(fr.up * np.cos(np.radians(42)) + fr.right * (sgn * np.sin(np.radians(42)) * fs))
+            w = 0.13 * ipd * fs
             tip = base + d_out * (L * 0.55) + d_curve * (L * 0.45)
             mid_in = base + d_out * (L * 0.5) - fr.right * (sgn * w * 0.45)
             mid_out = base + d_out * (L * 0.45) + fr.right * (sgn * w * 0.55)
