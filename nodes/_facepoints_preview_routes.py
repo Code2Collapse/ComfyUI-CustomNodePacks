@@ -24,7 +24,6 @@ import base64
 import binascii
 import io
 import os
-import threading
 import time
 from typing import Optional, Tuple
 
@@ -32,7 +31,7 @@ import numpy as np
 
 MAX_SIDE = 4096
 MAX_B64 = 96 * 1024 * 1024
-_lock = threading.Lock()
+BUSY_WAIT_S = 30.0          # L9.583: how long a preview waits for a queued run that holds the detector
 _REGISTERED = False
 
 # render_expression_control name -> Face Landmarks control name
@@ -171,28 +170,34 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
     import cv2
     import torch
 
-    from .facepoints_landmarks import FacepointsLandmarksC2C
+    from .facepoints_landmarks import DetectorBusy, FacepointsLandmarksC2C, detector_session
     if not isinstance(body, dict):
         raise PreviewError(400, "bad_request", "Send a JSON object.", "image", label="Send an image")
     kw, output = node_kwargs(body)
     rgb = load_image(body)
     t0 = time.perf_counter()
     image = torch.from_numpy(rgb.astype(np.float32) / 255.0)[None]
-    with _lock:
-        try:
-            with torch.no_grad():                     # L9.575: the detector re-normalises weights a queued run left
-                res = FacepointsLandmarksC2C().run(image, **kw)
-        except (TypeError, ValueError) as exc:
-            raise PreviewError(400, "bad_value", str(exc), "", label="Check the settings")
-        except FileNotFoundError as exc:
-            raise PreviewError(409, "no_weights", str(exc), "allow_download", "set_widget",
-                               "Allow the download on the node", True)
-        except RuntimeError as exc:
-            text = str(exc)
-            if "weights" in text.lower() or "allow_download" in text:
-                raise PreviewError(409, "no_weights", text, "allow_download", "set_widget",
+    # L9.583: the detector lock (shared with queued runs of the node, re-entrant for the run() inside), not a route
+    # lock: the preview's load / offload / weight re-normalisation never overlaps a queued run's forward.
+    try:
+        with detector_session(timeout=BUSY_WAIT_S):
+            try:
+                with torch.no_grad():                 # L9.575: the detector re-normalises weights a queued run left
+                    res = FacepointsLandmarksC2C().run(image, **kw)
+            except (TypeError, ValueError) as exc:
+                raise PreviewError(400, "bad_value", str(exc), "", label="Check the settings")
+            except FileNotFoundError as exc:
+                raise PreviewError(409, "no_weights", str(exc), "allow_download", "set_widget",
                                    "Allow the download on the node", True)
-            raise PreviewError(500, "failed", text, "", label="See ComfyUI's log")
+            except RuntimeError as exc:
+                text = str(exc)
+                if "weights" in text.lower() or "allow_download" in text:
+                    raise PreviewError(409, "no_weights", text, "allow_download", "set_widget",
+                                       "Allow the download on the node", True)
+                raise PreviewError(500, "failed", text, "", label="See ComfyUI's log")
+    except DetectorBusy:
+        raise PreviewError(409, "busy", "A queued Face Landmarks run is using the model.", "",
+                           label="Try again when the queued run finishes")
     out = {"landmark_image": res[1], "overlay": res[2], "face_mask": res[3]}[output]
     arr = np.clip(out[0].float().cpu().numpy() * 255.0 + 0.5, 0, 255).astype(np.uint8)
     if arr.ndim == 2:                                       # face_mask (H, W) -> grey RGB

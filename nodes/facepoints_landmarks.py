@@ -17,11 +17,14 @@ points from the previous frame (track_video), as the model card recommends: the 
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import shutil
+import threading
+import time
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -75,6 +78,31 @@ if folder_paths is not None:
 
 _DETECTOR: Dict[Tuple[str, float], object] = {}
 _YUNET: Dict[str, object] = {}
+# L9.583: one owner of the cached detector at a time. A queued run holds it from load (det.to(device)) to offload
+# (det.to("cpu")); the live-preview route (nodes/_facepoints_preview_routes.py) holds it too, so its offload or
+# Detector._normal_weights() can no longer move / replace the weights under a queued run's forward (and vice versa).
+# Re-entrant: the route holds it and calls run(), which takes it again.
+_DETECTOR_LOCK = threading.RLock()
+
+
+class DetectorBusy(TimeoutError):
+    """detector_session(timeout=...) waited too long for the detector."""
+
+
+@contextlib.contextmanager
+def detector_session(check=None, timeout: Optional[float] = None):
+    """Hold the detector lock. While waiting, call check() every 0.1 s (a queued run passes ComfyUI's interrupt check,
+    so Cancel still stops a run waiting for a preview); after `timeout` seconds raise DetectorBusy."""
+    deadline = None if timeout is None else time.monotonic() + float(timeout)
+    while not _DETECTOR_LOCK.acquire(timeout=0.1):
+        if check is not None:
+            check()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise DetectorBusy("the Face Landmarks model is busy")
+    try:
+        yield
+    finally:
+        _DETECTOR_LOCK.release()
 
 
 # ── model files ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -761,8 +789,8 @@ class FacepointsLandmarksC2C:
         parts_mode = parts != [FC.PART_DEFAULT] or extend_any
         robust_mode = c["screening_robust_detection"]
         robust_frames: List[int] = []
-        with allow_downloads(allow_download):
-            det = _detector(device)
+        with allow_downloads(allow_download), detector_session(mm.throw_exception_if_processing_interrupted):
+            det = _detector(device)                     # L9.583: held until the offload below
             status = model_status()
             try:
                 classes = det.cls
