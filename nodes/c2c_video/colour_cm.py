@@ -652,6 +652,11 @@ class SanityStats:
     first_bad: int | None = None
     runs: list = field(default_factory=list)          # [[first, last], ...] of frames with non-finite samples
     runs_capped: bool = False
+    # the same, RGB only (what a format without alpha writes)
+    rgb_bad_frames: int = 0
+    rgb_first_bad: int | None = None
+    rgb_runs: list = field(default_factory=list)
+    rgb_runs_capped: bool = False
     # raw (pre-conversion) finite RGB values
     values: int = 0
     above: int = 0                    # > 1.002 (pixel_class's threshold)
@@ -707,6 +712,17 @@ def sample_frames(chunk, k: int, stride: int):
     return np.array(part, dtype=np.float32, copy=True)
 
 
+def _add_run(runs: list, f: int) -> bool:
+    """Extend or open a [first, last] run of bad frames; True when the capped list had to drop it."""
+    if runs and runs[-1][1] == f - 1:
+        runs[-1][1] = f
+    elif len(runs) < _RUNS_MAX:
+        runs.append([f, f])
+    else:
+        return True
+    return False
+
+
 def observe(stats: SanityStats, sample: np.ndarray, first_index: int) -> None:
     """Count one chunk's sample (frames first_index ...). Pure: the sample is only read."""
     n = int(sample.shape[0])
@@ -721,6 +737,7 @@ def observe(stats: SanityStats, sample: np.ndarray, first_index: int) -> None:
         stats.posinf += int(np.isposinf(rgb).sum())
         stats.neginf += int(np.isneginf(rgb).sum())
     bad_f = ~fin.reshape(n, -1).all(axis=1)
+    bad_rgb = bad_f.copy()
     if sample.shape[-1] >= 4:
         afin = np.isfinite(sample[..., 3:4])
         if not bool(afin.all()):
@@ -731,12 +748,13 @@ def observe(stats: SanityStats, sample: np.ndarray, first_index: int) -> None:
         stats.bad_frames += 1
         if stats.first_bad is None:
             stats.first_bad = f
-        if stats.runs and stats.runs[-1][1] == f - 1:
-            stats.runs[-1][1] = f
-        elif len(stats.runs) < _RUNS_MAX:
-            stats.runs.append([f, f])
-        else:
-            stats.runs_capped = True
+        stats.runs_capped |= _add_run(stats.runs, f)
+    for i in np.flatnonzero(bad_rgb):
+        f = first_index + int(i)
+        stats.rgb_bad_frames += 1
+        if stats.rgb_first_bad is None:
+            stats.rgb_first_bad = f
+        stats.rgb_runs_capped |= _add_run(stats.rgb_runs, f)
     v = rgb[fin]
     if v.size:
         stats.values += int(v.size)
@@ -804,28 +822,38 @@ def label_kind(cfg, name: str | None) -> str | None:
     return None
 
 
-def _runs_text(stats: SanityStats) -> str:
-    parts = [f"{a}" if a == b else f"{a}-{b}" for a, b in stats.runs]
-    return ", ".join(parts) + (" ..." if stats.runs_capped else "")
+def _runs_text(runs: list, capped: bool) -> str:
+    parts = [f"{a}" if a == b else f"{a}-{b}" for a, b in runs]
+    return ", ".join(parts) + (" ..." if capped else "")
 
 
 def sanity_findings(stats: SanityStats, *, cs_in: str, cs_out: str, integer_out: bool, half_out: bool,
-                    format_label: str, cfg=None) -> list[tuple[str, str, str]]:
+                    format_label: str, cfg=None, alpha_written: bool = True) -> list[tuple[str, str, str]]:
     """[(check, level, plain-English text)]; level 'error' = what sanity_guard=error refuses to write, 'warn' =
-    a warning in every mode (C4 is a guess and never blocks)."""
+    a warning in every mode (C4 is a guess and never blocks). alpha_written=False (the format, or channels=RGB,
+    drops alpha): NaN / Inf in alpha alone is not C1, only a one-line note."""
     out: list[tuple[str, str, str]] = []
     out_name = cs_in if cs_out in ("same as input", "same", "") else cs_out
-    if stats.bad_frames or stats.alpha_nonfinite:
+    alpha_bad = stats.alpha_nonfinite if alpha_written else 0
+    if alpha_written:
+        bad, first, runs_txt = stats.bad_frames, stats.first_bad, _runs_text(stats.runs, stats.runs_capped)
+    else:
+        bad, first = stats.rgb_bad_frames, stats.rgb_first_bad
+        runs_txt = _runs_text(stats.rgb_runs, stats.rgb_runs_capped)
+    if bad or alpha_bad:
         kinds = ", ".join(f"{v} {k}" for k, v in (("NaN", stats.nan), ("+Inf", stats.posinf),
-                                                  ("-Inf", stats.neginf), ("alpha NaN/Inf", stats.alpha_nonfinite))
+                                                  ("-Inf", stats.neginf), ("alpha NaN/Inf", alpha_bad))
                           if v)
         where = ("they become black (NaN, -Inf) or white (+Inf) in this " + format_label if integer_out else
                  "they stay NaN / Inf in this " + format_label + " and break comps")
         out.append(("C1", "error",
-                    f"frames {_runs_text(stats)} ({stats.bad_frames} of {stats.frames}, counting from 0) hold NaN / "
-                    f"infinite values in the sampled pixels (first: frame {stats.first_bad}; {kinds}): {where}. Fix "
+                    f"frames {runs_txt} ({bad} of {stats.frames}, counting from 0) hold NaN / "
+                    f"infinite values in the sampled pixels (first: frame {first}; {kinds}): {where}. Fix "
                     "the source (decode the VAE in fp32 or tiled, or fix the node that divides) - the guard does not "
                     "repair pixels."))
+    if not alpha_written and stats.alpha_nonfinite:
+        out.append(("C1", "warn", f"note: alpha holds {stats.alpha_nonfinite} NaN / infinite sampled values; "
+                                  f"{format_label} does not write alpha here, so they do not reach the file."))
     cfg_data = cfg is not None and (is_data(cfg, cs_in) or is_data(cfg, out_name))
     if cfg_data:
         return out                                     # data spaces: only C1
@@ -843,6 +871,10 @@ def sanity_findings(stats: SanityStats, *, cs_in: str, cs_out: str, integer_out:
                     c2_linear_hint = True
                     hint = (f" The frames look scene-linear but are labelled {cs_in}: set colorspace_in to their "
                             "linear space and colorspace_out to a display, or save EXR.")
+                elif label_kind(cfg, out_name) == "display":
+                    hint = (f" colorspace_out is already a display space ({out_name}) and the converted values still "
+                            "leave 0-1: the source is likely brighter than the display range or mislabelled. "
+                            "Tone-map or lower the exposure first, or save EXR to keep them.")
                 else:
                     hint = " Convert to a display space (colorspace_out) or save EXR to keep them."
                 out.append(("C2", "error" if share >= 0.01 else "warn",
@@ -854,7 +886,12 @@ def sanity_findings(stats: SanityStats, *, cs_in: str, cs_out: str, integer_out:
                     f"values up to {max(abs(stats.post_peak), abs(stats.post_low)):.3g} exceed EXR half float (max "
                     f"65504) in {stats.post_over_half} sampled values and will be written as infinity. Use EXR float, "
                     "or scale them down."))
-    if lab == "display" and cls == "scene-linear" and not c2_linear_hint:
+    # C4's scene-linear verdict needs the same gate as C2: small overshoot (sharpening / bicubic ringing, x1.03) on a
+    # display frame is not scene-linear, and colorspace_in=ACEScg would convert it wrongly
+    linear_range = bool(stats.values) and (
+        (stats.above / stats.values > 5e-4 and stats.peak > 1.05)
+        or (stats.below / stats.values > 5e-4 and stats.low < -0.05))
+    if lab == "display" and cls == "scene-linear" and linear_range and not c2_linear_hint:
         out.append(("C4", "warn", f"frames labelled {cs_in} go above 1 / below 0: they look scene-linear. Set "
                                   "colorspace_in to the linear space they were rendered in (e.g. ACEScg)."))
     elif lab == "scene-linear" and cls == "log-like":

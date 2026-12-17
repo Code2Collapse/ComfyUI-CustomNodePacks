@@ -420,7 +420,7 @@ class SaveVideoC2C:
         common = {"handles": trim_rep, "fingerprint": fingerprint, "write_mode": write_mode, "frames_total": n_full}
         if str(write_mode) == "preview first" and str(write_token or "") != fingerprint:
             from .c2c_video.save_encode import write_proxy
-            guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan)
+            guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan, channels)
             if guard is not None:                     # L9.579: the player shows the fault before Write file
                 images = guard.check(images)
             proxy = write_proxy(images, eff_fps, "save_preview_first")
@@ -483,9 +483,13 @@ class SaveVideoC2C:
         # L9.579: sampled sanity check of the frames exactly as they are written (after trim, range, pingpong and the
         # PAR resample). A tensor: every frame now, before a name is reserved or a byte written (error mode raises
         # here). A stream: each chunk as the encoder reads it. Never changes a pixel.
-        guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan)
+        guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan, channels)
         if guard is not None:
-            images = guard.check(images)
+            try:
+                images = guard.check(images)
+            except _SanityError:
+                _remove_proxy(source_proxy)   # L9.579: a refused save leaves no save_source proxy behind
+                raise
 
         _, h, w, _ = images.shape
         naming_eff = effective_naming(str(naming), str(naming_resolved or ""))
@@ -751,17 +755,34 @@ def _remove_partial(path: str) -> None:
         pass
 
 
+def _remove_proxy(proxy: dict | None) -> None:
+    """L9.579: delete a temp proxy write_proxy made for a save that was then refused (temp folder only)."""
+    if not isinstance(proxy, dict) or proxy.get("type") != "temp" or not proxy.get("filename"):
+        return
+    import os
+    try:
+        import folder_paths
+        path = os.path.join(folder_paths.get_temp_directory(), str(proxy.get("subfolder") or ""),
+                            str(proxy["filename"]))
+        if os.path.isfile(path):
+            os.remove(path)
+    except (ImportError, OSError):
+        pass
+
+
 class _SanityGuard:
     """L9.579: the sampled Linear / sRGB sanity guard of one save. Reads samples only; never writes a frame."""
 
     CHUNK = 32
 
-    def __init__(self, mode: str, spec, cs_in: str, cs_out: str, cm_plan) -> None:
+    def __init__(self, mode: str, spec, cs_in: str, cs_out: str, cm_plan, channels: str = "auto") -> None:
         self.mode = mode
         self.spec = spec
         self.cs_in, self.cs_out = cs_in, cs_out
         self.cm = cm_plan.cm if cm_plan is not None else None
         self.integer_out, self.half_out = _sink(spec)
+        # encode_video writes alpha only when the format supports it and channels is not RGB
+        self.alpha_written = bool(spec.supports_alpha) and str(channels or "auto") != "RGB"
         self.stats = CM.SanityStats()
         self.k = 0
         self.seen = 0
@@ -770,8 +791,8 @@ class _SanityGuard:
         self._findings: list | None = None
 
     @classmethod
-    def make(cls, mode: str, spec, cs_in, cs_out, cm_plan) -> "_SanityGuard | None":
-        return None if mode == "off" else cls(mode, spec, str(cs_in or ""), str(cs_out or ""), cm_plan)
+    def make(cls, mode: str, spec, cs_in, cs_out, cm_plan, channels: str = "auto") -> "_SanityGuard | None":
+        return None if mode == "off" else cls(mode, spec, str(cs_in or ""), str(cs_out or ""), cm_plan, channels)
 
     def _observe(self, chunk) -> None:
         import time
@@ -822,7 +843,8 @@ class _SanityGuard:
         if self._findings is None or final:
             self._findings = CM.sanity_findings(
                 self.stats, cs_in=self.cs_in, cs_out=self.cs_out, integer_out=self.integer_out,
-                half_out=self.half_out, format_label=str(self.spec.label), cfg=CM.config())
+                half_out=self.half_out, format_label=str(self.spec.label), cfg=CM.config(),
+                alpha_written=self.alpha_written)
         return self._findings
 
     def messages(self) -> list[str]:
