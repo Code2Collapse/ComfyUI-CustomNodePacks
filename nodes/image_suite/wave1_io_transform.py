@@ -338,7 +338,7 @@ class ImageCropRotatePadC2C:
                 "fill_mode": (FILL_MODES, {"default": "edge_extend"}),
                 "fill_color": ("STRING", {"default": "#000000"}),
                 "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
-                "clamp": ("BOOLEAN", {"default": True, "tooltip": "Clamp output to [0, 1] (disable for HDR > 1.0)."}),
+                "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves 32-bit float HDR > 1.0)."}),
             },
             "optional": {
                 "mask": ("MASK",),
@@ -395,9 +395,9 @@ class ImageResizeC2C:
                 "height": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]}}),
                 "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 64.0, "step": 0.05, "c2c_show_if": {"mode": ["megapixels"]}}),
                 "scale_by": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05, "c2c_show_if": {"mode": ["scale_by"]}}),
-                "interpolation": (INTERP_MODES, {"default": "lanczos"}),
+                "interpolation": (INTERP_MODES, {"default": "lanczos4", "tooltip": "Pure 32-bit float Nuke Reformat filter (lanczos4, lanczos6, keys, mitchell, cubic, simon, rifman, box, impulse)."}),
                 "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
-                "clamp": ("BOOLEAN", {"default": True, "tooltip": "Clamp output to [0, 1] (disable to preserve HDR > 1.0)."}),
+                "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves 32-bit float HDR > 1.0)."}),
             },
             "optional": {
                 "mask": ("MASK",),

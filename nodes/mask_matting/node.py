@@ -1905,8 +1905,11 @@ class MaskOpsMEC:
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
             + _parts_sapiens2.ALL_NAMES                               # L9.560: read only by the finishing pass
-        if not _parts_sapiens2.is_off(part_layers) and str(part_select or "").strip():  # fail fast before 2m matte run
-            _parts_sapiens2.parse_select(part_select)
+        if not _parts_sapiens2.is_off(part_layers):                   # fail fast before 2m matte run
+            _sel_ids, _keep_oth = _parts_sapiens2.parse_select(part_select)
+            if str(part_apply or "layers only") != "cut alpha to selection" or str(cryptomatte_path or "").strip():
+                _parts_sapiens2._check_memory(len(_sel_ids) + (1 if _keep_oth else 0),
+                                              int(image.shape[0]), int(image.shape[1]), int(image.shape[2]))
         if not _parts_sapiens2.geo_is_off(geometry_layers):           # L9.560 slice 2: fail before the matte run
             _parts_sapiens2.check_geometry_args(geometry_layers, geometry_model, cryptomatte_path or "")
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None

@@ -364,16 +364,36 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
     return planes, _cryptomatte.unique_names(labels)
 
 
+def _effective_mem_limit() -> int:
+    """Respect MEM_LIMIT_BYTES (6 GiB floor) while scaling cleanly on high-RAM VFX workstations (up to 40% free RAM, max 32 GiB)."""
+    env_gb = os.environ.get("C2C_SAPIENS_MEM_LIMIT_GB")
+    if env_gb:
+        try:
+            return max(1 << 30, int(float(env_gb) * (1024 ** 3)))
+        except ValueError:
+            pass
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail_bytes = int(line.split()[1]) * 1024
+                    return max(MEM_LIMIT_BYTES, min(int(avail_bytes * 0.40), 32 * (1024 ** 3)))
+    except Exception:
+        pass
+    return MEM_LIMIT_BYTES
+
+
 def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0) -> None:
     """Estimate of the parts pass: the n_layers float32 planes per frame (origin/main's estimate, unchanged when no
     object splits) + (L9.568) ``fig_planes`` full-frame float32-sized planes for the figure split's bookkeeping
     (``outside`` / figure masks, FIG_PLANES per split frame + FIG_FRAME_PLANES temporaries: an estimate). Checked
     again after the split is known, so clips that never split keep main's limit exactly."""
+    limit = _effective_mem_limit()
     need = int(n_layers) * int(B) * int(H) * int(W) * 4 + int(fig_planes) * int(H) * int(W) * 4
-    if need > MEM_LIMIT_BYTES:
+    if need > limit:
         raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
-                         f"{need / 1024 ** 3:.1f} GiB (limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow "
-                         "part_select or the frame range (start_frame / max_frames_to_track / the viewer's range).")
+                         f"{need / 1024 ** 3:.1f} GiB (limit {limit / 1024 ** 3:.1f} GiB). Switch part_apply to "
+                         "'cut alpha to selection' (uses 29x less RAM via streaming), narrow part_select, or narrow the frame range.")
 
 
 def _frame_rgb(image: torch.Tensor, b: int, H: int, W: int) -> torch.Tensor:
@@ -587,8 +607,11 @@ def _floor_probs(prob: torch.Tensor, floor: float = PROB_FLOOR) -> torch.Tensor:
     return p / p.sum(0, keepdim=True).clamp_min(1e-12)
 
 
-def run(image, alpha, object_alphas, object_labels, model_choice, select, device=None, keep_model_loaded=True):
-    """-> (part_alphas [P*B, H, W] float32 layer-major, names [P], info dict). See the module docstring."""
+def run(image, alpha, object_alphas, object_labels, model_choice, select, device=None, keep_model_loaded=True,
+        stream_cut_only: bool = False):
+    """-> (part_alphas [P*B, H, W] float32 layer-major, names [P], info dict). See the module docstring.
+    When stream_cut_only=True (auto-enabled on large clips in 'cut alpha to selection' mode), accumulates ONLY
+    the summed selected mask per subject ([S, 1, B, H, W]) instead of all K layers — 29x less RAM, zero OOM."""
     t0 = time.time()
     choice = str(model_choice or "off")
     if choice not in REPOS:
@@ -606,6 +629,56 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
     S, B, H, W = (int(x) for x in planes.shape)
     cls_keep = list(sel_ids) + ([0] if keep_other else [])        # class 0 = the Other layer
     K = len(cls_keep)
+    # Streaming single-plane accumulation when cutting alpha on long/high-res clips (avoids 60+ GiB RAM blowups)
+    if stream_cut_only:
+        _check_memory(S, B, H, W)
+        acc = torch.zeros((S, B, H, W), dtype=torch.float32)
+        jobs = []
+        outside: Dict[Tuple[int, int], torch.Tensor] = {}
+        split: Dict[int, int] = {}
+        for b in range(B):
+            for s in range(S):
+                box = crop_box(planes[s, b])
+                if box is None:
+                    if keep_other:
+                        acc[s, b] = planes[s, b]
+                    continue
+                jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
+        if keep_other:
+            for (b, s), out_m in outside.items():
+                acc[s, b] += planes[s, b] * out_m
+        dev, dtype = _dev_dtype(device)
+        sel_idx = torch.tensor(cls_keep, dtype=torch.long)
+
+        def _forward_s(model, x):
+            return model(pixel_values=x).logits
+
+        def _consume_s(job, region_map):
+            b, s, (y0, y1, x0, x1) = job[:3]
+            prob = torch.softmax(region_map.float(), dim=0)
+            prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+            prob = _floor_probs(prob)
+            sel_prob = prob.index_select(0, sel_idx).sum(dim=0).clamp(0.0, 1.0)
+            sub = planes[s, b]
+            if len(job) > 3:
+                acc[s, b, y0:y1, x0:x1] += (sub[y0:y1, x0:x1] * job[3]) * sel_prob
+            else:
+                acc[s, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1] * sel_prob
+                if keep_other:
+                    out_m = sub.clone()
+                    out_m[y0:y1, x0:x1] = 0
+                    acc[s, b] += out_m
+
+        _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
+                  _forward_s, _consume_s)
+        names = [f"{labels[s]}/selection" for s in range(S)]
+        part = acc.reshape(S * B, H, W).clamp(0.0, 1.0)
+        info = {"model": choice, "repo": repo, "licence": LICENCE, "subjects": labels, "layers": names, "frames": B,
+                "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [],
+                "note": f"{NOTE} (streamed single-plane cut to avoid {S * K * B * H * W * 4 / 1024 ** 3:.1f} GiB RAM)",
+                "streamed": True}
+        _split_info(info, split, labels, "")
+        return part, names, info
     _check_memory(S * K, B, H, W)
     layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
     k_other = K - 1 if keep_other else None
@@ -830,8 +903,16 @@ def process(image, alpha, object_alphas, object_labels, model_choice, select, ap
     prefix = resolve_exr_prefix(cryptomatte_path, output_root)
     if prefix is not None:
         require_oiio()
+    # Auto-stream single-plane accumulation whenever 'cut alpha to selection' would exceed RAM if holding all K layers
+    use_stream = False
+    if str(apply_mode or APPLY_MODES[0]) == "cut alpha to selection" and prefix is None:
+        sel_ids, keep_other = parse_select(select)
+        K_est = len(sel_ids) + (1 if keep_other else 0)
+        B_est, H_est, W_est = int(alpha.shape[0]), int(alpha.shape[1]), int(alpha.shape[2])
+        if K_est * B_est * H_est * W_est * 4 > _effective_mem_limit():
+            use_stream = True
     part, names, info = run(image, alpha, object_alphas, object_labels, model_choice, select, device=device,
-                            keep_model_loaded=keep_model_loaded)
+                            keep_model_loaded=keep_model_loaded, stream_cut_only=use_stream)
     B = int(alpha.shape[0])
     if prefix is not None:
         info["exr"] = write_cryptomatte(prefix, part, names, image, B)

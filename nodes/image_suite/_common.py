@@ -40,7 +40,22 @@ except Exception:  # pragma: no cover
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".exr", ".jxl")
 FILL_MODES = ["edge_extend", "reflect", "mirror", "black", "white", "constant_color", "noise"]
 RESIZE_MODES = ["fit", "cover", "exact", "megapixels", "scale_by"]
-INTERP_MODES = ["lanczos", "bicubic", "bilinear", "area", "nearest"]
+INTERP_MODES = [
+    "lanczos4",
+    "lanczos6",
+    "keys",
+    "mitchell",
+    "cubic",
+    "simon",
+    "rifman",
+    "box",
+    "impulse",
+    "lanczos",
+    "bicubic",
+    "bilinear",
+    "area",
+    "nearest",
+]
 DIVISIBLE_OPTIONS = [1, 8, 16, 32, 64]
 
 
@@ -591,17 +606,119 @@ def undo_crop_rotate_pad(
     return orig, blend_mask, info
 
 
-def _lanczos_resize_np(arr_hwc: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
-    """Float32-safe Lanczos resize (preserves >1.0 HDR values via OpenCV INTER_LANCZOS4)."""
-    if cv2 is not None:
-        out = cv2.resize(arr_hwc, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
-        if out.ndim == 2:
-            out = out[:, :, None]
-        return out.astype(np.float32, copy=False)
-    # Fallback to torch bicubic if cv2 is unavailable
-    t = torch.from_numpy(arr_hwc).permute(2, 0, 1).unsqueeze(0).float()
-    r = F.interpolate(t, size=(target_h, target_w), mode="bicubic", align_corners=False, antialias=True)
-    return r[0].permute(1, 2, 0).numpy()
+def _nuke_kernel_weights(x: torch.Tensor, filt: str) -> torch.Tensor:
+    """Exact Nuke Reformat 1D filter kernels evaluated in pure 32-bit float (preserves HDR > 1.0)."""
+    ax = x.abs()
+    if filt in ("lanczos4", "lanczos"):
+        a = 4.0
+        pi_x = ax * math.pi
+        sinc = torch.where(ax < 1e-6, torch.ones_like(ax), torch.sin(pi_x) / pi_x.clamp_min(1e-6))
+        win = torch.where(ax < 1e-6, torch.ones_like(ax), torch.sin(pi_x / a) / (pi_x / a).clamp_min(1e-6))
+        return torch.where(ax < a, sinc * win, torch.zeros_like(ax))
+    if filt == "lanczos6":
+        a = 6.0
+        pi_x = ax * math.pi
+        sinc = torch.where(ax < 1e-6, torch.ones_like(ax), torch.sin(pi_x) / pi_x.clamp_min(1e-6))
+        win = torch.where(ax < 1e-6, torch.ones_like(ax), torch.sin(pi_x / a) / (pi_x / a).clamp_min(1e-6))
+        return torch.where(ax < a, sinc * win, torch.zeros_like(ax))
+    if filt in ("keys", "bicubic"):
+        # Nuke Keys cubic (Catmull-Rom, a = -0.5)
+        w1 = (1.5 * ax - 2.5) * ax * ax + 1.0
+        w2 = ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0
+        return torch.where(ax < 1.0, w1, torch.where(ax < 2.0, w2, torch.zeros_like(ax)))
+    if filt == "mitchell":
+        # Mitchell-Netravali (B=1/3, C=1/3)
+        B, C = 1.0 / 3.0, 1.0 / 3.0
+        w1 = ((12.0 - 9.0 * B - 6.0 * C) * ax ** 3 + (-18.0 + 12.0 * B + 6.0 * C) * ax ** 2 + (6.0 - 2.0 * B)) / 6.0
+        w2 = ((-B - 6.0 * C) * ax ** 3 + (6.0 * B + 30.0 * C) * ax ** 2 + (-12.0 * B - 48.0 * C) * ax + (8.0 * B + 24.0 * C)) / 6.0
+        return torch.where(ax < 1.0, w1, torch.where(ax < 2.0, w2, torch.zeros_like(ax)))
+    if filt == "cubic":
+        # Nuke Cubic B-spline (B=1, C=0) — zero ringing
+        w1 = (3.0 * ax ** 3 - 6.0 * ax ** 2 + 4.0) / 6.0
+        w2 = ((2.0 - ax).clamp_min(0.0) ** 3) / 6.0
+        return torch.where(ax < 1.0, w1, torch.where(ax < 2.0, w2, torch.zeros_like(ax)))
+    if filt == "simon":
+        # Nuke Simon (crisp cubic, a = -0.75)
+        w1 = (1.25 * ax - 2.25) * ax * ax + 1.0
+        w2 = ((-0.75 * ax + 3.75) * ax - 6.0) * ax + 3.0
+        return torch.where(ax < 1.0, w1, torch.where(ax < 2.0, w2, torch.zeros_like(ax)))
+    if filt == "rifman":
+        # Nuke Rifman (a = -1.0)
+        w1 = (ax - 2.0) * ax * ax + 1.0
+        w2 = ((-ax + 5.0) * ax - 8.0) * ax + 4.0
+        return torch.where(ax < 1.0, w1, torch.where(ax < 2.0, w2, torch.zeros_like(ax)))
+    if filt in ("box", "area"):
+        return (ax <= 0.5).to(ax.dtype)
+    if filt in ("triangle", "bilinear"):
+        return (1.0 - ax).clamp_min(0.0)
+    # impulse / nearest
+    return (ax < 0.5).to(ax.dtype)
+
+
+def _nuke_filter_radius(filt: str) -> float:
+    if filt == "lanczos6":
+        return 6.0
+    if filt in ("lanczos4", "lanczos"):
+        return 4.0
+    if filt in ("keys", "bicubic", "mitchell", "cubic", "simon", "rifman"):
+        return 2.0
+    if filt in ("triangle", "bilinear"):
+        return 1.0
+    return 0.5
+
+
+def _resample_1d_f32(x: torch.Tensor, dst_len: int, dim: int, filt: str) -> torch.Tensor:
+    """Separable 1D Nuke-methodology resampling in pure 32-bit float with exact antialiasing on downscale."""
+    src_len = x.shape[dim]
+    if src_len == dst_len:
+        return x
+    device = x.device
+    scale = float(dst_len) / float(src_len)
+    if filt in ("impulse", "nearest"):
+        coords = ((torch.arange(dst_len, device=device, dtype=torch.float32) + 0.5) / scale - 0.5).round().long().clamp(0, src_len - 1)
+        return x.index_select(dim, coords)
+
+    inv_scale = max(1.0, 1.0 / scale)  # Nuke antialiasing: widen filter support proportionally on downscale
+    base_r = _nuke_filter_radius(filt)
+    support = base_r * inv_scale
+    k_rad = int(math.ceil(support))
+
+    centers = (torch.arange(dst_len, device=device, dtype=torch.float32) + 0.5) / scale - 0.5  # [dst_len]
+    left = torch.floor(centers).long() - k_rad  # [dst_len]
+    taps = 2 * k_rad + 2
+    offsets = torch.arange(taps, device=device, dtype=torch.long)  # [taps]
+    idx = (left.unsqueeze(1) + offsets.unsqueeze(0)).clamp(0, src_len - 1)  # [dst_len, taps]
+    dist = (idx.float() - centers.unsqueeze(1)) / inv_scale  # [dst_len, taps]
+    w = _nuke_kernel_weights(dist, filt)
+    w_sum = w.sum(dim=1, keepdim=True)
+    w = torch.where(w_sum.abs() > 1e-8, w / w_sum.clamp_min(1e-8), torch.zeros_like(w))  # [dst_len, taps]
+
+    # Build sparse-friendly gather + weighted sum along dim (pure float32, works on GPU & CPU)
+    # Move target dim to last, gather [..., dst_len, taps], contract with w
+    perm = list(range(x.ndim))
+    perm[dim], perm[-1] = perm[-1], perm[dim]
+    xt = x.permute(*perm).contiguous()  # [..., src_len]
+    orig_prefix = xt.shape[:-1]
+    flat = xt.reshape(-1, src_len)  # [N, src_len]
+    # Process in chunks to keep peak memory tiny even on 4K video batches
+    out_chunks = []
+    chunk_n = max(1, min(flat.shape[0], 2048))
+    for i0 in range(0, flat.shape[0], chunk_n):
+        c_slice = flat[i0:i0 + chunk_n]  # [nc, src_len]
+        gathered = c_slice[:, idx]       # [nc, dst_len, taps]
+        out_chunks.append((gathered * w.unsqueeze(0)).sum(dim=-1))
+    out_flat = torch.cat(out_chunks, dim=0).reshape(*orig_prefix, dst_len)
+    return out_flat.permute(*perm).contiguous()
+
+
+def nuke_resize_bchw(x_bchw: torch.Tensor, target_h: int, target_w: int, filt: str = "lanczos4") -> torch.Tensor:
+    """Pure 32-bit float Nuke Reformat 2D separable resampling (zero 8-bit quantization, HDR >1.0 safe)."""
+    out = x_bchw.float()
+    if out.shape[3] != target_w:
+        out = _resample_1d_f32(out, target_w, dim=3, filt=filt)
+    if out.shape[2] != target_h:
+        out = _resample_1d_f32(out, target_h, dim=2, filt=filt)
+    return out
 
 
 def resize_image_batch(
@@ -611,12 +728,12 @@ def resize_image_batch(
     height: int = 1024,
     megapixels: float = 1.0,
     scale_by: float = 1.0,
-    interpolation: str = "lanczos",
+    interpolation: str = "lanczos4",
     divisible_by: int = 16,
-    clamp: bool = True,
+    clamp: bool = False,
     mask: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, int, int]:
-    """HDR/float32-safe batch resize with fit/cover/exact/megapixels/scale_by & divisible grid."""
+    """Pure 32-bit float Nuke-methodology batch resize with fit/cover/exact/megapixels/scale_by & divisible grid."""
     b, src_h, src_w, c = images.shape
     div = max(1, int(divisible_by or 1))
     tw, th = max(1, int(width)), max(1, int(height))
@@ -638,8 +755,7 @@ def resize_image_batch(
     else:
         raise ValueError(f"ImageResizeC2C: unknown mode {mode!r}")
 
-    # Cover mode: center-crop source aspect to target aspect before resizing
-    work_img = images
+    work_img = images.float()
     work_mask = mask
     if mode == "cover":
         target_ar = out_w / float(out_h)
@@ -658,19 +774,12 @@ def resize_image_batch(
                 if work_mask is not None:
                     work_mask = work_mask[:, y0:y0 + new_h, :]
 
-    if interpolation == "lanczos":
-        frames = []
-        for i in range(b):
-            check_interrupt()
-            frames.append(_lanczos_resize_np(work_img[i].detach().cpu().numpy(), out_w, out_h))
-        out_img = torch.from_numpy(np.stack(frames, axis=0)).to(device=images.device, dtype=torch.float32)
-    else:
-        x = work_img.permute(0, 3, 1, 2).contiguous().float()
-        kw: Dict[str, Any] = {"size": (out_h, out_w), "mode": interpolation}
-        if interpolation in ("bicubic", "bilinear"):
-            kw["align_corners"] = False
-            kw["antialias"] = True
-        out_img = F.interpolate(x, **kw).permute(0, 2, 3, 1).contiguous()
+    frames_out = []
+    for i in range(b):
+        check_interrupt()
+        x1 = work_img[i:i + 1].permute(0, 3, 1, 2).contiguous()
+        frames_out.append(nuke_resize_bchw(x1, out_h, out_w, filt=interpolation).permute(0, 2, 3, 1))
+    out_img = torch.cat(frames_out, dim=0).contiguous()
 
     if clamp:
         out_img = out_img.clamp(0.0, 1.0)
@@ -681,11 +790,8 @@ def resize_image_batch(
             m = m.unsqueeze(0)
         if m.shape[0] == 1 and b > 1:
             m = m.expand(b, -1, -1)
-        m_mode = "nearest" if interpolation == "nearest" else "bilinear"
-        m_kw: Dict[str, Any] = {"size": (out_h, out_w), "mode": m_mode}
-        if m_mode == "bilinear":
-            m_kw["align_corners"] = False
-        out_mask = F.interpolate(m.unsqueeze(1), **m_kw).squeeze(1).clamp(0.0, 1.0).contiguous()
+        m_filt = "impulse" if interpolation in ("impulse", "nearest") else "keys"
+        out_mask = nuke_resize_bchw(m.unsqueeze(1), out_h, out_w, filt=m_filt).squeeze(1).clamp(0.0, 1.0).contiguous()
     else:
         out_mask = torch.zeros((b, out_h, out_w), dtype=torch.float32, device=images.device)
 

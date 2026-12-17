@@ -237,12 +237,27 @@ def _run_lama_patch(model: Any, img_hwc: np.ndarray, mask_hw: np.ndarray, device
 
 
 def _fallback_cv2_inpaint(img_hwc: np.ndarray, mask_hw: np.ndarray, radius: int = 5) -> np.ndarray:
-    if cv2 is None:
-        return img_hwc[:, :, :3].copy()
-    u8 = np.round(np.clip(img_hwc[:, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
-    m8 = (mask_hw >= 0.5).astype(np.uint8) * 255
-    bgr = cv2.inpaint(u8[:, :, ::-1], m8, max(3, int(radius)), cv2.INPAINT_TELEA)
-    return (bgr[:, :, ::-1].astype(np.float32) / 255.0)
+    """Pure 32-bit float multi-scale normalized convolution fill (zero 8-bit conversion; preserves HDR > 1.0)."""
+    rgb = img_hwc[:, :, :3].astype(np.float32, copy=True)
+    known = (mask_hw < 0.5).astype(np.float32)
+    if known.min() > 0.5 or known.max() < 0.5:
+        return rgb
+    # Multi-scale pull-push pyramid in pure float32 (zero uint8 quantization)
+    val = torch.from_numpy(rgb * known[:, :, None]).permute(2, 0, 1).unsqueeze(0).float()
+    wgt = torch.from_numpy(known).unsqueeze(0).unsqueeze(0).float()
+    pyr_v, pyr_w = [val], [wgt]
+    cur_v, cur_w = val, wgt
+    while max(cur_v.shape[2], cur_v.shape[3]) > 1 and float(cur_w.min()) < 1e-4:
+        cur_v = F.avg_pool2d(cur_v, 2, stride=2, ceil_mode=True)
+        cur_w = F.avg_pool2d(cur_w, 2, stride=2, ceil_mode=True)
+        pyr_v.append(cur_v)
+        pyr_w.append(cur_w)
+    fill = pyr_v[-1] / pyr_w[-1].clamp_min(1e-6)
+    for lvl in range(len(pyr_v) - 2, -1, -1):
+        up = F.interpolate(fill, size=pyr_v[lvl].shape[2:], mode="bilinear", align_corners=False)
+        lv_w = pyr_w[lvl]
+        fill = pyr_v[lvl] + up * (1.0 - lv_w)
+    return fill[0].permute(1, 2, 0).numpy().astype(np.float32, copy=False)
 
 
 class LaMaInpaintC2C:

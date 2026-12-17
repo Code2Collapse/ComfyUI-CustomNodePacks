@@ -52,10 +52,11 @@ def _prep_mask(mask: Optional[torch.Tensor], b: int, h: int, w: int, device: tor
     return m.clamp(0.0, 1.0)
 
 
-def _to_gray_u8(hwc: np.ndarray) -> np.ndarray:
-    c = np.clip(hwc[:, :, :3], 0.0, 1.0)
-    g = 0.2126 * c[:, :, 0] + 0.7152 * c[:, :, 1] + 0.0722 * c[:, :, 2]
-    return np.round(g * 255.0).astype(np.uint8)
+def _to_luma_f32(hwc: np.ndarray) -> np.ndarray:
+    """Pure 32-bit float Rec.709 luminance (zero 8-bit quantization; HDR-safe log-compressed for ECC)."""
+    rgb = np.maximum(hwc[:, :, :3].astype(np.float32, copy=False), 0.0)
+    luma = 0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]
+    return np.log1p(luma).astype(np.float32, copy=False)
 
 
 def _gaussian_blur_bchw(x: torch.Tensor, radius: float) -> torch.Tensor:
@@ -152,8 +153,8 @@ class RealignToSourceC2C:
             ed_np = ed_b[i].detach().cpu().numpy().astype(np.float32)
             src_np = src_b[i].detach().cpu().numpy().astype(np.float32)
 
-            src_g = _to_gray_u8(src_np)
-            ed_g = _to_gray_u8(ed_np)
+            src_g = _to_luma_f32(src_np)
+            ed_g = _to_luma_f32(ed_np)
             if scale_est < 0.999:
                 src_g_s = cv2.resize(src_g, (est_w, est_h), interpolation=cv2.INTER_AREA)
                 ed_g_s = cv2.resize(ed_g, (est_w, est_h), interpolation=cv2.INTER_AREA)
