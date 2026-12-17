@@ -207,8 +207,16 @@ function barHeight(node, width) {
     const est = 2 * PAD_Y + rows * CHIP_H + (rows - 1) * GAP;
     const barEl = node.widgets?.find((x) => x.name === BAR)?.element;
     if (barEl && barEl.isConnected && barEl.clientWidth > 20) {
-        const measured = Math.ceil(barEl.scrollHeight || 0);
-        if (measured > est) return measured;
+        // Measure from children (NEVER barEl.scrollHeight: ComfyUI stretches barEl to the slot height -> infinite growth loop!)
+        let contentBottom = 0;
+        for (const ch of barEl.children) {
+            const b = (ch.offsetTop || 0) + (ch.offsetHeight || 0);
+            if (b > contentBottom) contentBottom = b;
+        }
+        if (contentBottom > 0) {
+            const measured = Math.ceil(contentBottom + PAD_Y + 2);
+            if (measured > est) return measured;
+        }
     }
     return est;
 }
