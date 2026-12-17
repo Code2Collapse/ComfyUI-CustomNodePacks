@@ -674,7 +674,8 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 if (!first || !node.__c2cFromWorkflow) {
                     try {
                         const floor = node.computeSize()[1];
-                        const want = first ? floor : Math.max(floor, node.size[1] + change);
+                        // Never add +change on top of node.size[1] when growing (layout/fitNode already sized to floor -> prevented additive double-count growth!)
+                        const want = first ? floor : (change > 0 ? Math.max(floor, node.size[1]) : Math.max(floor, node.size[1] + change));
                         node.setSize([Math.max(node.size[0], minWidth), want]);
                     } catch (_e) { /* cosmetic */ }
                 }

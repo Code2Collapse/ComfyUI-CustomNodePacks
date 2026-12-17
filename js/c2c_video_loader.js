@@ -373,6 +373,9 @@ function mountLoaderWidget(node, cfg) {
     const nodeWidth = () => node.size?.[0] || 340;
     const getReserved = (w) => reservedHeight(w || nodeWidth(), cfg.hasPreview, aspect, ui);
     const fitNode = () => requestAnimationFrame(() => {
+        if (node.__c2cCard && !node.__c2cCard.disposed) {
+            try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+        }
         const need = node.computeSize?.();
         if (!need || !node.setSize) return;
         node.setSize([node.size[0], need[1]]);
@@ -758,6 +761,9 @@ function hideCorePreview(node) {
     if (!w.__c2cHidden) {
         w.__c2cHidden = true;
         setHidden(w, true);
+        if (node.__c2cCard && !node.__c2cCard.disposed) {
+            try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+        }
         const need = node.computeSize?.();
         if (need) node.setSize([node.size[0], need[1]]);
         node.setDirtyCanvas?.(true, true);
