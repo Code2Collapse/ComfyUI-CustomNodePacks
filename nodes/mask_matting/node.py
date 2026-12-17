@@ -1029,6 +1029,13 @@ def _ready_segmenters() -> set:
         return {k for k, c in all_segmenters().items() if getattr(c, "STATUS", "ready") == "ready"}
 
 
+def _text_capable_segmenters() -> List[str]:
+    """L9.592: segmenter keys that take a text prompt on their own (``"text"`` in SUPPORTS_MODES): SAM 3.1, SAM 3,
+    Grounding-DINO, LocateAnything, MultiMatte. SeC is NOT one - it tracks from a point, box or mask on one frame and
+    raises on text alone (video_backend.SeCSegmenter.segment)."""
+    return [k for k, c in all_segmenters().items() if "text" in (getattr(c, "SUPPORTS_MODES", None) or ())]
+
+
 def _neg_bbox_exclusion(box, alpha: torch.Tensor, coarse) -> Optional[torch.Tensor]:
     """Exclusion matte N for a negative box (audit M-01): inside the box, everything the segmenter left OUT of its
     mask (N = 1 - coarse, soft); outside the box nothing. Without a usable coarse mask the whole box is excluded.
@@ -2096,8 +2103,9 @@ class MaskOpsMEC:
                 ex = self._execute_main(**k2)
             except Exception as exc:  # noqa: BLE001 - say which pass failed, keep the cause
                 raise RuntimeError(f"MaskOpsMEC pass 2 (Protect / Subtract) could not segment {text!r} with "
-                                   f"segmenter {kw.get('segmenter')!r}: {exc}. Use a text-capable segmenter "
-                                   f"(SAM 3.1 / SeC) or wire exclude_mask.") from exc
+                                   f"segmenter {kw.get('segmenter')!r}: {exc}. Use a segmenter that takes a text "
+                                   f"prompt ({', '.join(_text_capable_segmenters())}) or wire exclude_mask. SeC "
+                                   f"cannot start from text (it needs a point or a box).") from exc
             finally:
                 self._w2 = saved
             idx = _four_step.parse_indices(four.get("exclude_indices"))
