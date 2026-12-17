@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import List, Optional, Tuple
 
 import cv2
@@ -668,12 +669,311 @@ class VFXElementCompositeProC2C:
         return (out, full_alpha, report)
 
 
+_ANATOMY_REGIONS = [
+    "simian_muzzle_nose (Hanuman / Ape / Wukong)",
+    "mouth_and_jaw",
+    "nose_only",
+    "full_face_keep_eyes",
+    "full_face",
+    "custom_mask",
+]
+
+_CACHED_FP_DET = None
+
+
+def _find_facepoints_dir() -> Optional[str]:
+    candidates: List[str] = []
+    try:
+        import folder_paths  # type: ignore
+        for p in folder_paths.get_folder_paths("facepoints"):
+            candidates.append(p)
+        candidates.append(os.path.join(folder_paths.models_dir, "facepoints"))
+    except Exception:
+        pass
+    candidates.extend([
+        "/home/alchemy/Desktop/ComfyUI/comfyui/models/facepoints",
+        "/mnt/data/comfyui-models/facepoints",
+    ])
+    for root in candidates:
+        if not root or not os.path.isdir(root):
+            continue
+        if os.path.isfile(os.path.join(root, "config.json")):
+            return root
+        for sub in sorted(os.listdir(root)):
+            sp = os.path.join(root, sub)
+            if os.path.isdir(sp) and os.path.isfile(os.path.join(sp, "config.json")):
+                return sp
+    return None
+
+
+def _get_fp_detector():
+    global _CACHED_FP_DET
+    if _CACHED_FP_DET is not None:
+        return _CACHED_FP_DET
+    fp_dir = _find_facepoints_dir()
+    if fp_dir is None:
+        return None
+    try:
+        from .facepoints_engine.detect import Detector
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        _CACHED_FP_DET = Detector(fp_dir, device=dev)
+        return _CACHED_FP_DET
+    except Exception:
+        return None
+
+
+def _detect_68_on_crop(det, rgb_u8: np.ndarray) -> Optional[np.ndarray]:
+    if det is None:
+        return None
+    from .facepoints_engine.detect import square_box
+    h, w = rgb_u8.shape[:2]
+    bgr = rgb_u8[:, :, ::-1].copy()
+    box = square_box(w * 0.12, h * 0.10, w * 0.76, h * 0.76, factor=1.15)
+    out = det.detect(bgr, box, passes=3)
+    for key in ("300w", "68", "pts68"):
+        v = out.get(key)
+        if isinstance(v, np.ndarray) and v.shape == (68, 2):
+            return v.astype(np.float32)
+    for v in out.values():
+        if isinstance(v, np.ndarray) and v.shape == (68, 2):
+            return v.astype(np.float32)
+    return None
+
+
+class VFXAnatomyAlignGuideC2C:
+    """
+    Production 68-Landmark Pin-to-Pin Reference Anatomy Alignment & Laplacian Pre-Composite Guide.
+
+    Solves the #1 failure mode of text-prompted creature/face/mouth swaps (Hanuman, Planet of the Apes,
+    Black Myth Wukong, prosthetics, de-aging): aligns the reference's EXACT 3D facial/muzzle geometry
+    onto the actor's eyes/brows/head pose using Facepoints 68 landmarks, pre-grades the reference into
+    the plate's cinema lighting & skin tone in LAB space, and fuses via a 6-level Laplacian pyramid
+    with strict eye/brow/forehead-tilak protection.
+
+    Wire `anatomy_guide` -> MiniMax H3 Image (<Picture 1>) or Qwen Image 2.1 (<image1> + img2img denoise 0.58-0.70),
+    and wire `anatomy_mask` + `eye_protect_mask` -> VFXElementCompositeProC2C for full-res seamless stitching.
+    """
+
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "MASK", "STRING")
+    RETURN_NAMES = ("anatomy_guide", "anatomy_mask", "ref_aligned", "eye_protect_mask", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "plate_crop": ("IMAGE", {"tooltip": "Cropped actor plate (e.g. 1280x1280 from VFXElementReplacePrepC2C)."}),
+                "ref_crop": ("IMAGE", {"tooltip": "Cropped reference face/creature image (e.g. Hanuman / Ape / Wukong ref_crop)."}),
+                "region_preset": (_ANATOMY_REGIONS, {
+                    "default": "simian_muzzle_nose (Hanuman / Ape / Wukong)",
+                    "tooltip": "Anatomical region to transfer pin-to-pin from ref_crop onto plate_crop.",
+                }),
+                "align_mode": (["similarity (eyes+brow+bridge)", "affine (full 2D perspective)"], {
+                    "default": "similarity (eyes+brow+bridge)",
+                    "tooltip": "similarity preserves exact ref muzzle proportions without skewing; affine adapts to stronger head yaw differences.",
+                }),
+                "mask_expand_ipd": ("FLOAT", {
+                    "default": 0.10, "min": -0.20, "max": 0.60, "step": 0.02,
+                    "tooltip": "Anatomical mask dilation in units of Inter-Pupillary Distance (IPD).",
+                }),
+                "mask_feather_ipd": ("FLOAT", {
+                    "default": 0.10, "min": 0.01, "max": 0.40, "step": 0.01,
+                    "tooltip": "Pre-composite feather width in units of IPD.",
+                }),
+                "protect_eyes_and_tilak": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Strictly protect eyes, eyelids, eyebrows, and forehead tilak/marks from any warp bleed.",
+                }),
+                "color_pregrade_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Pre-grade aligned reference into plate's LAB skin tone & cinema lighting while keeping 3D muzzle shading contrast.",
+                }),
+                "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1}),
+            },
+            "optional": {
+                "custom_region_mask": ("MASK", {"tooltip": "Used when region_preset = custom_mask (or unioned if provided)."}),
+            },
+        }
+
+    def execute(
+        self,
+        plate_crop: torch.Tensor,
+        ref_crop: torch.Tensor,
+        region_preset: str = "simian_muzzle_nose (Hanuman / Ape / Wukong)",
+        align_mode: str = "similarity (eyes+brow+bridge)",
+        mask_expand_ipd: float = 0.10,
+        mask_feather_ipd: float = 0.10,
+        protect_eyes_and_tilak: bool = True,
+        color_pregrade_strength: float = 1.0,
+        pyramid_levels: int = 6,
+        custom_region_mask: Optional[torch.Tensor] = None,
+    ):
+        b, h, w = int(plate_crop.shape[0]), int(plate_crop.shape[1]), int(plate_crop.shape[2])
+        ref0 = ref_crop[:1, ..., :3].float()
+        if tuple(ref0.shape[1:3]) != (h, w):
+            ref0 = _lanczos_resize_nchw(ref0.movedim(-1, 1), w, h).movedim(1, -1)
+        ref_u8 = (ref0[0].detach().cpu().numpy() * 255.0).clip(0, 255).round().astype(np.uint8)
+
+        det = _get_fp_detector()
+        r68 = _detect_68_on_crop(det, ref_u8)
+
+        guides: List[torch.Tensor] = []
+        masks_out: List[torch.Tensor] = []
+        refs_aligned: List[torch.Tensor] = []
+        eye_prots_out: List[torch.Tensor] = []
+        frame_stats: List[dict] = []
+
+        anchor_idx = list(range(36, 48)) + list(range(17, 27)) + [27, 28]
+
+        for i in range(b):
+            p_t = plate_crop[i, ..., :3].float()
+            p_u8 = (p_t.detach().cpu().numpy() * 255.0).clip(0, 255).round().astype(np.uint8)
+            p68 = _detect_68_on_crop(det, p_u8)
+
+            if p68 is not None and r68 is not None:
+                if str(align_mode).startswith("affine"):
+                    M, _ = cv2.estimateAffine2D(r68[anchor_idx], p68[anchor_idx], method=cv2.LMEDS)
+                else:
+                    M, _ = cv2.estimateAffinePartial2D(r68[anchor_idx], p68[anchor_idx], method=cv2.LMEDS)
+                if M is None:
+                    M = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+                ref_al_u8 = cv2.warpAffine(ref_u8, M, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
+                r68_al = (np.hstack([r68, np.ones((68, 1))]) @ M.T).astype(np.float32)
+                ipd = max(16.0, float(np.linalg.norm(p68[42:48].mean(0) - p68[36:42].mean(0))))
+                scale_est = float(math.hypot(M[0, 0], M[0, 1]))
+                rot_deg = float(math.degrees(math.atan2(M[1, 0], M[0, 0])))
+
+                # Build anatomical region polygon
+                mask = np.zeros((h, w), dtype=np.float32)
+                if region_preset == "custom_mask" and custom_region_mask is not None:
+                    cm = custom_region_mask[min(i, custom_region_mask.shape[0] - 1)] if custom_region_mask.ndim == 3 else custom_region_mask
+                    cm_rs = F.interpolate(cm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                    mask = cm_rs.detach().cpu().numpy().clip(0.0, 1.0)
+                elif region_preset == "nose_only":
+                    pts = np.vstack([r68_al[27:36], p68[27:36]])
+                    cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
+                elif region_preset == "mouth_and_jaw":
+                    pts = np.vstack([r68_al[31:36], r68_al[48:60], r68_al[4:13], p68[48:60], p68[5:12]])
+                    cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
+                elif region_preset in ("full_face_keep_eyes", "full_face"):
+                    pts = np.vstack([r68_al[0:27], p68[0:27]])
+                    cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
+                else:
+                    # simian_muzzle_nose (Hanuman / Ape / Wukong):
+                    # nasal bridge + wide simian nose + deep curved malar/nasolabial cheeks + protruding convex muzzle + chin/beard rim
+                    cheek_l = 0.5 * (p68[31] + p68[3]) + np.array([-ipd * 0.06, 0.0], dtype=np.float32)
+                    cheek_r = 0.5 * (p68[35] + p68[13]) + np.array([ipd * 0.08, 0.0], dtype=np.float32)
+                    pts = np.vstack([
+                        r68_al[28:36], r68_al[48:60], r68_al[4:13],
+                        p68[28:36], p68[48:60], p68[5:12],
+                        cheek_l[None], cheek_r[None],
+                    ])
+                    cv2.fillConvexPoly(mask, cv2.convexHull(pts).astype(np.int32), 1.0)
+
+                # Strict eye, eyelid, eyebrow & forehead-tilak protection
+                eye_prot = np.zeros((h, w), dtype=np.float32)
+                if bool(protect_eyes_and_tilak) and region_preset != "full_face":
+                    for eids in (list(range(36, 42)) + list(range(17, 22)), list(range(42, 48)) + list(range(22, 27))):
+                        cv2.fillConvexPoly(eye_prot, cv2.convexHull(p68[eids]).astype(np.int32), 1.0)
+                    tilak_pts = np.vstack([p68[19:25], p68[19:25] - np.array([0.0, ipd * 0.9], dtype=np.float32)])
+                    cv2.fillConvexPoly(eye_prot, cv2.convexHull(tilak_pts).astype(np.int32), 1.0)
+                    ke = max(3, int(round(ipd * 0.28)) | 1)
+                    eye_prot = cv2.dilate(eye_prot, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ke, ke)))
+                eye_prot_soft = cv2.GaussianBlur(eye_prot, (0, 0), max(1.0, ipd * 0.07)) if float(eye_prot.max()) > 0 else eye_prot
+
+                # Expand / contract mask in IPD units
+                d_px = int(round(float(mask_expand_ipd) * ipd))
+                if d_px > 0:
+                    kd = max(3, (d_px * 2 + 1) | 1)
+                    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
+                elif d_px < 0:
+                    kd = max(3, ((-d_px) * 2 + 1) | 1)
+                    mask = cv2.erode(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
+
+                mask = np.clip(mask * (1.0 - eye_prot_soft), 0.0, 1.0)
+                f_sig = max(1.0, float(mask_feather_ipd) * ipd)
+                soft_mask = np.clip(cv2.GaussianBlur(mask, (0, 0), f_sig) * (1.0 - eye_prot_soft), 0.0, 1.0)
+
+                # Skin-ring LAB color & cinema lighting pre-grade (keeps ref 3D muzzle shading contrast!)
+                c_str = float(max(0.0, min(1.0, color_pregrade_strength)))
+                if c_str > 1e-4:
+                    p_lab = cv2.cvtColor(p_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
+                    r_lab = cv2.cvtColor(ref_al_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
+                    skin_ring = np.zeros((h, w), dtype=np.float32)
+                    for c_pt, rad in [
+                        (p68[27] - np.array([0.0, ipd * 0.22], dtype=np.float32), ipd * 0.25),
+                        (0.5 * (p68[36] + p68[39]) + np.array([0.0, ipd * 0.32], dtype=np.float32), ipd * 0.22),
+                        (0.5 * (p68[42] + p68[45]) + np.array([0.0, ipd * 0.32], dtype=np.float32), ipd * 0.22),
+                    ]:
+                        cv2.circle(skin_ring, (int(c_pt[0]), int(c_pt[1])), max(4, int(rad)), 1.0, -1)
+                    sb = (skin_ring * (1.0 - eye_prot)) > 0.5
+                    if int(sb.sum()) < 64:
+                        sb = soft_mask > 0.25
+                    if int(sb.sum()) >= 32:
+                        r_lab_m = r_lab.copy()
+                        for ch in range(3):
+                            pm, ps = float(p_lab[..., ch][sb].mean()), max(float(p_lab[..., ch][sb].std()), 5.0)
+                            rm, rs = float(r_lab[..., ch][sb].mean()), max(float(r_lab[..., ch][sb].std()), 5.0)
+                            sc = float(np.clip(ps / rs, 0.78, 1.22)) if ch > 0 else float(np.clip(ps / rs, 0.88, 1.12))
+                            r_lab_m[..., ch] = np.clip((r_lab[..., ch] - rm) * sc + pm, 0.0, 255.0)
+                        graded_u8 = cv2.cvtColor(r_lab_m.astype(np.uint8), cv2.COLOR_LAB2RGB)
+                        ref_al_f = (
+                            ref_al_u8.astype(np.float32) * (1.0 - c_str) + graded_u8.astype(np.float32) * c_str
+                        ) / 255.0
+                    else:
+                        ref_al_f = ref_al_u8.astype(np.float32) / 255.0
+                else:
+                    ref_al_f = ref_al_u8.astype(np.float32) / 255.0
+
+                ref_al_t = torch.from_numpy(ref_al_f).to(device=p_t.device, dtype=torch.float32)
+                soft_m_t = torch.from_numpy(soft_mask).to(device=p_t.device, dtype=torch.float32)
+                guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
+
+                guides.append(guide_f.unsqueeze(0))
+                masks_out.append(torch.from_numpy(mask).unsqueeze(0))
+                refs_aligned.append(ref_al_t.unsqueeze(0))
+                eye_prots_out.append(torch.from_numpy(eye_prot_soft).unsqueeze(0))
+                frame_stats.append({
+                    "frame": i, "aligned": True, "ipd_px": round(ipd, 1),
+                    "scale": round(scale_est, 4), "rot_deg": round(rot_deg, 2),
+                    "mask_pct": round(float(mask.mean()) * 100.0, 2),
+                })
+            else:
+                # Fallback if landmarks unavailable: pass through plate + ref without crashing
+                guides.append(p_t.unsqueeze(0))
+                masks_out.append(torch.zeros((1, h, w), dtype=torch.float32))
+                refs_aligned.append(ref0.to(p_t.device))
+                eye_prots_out.append(torch.zeros((1, h, w), dtype=torch.float32))
+                frame_stats.append({"frame": i, "aligned": False, "reason": "facepoints_not_detected"})
+
+        report = json.dumps({
+            "node": "VFXAnatomyAlignGuideC2C",
+            "region_preset": region_preset,
+            "align_mode": align_mode,
+            "recommended_denoise": {
+                "MiniMax_H3_Image_edit": "1.0 (Picture 1=anatomy_guide, Picture 2=ref_crop, Picture 3=plate_crop) or 0.60 img2img",
+                "Qwen_Image_2.1_img2img": "0.55 - 0.70 (cfg=1.0, image_1=anatomy_guide, image_2=ref_crop, image_3=plate_crop)",
+            },
+            "frames": frame_stats,
+        }, indent=2)
+        return (
+            torch.cat(guides, dim=0),
+            torch.cat(masks_out, dim=0),
+            torch.cat(refs_aligned, dim=0),
+            torch.cat(eye_prots_out, dim=0),
+            report,
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "VFXElementReplacePrepC2C": VFXElementReplacePrepC2C,
+    "VFXAnatomyAlignGuideC2C": VFXAnatomyAlignGuideC2C,
     "VFXElementCompositeProC2C": VFXElementCompositeProC2C,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "VFXElementReplacePrepC2C": "VFX Element/Face Replace Prep Pro (C2C)",
+    "VFXAnatomyAlignGuideC2C": "VFX Face/Creature Anatomy Guide Pro (C2C)",
     "VFXElementCompositeProC2C": "VFX Element/Face Seamless Composite Pro (C2C)",
 }
