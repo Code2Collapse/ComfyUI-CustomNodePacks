@@ -1,0 +1,503 @@
+"""
+VFX Compositing, Alpha Edge/Despill & Optical Lens Suite (C2C Pro) — 32-bit Float GPU, HDR-Safe.
+
+Closes the highest-impact production VFX gaps vs NKD Basic/VFX Tools & Comfy-Pro-Alpha-Generator
+with pure 32-bit float GPU execution, video-batch [B, H, W, 3] support, and protect_mask safety:
+  1. VFXMergeProC2C         ("VFX Merge / Blend Pro (Nuke/NKD/C2C)")
+  2. AlphaDespillEdgeProC2C ("Alpha Despill & Edge Extend Pro (C2C)")
+  3. OpticalLensDistortC2C  ("Optical Lens Distort / Undistort (C2C)")
+  4. OpticalDefocusProC2C   ("Optical Bokeh / Depth Defocus Pro (C2C)")
+"""
+from __future__ import annotations
+
+import math
+from typing import List, Optional
+
+import torch
+import torch.nn.functional as F
+
+try:
+    from comfy import model_management as _mm
+except Exception:
+    _mm = None
+
+
+def _dev() -> torch.device:
+    if _mm is not None:
+        try:
+            return _mm.get_torch_device()
+        except Exception:
+            pass
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _match_batch(x: torch.Tensor, b: int) -> torch.Tensor:
+    if int(x.shape[0]) == b:
+        return x
+    if int(x.shape[0]) == 1:
+        return x.expand(b, *x.shape[1:])
+    if int(x.shape[0]) > b:
+        return x[:b]
+    pad = x[-1:].expand(b - int(x.shape[0]), *x.shape[1:])
+    return torch.cat([x, pad], dim=0)
+
+
+def _align_mask(mask: Optional[torch.Tensor], b: int, h: int, w: int, dev: torch.device) -> Optional[torch.Tensor]:
+    if mask is None:
+        return None
+    m = mask.detach().to(device=dev, dtype=torch.float32)
+    if m.ndim == 2:
+        m = m.unsqueeze(0)
+    elif m.ndim == 4:
+        m = m[..., 0] if m.shape[-1] in (1, 3, 4) else m[:, 0]
+    m = _match_batch(m, b)
+    if int(m.shape[1]) != h or int(m.shape[2]) != w:
+        m = F.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False).squeeze(1)
+    return m.clamp(0.0, 1.0).unsqueeze(-1)
+
+
+# ── 1. VFXMergeProC2C (18 Nuke / Porter-Duff 32-bit float blend modes) ────────────────────────
+
+MERGE_OPS = [
+    "over", "under", "plus", "minus", "multiply", "screen", "divide",
+    "max", "min", "difference", "average", "overlay", "soft_light",
+    "hard_light", "color_dodge", "color_burn", "stencil", "mask",
+]
+
+
+class VFXMergeProC2C:
+    CATEGORY = "C2C/Compositing"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "background_B": ("IMAGE", {"tooltip": "Base plate (B pipe in Nuke)."}),
+                "foreground_A": ("IMAGE", {"tooltip": "Foreground element (A pipe in Nuke)."}),
+                "operation": (MERGE_OPS, {"default": "over"}),
+                "mix": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "fg_premultiplied": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "True if foreground_A is already premultiplied by alpha_A (Nuke 'over' uses A + B*(1-a)).",
+                }),
+                "preserve_hdr": ("BOOLEAN", {"default": True}),
+            },
+            "optional": {
+                "alpha_A": ("MASK", {"tooltip": "Foreground matte (defaults to 1.0 if omitted)."}),
+                "mask": ("MASK", {"tooltip": "Merge only inside mask."}),
+                "protect_mask": ("MASK", {"tooltip": "Protected regions kept 100% locked to background_B."}),
+            },
+        }
+
+    def execute(
+        self,
+        background_B: torch.Tensor,
+        foreground_A: torch.Tensor,
+        operation: str = "over",
+        mix: float = 1.0,
+        fg_premultiplied: bool = False,
+        preserve_hdr: bool = True,
+        alpha_A: Optional[torch.Tensor] = None,
+        mask: Optional[torch.Tensor] = None,
+        protect_mask: Optional[torch.Tensor] = None,
+    ):
+        dev = _dev()
+        b = max(int(background_B.shape[0]), int(foreground_A.shape[0]))
+        h, w = int(background_B.shape[1]), int(background_B.shape[2])
+        out_chunks: List[torch.Tensor] = []
+
+        for s in range(0, b, 16):
+            e = min(b, s + 16)
+            bs = e - s
+            B = _match_batch(background_B[..., :3], b)[s:e].detach().to(dev, dtype=torch.float32)
+            A = _match_batch(foreground_A[..., :3], b)[s:e].detach().to(dev, dtype=torch.float32)
+            if int(A.shape[1]) != h or int(A.shape[2]) != w:
+                A = F.interpolate(A.movedim(-1, 1), size=(h, w), mode="bicubic", align_corners=False).movedim(1, -1)
+
+            a_sl = _match_batch(alpha_A, b)[s:e] if (alpha_A is not None and alpha_A.ndim >= 3) else alpha_A
+            aA = _align_mask(a_sl, bs, h, w, dev)
+            if aA is None:
+                aA = torch.ones((bs, h, w, 1), device=dev, dtype=torch.float32)
+
+            A_straight = A / aA.clamp(min=1e-5) if fg_premultiplied else A
+            A_premult = A if fg_premultiplied else A * aA
+
+            if operation == "over":
+                res = A_premult + B * (1.0 - aA)
+            elif operation == "under":
+                res = B + A_premult * 0.0  # B over A when B opaque
+                res = B * 1.0 + A_premult * (1.0 - aA)
+            elif operation == "plus":
+                res = B + A_premult
+            elif operation == "minus":
+                res = B - A_premult
+            elif operation == "multiply":
+                res = B * (1.0 - aA) + (A_straight * B) * aA
+            elif operation == "screen":
+                scr = 1.0 - (1.0 - A_straight.clamp(0.0, 1.0)) * (1.0 - B.clamp(0.0, 1.0))
+                res = B * (1.0 - aA) + scr * aA
+            elif operation == "divide":
+                res = B * (1.0 - aA) + (B / A_straight.clamp(min=1e-5)) * aA
+            elif operation == "max":
+                res = torch.maximum(B, A_premult)
+            elif operation == "min":
+                res = B * (1.0 - aA) + torch.minimum(B, A_straight) * aA
+            elif operation == "difference":
+                res = B * (1.0 - aA) + (B - A_straight).abs() * aA
+            elif operation == "average":
+                res = B * (1.0 - aA) + 0.5 * (A_straight + B) * aA
+            elif operation == "overlay":
+                ov = torch.where(B < 0.5, 2.0 * A_straight * B, 1.0 - 2.0 * (1.0 - A_straight) * (1.0 - B))
+                res = B * (1.0 - aA) + ov * aA
+            elif operation == "soft_light":
+                sl = (1.0 - 2.0 * A_straight) * (B * B) + 2.0 * A_straight * B
+                res = B * (1.0 - aA) + sl * aA
+            elif operation == "hard_light":
+                hl = torch.where(A_straight < 0.5, 2.0 * A_straight * B, 1.0 - 2.0 * (1.0 - A_straight) * (1.0 - B))
+                res = B * (1.0 - aA) + hl * aA
+            elif operation == "color_dodge":
+                cd = B / (1.0 - A_straight.clamp(0.0, 0.9999))
+                res = B * (1.0 - aA) + cd * aA
+            elif operation == "color_burn":
+                cb = 1.0 - (1.0 - B) / A_straight.clamp(min=1e-4)
+                res = B * (1.0 - aA) + cb * aA
+            elif operation == "stencil":
+                res = B * (1.0 - aA)
+            elif operation == "mask":
+                res = B * aA
+            else:
+                res = A_premult + B * (1.0 - aA)
+
+            if not preserve_hdr:
+                res = res.clamp(0.0, 1.0)
+            else:
+                res = res.clamp(min=0.0)
+
+            wt = torch.full((bs, h, w, 1), float(max(0.0, min(1.0, mix))), device=dev, dtype=torch.float32)
+            m_sl = _match_batch(mask, b)[s:e] if (mask is not None and mask.ndim >= 3) else mask
+            p_sl = _match_batch(protect_mask, b)[s:e] if (protect_mask is not None and protect_mask.ndim >= 3) else protect_mask
+            m_in = _align_mask(m_sl, bs, h, w, dev)
+            if m_in is not None:
+                wt = wt * m_in
+            m_pr = _align_mask(p_sl, bs, h, w, dev)
+            if m_pr is not None:
+                wt = wt * (1.0 - m_pr)
+
+            out = B * (1.0 - wt) + res * wt
+            out_chunks.append(out.cpu())
+
+        return (torch.cat(out_chunks, dim=0),)
+
+
+# ── 2. AlphaDespillEdgeProC2C (32-bit float Despill + Nuke Edge Color Extend) ─────────────────
+
+class AlphaDespillEdgeProC2C:
+    CATEGORY = "C2C/Compositing"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE")
+    RETURN_NAMES = ("clean_fg", "alpha", "comp_preview")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "alpha": ("MASK",),
+                "despill_mode": (["off", "green_screen", "blue_screen", "red_spill"], {"default": "green_screen"}),
+                "despill_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.02}),
+                "luma_preserve": ("FLOAT", {"default": 0.75, "min": 0.0, "max": 1.0, "step": 0.05,
+                                            "tooltip": "Restore lost luminance after despill so hair/skin edges don't darken."}),
+                "edge_extend_px": ("INT", {
+                    "default": 4, "min": 0, "max": 32, "step": 1,
+                    "tooltip": "Nuke EdgeExtend: iteratively bleeds solid core foreground color into semi-transparent edges to kill halos.",
+                }),
+                "core_threshold": ("FLOAT", {"default": 0.85, "min": 0.1, "max": 0.99, "step": 0.01}),
+                "premult_output": ("BOOLEAN", {"default": False}),
+            },
+            "optional": {
+                "background": ("IMAGE", {"tooltip": "Optional background for instant clean comp_preview output."}),
+            },
+        }
+
+    def execute(
+        self,
+        image: torch.Tensor,
+        alpha: torch.Tensor,
+        despill_mode: str = "green_screen",
+        despill_strength: float = 0.85,
+        luma_preserve: float = 0.75,
+        edge_extend_px: int = 4,
+        core_threshold: float = 0.85,
+        premult_output: bool = False,
+        background: Optional[torch.Tensor] = None,
+    ):
+        dev = _dev()
+        b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        fg_chunks, a_chunks, comp_chunks = [], [], []
+
+        for s in range(0, b, 16):
+            e = min(b, s + 16)
+            bs = e - s
+            x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32)
+            a_sl = _match_batch(alpha, b)[s:e] if alpha.ndim >= 3 else alpha
+            a = _align_mask(a_sl, bs, h, w, dev)
+            assert a is not None
+
+            # 1. Color Despill (luma-preserving)
+            if despill_mode != "off" and despill_strength > 1e-4:
+                r, g, bl = x[..., 0], x[..., 1], x[..., 2]
+                lum_before = 0.2126 * r + 0.7152 * g + 0.0722 * bl
+                if despill_mode == "green_screen":
+                    limit = 0.5 * (r + bl)
+                    spill = (g - limit).clamp(min=0.0) * float(despill_strength)
+                    g2 = g - spill
+                    desp = torch.stack((r, g2, bl), dim=-1)
+                elif despill_mode == "blue_screen":
+                    limit = 0.5 * (r + g)
+                    spill = (bl - limit).clamp(min=0.0) * float(despill_strength)
+                    b2 = bl - spill
+                    desp = torch.stack((r, g, b2), dim=-1)
+                else:
+                    limit = 0.5 * (g + bl)
+                    spill = (r - limit).clamp(min=0.0) * float(despill_strength)
+                    r2 = r - spill
+                    desp = torch.stack((r2, g, bl), dim=-1)
+                if luma_preserve > 1e-4:
+                    lum_after = 0.2126 * desp[..., 0] + 0.7152 * desp[..., 1] + 0.0722 * desp[..., 2]
+                    delta_l = (lum_before - lum_after).unsqueeze(-1) * float(luma_preserve)
+                    desp = (desp + delta_l).clamp(min=0.0)
+                x = desp
+
+            # 2. Nuke-style Iterative Edge Color Extend (normalized 3x3 push from solid core into fringe)
+            iters = int(edge_extend_px)
+            if iters > 0:
+                core_m = (a >= float(core_threshold)).float().movedim(-1, 1)  # [bs, 1, H, W]
+                rgb_w = x.movedim(-1, 1) * core_m
+                w_acc = core_m
+                k3 = torch.ones((1, 1, 3, 3), device=dev, dtype=torch.float32) / 9.0
+                k3_rgb = k3.expand(3, 1, 3, 3)
+                for _ in range(iters):
+                    rgb_blur = F.conv2d(F.pad(rgb_w, (1, 1, 1, 1), mode="replicate"), k3_rgb, groups=3)
+                    w_blur = F.conv2d(F.pad(w_acc, (1, 1, 1, 1), mode="replicate"), k3)
+                    filled = rgb_blur / w_blur.clamp(min=1e-5)
+                    has_new = (w_blur > 1e-4).float()
+                    rgb_w = torch.where(w_acc > 0.5, rgb_w, filled * has_new)
+                    w_acc = torch.where(w_acc > 0.5, w_acc, has_new)
+                extended = rgb_w.movedim(1, -1)
+                edge_band = ((a > 1e-4) & (a < float(core_threshold))).float()
+                x = x * (1.0 - edge_band) + extended * edge_band
+
+            clean_fg = x * a if premult_output else x
+            if background is not None:
+                bg = _match_batch(background[..., :3], b)[s:e].detach().to(dev, dtype=torch.float32)
+                if int(bg.shape[1]) != h or int(bg.shape[2]) != w:
+                    bg = F.interpolate(bg.movedim(-1, 1), size=(h, w), mode="bicubic", align_corners=False).movedim(1, -1)
+                comp = x * a + bg * (1.0 - a)
+            else:
+                comp = x * a
+
+            fg_chunks.append(clean_fg.cpu())
+            a_chunks.append(a.squeeze(-1).cpu())
+            comp_chunks.append(comp.cpu())
+
+        return (torch.cat(fg_chunks, dim=0), torch.cat(a_chunks, dim=0), torch.cat(comp_chunks, dim=0))
+
+
+# ── 3. OpticalLensDistortC2C (32-bit float GPU Brown-Conrady Distort / Undistort) ────────────
+
+class OpticalLensDistortC2C:
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE", "MASK")
+    RETURN_NAMES = ("image", "mask")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "k1": ("FLOAT", {"default": 0.0, "min": -1.5, "max": 1.5, "step": 0.005,
+                                 "tooltip": "Primary radial distortion (+ barrel, - pincushion)."}),
+                "k2": ("FLOAT", {"default": 0.0, "min": -1.5, "max": 1.5, "step": 0.005}),
+                "p1": ("FLOAT", {"default": 0.0, "min": -0.5, "max": 0.5, "step": 0.002,
+                                 "tooltip": "Tangential decentering X."}),
+                "p2": ("FLOAT", {"default": 0.0, "min": -0.5, "max": 0.5, "step": 0.002,
+                                 "tooltip": "Tangential decentering Y."}),
+                "scale": ("FLOAT", {"default": 1.0, "min": 0.5, "max": 2.0, "step": 0.01}),
+                "invert_undistort": ("BOOLEAN", {"default": False,
+                                                 "tooltip": "Negates coefficients to reverse a previously applied distortion."}),
+                "border_mode": (["zeros", "border", "reflection"], {"default": "border"}),
+            },
+            "optional": {
+                "mask": ("MASK",),
+            },
+        }
+
+    def execute(
+        self,
+        image: torch.Tensor,
+        k1: float = 0.0,
+        k2: float = 0.0,
+        p1: float = 0.0,
+        p2: float = 0.0,
+        scale: float = 1.0,
+        invert_undistort: bool = False,
+        border_mode: str = "border",
+        mask: Optional[torch.Tensor] = None,
+    ):
+        dev = _dev()
+        b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        sgn = -1.0 if invert_undistort else 1.0
+        K1, K2, P1, P2 = float(k1) * sgn, float(k2) * sgn, float(p1) * sgn, float(p2) * sgn
+
+        ys = torch.linspace(-1.0, 1.0, h, device=dev, dtype=torch.float32)
+        xs = torch.linspace(-1.0, 1.0, w, device=dev, dtype=torch.float32)
+        gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+        ar = w / float(h)
+        xn = gx * ar / max(0.1, float(scale))
+        yn = gy / max(0.1, float(scale))
+        r2 = xn * xn + yn * yn
+        rad = 1.0 + K1 * r2 + K2 * (r2 * r2)
+        xd = xn * rad + 2.0 * P1 * xn * yn + P2 * (r2 + 2.0 * xn * xn)
+        yd = yn * rad + P1 * (r2 + 2.0 * yn * yn) + 2.0 * P2 * xn * yn
+        grid = torch.stack((xd / ar, yd), dim=-1).unsqueeze(0)  # [1, H, W, 2]
+
+        img_chunks, m_chunks = [], []
+        for s in range(0, b, 16):
+            e = min(b, s + 16)
+            bs = e - s
+            x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32).movedim(-1, 1)
+            gb = grid.expand(bs, -1, -1, -1)
+            warped = F.grid_sample(x, gb, mode="bicubic", padding_mode=border_mode, align_corners=True).movedim(1, -1)
+            img_chunks.append(warped.cpu())
+
+            if mask is not None:
+                m_sl = _match_batch(mask, b)[s:e] if mask.ndim >= 3 else mask
+                m_t = _align_mask(m_sl, bs, h, w, dev).movedim(-1, 1)  # [bs, 1, H, W]
+                mw = F.grid_sample(m_t, gb, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1)
+                m_chunks.append(mw.clamp(0.0, 1.0).cpu())
+            else:
+                m_chunks.append(torch.ones((bs, h, w), dtype=torch.float32))
+
+        return (torch.cat(img_chunks, dim=0), torch.cat(m_chunks, dim=0))
+
+
+# ── 4. OpticalDefocusProC2C (32-bit float GPU Optical Bokeh / Depth Defocus) ─────────────────
+
+def _make_bokeh_kernel(radius: float, squeeze: float, dev: torch.device) -> torch.Tensor:
+    r = max(1, int(math.ceil(radius)))
+    rx = max(1, int(math.ceil(radius * squeeze)))
+    ry = r
+    ys = torch.arange(-ry, ry + 1, device=dev, dtype=torch.float32) / max(1.0, radius)
+    xs = torch.arange(-rx, rx + 1, device=dev, dtype=torch.float32) / max(1.0, radius * squeeze)
+    gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+    dist = torch.sqrt(gx * gx + gy * gy)
+    # Soft-edged optical disc kernel
+    kern = (1.0 - ((dist - 0.85) / 0.20).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    kern = kern / kern.sum().clamp(min=1e-6)
+    return kern
+
+
+class OpticalDefocusProC2C:
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("image",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "blur_radius": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 48.0, "step": 0.5}),
+                "anamorphic_squeeze": ("FLOAT", {"default": 1.0, "min": 0.4, "max": 2.0, "step": 0.05,
+                                                 "tooltip": "< 1.0 gives vertical anamorphic oval bokeh."}),
+                "specular_bloom": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 2.0, "step": 0.05,
+                                             "tooltip": "Boosts bright HDR speculars (> 0.85) inside the bokeh disc."}),
+                "focus_depth": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
+                                          "tooltip": "Focal plane when depth_map is connected."}),
+                "dof_range": ("FLOAT", {"default": 0.15, "min": 0.0, "max": 1.0, "step": 0.01,
+                                        "tooltip": "In-focus zone width around focus_depth."}),
+            },
+            "optional": {
+                "depth_map": ("IMAGE", {"tooltip": "Optional depth map for true Z-depth rack focus."}),
+                "mask": ("MASK", {"tooltip": "Optional blur mask (1.0 = full defocus, 0.0 = sharp)."}),
+                "protect_mask": ("MASK", {"tooltip": "Protected sharp foreground (0% blur)."}),
+            },
+        }
+
+    def execute(
+        self,
+        image: torch.Tensor,
+        blur_radius: float = 8.0,
+        anamorphic_squeeze: float = 1.0,
+        specular_bloom: float = 0.25,
+        focus_depth: float = 0.5,
+        dof_range: float = 0.15,
+        depth_map: Optional[torch.Tensor] = None,
+        mask: Optional[torch.Tensor] = None,
+        protect_mask: Optional[torch.Tensor] = None,
+    ):
+        if blur_radius <= 0.2:
+            return (image,)
+        dev = _dev()
+        b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        kern = _make_bokeh_kernel(float(blur_radius), float(anamorphic_squeeze), dev)
+        kh, kw = int(kern.shape[0]), int(kern.shape[1])
+        py, px = kh // 2, kw // 2
+        k3 = kern.view(1, 1, kh, kw).expand(3, 1, kh, kw)
+
+        out_chunks: List[torch.Tensor] = []
+        for s in range(0, b, 8):
+            e = min(b, s + 8)
+            bs = e - s
+            src = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32)
+            # Highlight-weighted optical bokeh
+            if specular_bloom > 1e-4:
+                lum = (0.2126 * src[..., 0] + 0.7152 * src[..., 1] + 0.0722 * src[..., 2]).unsqueeze(-1)
+                boost = 1.0 + float(specular_bloom) * (lum - 0.85).clamp(min=0.0) * 4.0
+                weighted = src * boost
+                num = F.conv2d(F.pad(weighted.movedim(-1, 1), (px, px, py, py), mode="replicate"), k3, groups=3)
+                den = F.conv2d(F.pad(boost.movedim(-1, 1), (px, px, py, py), mode="replicate"), kern.view(1, 1, kh, kw))
+                blurred = (num / den.clamp(min=1e-5)).movedim(1, -1)
+            else:
+                blurred = F.conv2d(F.pad(src.movedim(-1, 1), (px, px, py, py), mode="replicate"), k3, groups=3).movedim(1, -1)
+
+            wt = torch.ones((bs, h, w, 1), device=dev, dtype=torch.float32)
+            if depth_map is not None:
+                dm = _match_batch(depth_map[..., :3], b)[s:e].detach().to(dev, dtype=torch.float32).mean(dim=-1, keepdim=True)
+                if int(dm.shape[1]) != h or int(dm.shape[2]) != w:
+                    dm = F.interpolate(dm.movedim(-1, 1), size=(h, w), mode="bilinear", align_corners=False).movedim(1, -1)
+                coc = ((dm - float(focus_depth)).abs() - float(dof_range) * 0.5).clamp(min=0.0) / max(0.05, 1.0 - float(dof_range) * 0.5)
+                wt = wt * coc.clamp(0.0, 1.0)
+
+            m_sl = _match_batch(mask, b)[s:e] if (mask is not None and mask.ndim >= 3) else mask
+            p_sl = _match_batch(protect_mask, b)[s:e] if (protect_mask is not None and protect_mask.ndim >= 3) else protect_mask
+            m_in = _align_mask(m_sl, bs, h, w, dev)
+            if m_in is not None:
+                wt = wt * m_in
+            m_pr = _align_mask(p_sl, bs, h, w, dev)
+            if m_pr is not None:
+                wt = wt * (1.0 - m_pr)
+
+            out_chunks.append((src * (1.0 - wt) + blurred * wt).cpu())
+
+        return (torch.cat(out_chunks, dim=0),)
+
+
+NODE_CLASS_MAPPINGS = {
+    "VFXMergeProC2C": VFXMergeProC2C,
+    "AlphaDespillEdgeProC2C": AlphaDespillEdgeProC2C,
+    "OpticalLensDistortC2C": OpticalLensDistortC2C,
+    "OpticalDefocusProC2C": OpticalDefocusProC2C,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "VFXMergeProC2C": "VFX Merge / Blend Pro (Nuke/NKD/C2C)",
+    "AlphaDespillEdgeProC2C": "Alpha Despill & Edge Extend Pro (C2C)",
+    "OpticalLensDistortC2C": "Optical Lens Distort / Undistort (C2C)",
+    "OpticalDefocusProC2C": "Optical Bokeh / Depth Defocus Pro (C2C)",
+}

@@ -707,6 +707,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY = {}, {}
 
+# 32-bit Float VFX Compositing, Alpha Despill/EdgeExtend & Optical Lens Suite (Nuke/NKD/Pro-Alpha)
+try:
+    from .nodes.vfx_comp_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_COMP_PRO_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_COMP_PRO_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFXCompPro", _exc,
+        hint="32-bit float VFXMergePro / AlphaDespillEdgePro / OpticalLensDistort / OpticalDefocusPro; needs torch.",
+        group="nodes",
+    )
+    _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -990,6 +1004,7 @@ _C2C_FAMILIES = [
     ("Olm VFX Color/LUT/Scopes", _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY),
     ("Pixaroma Pro & DragCrop", _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY),
     ("Face Crop & Stitch Pro", _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY),
+    ("VFX Comp & Optics Pro", _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
