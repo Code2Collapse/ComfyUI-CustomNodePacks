@@ -913,6 +913,47 @@ def cut_seed(p: Picks, width: int, height: int, frame_offset: int = 0) -> Option
 
 # ── L9.547 owner triage #6: take-away points kept out on EVERY frame, not only the pick frame ─────────────────────
 
+def neg_point_cuts_all(p: Picks, width: int, height: int, frame_offset: int = 0,
+                       frames: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Like ``neg_point_cuts``, but for EVERY prompted frame (the pick frame AND every keyframe in range) that
+    carries take-away (label == 0) points on the single positive object. Each returned dict has the same schema as
+    ``neg_point_cuts`` (run-local ``frame``, ``pos``, ``neg``, ``boxes``, ``cuts``)."""
+    if p.version != 2:
+        return []
+    stop = (int(frame_offset) + int(frames)) if frames is not None else None
+    plan = object_frames(p, int(frame_offset), stop)
+    if len(plan) != 1:
+        return []
+    oid, fs = next(iter(plan.items()))
+    obj = next((o for o in p.objects if o.id == oid), None)
+    if obj is None:
+        return []
+    W, H = float(width), float(height)
+
+    def px(x: float, y: float) -> List[float]:
+        return [float(min(W - 1.0, x * W)), float(min(H - 1.0, y * H))]
+
+    out: List[Dict[str, Any]] = []
+    for f in fs:
+        m = _marks_on(obj, f, p.frame)
+        negs = [(x, y) for x, y, l in m.points if l == 0]
+        if not negs:
+            continue
+        rf = int(f) - int(frame_offset)
+        if rf < 0 or (frames is not None and rf >= int(frames)):
+            continue
+        out.append({
+            "pos": [px(x, y) for x, y, l in m.points if l == 1],
+            "neg": [px(x, y) for x, y in negs],
+            "boxes": [[int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+                      for b, l in m.boxes if l == 1],
+            "cuts": [{"pt": px(x, y), "box": None, "rle": None} for x, y in negs],
+            "frame": rf,
+            "plate_frame": int(f),
+        })
+    return out
+
+
 def neg_point_cuts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Optional[Dict[str, Any]]:
     """The subject's pick-frame seed with each take-away point as a cut, or None.
 

@@ -2415,10 +2415,13 @@ class MaskOpsMEC:
                 notes.append("the subject is seeded from the viewer's own pick mask" if _cs["hero"] is not None else
                              f"the subject is seeded as the viewer showed it: subject minus {len(_cs['cuts'])} cut "
                              "part(s), each detected on its own")
-            # L9.547 owner triage #6: take-away points on the pick frame are tracked as cuts and kept out on every frame
-            _npc = (_picks.neg_point_cuts(sel, W, H, start)
-                    if (_onyx and not _segment and _cs is None and stop - start > 1) else None)
-            if _npc is not None:
+            # L9.547 owner triage #6 + multi-keyframe cuts: take-away points on the pick frame AND any keyframe are
+            # tracked as cuts and kept out on every frame (skipping the pick frame only if _cs already owns its cuts)
+            _npcs = (_picks.neg_point_cuts_all(sel, W, H, start, stop - start)
+                     if (_onyx and not _segment and stop - start > 1) else [])
+            for _npc in _npcs:
+                if _cs is not None and int(_npc["frame"]) == int(_cs["frame"]):
+                    continue
                 _seed = dict(args.get("_seed_edits") or {})
                 key = (1, int(_npc["frame"]))
                 # no other edit on that frame: the subject keeps its point seed, only the cuts are tracked (a mask
@@ -2427,9 +2430,9 @@ class MaskOpsMEC:
                                           "strokes": [], "neg_boxes": [], "keep_point_seed": True}
                 _seed[key] = {**base, "cuts": list(base.get("cuts") or []) + _npc["cuts"]}
                 args["_seed_edits"] = _seed
-                notes.append(f"{len(_npc['cuts'])} take-away point(s) on frame {sel.frame} are tracked as cut "
-                             "part(s) and kept out on every frame (a cut that would swallow the subject is dropped; "
-                             "see info.onyx.cut_tracking)")
+                notes.append(f"{len(_npc['cuts'])} take-away point(s) on frame {_npc.get('plate_frame', sel.frame)} "
+                             "are tracked as cut part(s) and kept out on every frame (a cut that would swallow the "
+                             "subject is dropped; see info.onyx.cut_tracking)")
             if first > 0 and str(args.get("tracking_direction")) == "forward":
                 args["tracking_direction"] = "bidirectional"
                 notes.append(f"tracking_direction forward -> bidirectional: the subject was picked on frame "
