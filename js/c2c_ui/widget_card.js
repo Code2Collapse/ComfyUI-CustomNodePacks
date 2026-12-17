@@ -161,6 +161,14 @@ const CSS = `
   color:#fff;border-radius:2px;padding:0 1px}
 .c2c-combo-pop__empty,.c2c-combo-pop__more{padding:6px 8px;text-align:center;color:var(--cu-ink-dim,#787a98);
   font:11px var(--cu-font-mono,monospace)}
+.c2c-combo-thumb{position:fixed;z-index:100021;width:196px;padding:6px;border-radius:8px;box-sizing:border-box;
+  background:color-mix(in srgb,var(--cu-panel,#12121d) 98%,#05050a);
+  border:1px solid color-mix(in srgb,var(--cw-accent,var(--cu-accent,#9b5cff)) 55%,var(--cu-edge,#2b2c3d));
+  box-shadow:0 12px 32px rgba(0,0,0,.78);pointer-events:none;display:flex;flex-direction:column;gap:4px}
+.c2c-combo-thumb img,.c2c-combo-thumb video{width:100%;max-height:170px;object-fit:contain;border-radius:4px;
+  background:repeating-conic-gradient(#1a1a28 0% 25%,#10101a 0% 50%) 50%/12px 12px}
+.c2c-combo-thumb__cap{font:10px/1.25 var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#c2c4de);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c2c-card__text{width:100%;height:22px;padding:0 7px;border:1px solid var(--cu-edge);border-radius:5px;
   background:var(--cu-ground);color:var(--cu-ink);font:11.5px var(--cu-font-mono);min-width:0;cursor:default;
   box-shadow:inset 0 1px 2px rgba(0,0,0,.4);text-overflow:ellipsis;transition:border-color .12s ease}
@@ -539,9 +547,58 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
 
             let rowsNow = [];
             let activeIdx = 0;
+            let thumbEl = null;
+            const IMG_RE = /\.(png|jpe?g|webp|gif|bmp|avif)(\s+\[(input|output|temp)\])?$/i;
+            const VID_RE = /\.(mp4|webm|mov|mkv)(\s+\[(input|output|temp)\])?$/i;
+            const hideThumb = () => { if (thumbEl) { thumbEl.remove(); thumbEl = null; } };
+            const mediaUrlFor = (val) => {
+                const s = String(val ?? "").trim();
+                const m = /^(.*?)(?:\s+\[(input|output|temp)\])?$/.exec(s);
+                if (!m) return null;
+                const type = m[2] || "input";
+                const full = m[1].replace(/\\/g, "/");
+                const i = full.lastIndexOf("/");
+                const subfolder = i >= 0 ? full.slice(0, i) : "";
+                const filename = i >= 0 ? full.slice(i + 1) : full;
+                if (!filename) return null;
+                const q = new URLSearchParams({ filename, subfolder, type });
+                return `/view?${q.toString()}`;
+            };
+            const showThumb = (val) => {
+                const s = String(val ?? "");
+                const isImg = IMG_RE.test(s);
+                const isVid = !isImg && VID_RE.test(s);
+                if (!isImg && !isVid) { hideThumb(); return; }
+                const url = mediaUrlFor(s);
+                if (!url) { hideThumb(); return; }
+                hideThumb();
+                const box = el("div", "c2c-combo-thumb");
+                box.style.setProperty("--cw-accent", pop.style.getPropertyValue("--cw-accent"));
+                if (isImg) {
+                    const im = document.createElement("img");
+                    im.src = url;
+                    im.onerror = () => hideThumb();
+                    box.append(im);
+                } else {
+                    const vd = document.createElement("video");
+                    vd.src = url; vd.muted = true; vd.loop = true; vd.autoplay = true; vd.playsInline = true;
+                    vd.onerror = () => hideThumb();
+                    box.append(vd);
+                }
+                box.append(el("div", "c2c-combo-thumb__cap", splitPath(s).name || s));
+                const pr = pop.getBoundingClientRect();
+                const vw = window.innerWidth, vh = window.innerHeight;
+                const left = (pr.right + 206 <= vw) ? pr.right + 6 : Math.max(8, pr.left - 202);
+                const top = Math.max(8, Math.min(vh - 210, pr.top));
+                box.style.left = `${Math.round(left)}px`;
+                box.style.top = `${Math.round(top)}px`;
+                document.body.append(box);
+                thumbEl = box;
+            };
 
             const close = (restoreFocus = false) => {
                 if (globalThis.__c2cCloseComboPop === close) globalThis.__c2cCloseComboPop = null;
+                hideThumb();
                 pop.remove();
                 btn.setAttribute("aria-expanded", "false");
                 window.removeEventListener("pointerdown", onOutside, true);
@@ -616,6 +673,9 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 const nodes = listEl.querySelectorAll(".c2c-combo-pop__item");
                 nodes.forEach((n, i) => n.classList.toggle("is-active", i === activeIdx));
                 nodes[activeIdx]?.scrollIntoView?.({ block: "nearest" });
+                const it = rowsNow[activeIdx];
+                if (it?.kind === "opt") showThumb(it.value);
+                else hideThumb();
             };
 
             const renderList = () => {
