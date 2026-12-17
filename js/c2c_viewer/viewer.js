@@ -531,6 +531,48 @@ export function createViewer(node, opts) {
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
     brushInfo.hidden = true;
     view.append(brushInfo);
+    // Nuke-style live pixel HUD (XY · linear RGB · Zoom%) at bottom-right of canvas
+    const nukeHud = el("div", "c2cv-tag");
+    nukeHud.style.cssText = "top:auto; bottom:8px; left:auto; right:8px; font-family:monospace; font-size:10px; padding:2px 6px; background:rgba(5,4,10,0.82); border:1px solid var(--cu-edge,#211936); pointer-events:none;";
+    nukeHud.hidden = true;
+    view.append(nukeHud);
+    let _pixCache = { frame: -1, w: 0, h: 0, data: null };
+    function updateNukeHud(e) {
+        if (!st.plate) { nukeHud.hidden = true; return; }
+        const pt = platePoint(e);
+        if (!pt || !pt.inside) { nukeHud.hidden = true; return; }
+        const px = Math.min(st.plate.width - 1, Math.max(0, Math.floor(pt.x * st.plate.width)));
+        const py = Math.min(st.plate.height - 1, Math.max(0, Math.floor(pt.y * st.plate.height)));
+        const zPct = Math.round((st.vw?.zoom || 1) * 100);
+        const img = plateImageAt(st.frame);
+        let rgbTxt = "";
+        if (img) {
+            const iw = img.naturalWidth || img.width || 0;
+            const ih = img.naturalHeight || img.height || 0;
+            if (iw && ih) {
+                if (_pixCache.frame !== st.frame || _pixCache.w !== iw || _pixCache.h !== ih) {
+                    try {
+                        const oc = document.createElement("canvas");
+                        oc.width = iw; oc.height = ih;
+                        const og = oc.getContext("2d", { willReadFrequently: true });
+                        og.drawImage(img, 0, 0, iw, ih);
+                        _pixCache = { frame: st.frame, w: iw, h: ih, data: og.getImageData(0, 0, iw, ih).data };
+                    } catch (_e) { _pixCache = { frame: st.frame, w: 0, h: 0, data: null }; }
+                }
+                if (_pixCache.data) {
+                    const sx = Math.min(_pixCache.w - 1, Math.max(0, Math.floor(pt.x * _pixCache.w)));
+                    const sy = Math.min(_pixCache.h - 1, Math.max(0, Math.floor(pt.y * _pixCache.h)));
+                    const o = (sy * _pixCache.w + sx) * 4;
+                    const r = (_pixCache.data[o] / 255).toFixed(2);
+                    const gr = (_pixCache.data[o + 1] / 255).toFixed(2);
+                    const b = (_pixCache.data[o + 2] / 255).toFixed(2);
+                    rgbTxt = ` · R ${r} G ${gr} B ${b}`;
+                }
+            }
+        }
+        nukeHud.textContent = `X:${px} Y:${py}${rgbTxt} · ${zPct}%`;
+        nukeHud.hidden = false;
+    }
     // Floating Photoshop-style Pen control bar (Add/Cut toggle + Finish + Undo Pt + Cancel)
     const penBar = el("div", "c2cv-pen-bar");
     penBar.hidden = true;
@@ -2098,6 +2140,7 @@ export function createViewer(node, opts) {
         if (wiping) { const pt = platePoint(e); if (pt) { st.wipe = pt.x; draw(); } return; }
         if (!drag) {
             hoverTag(e);
+            updateNukeHud(e);
             if (st.tool === "brush" || st.tool === "erase" || st.tool === "pen") draw();
             return;
         }
@@ -2404,6 +2447,8 @@ export function createViewer(node, opts) {
     }
 
     function paintPick(g, r, T) {
+        // Nuke / FrameMaskEditor pixel-crisp zoom: disable bilinear blur at >= 2x zoom so individual pixels stay razor-sharp!
+        g.imageSmoothingEnabled = (st.vw?.zoom || 1) < 2.0;
         const img = plateImageAt(st.frame);
         if (img) {
             const pgCanvas = preGradedCanvasFor(img, st.frame);
