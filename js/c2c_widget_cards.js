@@ -106,6 +106,32 @@ export const CARDS = {
     ImageResizeC2C: (d) => autoRows(d, {
         units: { width: "px", height: "px", megapixels: "MP", scale_by: "×" },
     }),
+    // L9.589 Waves 2-4
+    RealignToSourceC2C: (d) => autoRows(d, {
+        units: { max_shift_px: "px", downscale_width: "px" },
+    }),
+    KeepDetailC2C: (d) => autoRows(d, {
+        units: { radius: "px" },
+    }),
+    ColorMatchC2C: (d) => autoRows(d, {}),
+    ImageToolboxC2C: (d) => autoRows(d, {
+        units: { exposure_ev: "EV", rotate_90: "°", batch_split_at: "f" },
+    }),
+    EditLockC2C: (d) => autoRows(d, {
+        units: { feather_px: "px" },
+    }),
+    EditLockRestoreC2C: (d) => autoRows(d, {
+        units: { feather_px: "px" },
+    }),
+    LaMaInpaintC2C: (d) => autoRows(d, {
+        units: { mask_grow_px: "px", feather_px: "px", tile_size: "px" },
+    }),
+    MaskByNameC2C: (d) => autoRows(d, {
+        units: { expand_px: "px", feather_px: "px" },
+    }),
+    MaskByTouchC2C: (d) => autoRows(d, {
+        units: { expand_px: "px", feather_px: "px" },
+    }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {
         units: { width: "px", height: "px", line_width: "px", face_line_width: "px", mask_feather: "px" },
