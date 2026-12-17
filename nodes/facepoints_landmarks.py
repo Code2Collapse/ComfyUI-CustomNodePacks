@@ -105,6 +105,28 @@ def detector_session(check=None, timeout: Optional[float] = None):
         _DETECTOR_LOCK.release()
 
 
+_PREVIEW = threading.local()
+
+
+@contextlib.contextmanager
+def preview_mode():
+    """L9.583: run() called by the live-preview route on this thread. ComfyUI's interrupt check CLEARS the global flag,
+    so a preview polling it would swallow a Cancel meant for the queued run; inside preview_mode run() never polls it."""
+    prev = getattr(_PREVIEW, "active", False)
+    _PREVIEW.active = True
+    try:
+        yield
+    finally:
+        _PREVIEW.active = prev
+
+
+def _check_interrupt():
+    """ComfyUI's interrupt check, skipped for the live preview (preview_mode)."""
+    if not getattr(_PREVIEW, "active", False):
+        import comfy.model_management as mm  # noqa: PLC0415 - imported inside run() too (core only in the server)
+        mm.throw_exception_if_processing_interrupted()
+
+
 # ── model files ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _folders() -> List[str]:
@@ -789,7 +811,7 @@ class FacepointsLandmarksC2C:
         parts_mode = parts != [FC.PART_DEFAULT] or extend_any
         robust_mode = c["screening_robust_detection"]
         robust_frames: List[int] = []
-        with allow_downloads(allow_download), detector_session(mm.throw_exception_if_processing_interrupted):
+        with allow_downloads(allow_download), detector_session(_check_interrupt):
             det = _detector(device)                     # L9.583: held until the offload below
             status = model_status()
             try:
@@ -801,7 +823,7 @@ class FacepointsLandmarksC2C:
                 no_face_frames: List[int] = []
                 slots: List[Optional[dict]] = []        # tracked faces, PROCESSING px (left-to-right order kept)
                 for i in range(frames):
-                    mm.throw_exception_if_processing_interrupted()
+                    _check_interrupt()
                     rgb = (img[i, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
                     bgr = np.ascontiguousarray(rgb[:, :, ::-1])
                     work = FC.resize_image(bgr, P)

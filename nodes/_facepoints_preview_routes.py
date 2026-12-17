@@ -170,7 +170,7 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
     import cv2
     import torch
 
-    from .facepoints_landmarks import DetectorBusy, FacepointsLandmarksC2C, detector_session
+    from .facepoints_landmarks import DetectorBusy, FacepointsLandmarksC2C, detector_session, preview_mode
     if not isinstance(body, dict):
         raise PreviewError(400, "bad_request", "Send a JSON object.", "image", label="Send an image")
     kw, output = node_kwargs(body)
@@ -182,7 +182,7 @@ def render_preview(body: dict) -> Tuple[bytes, float, dict]:
     try:
         with detector_session(timeout=BUSY_WAIT_S):
             try:
-                with torch.no_grad():                 # L9.575: the detector re-normalises weights a queued run left
+                with torch.no_grad(), preview_mode():  # L9.575 no_grad; L9.583 never consume a queued run's Cancel
                     res = FacepointsLandmarksC2C().run(image, **kw)
             except (TypeError, ValueError) as exc:
                 raise PreviewError(400, "bad_value", str(exc), "", label="Check the settings")
