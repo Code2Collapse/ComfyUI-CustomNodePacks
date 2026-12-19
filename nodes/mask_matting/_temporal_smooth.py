@@ -19,6 +19,13 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 import torch
 
+try:
+    import c2c_rust_core as _c2c_rs
+    _HAS_C2C_RUST = True
+except Exception:
+    _c2c_rs = None
+    _HAS_C2C_RUST = False
+
 SMOOTH_MODES = ("off", "flow_ema", "flow_bidir_median")
 PHOTO_TOL = 0.08          # Cinema-grain tolerant 3x3-mean RGB abs error (0..1) for optical-flow trust
 
@@ -109,6 +116,30 @@ def smooth_alpha_bidir_median(
         grays.append(cv2.resize(g, (fw, fh), interpolation=cv2.INTER_AREA) if f_scale < 0.99 else g)
 
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+
+    # Fast fused Rust zero-copy parallel path across all frames (no 4x full-res remap buffers!)
+    if _HAS_C2C_RUST:
+        fl_prev = np.empty((B - 2, fh, fw, 2), dtype=np.float32)
+        fl_next = np.empty((B - 2, fh, fw, 2), dtype=np.float32)
+        for k, i in enumerate(range(1, B - 1)):
+            _interrupt_check()
+            fl_prev[k] = dis.calc(grays[i], grays[i - 1], None)
+            fl_next[k] = dis.calc(grays[i], grays[i + 1], None)
+        if trimap_bhw is not None and tuple(trimap_bhw.shape) == (B, H, W):
+            tri_np = np.ascontiguousarray(trimap_bhw.float().cpu().numpy(), dtype=np.float32)
+        else:
+            tri_np = np.ascontiguousarray(a, dtype=np.float32)
+        out_rs = _c2c_rs.bidir_flow_median_fuse_rs(
+            np.ascontiguousarray(img, dtype=np.float32),
+            np.ascontiguousarray(a, dtype=np.float32),
+            tri_np,
+            fl_prev,
+            fl_next,
+            float(s),
+            float(PHOTO_TOL),
+        )
+        return torch.from_numpy(out_rs), max(0, B - 2)
+
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
     out = a.copy()
     blended = 0

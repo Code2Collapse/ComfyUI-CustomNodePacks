@@ -10,6 +10,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+try:
+    import c2c_rust_core as _c2c_rs
+    _HAS_C2C_RUST = True
+except Exception:
+    _c2c_rs = None
+    _HAS_C2C_RUST = False
+
 import folder_paths
 
 logger = logging.getLogger("MEC.MaskMatting")
@@ -564,9 +571,13 @@ def _morph_pool(x: torch.Tensor, k: int, mode: str) -> torch.Tensor:
     """
     if k <= 0:
         return x
-    size = 2 * int(k) + 1
     pad = int(k)
     h, w = x.shape[-2], x.shape[-1]
+    if _HAS_C2C_RUST and x.device.type == "cpu" and x.ndim == 4 and x.shape[1] == 1 and pad < h and pad < w:
+        arr = np.ascontiguousarray(x[:, 0].detach().float().numpy(), dtype=np.float32)
+        res = _c2c_rs.morph_batch_rs(arr, pad, "max" if mode == "max" else "min")
+        return torch.from_numpy(res).unsqueeze(1).to(dtype=x.dtype)
+    size = 2 * int(k) + 1
     pad_mode = "reflect"
     if pad >= h or pad >= w:
         pad_mode = "replicate"
@@ -677,6 +688,10 @@ def mask_to_trimap(mask: torch.Tensor, dilate: int = 8, erode: int = 8) -> torch
     correctly even when the subject touches the image edge.
     """
     m = to_mask(mask)
+    if _HAS_C2C_RUST and m.device.type == "cpu" and max(int(erode), int(dilate)) < min(int(m.shape[-2]), int(m.shape[-1])):
+        arr = np.ascontiguousarray(m.detach().float().numpy(), dtype=np.float32)
+        tri = _c2c_rs.trimap_batch_rs(arr, max(0, int(erode)), max(0, int(dilate)))
+        return torch.from_numpy(tri).to(dtype=m.dtype)
     b = (m > 0.5).float().unsqueeze(1)  # (B,1,H,W)
 
     fg = _morph_pool(b, int(erode), "min")       # eroded core

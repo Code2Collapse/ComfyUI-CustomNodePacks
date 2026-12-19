@@ -1,0 +1,498 @@
+"""
+2D VFX Prep Pro Suite (Rust 32-bit Float Accelerated) — ComfyUI-CustomNodePacks (C2C)
+
+Two dedicated production 2D VFX prep nodes accelerated via c2c_rust_core (PyO3 + Rayon):
+  1. VFXCleanPlateProC2C ("VFX Click Clean-Plate Pro (Rust 32f / C2C)")
+     - Segment an unwanted element (rig, wire, boom mic, tracking marker, blemish, person)
+       via mask OR click point(s) (SAM / CIE-Lab color flood / mask), then reconstruct a clean
+       plate by retrieving the nearest clean surrounding pixels + boundary-mirrored texture
+       synthesis + Jacobi harmonic diffusion + outer-ring calibrated cinema sensor grain.
+     - Also supports temporal_median_bg mode for static/stabilized video clips.
+     - Hard-locks every pixel outside the cleaned mask to 0.00000000 diff!
+
+  2. VFXBeautySkinPrepC2C ("VFX 2D Beauty Skin Soften & Surface Blend Pro (Rust 32f / C2C)")
+     - Production Nuke/Flame-style 32-bit float Frequency Separation + Edge-Preserving Bilateral
+       Low-Frequency Smoothing + Nearby-Pixel Surface Blending.
+     - Smooths blotches, blemishes, harsh shadows, and object/prosthetic seams while preserving
+       100% real cinema skin pores and film grain on the high-frequency layer!
+     - Optional automatic skin-tone detection + automatic eye/brow/lip protection via landmarks.
+     - Strictly inward EDT feather guarantees 0.00000000 pixel bleed outside the active mask.
+"""
+from __future__ import annotations
+
+import json
+import math
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+try:
+    import c2c_rust_core as _c2c_rs
+    _HAS_C2C_RUST = True
+except Exception:
+    _c2c_rs = None
+    _HAS_C2C_RUST = False
+
+
+def _parse_click_points(points_json: str, w: int, h: int) -> List[Tuple[int, int]]:
+    s = (points_json or "").strip()
+    if not s:
+        return []
+    try:
+        raw = json.loads(s)
+    except Exception:
+        return []
+    pts: List[Tuple[int, int]] = []
+    if isinstance(raw, dict):
+        raw = raw.get("points", raw.get("pos", []))
+    if not isinstance(raw, list):
+        return []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            x, y = float(item[0]), float(item[1])
+        elif isinstance(item, dict) and "x" in item and "y" in item:
+            x, y = float(item["x"]), float(item["y"])
+        else:
+            continue
+        # Support both normalized [0..1] and pixel coordinates
+        if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+            x *= w
+            y *= h
+        pts.append((max(0, min(w - 1, int(round(x)))), max(0, min(h - 1, int(round(y))))))
+    return pts
+
+
+def _segment_clicks_lab_flood(img_f32: np.ndarray, pts: List[Tuple[int, int]], tol_de: float = 18.0, radius_px: int = 160) -> np.ndarray:
+    """Fast CIE-Lab flood-fill segmentation around clicked pixel(s) for zero-model instant clean-plate selection."""
+    h, w = img_f32.shape[:2]
+    lab = cv2.cvtColor(np.clip(img_f32, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+    out = np.zeros((h, w), dtype=np.float32)
+    yy, xx = np.mgrid[0:h, 0:w]
+    for cx, cy in pts:
+        # Sample 5x5 local median at click point so grain doesn't skew seed color
+        y0, y1 = max(0, cy - 2), min(h, cy + 3)
+        x0, x1 = max(0, cx - 2), min(w, cx + 3)
+        seed = np.median(lab[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+        de = np.linalg.norm(lab - seed[None, None, :], axis=-1)
+        cand = (de <= float(tol_de)).astype(np.uint8)
+        if radius_px > 0:
+            cand &= (((xx - cx) ** 2 + (yy - cy) ** 2) <= (radius_px * radius_px)).astype(np.uint8)
+        cand[cy, cx] = 1
+        # Keep ONLY the connected component touching (cx, cy)!
+        n_lbl, labels = cv2.connectedComponents(cand, connectivity=8)
+        lbl = labels[cy, cx]
+        if lbl > 0:
+            out = np.maximum(out, (labels == lbl).astype(np.float32))
+    return out
+
+
+def _segment_clicks_sam_or_flood(
+    img_f32: np.ndarray,
+    pts: List[Tuple[int, int]],
+    mode: str,
+    tol_de: float,
+    max_radius_px: int,
+) -> Tuple[np.ndarray, str]:
+    """Try SAM3 single-frame click segmentation when requested & available; cleanly fall back to CIE-Lab flood."""
+    if mode.startswith("sam_click"):
+        try:
+            from .mask_matting.segmenters import _core_sam3
+            if _core_sam3.available():
+                from PIL import Image
+                pil = Image.fromarray(np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8))
+                m_sam = _core_sam3.segment_points_single(pil, pos_points=pts, neg_points=[])
+                if m_sam is not None and float(np.max(m_sam)) > 0.1:
+                    return np.asarray(m_sam, dtype=np.float32).clip(0.0, 1.0), "sam3_click"
+        except Exception:
+            pass
+    return _segment_clicks_lab_flood(img_f32, pts, tol_de=tol_de, radius_px=max_radius_px), "lab_click_flood"
+
+
+def _auto_skin_mask_f32(img_f32: np.ndarray) -> np.ndarray:
+    """Inclusive multi-tone skin detector (YCrCb + CIE-Lab, covers fair to deep skin tones)."""
+    u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
+    ycrcb = cv2.cvtColor(u8, cv2.COLOR_RGB2YCrCb)
+    y, cr, cb = ycrcb[..., 0], ycrcb[..., 1], ycrcb[..., 2]
+    m_ycrcb = (y >= 24) & (cr >= 131) & (cr <= 178) & (cb >= 74) & (cb <= 130)
+    lab = cv2.cvtColor(np.clip(img_f32, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+    # Warm dermal chroma (a* > 2, b* > 2) excludes neutral/grey/green/blue backgrounds
+    m_lab = (lab[..., 0] >= 12.0) & (lab[..., 1] >= 2.0) & (lab[..., 1] <= 34.0) & (lab[..., 2] >= 2.0) & (lab[..., 2] <= 42.0)
+    m = (m_ycrcb & m_lab).astype(np.float32)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    return m.clip(0.0, 1.0)
+
+
+def _auto_protect_eyes_brows_lips(img_f32: np.ndarray) -> np.ndarray:
+    """Protect sharp facial features (eyes, eyebrows, nostrils, lip line) so beauty softening never blurs them."""
+    h, w = img_f32.shape[:2]
+    prot = np.zeros((h, w), dtype=np.float32)
+    try:
+        from .vfx_element_replace_pro import _detect_68_on_crop, _get_fp_detector
+        det = _get_fp_detector()
+        u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
+        pts = _detect_68_on_crop(det, u8)
+        if pts is not None and pts.shape == (68, 2):
+            ipd = max(12.0, float(np.linalg.norm(pts[42:48].mean(0) - pts[36:42].mean(0))))
+            for group in (
+                pts[36:42],  # left eye
+                pts[42:48],  # right eye
+                pts[17:22],  # left brow
+                pts[22:27],  # right brow
+                pts[48:60],  # lips
+            ):
+                cv2.fillConvexPoly(prot, cv2.convexHull(group).astype(np.int32), 1.0)
+            ke = max(3, int(round(ipd * 0.14)) | 1)
+            prot = cv2.dilate(prot, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ke, ke)))
+            prot = cv2.GaussianBlur(prot, (0, 0), max(1.0, ipd * 0.05))
+    except Exception:
+        pass
+    return prot.clip(0.0, 1.0)
+
+
+def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smooth_iters: int) -> np.ndarray:
+    u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
+    m8 = (mask_f32 > 0.5).astype(np.uint8) * 255
+    r = max(3, min(15, int(smooth_iters // 3)))
+    inp = cv2.inpaint(u8, m8, r, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
+    out = img_f32.copy()
+    out[mask_f32 > 0.5] = inp[mask_f32 > 0.5]
+    return out
+
+
+class VFXCleanPlateProC2C:
+    """
+    Production 32-bit Float Click Clean-Plate Pro (Rust Accelerated).
+
+    Removes wires, tracking markers, boom mics, blemishes, logos, or moving objects in 1 click
+    by segmenting the target (via wired mask, SAM click, or CIE-Lab click flood) and pulling
+    nearest clean surrounding pixels + reflected surface texture + outer-ring cinema grain.
+    Outside the cleaned mask stays 100% bit-exact (0.00000000 diff)!
+    """
+
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING")
+    RETURN_NAMES = ("clean_plate", "cleaned_mask", "diff_preview", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE", {"tooltip": "Source plate image or video batch [B, H, W, 3]."}),
+                "fill_mode": ([
+                    "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
+                    "temporal_median_bg (video static/stabilized plate)",
+                    "hybrid_telea_texture (large gaps)",
+                ], {"default": "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)"}),
+                "selection_mode": ([
+                    "mask_or_click (auto)",
+                    "sam_click_segment (1-click SAM3 -> flood fallback)",
+                    "lab_click_flood (instant 1-click color region)",
+                ], {"default": "mask_or_click (auto)"}),
+                "click_points_json": ("STRING", {
+                    "default": "",
+                    "tooltip": 'Optional click coordinates: [[x, y], ...] in pixels or [0..1] normalized (e.g. "[[640, 420]]").',
+                }),
+                "click_color_tolerance": ("FLOAT", {
+                    "default": 18.0, "min": 2.0, "max": 80.0, "step": 1.0,
+                    "tooltip": "CIE-Lab Delta-E tolerance when using 1-click flood segmentation.",
+                }),
+                "click_max_radius_px": ("INT", {
+                    "default": 180, "min": 16, "max": 2048, "step": 8,
+                    "tooltip": "Max search radius (px) around each click point so flood never leaks across the frame.",
+                }),
+                "mask_grow_px": ("INT", {
+                    "default": 4, "min": -32, "max": 64, "step": 1,
+                    "tooltip": "Grow mask slightly so dark fringe edges of wires/markers are fully cleaned.",
+                }),
+                "smooth_iters": ("INT", {
+                    "default": 28, "min": 4, "max": 128, "step": 4,
+                    "tooltip": "Harmonic shading diffusion iterations inside the cleaned region (more = smoother gradients across wider objects).",
+                }),
+                "texture_strength": ("FLOAT", {
+                    "default": 0.68, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Boundary-mirrored high-frequency texture transfer from nearest clean pixels (restores skin pores, cloth weave, concrete).",
+                }),
+                "grain_strength": ("FLOAT", {
+                    "default": 0.85, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "Auto outer-ring calibrated cinema sensor grain restored inside the clean plate patch.",
+                }),
+            },
+            "optional": {
+                "mask": ("MASK", {"tooltip": "Optional mask of object/wire/blemish to clean (combined with click points if both provided)."}),
+                "protect_mask": ("MASK", {"tooltip": "Optional protect mask kept 100% bit-exact (never touched by clean-plate fill)."}),
+            },
+        }
+
+    def execute(
+        self,
+        image: torch.Tensor,
+        fill_mode: str = "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
+        selection_mode: str = "mask_or_click (auto)",
+        click_points_json: str = "",
+        click_color_tolerance: float = 18.0,
+        click_max_radius_px: int = 180,
+        mask_grow_px: int = 4,
+        smooth_iters: int = 28,
+        texture_strength: float = 0.68,
+        grain_strength: float = 0.85,
+        mask: Optional[torch.Tensor] = None,
+        protect_mask: Optional[torch.Tensor] = None,
+    ):
+        b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        pts = _parse_click_points(click_points_json, w, h)
+        out = image[..., :3].detach().clone().float()
+        masks_out = torch.zeros((b, h, w), dtype=torch.float32)
+        diffs_out = torch.zeros((b, h, w, 3), dtype=torch.float32)
+        seg_used = "wired_mask"
+
+        # Optional temporal median background for static/stabilized video clips
+        temporal_bg = None
+        if str(fill_mode).startswith("temporal_median") and b >= 3:
+            temporal_bg = torch.median(out, dim=0).values.cpu().numpy()
+
+        for i in range(b):
+            im_np = np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
+            m_np = np.zeros((h, w), dtype=np.float32)
+            if mask is not None:
+                m_t = mask[min(i, mask.shape[0] - 1)] if mask.ndim == 3 else mask
+                if tuple(m_t.shape[-2:]) != (h, w):
+                    m_t = F.interpolate(m_t[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                m_np = np.maximum(m_np, m_t.detach().cpu().numpy().clip(0.0, 1.0))
+
+            if pts and (mask is None or selection_mode != "mask_or_click (auto)" or float(m_np.max()) < 0.1):
+                c_m, seg_used = _segment_clicks_sam_or_flood(
+                    im_np, pts, selection_mode, float(click_color_tolerance), int(click_max_radius_px)
+                )
+                m_np = np.maximum(m_np, c_m)
+
+            if int(mask_grow_px) > 0 and float(m_np.max()) > 0.1:
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(mask_grow_px) * 2 + 1, int(mask_grow_px) * 2 + 1))
+                m_np = cv2.dilate((m_np > 0.5).astype(np.float32), k)
+            elif int(mask_grow_px) < 0 and float(m_np.max()) > 0.1:
+                r = -int(mask_grow_px)
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r * 2 + 1, r * 2 + 1))
+                m_np = cv2.erode((m_np > 0.5).astype(np.float32), k)
+
+            if protect_mask is not None:
+                pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
+                if tuple(pm.shape[-2:]) != (h, w):
+                    pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                m_np = np.clip(m_np * (1.0 - pm.detach().cpu().numpy().clip(0.0, 1.0)), 0.0, 1.0)
+
+            m_np = np.ascontiguousarray(m_np, dtype=np.float32)
+            masks_out[i] = torch.from_numpy(m_np)
+
+            if float(m_np.max()) <= 0.5:
+                continue
+
+            if temporal_bg is not None:
+                res_np = im_np.copy()
+                # Blend temporal median inside mask with smooth inward feather
+                if _HAS_C2C_RUST:
+                    feath = _c2c_rs.inward_edt_feather_batch_rs(m_np[None, ...], 8)[0]
+                else:
+                    feath = (m_np > 0.5).astype(np.float32)
+                f3 = feath[..., None]
+                res_np = im_np * (1.0 - f3) + temporal_bg * f3
+                res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
+            elif str(fill_mode).startswith("hybrid_telea"):
+                base_t = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
+                if _HAS_C2C_RUST:
+                    rs_np = _c2c_rs.clean_plate_fill_rs(
+                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
+                    )
+                    res_np = np.clip(base_t * 0.45 + rs_np * 0.55, 0.0, 1.0)
+                    res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
+                else:
+                    res_np = base_t
+            else:
+                if _HAS_C2C_RUST:
+                    res_np = _c2c_rs.clean_plate_fill_rs(
+                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
+                    )
+                else:
+                    res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
+
+            out[i] = torch.from_numpy(res_np)
+            diffs_out[i] = torch.from_numpy(np.clip(np.abs(res_np - im_np) * 4.0, 0.0, 1.0))
+
+        report = json.dumps({
+            "node": "VFXCleanPlateProC2C",
+            "backend": "c2c_rust_core_f32" if _HAS_C2C_RUST else "opencv_fallback",
+            "frames": b,
+            "resolution": [w, h],
+            "fill_mode": fill_mode,
+            "selection_used": seg_used,
+            "click_points": pts,
+            "mask_coverage_pct": round(float((masks_out > 0.5).float().mean().item()) * 100.0, 3),
+        }, indent=2)
+        return (out, masks_out, diffs_out, report)
+
+
+class VFXBeautySkinPrepC2C:
+    """
+    Production 32-bit Float 2D Beauty Skin Soften & Nearby-Pixel Surface Blend Pro (Rust Accelerated).
+
+    Uses Frequency Separation + Edge-Preserving Bilateral Low-Frequency Smoothing + Nearby-Pixel
+    Surface Blending so skin blotches, wrinkles, acne, and object/prosthetic seams smooth out
+    naturally while 100% real cinema pores & grain stay razor-sharp!
+    """
+
+    CATEGORY = "C2C/VFX"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING")
+    RETURN_NAMES = ("beauty_image", "effective_mask", "high_freq_pores", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE", {"tooltip": "Source plate image or video batch [B, H, W, 3]."}),
+                "mask_source": ([
+                    "wired_mask_or_auto_skin",
+                    "auto_skin_only (YCrCb+Lab)",
+                    "wired_mask_only (exact object/skin region)",
+                    "full_frame",
+                ], {"default": "wired_mask_or_auto_skin"}),
+                "freq_separation_sigma": ("FLOAT", {
+                    "default": 3.5, "min": 0.8, "max": 16.0, "step": 0.25,
+                    "tooltip": "Scale separating real skin pores (high freq) from blotches/wrinkles/uneven tone (low freq). 2.5-4.5 works best at 1K-2K.",
+                }),
+                "smooth_radius_px": ("INT", {
+                    "default": 9, "min": 2, "max": 24, "step": 1,
+                    "tooltip": "Edge-preserving bilateral smoothing radius on low-frequency skin tone.",
+                }),
+                "edge_preserve_range": ("FLOAT", {
+                    "default": 0.08, "min": 0.01, "max": 0.40, "step": 0.01,
+                    "tooltip": "Color range threshold (lower = stricter edge lock around nostrils, beard hair, creases).",
+                }),
+                "pore_preserve": ("FLOAT", {
+                    "default": 0.85, "min": 0.0, "max": 1.4, "step": 0.05,
+                    "tooltip": "How much real high-frequency skin pore & grain detail to re-inject (0.80-1.00 = zero plastic look!).",
+                }),
+                "nearby_pixel_blend": ("FLOAT", {
+                    "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Blend uneven skin patches / prosthetic borders / objects smoothly into nearby clean surface tones.",
+                }),
+                "inward_feather_px": ("INT", {
+                    "default": 12, "min": 1, "max": 96, "step": 1,
+                    "tooltip": "Strictly inward EDT feather radius (0.00000000 pixel bleed outside effective_mask).",
+                }),
+                "protect_eyes_and_lips": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Auto-detect eyes, eyebrows, and lips via 68 landmarks and lock them 100% sharp.",
+                }),
+            },
+            "optional": {
+                "skin_mask": ("MASK", {"tooltip": "Optional mask of the skin / object area to soften and blend."}),
+                "protect_mask": ("MASK", {"tooltip": "Optional protect mask kept 100% bit-exact (e.g. jewelry, hair, eyes)."}),
+            },
+        }
+
+    def execute(
+        self,
+        image: torch.Tensor,
+        mask_source: str = "wired_mask_or_auto_skin",
+        freq_separation_sigma: float = 3.5,
+        smooth_radius_px: int = 9,
+        edge_preserve_range: float = 0.08,
+        pore_preserve: float = 0.85,
+        nearby_pixel_blend: float = 0.25,
+        inward_feather_px: int = 12,
+        protect_eyes_and_lips: bool = True,
+        skin_mask: Optional[torch.Tensor] = None,
+        protect_mask: Optional[torch.Tensor] = None,
+    ):
+        b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+        out = image[..., :3].detach().clone().float()
+        masks_out = torch.zeros((b, h, w), dtype=torch.float32)
+        hf_out = torch.full((b, h, w, 3), 0.5, dtype=torch.float32)
+
+        for i in range(b):
+            im_np = np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
+            if mask_source == "full_frame":
+                m_np = np.ones((h, w), dtype=np.float32)
+            elif mask_source == "auto_skin_only (YCrCb+Lab)":
+                m_np = _auto_skin_mask_f32(im_np)
+            elif skin_mask is not None:
+                m_t = skin_mask[min(i, skin_mask.shape[0] - 1)] if skin_mask.ndim == 3 else skin_mask
+                if tuple(m_t.shape[-2:]) != (h, w):
+                    m_t = F.interpolate(m_t[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                m_np = m_t.detach().cpu().numpy().clip(0.0, 1.0).astype(np.float32)
+            elif mask_source == "wired_mask_or_auto_skin":
+                m_np = _auto_skin_mask_f32(im_np)
+            else:
+                m_np = np.zeros((h, w), dtype=np.float32)
+
+            if bool(protect_eyes_and_lips) and float(m_np.max()) > 0.1:
+                prot_auto = _auto_protect_eyes_brows_lips(im_np)
+                m_np = np.clip(m_np * (1.0 - prot_auto), 0.0, 1.0)
+
+            if protect_mask is not None:
+                pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
+                if tuple(pm.shape[-2:]) != (h, w):
+                    pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                m_np = np.clip(m_np * (1.0 - pm.detach().cpu().numpy().clip(0.0, 1.0)), 0.0, 1.0)
+
+            m_np = np.ascontiguousarray(m_np, dtype=np.float32)
+            masks_out[i] = torch.from_numpy(m_np)
+
+            # High-frequency pores preview (centered at 0.5 gray, Nuke/PS Linear Light style)
+            low_vis = cv2.GaussianBlur(im_np, (0, 0), max(0.8, float(freq_separation_sigma)))
+            hf_out[i] = torch.from_numpy(np.clip(im_np - low_vis + 0.5, 0.0, 1.0))
+
+            if float(m_np.max()) <= 0.5:
+                continue
+
+            if _HAS_C2C_RUST:
+                res_np = _c2c_rs.beauty_skin_soften_rs(
+                    im_np, m_np,
+                    float(freq_separation_sigma), int(smooth_radius_px),
+                    float(edge_preserve_range), float(pore_preserve),
+                    float(nearby_pixel_blend), int(inward_feather_px),
+                )
+            else:
+                # Exact OpenCV 32-bit float fallback
+                low_sm = cv2.bilateralFilter(low_vis, int(smooth_radius_px) * 2 + 1, float(edge_preserve_range) * 2.0, float(smooth_radius_px))
+                if float(nearby_pixel_blend) > 1e-4:
+                    broad = cv2.GaussianBlur(low_sm, (0, 0), max(4.0, float(freq_separation_sigma) * 3.0))
+                    low_sm = low_sm * (1.0 - float(nearby_pixel_blend) * 0.55) + broad * (float(nearby_pixel_blend) * 0.55)
+                beaut = np.clip(low_sm + (im_np - low_vis) * float(pore_preserve), 0.0, 1.0)
+                bm = (m_np > 0.5).astype(np.uint8)
+                dist = cv2.distanceTransform(bm, cv2.DIST_L2, 5)
+                tt = np.clip(dist / float(max(1, int(inward_feather_px))), 0.0, 1.0)
+                a = (tt * tt * (3.0 - 2.0 * tt))[..., None]
+                res_np = im_np * (1.0 - a) + beaut * a
+                res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
+
+            out[i] = torch.from_numpy(res_np)
+
+        report = json.dumps({
+            "node": "VFXBeautySkinPrepC2C",
+            "backend": "c2c_rust_core_f32" if _HAS_C2C_RUST else "opencv_fallback",
+            "frames": b,
+            "resolution": [w, h],
+            "mask_source": mask_source,
+            "freq_sigma": freq_separation_sigma,
+            "pore_preserve": pore_preserve,
+            "nearby_pixel_blend": nearby_pixel_blend,
+            "mask_coverage_pct": round(float((masks_out > 0.5).float().mean().item()) * 100.0, 3),
+        }, indent=2)
+        return (out, masks_out, hf_out, report)
+
+
+NODE_CLASS_MAPPINGS = {
+    "VFXCleanPlateProC2C": VFXCleanPlateProC2C,
+    "VFXBeautySkinPrepC2C": VFXBeautySkinPrepC2C,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "VFXCleanPlateProC2C": "VFX Click Clean-Plate Pro (Rust 32f / C2C)",
+    "VFXBeautySkinPrepC2C": "VFX 2D Beauty Skin Soften & Surface Blend Pro (Rust 32f / C2C)",
+}

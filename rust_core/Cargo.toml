@@ -1,0 +1,19 @@
+[package]
+name = "c2c_rust_core"
+version = "1.0.0"
+edition = "2021"
+description = "Native multi-threaded 32-bit float Rust acceleration engine for ComfyUI-CustomNodePacks (MaskOps, MaskRefine, 2D VFX Clean-Plate & Beauty Prep)"
+
+[lib]
+name = "c2c_rust_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+numpy = "0.23"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
