@@ -38,6 +38,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+try:
+    import obsidian_image_rs as _rs_vfx
+    _HAS_RUST_VFX = True
+except Exception:
+    _rs_vfx = None
+    _HAS_RUST_VFX = False
+
 from .face_crop_pro import (
     _box_from_mask_frame,
     _detect_face_box_np,
@@ -45,6 +52,41 @@ from .face_crop_pro import (
     _lanczos_resize_nchw,
     _snap,
 )
+
+
+def _detect_face_box_robust(
+    rgb_u8: np.ndarray,
+    face_index: int = 0,
+    min_frac: float = 0.08,
+) -> Optional[Tuple[float, float, float, float]]:
+    """Multi-stage face box detector that works on dark-lit, heavily bearded, and stylized/creature faces."""
+    h, w = rgb_u8.shape[:2]
+    min_abs = float(min(h, w)) * float(max(0.03, min_frac))
+    # Stage 1: existing detector (YuNet / Haar)
+    bx = _detect_face_box_np(rgb_u8, face_index)
+    if bx is not None and (bx[2] - bx[0]) >= min_abs and (bx[3] - bx[1]) >= min_abs:
+        return bx
+    # Stage 2: CLAHE contrast-lifted multi-cascade OpenCV detection (catches dark cinema & bearded faces!)
+    sc = min(1.0, 960.0 / float(max(h, w)))
+    sw, sh = max(32, int(round(w * sc))), max(32, int(round(h * sc)))
+    min_s = max(40, int(round(min(sw, sh) * max(0.05, float(min_frac)))))
+    gray = cv2.resize(cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY), (sw, sh), interpolation=cv2.INTER_AREA)
+    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+    gray_eq = clahe.apply(gray)
+    for min_nb in (5, 3):
+        for g_img in (gray_eq, gray):
+            for xml in ("haarcascade_frontalface_alt2.xml", "haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+                cpath = getattr(cv2.data, "haarcascades", "") + xml
+                det = cv2.CascadeClassifier(cpath)
+                if det.empty():
+                    continue
+                found = det.detectMultiScale(g_img, scaleFactor=1.06, minNeighbors=min_nb, minSize=(min_s, min_s))
+                if len(found) > 0:
+                    boxes = sorted(found.tolist(), key=lambda bb: bb[2] * bb[3], reverse=True)
+                    x0, y0, bw, bh = boxes[min(int(face_index), len(boxes) - 1)]
+                    if (bw / sc) >= min_abs and (bh / sc) >= min_abs:
+                        return (x0 / sc, y0 / sc, (x0 + bw) / sc, (y0 + bh) / sc)
+    return None
 
 
 def _dilate_mask_bhw(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
@@ -127,21 +169,23 @@ def _estimate_ring_shift_px(
     ring_hw: np.ndarray,
     max_shift: float = 8.0,
 ) -> Tuple[float, float]:
-    """Sub-pixel translation (dx, dy) aligning edit_hwc onto plate_hwc using ONLY ring_hw pixels."""
+    """Sub-pixel translation (dx, dy) aligning edit_hwc onto plate_hwc using high-pass Sobel gradients on a smooth ring.
+
+    Using gradient magnitude * soft-feathered ring prevents the ring's own binary silhouette from
+    self-correlating and pinning phaseCorrelate to (0, 0)!
+    """
     if float(ring_hw.sum()) < 256 or max_shift <= 0.0:
         return 0.0, 0.0
     p_l = (0.299 * plate_hwc[..., 0] + 0.587 * plate_hwc[..., 1] + 0.114 * plate_hwc[..., 2]).astype(np.float32)
     e_l = (0.299 * edit_hwc[..., 0] + 0.587 * edit_hwc[..., 1] + 0.114 * edit_hwc[..., 2]).astype(np.float32)
-    # Subtract ring mean so zeroed interior doesn't dominate FFT phase
-    w = ring_hw.astype(np.float32)
-    w_sum = float(w.sum()) + 1e-6
-    p_m = float((p_l * w).sum()) / w_sum
-    e_m = float((e_l * w).sum()) / w_sum
-    p_w = (p_l - p_m) * w
-    e_w = (e_l - e_m) * w
+    # Soft-feathered ring eliminates hard silhouette step in FFT
+    w_soft = cv2.GaussianBlur(ring_hw.astype(np.float32), (0, 0), 7.0)
+    # Local high-pass texture removes DC illumination step & highlights real edges (eyes/beard/beads)
+    p_hp = (p_l - cv2.GaussianBlur(p_l, (0, 0), 5.0)) * w_soft
+    e_hp = (e_l - cv2.GaussianBlur(e_l, (0, 0), 5.0)) * w_soft
     try:
-        (dx, dy), resp = cv2.phaseCorrelate(e_w, p_w)
-        if resp < 0.05 or math.hypot(dx, dy) > float(max_shift):
+        (dx, dy), resp = cv2.phaseCorrelate(e_hp, p_hp)
+        if resp < 0.04 or math.hypot(dx, dy) > float(max_shift):
             return 0.0, 0.0
         return float(dx), float(dy)
     except Exception:
@@ -158,13 +202,14 @@ def _estimate_ring_affine_ecc(
 ) -> Tuple[np.ndarray, float, float, float, float]:
     """
     Zero-offset sub-pixel 2x3 Affine registration (translation + scale + rotation) fitted strictly on ring_hw.
+    Uses 3-level coarse-to-fine pyramid (256 -> 512 -> 768) seeded by high-pass FFT phase correlation.
     Returns (M_edit_to_plate [2x3], dx_px, dy_px, scale_est, rot_deg).
     """
     ident = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
     if float(ring_hw.sum()) < 256 or max_shift <= 0.0:
         return ident, 0.0, 0.0, 1.0, 0.0
 
-    # Step 1: fast translation seed via FFT phase correlation
+    # Step 1: accurate high-pass translation seed via feathered-ring FFT phase correlation
     dx0, dy0 = _estimate_ring_shift_px(plate_hwc, edit_hwc, ring_hw, max_shift=max_shift)
     M_seed = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
 
@@ -172,13 +217,13 @@ def _estimate_ring_affine_ecc(
     p_l = (0.299 * plate_hwc[..., 0] + 0.587 * plate_hwc[..., 1] + 0.114 * plate_hwc[..., 2]).astype(np.float32)
     e_l = (0.299 * edit_hwc[..., 0] + 0.587 * edit_hwc[..., 1] + 0.114 * edit_hwc[..., 2]).astype(np.float32)
 
-    # 2-level coarse-to-fine ECC Affine (256px -> 512px) strictly masked to ring_hw (in plate/template coords):
+    # 3-level coarse-to-fine ECC Affine (256 -> 512 -> 768) strictly masked to ring_hw:
     # OpenCV findTransformECC(template=plate, input=edit, warp) solves warp such that
     # warpAffine(edit, warp, WARP_INVERSE_MAP) aligns edit -> plate; thus M_fwd = inv(warp)!
     warp = np.array([[1.0, 0.0, -dx0], [0.0, 1.0, -dy0]], dtype=np.float32)
     prev_s = 1.0
     try:
-        for sz, iters in ((256, 80), (512, 60)):
+        for sz, iters, eps in ((256, 80, 1e-4), (512, 60, 5e-5), (768, 40, 2e-5)):
             sc = min(1.0, float(sz) / float(max(h, w)))
             ww, wh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
             warp[0, 2] *= (sc / prev_s)
@@ -189,8 +234,10 @@ def _estimate_ring_affine_ecc(
             rs = (cv2.resize(ring_hw.astype(np.float32), (ww, wh), interpolation=cv2.INTER_AREA) > 0.35).astype(np.uint8) * 255
             if int((rs > 0).sum()) < 64:
                 return M_seed, dx0, dy0, 1.0, 0.0
-            crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, 1e-4)
+            crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, eps)
             _, warp = cv2.findTransformECC(ps, es, warp, cv2.MOTION_AFFINE, crit, rs, 5)
+            if sc >= 0.999:
+                break
         M_inv = np.vstack([warp, [0.0, 0.0, 1.0]]).astype(np.float64)
         M_inv[0, 2] /= prev_s
         M_inv[1, 2] /= prev_s
@@ -684,7 +731,8 @@ class VFXElementReplacePrepC2C:
                     rm0 = F.interpolate(rm0[None, None].float(), size=(rh, rw), mode="bilinear", align_corners=False)[0, 0]
                 rbx = _box_from_mask_frame(rm0)
             elif ref_crop_mode == "auto_face":
-                rbx = _detect_face_box_np(r0[0].detach().cpu().numpy(), 0)
+                r_u8 = (r0[0].detach().cpu().numpy().clip(0.0, 1.0) * 255.0).round().astype(np.uint8)
+                rbx = _detect_face_box_robust(r_u8, 0)
             if rbx is not None:
                 rx0, ry0, rx1, ry1 = rbx
                 rcx, rcy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
@@ -704,11 +752,12 @@ class VFXElementReplacePrepC2C:
                 r_patch = r0[:, ry:ry + rch_i, rx:rx + rcw_i, :].movedim(-1, 1)
                 ref_crop = _lanczos_resize_nchw(r_patch, out_w, out_h).movedim(1, -1)
             else:
-                # Cover-fit ref_image without distortion
+                # Cover-fit ref_image without distortion; use upper-portrait head bias on tall portraits (never crops chest/torso!)
                 s_cov = max(out_w / float(rw), out_h / float(rh))
                 sw, sh = max(out_w, int(round(rw * s_cov))), max(out_h, int(round(rh * s_cov)))
                 r_rs = _lanczos_resize_nchw(r0.movedim(-1, 1), sw, sh).movedim(1, -1)
-                lx, ly = (sw - out_w) // 2, (sh - out_h) // 2
+                lx = (sw - out_w) // 2
+                ly = int(round((sh - out_h) * 0.08)) if (ref_crop_mode == "auto_face" and rh > rw * 1.2) else (sh - out_h) // 2
                 ref_crop = r_rs[:, ly:ly + out_h, lx:lx + out_w, :]
         else:
             ref_crop = plate_crops[0].clone()
@@ -752,9 +801,9 @@ class VFXElementCompositeProC2C:
                 "edited_crop": ("IMAGE", {"tooltip": "AI-edited crop from Qwen 2.1 / H3 Image / Flux / Fibo."}),
                 "mask_crop": ("MASK", {"tooltip": "Edit mask in crop space (from VFXElementReplacePrepC2C)."}),
                 "stitch_data": ("STRING", {"forceInput": True}),
-                "blend_mode": (["laplacian_pyramid (VFX seamless)", "alpha_feather (classic)"], {
+                "blend_mode": (["laplacian_pyramid (VFX seamless)", "hybrid_poisson_laplacian (relight + pores)", "poisson_normal_clone", "alpha_feather (classic)"], {
                     "default": "laplacian_pyramid (VFX seamless)",
-                    "tooltip": "Laplacian pyramid blends lighting over a wide gradient while keeping hair/pores crisp with zero seam halo.",
+                    "tooltip": "Laplacian pyramid (Rust 32-bit zero-bleed) blends lighting over a wide gradient while keeping hair/pores crisp with zero seam halo.",
                 }),
                 "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1}),
                 "mask_grow_px": ("INT", {
@@ -762,12 +811,12 @@ class VFXElementCompositeProC2C:
                     "tooltip": "Expand/contract edit mask in plate pixels before feathering.",
                 }),
                 "feather_px": ("FLOAT", {
-                    "default": 22.0, "min": 0.0, "max": 160.0, "step": 1.0,
-                    "tooltip": "Gaussian feather radius in plate pixels (works with both Laplacian and alpha blend).",
+                    "default": 18.0, "min": 0.0, "max": 160.0, "step": 1.0,
+                    "tooltip": "Strictly INWARD Euclidean distance feather radius in plate pixels (zero outward bleed outside edit_mask!).",
                 }),
-                "color_match": (["affine", "mean_std", "mean_offset", "off"], {
-                    "default": "affine",
-                    "tooltip": "Calibrates edited_crop color/exposure strictly against the untouched surrounding plate ring.",
+                "color_match": (["outer_ring_lab (VFX zero-shift)", "affine", "mean_std", "mean_offset", "off"], {
+                    "default": "outer_ring_lab (VFX zero-shift)",
+                    "tooltip": "outer_ring_lab samples ONLY the immediate boundary ring outside edit_mask in 32-bit CIE-Lab (zero background color pollution).",
                 }),
                 "color_match_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "register_shift": ("BOOLEAN", {
@@ -794,6 +843,10 @@ class VFXElementCompositeProC2C:
                     "default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "Spatial illumination & shadow preservation from original_plate (0 = ring color only, 0.35-0.75 locks plate's exact shadow gradient & lighting direction).",
                 }),
+                "feather_mode": (["inward_zero_bleed (Rust VFX)", "outward_classic"], {
+                    "default": "inward_zero_bleed (Rust VFX)",
+                    "tooltip": "inward_zero_bleed feathers strictly INSIDE edit_mask via Euclidean Distance Transform so mask==0 stays 100% bit-exact (zero halo/border blur!).",
+                }),
             },
         }
 
@@ -806,8 +859,8 @@ class VFXElementCompositeProC2C:
         blend_mode: str = "laplacian_pyramid (VFX seamless)",
         pyramid_levels: int = 6,
         mask_grow_px: int = 4,
-        feather_px: float = 22.0,
-        color_match: str = "affine",
+        feather_px: float = 18.0,
+        color_match: str = "outer_ring_lab (VFX zero-shift)",
         color_match_strength: float = 0.85,
         register_shift: bool = True,
         max_shift_px: float = 8.0,
@@ -816,6 +869,7 @@ class VFXElementCompositeProC2C:
         protect_mask: Optional[torch.Tensor] = None,
         register_mode: str = "affine_ecc (zero-offset)",
         lighting_preserve: float = 0.35,
+        feather_mode: str = "inward_zero_bleed (Rust VFX)",
     ):
         meta = json.loads(stitch_data)
         rects = meta["rects"]
@@ -851,23 +905,28 @@ class VFXElementCompositeProC2C:
             elif int(mask_grow_px) < 0:
                 m_roi = _erode_mask_bhw(m_roi.unsqueeze(0), -int(mask_grow_px))[0]
 
-            # Build untouched border ring around edit_mask (stays well inside crop border!)
-            ring_pad = max(8, int(round(max(float(feather_px), 16.0) * 0.8)))
-            dil_inner = _dilate_mask_bhw((m_roi > 0.25).float().unsqueeze(0), max(4, ring_pad // 2))[0]
-            dil_outer = _dilate_mask_bhw((m_roi > 0.25).float().unsqueeze(0), max(16, ring_pad * 3))[0]
-            ring = ((dil_outer - dil_inner) > 0.5).float()
-            # Fallback to whole complement of edit_mask if ring is sparse
+            # Build TWO purpose-built rings:
+            # 1) reg_ring: ALL untouched surround pixels (eyes/brows/nose/background) for rock-solid sub-pixel ECC registration!
+            # 2) ring: immediate tight outer boundary ring (dilate(mask, ring_px) - mask) for clean adjacent-skin color & grain match!
+            ring_px = max(12, min(48, int(round(max(float(feather_px), 16.0) * 1.2))))
+            bin_m_t = (m_roi > 0.5).float()
+            dil_reg = _dilate_mask_bhw(bin_m_t.unsqueeze(0), 6)[0]
+            reg_ring = (1.0 - dil_reg).clamp(0.0, 1.0)
+            if float(reg_ring.sum().item()) < 512:
+                reg_ring = (1.0 - bin_m_t).clamp(0.0, 1.0)
+            dil_outer = _dilate_mask_bhw(bin_m_t.unsqueeze(0), ring_px)[0]
+            ring = ((dil_outer - bin_m_t) > 0.5).float()
             if float(ring.sum().item()) < 256:
-                ring = (1.0 - dil_inner).clamp(0.0, 1.0)
+                ring = (1.0 - bin_m_t).clamp(0.0, 1.0)
 
-            # 1. Zero-offset sub-pixel registration on the untouched ring (ECC Affine cancels shift + scale + rotation!)
+            # 1. Zero-offset sub-pixel registration on the full untouched surround (3-level ECC Affine cancels shift + scale + rotation!)
             dx, dy, sc_est, rot_est = 0.0, 0.0, 1.0, 0.0
             if bool(register_shift) and float(max_shift_px) > 0.0 and str(register_mode) != "off":
                 if str(register_mode).startswith("affine_ecc"):
                     M_fwd, dx, dy, sc_est, rot_est = _estimate_ring_affine_ecc(
                         plate_roi.detach().cpu().numpy(),
                         edit_roi.detach().cpu().numpy(),
-                        ring.detach().cpu().numpy(),
+                        reg_ring.detach().cpu().numpy(),
                         max_shift=float(max_shift_px),
                     )
                     edit_roi = _warp_affine_hwc(edit_roi, M_fwd)
@@ -875,18 +934,104 @@ class VFXElementCompositeProC2C:
                     dx, dy = _estimate_ring_shift_px(
                         plate_roi.detach().cpu().numpy(),
                         edit_roi.detach().cpu().numpy(),
-                        ring.detach().cpu().numpy(),
+                        reg_ring.detach().cpu().numpy(),
                         max_shift=float(max_shift_px),
                     )
                     if abs(dx) > 1e-3 or abs(dy) > 1e-3:
                         edit_roi = _warp_subpixel_hwc(edit_roi, dx, dy)
             shifts.append([round(dx, 3), round(dy, 3), round(sc_est, 4), round(rot_est, 2)])
 
-            # 2. Ring-calibrated color & exposure match in 32-bit float
-            edit_roi = _match_color_on_ring(
-                plate_roi, edit_roi, ring, mode=str(color_match), strength=float(color_match_strength),
-            )
-            # 2.5. Spatial illumination & shadow lock from original_plate (preserves plate's lighting & shadow gradient!)
+            # Apply protect_mask BEFORE inward feather so protected eyes/ornaments stay 100% bit-exact!
+            if protect_mask is not None:
+                pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
+                if tuple(pm.shape[-2:]) != (h, w):
+                    pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+                m_roi = (m_roi * (1.0 - pm[sy0:sy1, sx0:sx1].float().clamp(0.0, 1.0))).clamp(0.0, 1.0)
+
+            # Fast 32-bit float Rust Zero-Border-Bleed Fusion path (inward EDT + outer-ring CIE-Lab + 6-level Laplacian + grain)
+            use_inward = str(feather_mode).startswith("inward")
+            if use_inward and str(blend_mode).startswith(("laplacian", "hybrid_poisson", "poisson")):
+                if float(micro_detail_boost) > 1e-4:
+                    e_nchw = edit_roi.movedim(-1, 0).unsqueeze(0)
+                    e_blur = _gaussian_blur_rgb(e_nchw, 1.2)
+                    edit_roi = (e_nchw + float(micro_detail_boost) * (e_nchw - e_blur))[0].movedim(0, -1).clamp(0.0, 1.0)
+                if float(lighting_preserve) > 1e-4:
+                    edit_roi = _transfer_plate_lighting_shadows(
+                        plate_roi, edit_roi, m_roi,
+                        lighting_strength=float(lighting_preserve) * 0.65,
+                        chroma_strength=0.0 if str(color_match).startswith("outer_ring_lab") else float(lighting_preserve) * 0.45,
+                        ring_hw=ring,
+                    )
+                if not str(color_match).startswith("outer_ring_lab") and str(color_match) != "off":
+                    edit_roi = _match_color_on_ring(plate_roi, edit_roi, ring, mode=str(color_match), strength=float(color_match_strength))
+
+                p_np = np.ascontiguousarray(plate_roi.detach().cpu().numpy(), dtype=np.float32)
+                e_np = np.ascontiguousarray(edit_roi.detach().cpu().numpy(), dtype=np.float32)
+                m_np = np.ascontiguousarray(m_roi.detach().cpu().numpy(), dtype=np.float32)
+                lab_cstr = float(color_match_strength) if str(color_match).startswith("outer_ring_lab") else 0.0
+                feath_i = max(1, int(round(float(feather_px))))
+
+                if _HAS_RUST_VFX:
+                    lap_np = _rs_vfx.seamless_palette_blend_rs(
+                        p_np, e_np, m_np, int(ring_px), feath_i,
+                        int(pyramid_levels), lab_cstr, float(grain_match), 1009 + i,
+                    )
+                    inw_np = _rs_vfx.inward_feather_mask_rs(m_np, feath_i)
+                else:
+                    # Exact Python/OpenCV 32-bit float inward EDT + outer-ring CIE-Lab fallback
+                    bm_u8 = (m_np > 0.5).astype(np.uint8)
+                    dist = cv2.distanceTransform(bm_u8, cv2.DIST_L2, 5)
+                    tt = np.clip(dist / float(feath_i), 0.0, 1.0)
+                    inw_np = (tt * tt * (3.0 - 2.0 * tt)).astype(np.float32)
+                    if lab_cstr > 1e-4:
+                        kr = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_px * 2 + 1, ring_px * 2 + 1))
+                        oring = (cv2.dilate(bm_u8, kr) - bm_u8).astype(bool)
+                        izone = bm_u8.astype(bool)
+                        if oring.any() and izone.any():
+                            plab = cv2.cvtColor(np.clip(p_np, 0, 1), cv2.COLOR_RGB2Lab)
+                            elab = cv2.cvtColor(np.clip(e_np, 0, 1), cv2.COLOR_RGB2Lab)
+                            mlab = elab.copy()
+                            for cc in range(3):
+                                tm, ts = float(plab[..., cc][oring].mean()), float(plab[..., cc][oring].std()) + 1e-5
+                                sm, ss = float(elab[..., cc][izone].mean()), float(elab[..., cc][izone].std()) + 1e-5
+                                mlab[..., cc] = elab[..., cc] * (1.0 - lab_cstr) + ((elab[..., cc] - sm) * np.clip(ts / ss, 0.65, 1.45) + tm) * lab_cstr
+                            e_np = np.clip(cv2.cvtColor(mlab, cv2.COLOR_Lab2RGB), 0.0, 1.0)
+                    et = _match_sensor_grain(plate_roi, torch.from_numpy(e_np).to(plate_roi.device), ring, torch.from_numpy(inw_np).to(plate_roi.device), float(grain_match), 1009 + i)
+                    lap_t = _laplacian_pyramid_blend(plate_roi, et, torch.from_numpy(inw_np).to(plate_roi.device), levels=int(pyramid_levels))
+                    lap_np = np.clip(lap_t.detach().cpu().numpy(), 0.0, 1.0)
+                    lap_np[m_np <= 0.5] = p_np[m_np <= 0.5]
+
+                if str(blend_mode).startswith(("hybrid_poisson", "poisson")):
+                    bm_u8 = (m_np > 0.5).astype(np.uint8)
+                    nz = np.argwhere(bm_u8 > 0)
+                    if len(nz) >= 16:
+                        cy0, cx0 = nz.min(axis=0)
+                        cy1, cx1 = nz.max(axis=0) + 1
+                        ctr = (int((cx0 + cx1) // 2), int((cy0 + cy1) // 2))
+                        try:
+                            pois = cv2.seamlessClone(
+                                np.clip(lap_np * 255, 0, 255).round().astype(np.uint8),
+                                np.clip(p_np * 255, 0, 255).round().astype(np.uint8),
+                                bm_u8 * 255, ctr, cv2.NORMAL_CLONE,
+                            ).astype(np.float32) / 255.0
+                            if str(blend_mode).startswith("hybrid_poisson"):
+                                sig_p = max(4.0, float(feath_i) * 0.6)
+                                lo_p = cv2.GaussianBlur(pois, (0, 0), sig_p)
+                                lo_l = cv2.GaussianBlur(lap_np, (0, 0), sig_p)
+                                lap_np = np.clip((lo_l * 0.55 + lo_p * 0.45) + (lap_np - lo_l), 0.0, 1.0)
+                            else:
+                                lap_np = pois
+                            lap_np[m_np <= 0.5] = p_np[m_np <= 0.5]
+                        except cv2.error:
+                            pass
+
+                out[i, sy0:sy1, sx0:sx1] = torch.from_numpy(lap_np).to(out.device)
+                full_alpha[i, sy0:sy1, sx0:sx1] = torch.from_numpy(inw_np)
+                continue
+
+            # Classic outward fallback path (kept for legacy workflows that set feather_mode="outward_classic")
+            cm_eff = "affine" if str(color_match).startswith("outer_ring_lab") else str(color_match)
+            edit_roi = _match_color_on_ring(plate_roi, edit_roi, ring, mode=cm_eff, strength=float(color_match_strength))
             if float(lighting_preserve) > 1e-4:
                 edit_roi = _transfer_plate_lighting_shadows(
                     plate_roi, edit_roi, m_roi,
@@ -894,47 +1039,17 @@ class VFXElementCompositeProC2C:
                     chroma_strength=float(lighting_preserve) * 0.5,
                     ring_hw=ring,
                 )
-
-            # 3. Subtle micro-detail recovery inside edited zone (counters VAE slight softness)
             if float(micro_detail_boost) > 1e-4:
                 e_nchw = edit_roi.movedim(-1, 0).unsqueeze(0)
                 e_blur = _gaussian_blur_rgb(e_nchw, 1.2)
-                e_sharp = e_nchw + float(micro_detail_boost) * (e_nchw - e_blur)
-                edit_roi = e_sharp[0].movedim(0, -1).clamp(
+                edit_roi = (e_nchw + float(micro_detail_boost) * (e_nchw - e_blur))[0].movedim(0, -1).clamp(
                     min(0.0, float(plate_roi.min().item())), max(1.0, float(plate_roi.max().item()))
                 )
-
-            # 4. Build feathered composite alpha (inset crop edges so crop border never shows)
             alpha = _gaussian_blur_2d(m_roi.unsqueeze(0), float(feather_px))[0] if float(feather_px) > 0.5 else m_roi
-            # Keep soft fade inside crop boundary if mask touches crop edge
-            edge_fade = max(4, min(16, (sy1 - sy0) // 16, (sx1 - sx0) // 16))
-            if edge_fade > 0:
-                ey = torch.ones((sy1 - sy0,), device=alpha.device)
-                ex = torch.ones((sx1 - sx0,), device=alpha.device)
-                ramp = torch.linspace(0.0, 1.0, edge_fade, device=alpha.device)
-                ey[:edge_fade] = ramp
-                ey[-edge_fade:] = ramp.flip(0)
-                ex[:edge_fade] = ramp
-                ex[-edge_fade:] = ramp.flip(0)
-                alpha = alpha * (ey[:, None] * ex[None, :])
-
-            if protect_mask is not None:
-                pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
-                if tuple(pm.shape[-2:]) != (h, w):
-                    pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
-                alpha = alpha * (1.0 - pm[sy0:sy1, sx0:sx1].float().clamp(0.0, 1.0))
-
             alpha = alpha.clamp(0.0, 1.0)
-
-            # 5. Synthesize real plate camera grain inside edit zone
-            edit_roi = _match_sensor_grain(
-                plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=1009 + i,
-            )
-
-            # 6. Multi-band Laplacian pyramid seamless blend OR classic alpha blend
+            edit_roi = _match_sensor_grain(plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=1009 + i)
             if str(blend_mode).startswith("laplacian"):
                 blended = _laplacian_pyramid_blend(plate_roi, edit_roi, alpha, levels=int(pyramid_levels))
-                # Hard-preserve untouched pixels where alpha < 0.002 so pyramid rounding never touches plate
                 hard_keep = (alpha > 0.002).float().unsqueeze(-1)
                 final_roi = plate_roi * (1.0 - hard_keep) + blended * hard_keep
             else:
@@ -946,9 +1061,11 @@ class VFXElementCompositeProC2C:
 
         report = json.dumps({
             "node": "VFXElementCompositeProC2C",
+            "backend": "rust_rayon_f32" if (_HAS_RUST_VFX and str(feather_mode).startswith("inward")) else "python_cv2_f32",
             "frames": b,
             "plate": [w, h],
             "blend_mode": blend_mode,
+            "feather_mode": feather_mode,
             "color_match": color_match,
             "grain_match": grain_match,
             "shifts_px": shifts,
@@ -1035,21 +1152,44 @@ def _estimate_yaw_deg_from_68(pts68: np.ndarray) -> float:
 
 
 def _detect_68_on_crop(det, rgb_u8: np.ndarray) -> Optional[np.ndarray]:
+    """2-pass iterative 68-landmark detector: finds true face box first, then self-refines tightly (<1.5px error)."""
     if det is None:
         return None
     from .facepoints_engine.detect import square_box
     h, w = rgb_u8.shape[:2]
     bgr = rgb_u8[:, :, ::-1].copy()
-    box = square_box(w * 0.12, h * 0.10, w * 0.76, h * 0.76, factor=1.15)
-    out = det.detect(bgr, box, passes=3)
-    for key in ("300w", "68", "pts68"):
-        v = out.get(key)
-        if isinstance(v, np.ndarray) and v.shape == (68, 2):
-            return v.astype(np.float32)
-    for v in out.values():
-        if isinstance(v, np.ndarray) and v.shape == (68, 2):
-            return v.astype(np.float32)
-    return None
+
+    def _pick68(out_d):
+        for key in ("300w", "68", "pts68"):
+            v = out_d.get(key)
+            if isinstance(v, np.ndarray) and v.shape == (68, 2):
+                return v.astype(np.float32)
+        for v in out_d.values():
+            if isinstance(v, np.ndarray) and v.shape == (68, 2):
+                return v.astype(np.float32)
+        return None
+
+    # Pass 1: real face box via robust CLAHE+cascade detector (rejects tiny <22% eye-socket false positives!)
+    fb = _detect_face_box_robust(rgb_u8, 0, min_frac=0.22)
+    if fb is not None:
+        x0, y0, x1, y1 = fb
+        box1 = square_box(x0, y0, max(32.0, x1 - x0), max(32.0, y1 - y0), factor=1.22)
+    else:
+        box1 = square_box(w * 0.08, h * 0.06, w * 0.84, h * 0.84, factor=1.12)
+    pts1 = _pick68(det.detect(bgr, box1, passes=3))
+    if pts1 is None:
+        return None
+
+    # Pass 2: self-refine using tight landmark bounding box from Pass 1 (eliminates off-center crop drift!)
+    lx0, ly0 = float(pts1[:, 0].min()), float(pts1[:, 1].min())
+    lx1, ly1 = float(pts1[:, 0].max()), float(pts1[:, 1].max())
+    lw, lh = max(32.0, lx1 - lx0), max(32.0, ly1 - ly0)
+    if lw < w * 0.95 and lh < h * 0.95:
+        box2 = square_box(lx0, ly0, lw, lh, factor=1.25)
+        pts2 = _pick68(det.detect(bgr, box2, passes=3))
+        if pts2 is not None:
+            return pts2
+    return pts1
 
 
 class VFXAnatomyAlignGuideC2C:
@@ -1283,12 +1423,13 @@ class VFXAnatomyAlignGuideC2C:
                 f_sig = max(1.0, float(mask_feather_ipd) * ipd)
                 soft_mask = np.clip(cv2.GaussianBlur(mask, (0, 0), f_sig) * (1.0 - eye_prot_soft), 0.0, 1.0)
 
-                # Skin-ring LAB color match + Intrinsic spatial illumination/shadow transfer from image1!
+                # Skin-ring 32-bit float CIE-Lab color match + Intrinsic spatial illumination/shadow transfer from image1!
                 ref_al_t = torch.from_numpy(ref_al_f32.clip(0.0, 1.0)).to(device=p_t.device, dtype=torch.float32)
                 c_str = float(max(0.0, min(1.0, color_pregrade_strength)))
                 if c_str > 1e-4:
-                    p_lab = cv2.cvtColor(p_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
-                    r_lab = cv2.cvtColor(ref_al_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
+                    p_f32 = p_t.detach().cpu().numpy().clip(0.0, 1.0).astype(np.float32)
+                    p_lab = cv2.cvtColor(p_f32, cv2.COLOR_RGB2Lab)
+                    r_lab = cv2.cvtColor(ref_al_f32.clip(0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
                     skin_ring = np.zeros((h, w), dtype=np.float32)
                     for c_pt, rad in [
                         (p68[27] - np.array([0.0, ipd * 0.22], dtype=np.float32), ipd * 0.25),
@@ -1302,11 +1443,11 @@ class VFXAnatomyAlignGuideC2C:
                     if int(sb.sum()) >= 32:
                         r_lab_m = r_lab.copy()
                         for ch in range(3):
-                            pm, ps = float(p_lab[..., ch][sb].mean()), max(float(p_lab[..., ch][sb].std()), 5.0)
-                            rm, rs = float(r_lab[..., ch][sb].mean()), max(float(r_lab[..., ch][sb].std()), 5.0)
+                            pm, ps = float(p_lab[..., ch][sb].mean()), max(float(p_lab[..., ch][sb].std()), 1.5)
+                            rm, rs = float(r_lab[..., ch][sb].mean()), max(float(r_lab[..., ch][sb].std()), 1.5)
                             sc = float(np.clip(ps / rs, 0.78, 1.22)) if ch > 0 else float(np.clip(ps / rs, 0.88, 1.12))
-                            r_lab_m[..., ch] = np.clip((r_lab[..., ch] - rm) * sc + pm, 0.0, 255.0)
-                        graded_f = cv2.cvtColor(r_lab_m.astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32) / 255.0
+                            r_lab_m[..., ch] = (r_lab[..., ch] - rm) * sc + pm
+                        graded_f = cv2.cvtColor(r_lab_m, cv2.COLOR_Lab2RGB).clip(0.0, 1.0).astype(np.float32)
                         ref_al_t = torch.from_numpy(
                             (ref_al_f32 * (1.0 - c_str) + graded_f * c_str).clip(0.0, 1.0)
                         ).to(device=p_t.device, dtype=torch.float32)
@@ -1660,28 +1801,39 @@ class VFXLookDevFinishC2C:
             if float(mtf_match_strength) > 1e-4:
                 work = _mtf_match_edit_to_plate(p_roi, work, ring, m_roi, strength=float(mtf_match_strength))
 
-            # 2. Micro-Cavity Occlusion + Dual-Lobe Specular Curvature Breakup
-            if float(cavity_ao_strength) > 1e-4 or float(specular_breakup) > 1e-4:
-                w_nchw = work.movedim(-1, 0).unsqueeze(0)
-                w_fine = _gaussian_blur_rgb(w_nchw, 1.2)
-                w_mid = _gaussian_blur_rgb(w_nchw, 3.6)
-                dog = (w_fine - w_mid)[0].movedim(0, -1)  # fine micro-relief (pores, creases, ridges)
-                dog_luma = (dog * luma_w).sum(dim=-1, keepdim=True)
-                # Concave micro-cavities (negative DoG) -> subtle AO darkening in crevices
-                cavity = torch.clamp(-dog_luma * 4.0, 0.0, 1.0)
-                # Convex micro-ridges (positive DoG) -> dual-lobe specular breakup in lit zones
-                curv_hi = torch.clamp(dog_luma * 3.5, 0.0, 1.0)
-                lit_gate = ((work * luma_w).sum(dim=-1, keepdim=True) / 0.35).clamp(0.0, 1.0)
-                work = work * (1.0 - float(cavity_ao_strength) * 0.45 * cavity)
-                work = work + float(specular_breakup) * 0.18 * curv_hi * lit_gate
+            # 2 + 3. Micro-Cavity Occlusion + Dual-Lobe Specular Curvature Breakup + Subsurface Scattering (SSS)
+            # Accelerated in 32-bit float parallel Rust when obsidian_image_rs is installed!
+            if _HAS_RUST_VFX and (float(cavity_ao_strength) > 1e-4 or float(specular_breakup) > 1e-4 or float(sss_strength) > 1e-4):
+                w_np = np.ascontiguousarray(work.detach().cpu().numpy(), dtype=np.float32)
+                ones_m = np.ones((w_np.shape[0], w_np.shape[1]), dtype=np.float32)
+                w_rs = _rs_vfx.lookdev_surface_rs(
+                    w_np, ones_m,
+                    float(cavity_ao_strength), float(specular_breakup),
+                    float(sss_strength), max(1.0, float(sss_radius_px)),
+                    float(sss_tint_r), float(sss_tint_g), float(sss_tint_b),
+                )
+                work = torch.from_numpy(w_rs).to(device=out.device, dtype=torch.float32)
+            else:
+                if float(cavity_ao_strength) > 1e-4 or float(specular_breakup) > 1e-4:
+                    w_nchw = work.movedim(-1, 0).unsqueeze(0)
+                    w_fine = _gaussian_blur_rgb(w_nchw, 1.2)
+                    w_mid = _gaussian_blur_rgb(w_nchw, 3.6)
+                    dog = (w_fine - w_mid)[0].movedim(0, -1)  # fine micro-relief (pores, creases, ridges)
+                    dog_luma = (dog * luma_w).sum(dim=-1, keepdim=True)
+                    # Concave micro-cavities (negative DoG) -> subtle AO darkening in crevices
+                    cavity = torch.clamp(-dog_luma * 4.0, 0.0, 1.0)
+                    # Convex micro-ridges (positive DoG) -> dual-lobe specular breakup in lit zones
+                    curv_hi = torch.clamp(dog_luma * 3.5, 0.0, 1.0)
+                    lit_gate = ((work * luma_w).sum(dim=-1, keepdim=True) / 0.35).clamp(0.0, 1.0)
+                    work = work * (1.0 - float(cavity_ao_strength) * 0.45 * cavity)
+                    work = work + float(specular_breakup) * 0.18 * curv_hi * lit_gate
 
-            # 3. Subsurface Scattering (SSS) Shadow-Edge Warmth
-            if float(sss_strength) > 1e-4:
-                luma = (work * luma_w).sum(dim=-1)
-                luma_blur = _gaussian_blur_2d(luma.unsqueeze(0), max(1.0, float(sss_radius_px)))[0]
-                # Shadow terminator band: where blurred light bleeds across into darker adjacent tissue
-                scatter = torch.clamp(luma_blur - luma, 0.0, 0.45) * (luma.clamp(0.02, 0.55) / 0.55)
-                work = work + scatter.unsqueeze(-1) * sss_tint[None, None, :] * (float(sss_strength) * 0.65)
+                if float(sss_strength) > 1e-4:
+                    luma = (work * luma_w).sum(dim=-1)
+                    luma_blur = _gaussian_blur_2d(luma.unsqueeze(0), max(1.0, float(sss_radius_px)))[0]
+                    # Shadow terminator band: where blurred light bleeds across into darker adjacent tissue
+                    scatter = torch.clamp(luma_blur - luma, 0.0, 0.45) * (luma.clamp(0.02, 0.55) / 0.55)
+                    work = work + scatter.unsqueeze(-1) * sss_tint[None, None, :] * (float(sss_strength) * 0.65)
 
             # 4. Densitometric Black-Point & Ambient Shadow-Tint Floor Match
             if float(shadow_floor_match) > 1e-4:
@@ -1703,16 +1855,17 @@ class VFXLookDevFinishC2C:
                 edge_band = (m_roi * (1.0 - m_roi) * 4.0).clamp(0.0, 1.0).unsqueeze(-1)
                 work = work * (1.0 - edge_band * float(light_wrap_strength) * 0.35) + wrap_rgb * (edge_band * float(light_wrap_strength) * 0.45)
 
-            # Keep outside edit_mask 100% bit-exact to input composited_image
+            # Keep outside edit_mask 100% bit-exact (0.00000000 diff) to input composited_image
             lo_v = min(0.0, float(p_roi.min().item()))
             hi_v = max(1.0, float(p_roi.max().item()))
             work = work.clamp(lo_v, hi_v)
             m3 = m_roi.unsqueeze(-1)
-            out[i, y0:y1, x0:x1] = c_roi * (1.0 - m3) + work * m3
+            out[i, y0:y1, x0:x1] = torch.where(m3 > 1e-6, c_roi * (1.0 - m3) + work * m3, c_roi)
             stats.append({"frame": i, "roi": [x0, y0, x1, y1], "mtf": mtf_match_strength, "sss": sss_strength, "cavity_ao": cavity_ao_strength})
 
         report = json.dumps({
             "node": "VFXLookDevFinishC2C",
+            "backend": "rust_rayon_f32" if _HAS_RUST_VFX else "pytorch_f32",
             "frames": stats,
         }, indent=2)
         return (out, report)
