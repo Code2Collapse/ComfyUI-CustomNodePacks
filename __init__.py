@@ -1435,6 +1435,12 @@ try:
         print("[C2C] depcheck routes registered (/c2c/depcheck/*).")
     except Exception as _dc:
         print(f"[C2C] depcheck routes deferred: {_dc}")
+    try:
+        from .nodes.completion_clips_routes import register_routes as _register_completion_clips_routes
+        _register_completion_clips_routes(_ps)
+        print("[C2C] completion clips routes registered (/c2c/completion_fx/*).")
+    except Exception as _cc:
+        print(f"[C2C] completion clips routes deferred: {_cc}")
     # ── Automation panels (L9.39): Scheduled Queue, Watch Folder, Webhooks. The OmniBar panels shipped long
     # ago but these modules were never imported, so every panel call 404'd. Each loop starts only when a job,
     # watcher or outbound endpoint exists.
