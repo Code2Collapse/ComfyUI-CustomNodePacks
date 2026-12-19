@@ -226,6 +226,10 @@ class VFXCleanPlateProC2C:
             "optional": {
                 "mask": ("MASK", {"tooltip": "Optional mask of object/wire/blemish to clean (combined with click points if both provided)."}),
                 "protect_mask": ("MASK", {"tooltip": "Optional protect mask kept 100% bit-exact (never touched by clean-plate fill)."}),
+                "inward_feather_px": ("INT", {
+                    "default": 0, "min": 0, "max": 64, "step": 1,
+                    "tooltip": "Optional strictly inward EDT feather (0 = crisp full fill, 4-16 = soft organic blend on textured skin/cloth).",
+                }),
             },
         }
 
@@ -243,6 +247,7 @@ class VFXCleanPlateProC2C:
         grain_strength: float = 0.85,
         mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
+        inward_feather_px: int = 0,
     ):
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         pts = _parse_click_points(click_points_json, w, h)
@@ -319,6 +324,18 @@ class VFXCleanPlateProC2C:
                 else:
                     res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
 
+            if int(inward_feather_px) > 0 and temporal_bg is None:
+                if _HAS_C2C_RUST:
+                    feath = _c2c_rs.inward_edt_feather_batch_rs(m_np[None, ...], int(inward_feather_px))[0]
+                else:
+                    bm = (m_np > 0.5).astype(np.uint8)
+                    d = cv2.distanceTransform(bm, cv2.DIST_L2, 5)
+                    tt = np.clip(d / float(max(1, int(inward_feather_px))), 0.0, 1.0)
+                    feath = (tt * tt * (3.0 - 2.0 * tt)).astype(np.float32)
+                f3 = feath[..., None]
+                res_np = im_np * (1.0 - f3) + res_np * f3
+                res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
+
             out[i] = torch.from_numpy(res_np)
             diffs_out[i] = torch.from_numpy(np.clip(np.abs(res_np - im_np) * 4.0, 0.0, 1.0))
 
@@ -392,6 +409,14 @@ class VFXBeautySkinPrepC2C:
             "optional": {
                 "skin_mask": ("MASK", {"tooltip": "Optional mask of the skin / object area to soften and blend."}),
                 "protect_mask": ("MASK", {"tooltip": "Optional protect mask kept 100% bit-exact (e.g. jewelry, hair, eyes)."}),
+                "redness_reduce": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "CIE-Lab a* redness / blemish flush neutralization strictly inside effective_mask.",
+                }),
+                "micro_pore_sharpen": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Subtle dermal micro-pore crispness boost on high-frequency skin layer.",
+                }),
             },
         }
 
@@ -408,6 +433,8 @@ class VFXBeautySkinPrepC2C:
         protect_eyes_and_lips: bool = True,
         skin_mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
+        redness_reduce: float = 0.0,
+        micro_pore_sharpen: float = 0.0,
     ):
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         out = image[..., :3].detach().clone().float()
@@ -469,6 +496,22 @@ class VFXBeautySkinPrepC2C:
                 tt = np.clip(dist / float(max(1, int(inward_feather_px))), 0.0, 1.0)
                 a = (tt * tt * (3.0 - 2.0 * tt))[..., None]
                 res_np = im_np * (1.0 - a) + beaut * a
+                res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
+
+            if float(redness_reduce) > 1e-4:
+                lab = cv2.cvtColor(np.clip(res_np, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+                sel = m_np > 0.5
+                if sel.any():
+                    a_ch = lab[..., 1]
+                    a_med = float(np.median(a_ch[sel]))
+                    excess = np.maximum(0.0, a_ch - a_med)
+                    lab[..., 1] = a_ch - excess * float(redness_reduce) * 0.65 * (m_np > 0.5).astype(np.float32)
+                    red_fix = cv2.cvtColor(lab, cv2.COLOR_Lab2RGB).clip(0.0, 1.0).astype(np.float32)
+                    res_np = np.where((m_np > 0.5)[..., None], red_fix, im_np)
+
+            if float(micro_pore_sharpen) > 1e-4:
+                hi_p = im_np - low_vis
+                res_np = np.clip(res_np + hi_p * (float(micro_pore_sharpen) * 0.35) * (m_np > 0.5).astype(np.float32)[..., None], 0.0, 1.0)
                 res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
 
             out[i] = torch.from_numpy(res_np)

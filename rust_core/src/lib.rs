@@ -1,5 +1,5 @@
 use numpy::{
-    IntoPyArray, PyArray3, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4,
+    IntoPyArray, PyArray3, PyArray4, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4,
     PyUntypedArrayMethods,
 };
 use pyo3::prelude::*;
@@ -1146,6 +1146,226 @@ fn beauty_skin_soften_rs<'py>(
     Ok(arr.into_pyarray(py))
 }
 
+/// Parallel Rust 32-bit float Luma-Preserving Despill + Exact Voronoi Nuke EdgeExtend across [B, H, W, 3].
+/// despill_mode: 0=off, 1=green_screen, 2=blue_screen, 3=red_spill
+#[pyfunction]
+#[pyo3(signature = (imgs, alphas, despill_mode=1, despill_strength=0.85, luma_preserve=0.75, extend_px=6, core_thresh=0.85))]
+fn edge_despill_extend_batch_rs<'py>(
+    py: Python<'py>,
+    imgs: PyReadonlyArray4<'py, f32>,
+    alphas: PyReadonlyArray3<'py, f32>,
+    despill_mode: i32,
+    despill_strength: f32,
+    luma_preserve: f32,
+    extend_px: usize,
+    core_thresh: f32,
+) -> PyResult<Bound<'py, PyArray4<f32>>> {
+    let ish = imgs.shape();
+    let (b, h, w, c) = (ish[0], ish[1], ish[2], ish[3]);
+    let isrc = imgs.as_slice()?;
+    let asrc = alphas.as_slice()?;
+    let plane_sz = h * w;
+    let img_sz = plane_sz * c;
+    let ds = despill_strength.clamp(0.0, 1.0);
+    let lp = luma_preserve.clamp(0.0, 1.0);
+    let ct = core_thresh.clamp(0.05, 0.99);
+    let max_d2 = (extend_px * extend_px) as i32;
+
+    let out = py.allow_threads(|| {
+        let mut res = vec![0.0f32; b * plane_sz * 3];
+        res.par_chunks_mut(plane_sz * 3).enumerate().for_each(|(bi, dst)| {
+            let im = &isrc[bi * img_sz..(bi + 1) * img_sz];
+            let al = &asrc[bi * plane_sz..(bi + 1) * plane_sz];
+
+            // 1. Luma-preserving color despill
+            for i in 0..plane_sz {
+                let mut r = im[i * c];
+                let mut g = im[i * c + 1];
+                let mut bl = im[i * c + 2];
+                if despill_mode > 0 && ds > 1e-4 {
+                    let lum0 = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+                    if despill_mode == 1 {
+                        let lim = 0.5 * (r + bl);
+                        g -= (g - lim).max(0.0) * ds;
+                    } else if despill_mode == 2 {
+                        let lim = 0.5 * (r + g);
+                        bl -= (bl - lim).max(0.0) * ds;
+                    } else {
+                        let lim = 0.5 * (g + bl);
+                        r -= (r - lim).max(0.0) * ds;
+                    }
+                    if lp > 1e-4 {
+                        let lum1 = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+                        let dl = (lum0 - lum1) * lp;
+                        r = (r + dl).max(0.0);
+                        g = (g + dl).max(0.0);
+                        bl = (bl + dl).max(0.0);
+                    }
+                }
+                dst[i * 3] = r;
+                dst[i * 3 + 1] = g;
+                dst[i * 3 + 2] = bl;
+            }
+
+            // 2. Exact Voronoi Nuke EdgeExtend from solid core (alpha >= core_thresh) into fringe
+            if extend_px > 0 {
+                let mut near_x = vec![-1i32; plane_sz];
+                let mut near_y = vec![-1i32; plane_sz];
+                let mut dist2 = vec![i32::MAX; plane_sz];
+                let mut q: Vec<usize> = Vec::with_capacity(plane_sz / 8 + 64);
+
+                for y in 0..h {
+                    for x in 0..w {
+                        let idx = y * w + x;
+                        if al[idx] >= ct {
+                            near_x[idx] = x as i32;
+                            near_y[idx] = y as i32;
+                            dist2[idx] = 0;
+                            let adj_fringe = (x > 0 && al[idx - 1] < ct)
+                                || (x + 1 < w && al[idx + 1] < ct)
+                                || (y > 0 && al[idx - w] < ct)
+                                || (y + 1 < h && al[idx + w] < ct);
+                            if adj_fringe {
+                                q.push(idx);
+                            }
+                        }
+                    }
+                }
+                let dirs: [(isize, isize); 8] = [
+                    (-1, 0), (1, 0), (0, -1), (0, 1),
+                    (-1, -1), (1, -1), (-1, 1), (1, 1),
+                ];
+                let mut head = 0usize;
+                while head < q.len() {
+                    let cur = q[head];
+                    head += 1;
+                    let cy = (cur / w) as isize;
+                    let cx = (cur % w) as isize;
+                    let sx = near_x[cur];
+                    let sy = near_y[cur];
+                    for &(dx, dy) in &dirs {
+                        let nx = cx + dx;
+                        let ny = cy + dy;
+                        if nx < 0 || nx >= w as isize || ny < 0 || ny >= h as isize {
+                            continue;
+                        }
+                        let nidx = (ny as usize) * w + (nx as usize);
+                        if al[nidx] >= ct {
+                            continue;
+                        }
+                        let ddx = nx as i32 - sx;
+                        let ddy = ny as i32 - sy;
+                        let nd = ddx * ddx + ddy * ddy;
+                        if nd <= max_d2 && nd < dist2[nidx] {
+                            dist2[nidx] = nd;
+                            near_x[nidx] = sx;
+                            near_y[nidx] = sy;
+                            q.push(nidx);
+                        }
+                    }
+                }
+
+                let base = dst.to_vec();
+                for i in 0..plane_sz {
+                    let a = al[i];
+                    if a > 1e-4 && a < ct && near_x[i] >= 0 {
+                        let sidx = ((near_y[i] as usize) * w + (near_x[i] as usize)) * 3;
+                        let blend = (1.0 - (a / ct)).clamp(0.0, 1.0);
+                        for ch in 0..3 {
+                            dst[i * 3 + ch] = base[i * 3 + ch] * (1.0 - blend) + base[sidx + ch] * blend;
+                        }
+                    }
+                }
+            }
+        });
+        res
+    });
+    let arr = numpy::ndarray::Array4::from_shape_vec((b, h, w, 3), out)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(arr.into_pyarray(py))
+}
+
+/// Fused parallel Rust QC metrics across video batch [B, H, W]:
+/// returns (area_per_frame, iou_to_prev, edge_detail_ratio).
+#[pyfunction]
+fn qc_edge_metrics_batch_rs<'py>(
+    py: Python<'py>,
+    alphas: PyReadonlyArray3<'py, f32>,
+    coarse: PyReadonlyArray3<'py, f32>,
+    band_radius: usize,
+) -> PyResult<(Vec<f32>, Vec<f32>, f32)> {
+    let sh = alphas.shape();
+    let (b, h, w) = (sh[0], sh[1], sh[2]);
+    let asrc = alphas.as_slice()?;
+    let csrc = coarse.as_slice()?;
+    let plane_sz = h * w;
+    let inv_sz = 1.0 / (plane_sz.max(1) as f32);
+
+    let (areas, ious, detail) = py.allow_threads(|| {
+        let per_frame: Vec<(f32, f64, f64)> = (0..b)
+            .into_par_iter()
+            .map(|bi| {
+                let al = &asrc[bi * plane_sz..(bi + 1) * plane_sz];
+                let co = &csrc[bi * plane_sz..(bi + 1) * plane_sz];
+                let bin: Vec<f32> = co.iter().map(|&v| if v > 0.5 { 1.0 } else { 0.0 }).collect();
+                let dil = morph_2d_plane(&bin, h, w, band_radius, true);
+                let ero = morph_2d_plane(&bin, h, w, band_radius, false);
+                let mut area_cnt = 0usize;
+                let mut e_a = 0.0f64;
+                let mut e_c = 0.0f64;
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = y * w + x;
+                        if al[i] > 0.5 {
+                            area_cnt += 1;
+                        }
+                        if (dil[i] - ero[i]) > 0.5 {
+                            let ga_x = if x + 1 < w { al[i + 1] - al[i] } else { 0.0 };
+                            let ga_y = if y + 1 < h { al[i + w] - al[i] } else { 0.0 };
+                            let gc_x = if x + 1 < w { bin[i + 1] - bin[i] } else { 0.0 };
+                            let gc_y = if y + 1 < h { bin[i + w] - bin[i] } else { 0.0 };
+                            e_a += (ga_x * ga_x + ga_y * ga_y) as f64;
+                            e_c += (gc_x * gc_x + gc_y * gc_y) as f64;
+                        }
+                    }
+                }
+                (area_cnt as f32 * inv_sz, e_a, e_c)
+            })
+            .collect();
+
+        let areas: Vec<f32> = per_frame.iter().map(|x| x.0).collect();
+        let sum_ea: f64 = per_frame.iter().map(|x| x.1).sum();
+        let sum_ec: f64 = per_frame.iter().map(|x| x.2).sum();
+        let detail = if sum_ec > 1e-9 { (sum_ea / sum_ec) as f32 } else { 1.0 };
+
+        let ious: Vec<f32> = (0..b)
+            .into_par_iter()
+            .map(|bi| {
+                if bi == 0 {
+                    return 1.0f32;
+                }
+                let p = &asrc[(bi - 1) * plane_sz..bi * plane_sz];
+                let c = &asrc[bi * plane_sz..(bi + 1) * plane_sz];
+                let mut inter = 0usize;
+                let mut uni = 0usize;
+                for i in 0..plane_sz {
+                    let a1 = p[i] > 0.5;
+                    let a2 = c[i] > 0.5;
+                    if a1 && a2 {
+                        inter += 1;
+                        uni += 1;
+                    } else if a1 || a2 {
+                        uni += 1;
+                    }
+                }
+                if uni == 0 { 1.0 } else { inter as f32 / uni as f32 }
+            })
+            .collect();
+        (areas, ious, detail)
+    });
+    Ok((areas, ious, detail))
+}
+
 #[pymodule]
 fn c2c_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(morph_batch_rs, m)?)?;
@@ -1156,5 +1376,7 @@ fn c2c_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inward_edt_feather_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(clean_plate_fill_rs, m)?)?;
     m.add_function(wrap_pyfunction!(beauty_skin_soften_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(edge_despill_extend_batch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(qc_edge_metrics_batch_rs, m)?)?;
     Ok(())
 }

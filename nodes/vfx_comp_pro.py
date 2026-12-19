@@ -13,8 +13,16 @@ from __future__ import annotations
 import math
 from typing import List, Optional
 
+import numpy as np
 import torch
 import torch.nn.functional as F
+
+try:
+    import c2c_rust_core as _c2c_rs
+    _HAS_C2C_RUST = True
+except Exception:
+    _c2c_rs = None
+    _HAS_C2C_RUST = False
 
 try:
     from comfy import model_management as _mm
@@ -89,6 +97,14 @@ class VFXMergeProC2C:
                 "alpha_A": ("MASK", {"tooltip": "Foreground matte (defaults to 1.0 if omitted)."}),
                 "mask": ("MASK", {"tooltip": "Merge only inside mask."}),
                 "protect_mask": ("MASK", {"tooltip": "Protected regions kept 100% locked to background_B."}),
+                "edge_light_wrap": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Nuke-style interactive background bounce light-wrap spilling across the foreground matte edge.",
+                }),
+                "light_wrap_radius_px": ("FLOAT", {
+                    "default": 16.0, "min": 2.0, "max": 96.0, "step": 2.0,
+                    "tooltip": "Blur spread radius (px) for edge_light_wrap.",
+                }),
             },
         }
 
@@ -103,6 +119,8 @@ class VFXMergeProC2C:
         alpha_A: Optional[torch.Tensor] = None,
         mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
+        edge_light_wrap: float = 0.0,
+        light_wrap_radius_px: float = 16.0,
     ):
         dev = _dev()
         b = max(int(background_B.shape[0]), int(foreground_A.shape[0]))
@@ -187,6 +205,16 @@ class VFXMergeProC2C:
                 wt = wt * (1.0 - m_pr)
 
             out = B * (1.0 - wt) + res * wt
+            if float(edge_light_wrap) > 1e-4 and alpha_A is not None:
+                rad_i = max(1, int(round(float(light_wrap_radius_px))))
+                k_lw = rad_i * 2 + 1
+                bg_out = (B * (1.0 - aA)).movedim(-1, 1)
+                bg_blur = F.avg_pool2d(F.pad(bg_out, (rad_i, rad_i, rad_i, rad_i), mode="replicate"), k_lw, stride=1).movedim(1, -1)
+                edge_b = (aA * (1.0 - aA) * 4.0).clamp(0.0, 1.0) * wt
+                lw = float(edge_light_wrap)
+                out = out + bg_blur * edge_b * (lw * 0.55)
+                if not preserve_hdr:
+                    out = out.clamp(0.0, 1.0)
             out_chunks.append(out.cpu())
 
         return (torch.cat(out_chunks, dim=0),)
@@ -219,6 +247,14 @@ class AlphaDespillEdgeProC2C:
             },
             "optional": {
                 "background": ("IMAGE", {"tooltip": "Optional background for instant clean comp_preview output."}),
+                "edge_choke_px": ("INT", {
+                    "default": 0, "min": -16, "max": 16, "step": 1,
+                    "tooltip": "Nuke EdgeChoke: contract (<0) or expand (>0) the alpha matte before edge extend & comp.",
+                }),
+                "use_rust_voronoi_extend": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Use c2c_rust_core exact Voronoi EdgeExtend (single-pass crisp nearest-core color push, zero blur halo).",
+                }),
             },
         }
 
@@ -233,6 +269,8 @@ class AlphaDespillEdgeProC2C:
         core_threshold: float = 0.85,
         premult_output: bool = False,
         background: Optional[torch.Tensor] = None,
+        edge_choke_px: int = 0,
+        use_rust_voronoi_extend: bool = True,
     ):
         dev = _dev()
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
@@ -246,49 +284,69 @@ class AlphaDespillEdgeProC2C:
             a = _align_mask(a_sl, bs, h, w, dev)
             assert a is not None
 
-            # 1. Color Despill (luma-preserving)
-            if despill_mode != "off" and despill_strength > 1e-4:
-                r, g, bl = x[..., 0], x[..., 1], x[..., 2]
-                lum_before = 0.2126 * r + 0.7152 * g + 0.0722 * bl
-                if despill_mode == "green_screen":
-                    limit = 0.5 * (r + bl)
-                    spill = (g - limit).clamp(min=0.0) * float(despill_strength)
-                    g2 = g - spill
-                    desp = torch.stack((r, g2, bl), dim=-1)
-                elif despill_mode == "blue_screen":
-                    limit = 0.5 * (r + g)
-                    spill = (bl - limit).clamp(min=0.0) * float(despill_strength)
-                    b2 = bl - spill
-                    desp = torch.stack((r, g, b2), dim=-1)
+            if int(edge_choke_px) != 0:
+                cr = abs(int(edge_choke_px))
+                ck = 2 * cr + 1
+                a_4d = a.movedim(-1, 1)
+                if int(edge_choke_px) > 0:
+                    a = F.max_pool2d(a_4d, ck, stride=1, padding=cr).movedim(1, -1)
                 else:
-                    limit = 0.5 * (g + bl)
-                    spill = (r - limit).clamp(min=0.0) * float(despill_strength)
-                    r2 = r - spill
-                    desp = torch.stack((r2, g, bl), dim=-1)
-                if luma_preserve > 1e-4:
-                    lum_after = 0.2126 * desp[..., 0] + 0.7152 * desp[..., 1] + 0.0722 * desp[..., 2]
-                    delta_l = (lum_before - lum_after).unsqueeze(-1) * float(luma_preserve)
-                    desp = (desp + delta_l).clamp(min=0.0)
-                x = desp
+                    a = (1.0 - F.max_pool2d(1.0 - a_4d, ck, stride=1, padding=cr)).movedim(1, -1)
 
-            # 2. Nuke-style Iterative Edge Color Extend (normalized 3x3 push from solid core into fringe)
-            iters = int(edge_extend_px)
-            if iters > 0:
-                core_m = (a >= float(core_threshold)).float().movedim(-1, 1)  # [bs, 1, H, W]
-                rgb_w = x.movedim(-1, 1) * core_m
-                w_acc = core_m
-                k3 = torch.ones((1, 1, 3, 3), device=dev, dtype=torch.float32) / 9.0
-                k3_rgb = k3.expand(3, 1, 3, 3)
-                for _ in range(iters):
-                    rgb_blur = F.conv2d(F.pad(rgb_w, (1, 1, 1, 1), mode="replicate"), k3_rgb, groups=3)
-                    w_blur = F.conv2d(F.pad(w_acc, (1, 1, 1, 1), mode="replicate"), k3)
-                    filled = rgb_blur / w_blur.clamp(min=1e-5)
-                    has_new = (w_blur > 1e-4).float()
-                    rgb_w = torch.where(w_acc > 0.5, rgb_w, filled * has_new)
-                    w_acc = torch.where(w_acc > 0.5, w_acc, has_new)
-                extended = rgb_w.movedim(1, -1)
-                edge_band = ((a > 1e-4) & (a < float(core_threshold))).float()
-                x = x * (1.0 - edge_band) + extended * edge_band
+            # Fast 32-bit float Rust Voronoi Despill + EdgeExtend path (zero halo, single-pass!)
+            if bool(use_rust_voronoi_extend) and _HAS_C2C_RUST:
+                d_code = {"off": 0, "green_screen": 1, "blue_screen": 2, "red_spill": 3}.get(despill_mode, 0)
+                x_np = np.ascontiguousarray(x.cpu().numpy(), dtype=np.float32)
+                a_np = np.ascontiguousarray(a.squeeze(-1).cpu().numpy(), dtype=np.float32)
+                x_rs = _c2c_rs.edge_despill_extend_batch_rs(
+                    x_np, a_np, d_code, float(despill_strength), float(luma_preserve),
+                    max(0, int(edge_extend_px)), float(core_threshold),
+                )
+                x = torch.from_numpy(x_rs).to(dev)
+            else:
+                # 1. Color Despill (luma-preserving)
+                if despill_mode != "off" and despill_strength > 1e-4:
+                    r, g, bl = x[..., 0], x[..., 1], x[..., 2]
+                    lum_before = 0.2126 * r + 0.7152 * g + 0.0722 * bl
+                    if despill_mode == "green_screen":
+                        limit = 0.5 * (r + bl)
+                        spill = (g - limit).clamp(min=0.0) * float(despill_strength)
+                        g2 = g - spill
+                        desp = torch.stack((r, g2, bl), dim=-1)
+                    elif despill_mode == "blue_screen":
+                        limit = 0.5 * (r + g)
+                        spill = (bl - limit).clamp(min=0.0) * float(despill_strength)
+                        b2 = bl - spill
+                        desp = torch.stack((r, g, b2), dim=-1)
+                    else:
+                        limit = 0.5 * (g + bl)
+                        spill = (r - limit).clamp(min=0.0) * float(despill_strength)
+                        r2 = r - spill
+                        desp = torch.stack((r2, g, bl), dim=-1)
+                    if luma_preserve > 1e-4:
+                        lum_after = 0.2126 * desp[..., 0] + 0.7152 * desp[..., 1] + 0.0722 * desp[..., 2]
+                        delta_l = (lum_before - lum_after).unsqueeze(-1) * float(luma_preserve)
+                        desp = (desp + delta_l).clamp(min=0.0)
+                    x = desp
+
+                # 2. Nuke-style Iterative Edge Color Extend (normalized 3x3 push from solid core into fringe)
+                iters = int(edge_extend_px)
+                if iters > 0:
+                    core_m = (a >= float(core_threshold)).float().movedim(-1, 1)  # [bs, 1, H, W]
+                    rgb_w = x.movedim(-1, 1) * core_m
+                    w_acc = core_m
+                    k3 = torch.ones((1, 1, 3, 3), device=dev, dtype=torch.float32) / 9.0
+                    k3_rgb = k3.expand(3, 1, 3, 3)
+                    for _ in range(iters):
+                        rgb_blur = F.conv2d(F.pad(rgb_w, (1, 1, 1, 1), mode="replicate"), k3_rgb, groups=3)
+                        w_blur = F.conv2d(F.pad(w_acc, (1, 1, 1, 1), mode="replicate"), k3)
+                        filled = rgb_blur / w_blur.clamp(min=1e-5)
+                        has_new = (w_blur > 1e-4).float()
+                        rgb_w = torch.where(w_acc > 0.5, rgb_w, filled * has_new)
+                        w_acc = torch.where(w_acc > 0.5, w_acc, has_new)
+                    extended = rgb_w.movedim(1, -1)
+                    edge_band = ((a > 1e-4) & (a < float(core_threshold))).float()
+                    x = x * (1.0 - edge_band) + extended * edge_band
 
             clean_fg = x * a if premult_output else x
             if background is not None:
@@ -333,6 +391,10 @@ class OpticalLensDistortC2C:
             },
             "optional": {
                 "mask": ("MASK",),
+                "chromatic_aberration_px": ("FLOAT", {
+                    "default": 0.0, "min": -8.0, "max": 8.0, "step": 0.1,
+                    "tooltip": "Cinema radial lateral chromatic aberration (shifts R outward & B inward in edge pixels).",
+                }),
             },
         }
 
@@ -347,6 +409,7 @@ class OpticalLensDistortC2C:
         invert_undistort: bool = False,
         border_mode: str = "border",
         mask: Optional[torch.Tensor] = None,
+        chromatic_aberration_px: float = 0.0,
     ):
         dev = _dev()
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
@@ -371,7 +434,16 @@ class OpticalLensDistortC2C:
             bs = e - s
             x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32).movedim(-1, 1)
             gb = grid.expand(bs, -1, -1, -1)
-            warped = F.grid_sample(x, gb, mode="bicubic", padding_mode=border_mode, align_corners=True).movedim(1, -1)
+            if abs(float(chromatic_aberration_px)) > 1e-3:
+                ca = float(chromatic_aberration_px) * (2.0 / max(64.0, float(max(h, w))))
+                gb_r = (grid * (1.0 + ca)).expand(bs, -1, -1, -1)
+                gb_b = (grid * (1.0 - ca)).expand(bs, -1, -1, -1)
+                wr = F.grid_sample(x[:, 0:1], gb_r, mode="bicubic", padding_mode=border_mode, align_corners=True)
+                wg = F.grid_sample(x[:, 1:2], gb, mode="bicubic", padding_mode=border_mode, align_corners=True)
+                wb = F.grid_sample(x[:, 2:3], gb_b, mode="bicubic", padding_mode=border_mode, align_corners=True)
+                warped = torch.cat((wr, wg, wb), dim=1).movedim(1, -1)
+            else:
+                warped = F.grid_sample(x, gb, mode="bicubic", padding_mode=border_mode, align_corners=True).movedim(1, -1)
             img_chunks.append(warped.cpu())
 
             if mask is not None:
