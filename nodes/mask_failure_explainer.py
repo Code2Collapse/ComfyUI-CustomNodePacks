@@ -1338,7 +1338,8 @@ class MaskFailureExplainerMEC:
     ) -> tuple:
         """L9.593: one progress session (ONE terminal bar) per analysis, also for MaskOps / the ONYX engine, which call
         this directly: without it every _PB.track below (the analyse loop and the per-frame helpers, once per chunk)
-        printed its own "MaskFailure" tqdm bar - ~8 a run. Inside a caller's session this is a no-op view of it."""
+        printed its own "MaskFailure" tqdm bar - 20 for a 6-frame clip (measured). Inside a caller's session this is
+        a no-op view of it."""
         with _PB.session("MaskFailure", expected_phases=1):
             return self._analyze_body(image, mask, ring_width, blur_threshold, brightness_threshold,
                                       area_jump_threshold, preview_fix, fix_radius_px)

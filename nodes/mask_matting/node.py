@@ -1032,8 +1032,13 @@ def _ready_segmenters() -> set:
 def _text_capable_segmenters() -> List[str]:
     """L9.592: segmenter keys that take a text prompt on their own (``"text"`` in SUPPORTS_MODES): SAM 3.1, SAM 3,
     Grounding-DINO, LocateAnything, MultiMatte. SeC is NOT one - it tracks from a point, box or mask on one frame and
-    raises on text alone (video_backend.SeCSegmenter.segment)."""
-    return [k for k, c in all_segmenters().items() if "text" in (getattr(c, "SUPPORTS_MODES", None) or ())]
+    raises on text alone (video_backend.SeCSegmenter.segment).
+
+    Review: only the ones that can run here (_ready_segmenters: MultiMatte without nobg is registered but cannot run);
+    when none is ready, every text-capable key, so the message still names what to install."""
+    keys = [k for k, c in all_segmenters().items() if "text" in (getattr(c, "SUPPORTS_MODES", None) or ())]
+    ready = _ready_segmenters()
+    return [k for k in keys if k in ready] or keys
 
 
 def _neg_bbox_exclusion(box, alpha: torch.Tensor, coarse) -> Optional[torch.Tensor]:
