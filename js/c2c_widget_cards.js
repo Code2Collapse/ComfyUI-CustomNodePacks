@@ -489,6 +489,7 @@ export async function showAutobatchStatus() {
 /** Pre-flight graph check for common VFX / H3 footguns (right-click any C2C node -> Pre-flight check). */
 export function runPreflightCheck() {
     const issues = [];
+    const infos = [];
     const nodes = allNodes();
     for (const n of nodes) {
         if (n.mode === 2 || n.mode === 4) continue; // muted or bypassed
@@ -497,7 +498,7 @@ export function runPreflightCheck() {
             const style = n.widgets?.find((w) => w.name === "render_style")?.value;
             const jaw = n.widgets?.find((w) => w.name === "drive_jaw")?.value;
             if (style === "swap_lines" && jaw !== false) {
-                issues.push(`[#${n.id} ${n.title}] render_style='swap_lines' with drive_jaw=True can paint a white wire on the jawline. Switch to 'openpose_dots'.`);
+                infos.push(`[#${n.id} ${n.title}] render_style='swap_lines' (legacy compat) with drive_jaw=True — valid choice; switch to 'openpose_dots' if you see a jawline wire.`);
             }
         }
         if (t === "NKDSigmasCurve") {
@@ -516,10 +517,15 @@ export function runPreflightCheck() {
             }
         }
     }
-    const msg = issues.length
-        ? `C2C Pre-Flight Check found ${issues.length} issue(s):\n\n• ` + issues.join("\n• ")
+    const lines = [
+        ...issues.map((s) => `• ${s}`),
+        ...infos.map((s) => `ℹ ${s}`),
+    ];
+    const severity = issues.length ? "warn" : (infos.length ? "info" : "success");
+    const msg = lines.length
+        ? `C2C Pre-Flight Check (${issues.length} warning(s), ${infos.length} info):\n\n` + lines.join("\n")
         : "C2C Pre-Flight Check: all clear (no H3/VFX wiring issues found).";
-    try { app.extensionManager?.toast?.add?.({ severity: issues.length ? "warn" : "success", summary: "C2C Pre-Flight", detail: msg, life: 7000 }); }
+    try { app.extensionManager?.toast?.add?.({ severity, summary: "C2C Pre-Flight", detail: msg, life: 7000 }); }
     catch (_e) { /* toast unavailable */ }
     if (!app.extensionManager?.toast?.add && typeof console !== "undefined") console.info(msg);
     return issues;
