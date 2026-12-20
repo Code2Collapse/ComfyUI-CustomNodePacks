@@ -26,6 +26,7 @@ except Exception:  # pragma: no cover
     cv2 = None
 
 from ._common import check_interrupt
+from ._routes import save_mask_overlay_preview, save_temp_preview
 from .wave2_precision_vfx import _gaussian_blur_bchw
 
 
@@ -161,7 +162,12 @@ class MaskByNameC2C:
 
         mask_t = torch.from_numpy(np.stack(masks, axis=0)).to(device=images.device, dtype=torch.float32)
         cut_t = torch.from_numpy(np.stack(cutouts, axis=0)).to(device=images.device, dtype=torch.float32)
-        return (mask_t, cut_t, int(total_found))
+        ov_ref = save_mask_overlay_preview(images[0], mask_t[0], prefix="c2c_mbn")
+        cov = round(float((mask_t[0] >= 0.5).float().mean().item() * 100.0), 2) if mask_t.numel() else 0.0
+        return {
+            "ui": {"c2c_name_mask": [{"overlay": ov_ref, "found": int(total_found), "coverage_pct": cov, "prompt": prompt}]},
+            "result": (mask_t, cut_t, int(total_found)),
+        }
 
 
 class MaskByTouchC2C:
@@ -238,11 +244,15 @@ class MaskByTouchC2C:
     ):
         b, h, w, _ = images.shape
         pos, neg, bbox = self._parse_prompts(points_json, boxes_json, w, h)
+        src_ref = save_temp_preview(images[0], prefix="c2c_mbt_src", max_edge=1024)
         if not pos and not neg and bbox is None:
             empty = torch.zeros((b, h, w), dtype=torch.float32, device=images.device)
             if invert:
                 empty = 1.0 - empty
-            return (empty, images, "none")
+            return {
+                "ui": {"c2c_touch_preview": [{"src": src_ref, "overlay": src_ref, "width": w, "height": h, "coverage_pct": 0.0, "summary": "click on image to mask"}]},
+                "result": (empty, images, "none"),
+            }
 
         core = _get_shared_sam3()
         masks: List[np.ndarray] = []
@@ -259,7 +269,12 @@ class MaskByTouchC2C:
         mask_t = torch.from_numpy(np.stack(masks, axis=0)).to(device=images.device, dtype=torch.float32)
         cut_t = torch.from_numpy(np.stack(cutouts, axis=0)).to(device=images.device, dtype=torch.float32)
         summary = f"pos:{len(pos)} neg:{len(neg)}" + (" +box" if bbox else "")
-        return (mask_t, cut_t, summary)
+        ov_ref = save_mask_overlay_preview(images[0], mask_t[0], prefix="c2c_mbt_ov", max_edge=1024)
+        cov = round(float((mask_t[0] >= 0.5).float().mean().item() * 100.0), 2) if mask_t.numel() else 0.0
+        return {
+            "ui": {"c2c_touch_preview": [{"src": src_ref, "overlay": ov_ref, "width": w, "height": h, "coverage_pct": cov, "summary": summary}]},
+            "result": (mask_t, cut_t, summary),
+        }
 
 
 NODE_CLASS_MAPPINGS = {

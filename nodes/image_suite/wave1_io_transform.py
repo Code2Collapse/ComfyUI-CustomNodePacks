@@ -35,6 +35,12 @@ from ._common import (
     resolve_image_path,
     save_image_float32,
 )
+from ._routes import register_routes as _register_image_suite_routes, save_temp_preview
+
+try:
+    _register_image_suite_routes()
+except Exception:
+    pass
 
 SAVE_FORMATS = [
     "PNG (8-bit)",
@@ -297,13 +303,21 @@ class SaveImageC2C:
                 })
 
         joined_paths = "\n".join(saved_paths)
+        first_path = saved_paths[0] if saved_paths else ""
+        size_kb = round(os.path.getsize(first_path) / 1024.0, 1) if first_path and os.path.isfile(first_path) else 0.0
+        img_h, img_w = (int(images.shape[1]), int(images.shape[2])) if images.ndim >= 3 else (0, 0)
         return {
             "ui": {
                 "images": ui_images,
                 "c2c_save_image": [{
-                    "file_path": saved_paths[0] if saved_paths else "",
+                    "file_path": first_path,
+                    "filename": os.path.basename(first_path) if first_path else "",
+                    "subfolder": rel_sub,
                     "count": len(saved_paths),
                     "format": format,
+                    "width": img_w,
+                    "height": img_h,
+                    "size_kb": size_kb,
                     "hdr_peak": hdr_peak,
                 }],
             },
@@ -372,7 +386,18 @@ class ImageCropRotatePadC2C:
             divisible_by=divisible_by, clamp=clamp,
         )
         h, w = int(out_img.shape[1]), int(out_img.shape[2])
-        return (out_img, out_mask, stitcher, images, w, h)
+        orig_h, orig_w = int(images.shape[1]), int(images.shape[2])
+        prev = save_temp_preview(images[0], prefix="c2c_crp", max_edge=1024)
+        hdr_peak = float(out_img.max().item()) if out_img.numel() else 0.0
+        ui_info = {
+            "preview": prev,
+            "orig_w": orig_w,
+            "orig_h": orig_h,
+            "out_w": w,
+            "out_h": h,
+            "hdr_peak": hdr_peak,
+        }
+        return {"ui": {"c2c_crop_preview": [ui_info]}, "result": (out_img, out_mask, stitcher, images, w, h)}
 
 
 class ImageResizeC2C:
@@ -424,7 +449,16 @@ class ImageResizeC2C:
             interpolation=interpolation, divisible_by=divisible_by,
             clamp=clamp, mask=mask,
         )
-        return (out_img, out_mask, w, h)
+        in_h, in_w = int(images.shape[1]), int(images.shape[2])
+        ui_info = {
+            "in_w": in_w,
+            "in_h": in_h,
+            "out_w": int(w),
+            "out_h": int(h),
+            "mp": round((int(w) * int(h)) / 1_000_000.0, 2),
+            "mode": mode,
+        }
+        return {"ui": {"c2c_resize_info": [ui_info]}, "result": (out_img, out_mask, w, h)}
 
 
 NODE_CLASS_MAPPINGS = {
