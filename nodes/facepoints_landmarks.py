@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
+from collections import OrderedDict
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -78,6 +81,349 @@ if folder_paths is not None:
 
 _DETECTOR: Dict[Tuple[str, float], object] = {}
 _YUNET: Dict[str, object] = {}
+# Persistent lightweight landmark-detection cache (RAM LRU + disk cache).
+# Keeps raw per-frame 620-pt detections (~1.5 MB for 158 frames, ~450 KB compressed on disk) so that even when
+# ComfyUI's RAM-pressure cache evicts huge 4K outputs—or when tweaking mask/creature/rendering controls or after
+# restarting ComfyUI—YuNet + HRNet-W48 never re-run on the same footage.
+_DETECTION_CACHE: "OrderedDict[str, dict]" = OrderedDict()
+_DETECTION_CACHE_LOCK = threading.Lock()
+_DETECTION_CACHE_MAX_RAM = 16
+_DETECTION_CACHE_MAX_DISK_MB = 256
+_DETECTION_CACHE_VER = 1
+_FP_SKIPPED: Dict[str, Tuple[int, ...]] = {}
+_FP_RERUN = itertools.count()
+
+
+def _det_cache_dir() -> str:
+    env_dir = os.environ.get("C2C_FACEPOINTS_CACHE_DIR", "").strip()
+    if env_dir:
+        os.makedirs(env_dir, exist_ok=True)
+        return env_dir
+    if folder_paths is not None:
+        try:
+            d = os.path.join(folder_paths.get_user_directory(), "c2c_cache", "facepoints")
+            os.makedirs(d, exist_ok=True)
+            return d
+        except Exception:  # noqa: BLE001
+            pass
+    d = os.path.join(tempfile.gettempdir(), "c2c_facepoints_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _tensor_fast_fingerprint(t: torch.Tensor) -> str:
+    """Fast O(1)-RAM content fingerprint over a [B,H,W,...] tensor (~2-4 ms even on 158x4K)."""
+    h = hashlib.sha256()
+    h.update(f"{tuple(t.shape)}|{t.dtype}".encode())
+    if t.numel() == 0:
+        return h.hexdigest()
+    b = int(t.shape[0])
+    # Sample up to 16 evenly spaced frames including exact first & last frames.
+    if b <= 16:
+        idxs = list(range(b))
+    else:
+        idxs = sorted(set([0, b - 1] + [int(round(k * (b - 1) / 15.0)) for k in range(16)]))
+    spatial_h = int(t.shape[1]) if t.ndim >= 2 else 1
+    spatial_w = int(t.shape[2]) if t.ndim >= 3 else 1
+    step_h = max(1, spatial_h // 32)
+    step_w = max(1, spatial_w // 32)
+    for idx in idxs:
+        sl = t[idx]
+        if sl.ndim >= 2:
+            sub = sl[::step_h, ::step_w].detach().cpu().contiguous().numpy()
+        else:
+            sub = sl.detach().cpu().contiguous().numpy()
+        h.update(sub.tobytes())
+    # Also hash center 32x32 crop of first and last frame for subtle face-region edits.
+    if t.ndim >= 3 and spatial_h >= 32 and spatial_w >= 32:
+        cy, cx = spatial_h // 2, spatial_w // 2
+        for idx in (0, b - 1):
+            crop = t[idx, cy - 16:cy + 16, cx - 16:cx + 16].detach().cpu().contiguous().numpy()
+            h.update(crop.tobytes())
+    return h.hexdigest()
+
+
+def _model_release_sig() -> Optional[str]:
+    """Return a stable signature for the installed real weights, or None if missing/mocked."""
+    folder = find_release()
+    if not folder:
+        return None
+    wpath = os.path.join(folder, "model.safetensors")
+    try:
+        st = os.stat(wpath)
+        return f"{os.path.abspath(folder)}|{st.st_size}|{st.st_mtime_ns}"
+    except OSError:
+        return None
+
+
+def _is_real_runtime() -> bool:
+    """True when neither _detector nor find_faces has been monkeypatched by unit tests."""
+    return (
+        getattr(_detector, "__module__", "") == __name__
+        and getattr(find_faces, "__module__", "") == __name__
+    )
+
+
+def _detection_cache_key(
+    img: torch.Tensor, face_mask: Optional[torch.Tensor], face_finder: str, max_faces: int,
+    passes: int, track_video: bool, finder_confidence: float, confident_pct: float,
+    pw: int, ph: int, robust_mode: str, scene_cut_thr: float,
+) -> Optional[str]:
+    if os.environ.get("C2C_FACEPOINTS_CACHE", "1").strip() == "0":
+        return None
+    if not _is_real_runtime():
+        return None
+    msig = _model_release_sig()
+    if not msig:
+        return None
+    h = hashlib.sha256()
+    h.update(f"v{_DETECTION_CACHE_VER}|{msig}|".encode())
+    h.update(_tensor_fast_fingerprint(img).encode())
+    h.update(b"|")
+    h.update((_tensor_fast_fingerprint(face_mask) if face_mask is not None else "nomask").encode())
+    params = json.dumps({
+        "finder": str(face_finder), "max_faces": int(max_faces), "passes": int(passes),
+        "track": bool(track_video), "fconf": round(float(finder_confidence), 5),
+        "cpct": round(float(confident_pct), 5), "pw": int(pw), "ph": int(ph),
+        "robust": str(robust_mode), "cut": round(float(scene_cut_thr), 4),
+    }, sort_keys=True, separators=(",", ":"))
+    h.update(params.encode())
+    return h.hexdigest()[:32]
+
+
+def _pack_face_for_cache(f: dict) -> dict:
+    return {
+        "points": np.asarray(f["points"], dtype=np.float32),
+        "std": np.asarray(f["std"], dtype=np.float32),
+        "300w": np.asarray(f["300w"], dtype=np.float32),
+        "wflw": np.asarray(f["wflw"], dtype=np.float32),
+        "iris": np.asarray(f["iris"], dtype=np.float32),
+        "box": [float(v) for v in f["box"]],
+        "face_size_px": float(f["face_size_px"]),
+        "median_std_px": float(f["median_std_px"]),
+    }
+
+
+def _pack_rejected_for_cache(f: dict, why: str) -> dict:
+    return {
+        "why": str(why),
+        "box": [float(v) for v in f["box"]],
+        "face_size_px": float(f.get("face_size_px", 1.0)),
+        "median_std_px": float(f.get("median_std_px", 0.0)),
+    }
+
+
+def _det_cache_get(key: str) -> Optional[dict]:
+    with _DETECTION_CACHE_LOCK:
+        hit = _DETECTION_CACHE.get(key)
+        if hit is not None:
+            _DETECTION_CACHE.move_to_end(key)
+            return hit
+    # Disk fallback (survives ComfyUI restarts and RAM-pressure evictions)
+    d = _det_cache_dir()
+    meta_p = os.path.join(d, f"{key}.json")
+    npz_p = os.path.join(d, f"{key}.npz")
+    if not (os.path.isfile(meta_p) and os.path.isfile(npz_p)):
+        return None
+    try:
+        with open(meta_p, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        if meta.get("v") != _DETECTION_CACHE_VER:
+            return None
+        with np.load(npz_p, allow_pickle=False) as z:
+            n_faces = int(meta["n_faces"])
+            pts_all = z["points"] if n_faces else np.empty((0, 620, 2), np.float32)
+            std_all = z["std"] if n_faces else np.empty((0, 620), np.float32)
+            p68_all = z["p68"] if n_faces else np.empty((0, 68, 2), np.float32)
+            p98_all = z["p98"] if n_faces else np.empty((0, 98, 2), np.float32)
+            iris_all = z["iris"] if n_faces else np.empty((0, 2, 2), np.float32)
+        frames_out = []
+        cursor = 0
+        for fm in meta["frames"]:
+            kept = []
+            for fmeta in fm["kept"]:
+                kept.append({
+                    "points": pts_all[cursor],
+                    "std": std_all[cursor],
+                    "300w": p68_all[cursor],
+                    "wflw": p98_all[cursor],
+                    "iris": iris_all[cursor][:int(fmeta.get("n_iris", 2))],
+                    "box": tuple(fmeta["box"]),
+                    "face_size_px": float(fmeta["face_size_px"]),
+                    "median_std_px": float(fmeta["median_std_px"]),
+                })
+                cursor += 1
+            frames_out.append({
+                "kept": kept,
+                "rejected": fm["rejected"],
+                "box_source": fm["box_source"],
+                "tracked": fm["tracked"],
+                "finder_boxes": fm["finder_boxes"],
+                "faces_inferred": fm["faces_inferred"],
+                "robust": fm["robust"],
+            })
+        entry = {
+            "classes": np.asarray(meta["classes"]),
+            "classes_list": list(meta["classes"]),
+            "mesh": np.asarray(meta["mesh"], dtype=bool),
+            "status": str(meta.get("status", "")),
+            "robust_frames": list(meta.get("robust_frames", [])),
+            "frames": frames_out,
+        }
+        now = time.time()
+        for p in (meta_p, npz_p):
+            try:
+                os.utime(p, (now, now))
+            except OSError:
+                pass
+        with _DETECTION_CACHE_LOCK:
+            _DETECTION_CACHE[key] = entry
+            _DETECTION_CACHE.move_to_end(key)
+            while len(_DETECTION_CACHE) > _DETECTION_CACHE_MAX_RAM:
+                _DETECTION_CACHE.popitem(last=False)
+        return entry
+    except Exception as exc:  # noqa: BLE001
+        LOG.debug("Face Landmarks: disk cache read skipped (%s)", exc)
+        return None
+
+
+def _det_cache_put(key: str, entry: dict) -> None:
+    with _DETECTION_CACHE_LOCK:
+        _DETECTION_CACHE[key] = entry
+        _DETECTION_CACHE.move_to_end(key)
+        while len(_DETECTION_CACHE) > _DETECTION_CACHE_MAX_RAM:
+            _DETECTION_CACHE.popitem(last=False)
+    # Persist compact npz + json to disk atomically
+    try:
+        d = _det_cache_dir()
+        pts_list, std_list, p68_list, p98_list, iris_list = [], [], [], [], []
+        frames_meta = []
+        for fr in entry["frames"]:
+            kmeta = []
+            for f in fr["kept"]:
+                pts_list.append(np.asarray(f["points"], dtype=np.float32))
+                std_list.append(np.asarray(f["std"], dtype=np.float32))
+                p68_list.append(np.asarray(f["300w"], dtype=np.float32))
+                p98_list.append(np.asarray(f["wflw"], dtype=np.float32))
+                ir = np.asarray(f["iris"], dtype=np.float32)
+                ir2 = np.zeros((2, 2), dtype=np.float32)
+                n_ir = min(2, len(ir))
+                if n_ir:
+                    ir2[:n_ir] = ir[:n_ir]
+                iris_list.append(ir2)
+                kmeta.append({
+                    "box": [float(v) for v in f["box"]],
+                    "face_size_px": float(f["face_size_px"]),
+                    "median_std_px": float(f["median_std_px"]),
+                    "n_iris": n_ir,
+                })
+            frames_meta.append({
+                "kept": kmeta,
+                "rejected": fr["rejected"],
+                "box_source": fr["box_source"],
+                "tracked": fr["tracked"],
+                "finder_boxes": fr["finder_boxes"],
+                "faces_inferred": fr["faces_inferred"],
+                "robust": fr["robust"],
+            })
+        meta = {
+            "v": _DETECTION_CACHE_VER,
+            "classes": list(entry["classes_list"]),
+            "mesh": [bool(x) for x in np.asarray(entry["mesh"]).tolist()],
+            "status": str(entry.get("status", "")),
+            "robust_frames": list(entry.get("robust_frames", [])),
+            "n_faces": len(pts_list),
+            "frames": frames_meta,
+        }
+        npz_p = os.path.join(d, f"{key}.npz")
+        npz_tmp = f"{npz_p}.{os.getpid()}.{threading.get_ident()}.tmp.npz"
+        if pts_list:
+            np.savez_compressed(
+                npz_tmp,
+                points=np.stack(pts_list), std=np.stack(std_list),
+                p68=np.stack(p68_list), p98=np.stack(p98_list), iris=np.stack(iris_list),
+            )
+        else:
+            np.savez_compressed(npz_tmp, empty=np.zeros((0,), dtype=np.uint8))
+        os.replace(npz_tmp, npz_p)
+        meta_p = os.path.join(d, f"{key}.json")
+        meta_tmp = f"{meta_p}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(meta_tmp, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, separators=(",", ":"))
+        os.replace(meta_tmp, meta_p)
+        _prune_det_disk_cache(d)
+    except Exception as exc:  # noqa: BLE001
+        LOG.debug("Face Landmarks: disk cache write skipped (%s)", exc)
+
+
+def _prune_det_disk_cache(d: str) -> None:
+    limit = _DETECTION_CACHE_MAX_DISK_MB * 1024 * 1024
+    try:
+        items = []
+        total = 0
+        for name in os.listdir(d):
+            if not name.endswith(".json"):
+                continue
+            jp = os.path.join(d, name)
+            np_ = jp[:-5] + ".npz"
+            try:
+                st = os.stat(jp)
+                sz = st.st_size + (os.path.getsize(np_) if os.path.isfile(np_) else 0)
+                total += sz
+                items.append((st.st_mtime, sz, jp, np_))
+            except OSError:
+                pass
+        if total <= limit:
+            return
+        items.sort(key=lambda x: x[0])
+        for _mt, sz, jp, np_ in items:
+            if total <= limit:
+                break
+            for p in (jp, np_):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            total -= sz
+    except OSError:
+        pass
+
+
+def _running_prompt(unique_id: str) -> Optional[dict]:
+    try:
+        import server  # ComfyUI PromptServer; absent in unit tests
+        queue = server.PromptServer.instance.prompt_queue
+        with queue.mutex:
+            items = list(getattr(queue, "currently_running", {}).values())
+    except Exception:  # noqa: BLE001
+        return None
+    for item in items:
+        p = item[2] if isinstance(item, (list, tuple)) and len(item) > 2 else None
+        if isinstance(p, dict) and unique_id in p:
+            return p
+    return None
+
+
+def _linked_output_slots(prompt: Optional[dict], unique_id: Optional[str]) -> set:
+    """Which output slots (0..4) are actually wired in `prompt`. When `prompt` is None (unit tests / direct
+    Python calls), treat all 5 outputs as linked so outputs stay 100% bit-for-bit identical."""
+    if prompt is None or unique_id is None:
+        return {0, 1, 2, 3, 4}
+    uid = str(unique_id)
+    linked = set()
+    for node in prompt.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            continue
+        for value in inputs.values():
+            if isinstance(value, (list, tuple)) and len(value) == 2 and str(value[0]) == uid:
+                try:
+                    linked.add(int(value[1]))
+                except (TypeError, ValueError):
+                    pass
+    return linked
 # L9.583: one owner of the cached detector at a time. A queued run holds it from load (det.to(device)) to offload
 # (det.to("cpu")); the live-preview route (nodes/_facepoints_preview_routes.py) holds it too, so its offload or
 # Detector._normal_weights() can no longer move / replace the weights under a queued run's forward (and vice versa).
@@ -343,12 +689,30 @@ def draw(canvas: np.ndarray, pts: np.ndarray, colour, radius: int, conf: Optiona
 
 
 def _image_stats(t: torch.Tensor) -> dict:
-    """Size, value range and lit pixels of an output (IMAGE [B,H,W,3] or MASK [B,H,W]); 'lit' = brighter than 2 %."""
-    t = t.detach().float().cpu()
-    lit = (t.amax(-1) if t.ndim == 4 else t) > 0.02
-    return {"shape": list(t.shape), "min": round(float(t.min()), 4) if t.numel() else None,
-            "max": round(float(t.max()), 4) if t.numel() else None, "lit_pixels": int(lit.sum()),
-            "lit_fraction": round(float(lit.float().mean()), 6) if t.numel() else 0.0}
+    """Size, value range and lit pixels of an output (IMAGE [B,H,W,3] or MASK [B,H,W]); 'lit' = brighter than 2 %.
+    Computed frame-by-frame to avoid multi-GB full-batch float32 temporaries on 4K video."""
+    shape = list(t.shape)
+    if t.numel() == 0:
+        return {"shape": shape, "min": None, "max": None, "lit_pixels": 0, "lit_fraction": 0.0}
+    vmin = float("inf")
+    vmax = float("-inf")
+    lit_px = 0
+    total_px = 0
+    src = t.detach()
+    frames = int(src.shape[0]) if src.ndim >= 3 else 1
+    for fi in range(frames):
+        fr = src[fi] if src.ndim >= 3 else src
+        fmin = float(fr.min().item())
+        fmax = float(fr.max().item())
+        if fmin < vmin:
+            vmin = fmin
+        if fmax > vmax:
+            vmax = fmax
+        lit_map = (fr.amax(-1) if fr.ndim == 3 else fr) > 0.02
+        lit_px += int(lit_map.sum().item())
+        total_px += int(lit_map.numel())
+    return {"shape": shape, "min": round(vmin, 4), "max": round(vmax, 4),
+            "lit_pixels": lit_px, "lit_fraction": round(lit_px / float(max(1, total_px)), 6)}
 
 
 def class_plan(classes: np.ndarray, kinds: dict) -> Tuple[List[Tuple[str, np.ndarray, tuple]], List[str]]:
@@ -690,6 +1054,7 @@ class FacepointsLandmarksC2C:
                                                           "into models/facepoints when they are missing."}),
             },
             "optional": optional,
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         })
 
     RETURN_TYPES = ("POSE_KEYPOINT", "IMAGE", "IMAGE", "MASK", "STRING")
@@ -753,9 +1118,26 @@ class FacepointsLandmarksC2C:
                 "set68": col("appearance_colour_68"), "set98": col("appearance_colour_98"),
                 "kinds_on_lm": bool(c["appearance_kinds_on_landmark_image"])}
 
-    def run_with_card(self, image, **kw):
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        """Fold linked heavy output slots (landmark_image=1, overlay=2, face_mask=3, landmarks_json=4) into the
+        cache key so wiring a previously skipped output automatically renders it (from the 0s detection cache)
+        without ever forcing unnecessary re-runs while links stay the same."""
+        uid = kwargs.get("unique_id")
+        if uid is None:
+            return "linked:all"
+        uid_s = str(uid)
+        p = _running_prompt(uid_s)
+        if p is not None:
+            slots = _linked_output_slots(p, uid_s)
+            return "linked:" + ",".join(str(s) for s in (1, 2, 3, 4) if s in slots)
+        if _FP_SKIPPED.get(uid_s):
+            return f"linked:unseen-after-skip:{next(_FP_RERUN)}"
+        return "linked:unseen"
+
+    def run_with_card(self, image, prompt=None, unique_id=None, **kw):
         """run() plus the small result card the node shows (js/face_landmarks_card.js)."""
-        result = self.run(image, **kw)
+        result = self.run(image, _prompt=prompt, _unique_id=unique_id, **kw)
         info, self._info = getattr(self, "_info", None), None
         try:
             card = result_card(info, image)
@@ -767,7 +1149,7 @@ class FacepointsLandmarksC2C:
 
     def run(self, image, face_finder=FINDER_YUNET, max_faces=1, passes=3, track_video=True,
             landmark_set=SETS[0], point_size=3, allow_download=False, face_mask=None, finder_confidence=0.6,
-            confident_pct=CONFIDENT_PCT, **controls):
+            confident_pct=CONFIDENT_PCT, _prompt=None, _unique_id=None, **controls):
         import comfy.model_management as mm
         import comfy.utils
 
@@ -788,8 +1170,21 @@ class FacepointsLandmarksC2C:
         Wo, Ho = (W, H) if O.identity else (O.width, O.height)
         back = P.inverse(W, H)                               # processing px -> source px
         device = str(mm.get_torch_device())
+
+        linked = _linked_output_slots(_prompt, _unique_id)
+        need_lm = 1 in linked
+        need_ov = 2 in linked
+        need_mk = 3 in linked
+        need_json = 4 in linked
+        if _unique_id is not None:
+            skipped = tuple(s for s in (1, 2, 3, 4) if s not in linked)
+            if skipped:
+                _FP_SKIPPED[str(_unique_id)] = skipped
+            else:
+                _FP_SKIPPED.pop(str(_unique_id), None)
+
         pbar = comfy.utils.ProgressBar(frames)
-        pose, lm_imgs, overlays, masks, js_frames = [], [], [], [], []
+        pose, js_frames = [], []
         status = ""
         tracks: List = []
         next_ident = 0
@@ -811,357 +1206,444 @@ class FacepointsLandmarksC2C:
         parts_mode = parts != [FC.PART_DEFAULT] or extend_any
         robust_mode = c["screening_robust_detection"]
         robust_frames: List[int] = []
-        with allow_downloads(allow_download), detector_session(_check_interrupt):
-            det = _detector(device)                     # L9.583: held until the offload below
-            status = model_status()
-            try:
-                classes = det.cls
-                mesh = det.mesh
-                plan620, class_warn = class_plan(classes, pal["kinds"])
-                for w_ in class_warn:
-                    LOG.warning("Face Landmarks: %s", w_)
-                no_face_frames: List[int] = []
-                slots: List[Optional[dict]] = []        # tracked faces, PROCESSING px (left-to-right order kept)
-                for i in range(frames):
-                    _check_interrupt()
-                    rgb = (img[i, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
-                    bgr = np.ascontiguousarray(rgb[:, :, ::-1])
-                    work = FC.resize_image(bgr, P)
-                    starts: List[tuple] = []
-                    finder_boxes, tracked = None, 0
-                    box_source = "face_mask" if face_mask is not None else "finder"
-                    if face_mask is not None:
-                        mb = mask_box(face_mask, i)
-                        if mb and not P.identity:
-                            mb = (mb[0] * P.sx, mb[1] * P.sy, mb[2] * P.sx, mb[3] * P.sy, mb[4])
-                        starts = [square_box(*mb[:4])] if mb else []
-                        slots = []
-                    else:
-                        # L9.252 F1: on a scene cut the old shot's boxes must not seed this frame's search. Checked
-                        # only where cuts are detected at all (smoothing / stable order), so defaults are unchanged.
-                        thr_cut = float(c["temporal_scene_cut"])
-                        if (slots and (smoothing or c["temporal_stable_order"]) and thr_cut > 0
-                                and prev_bgr is not None and FC.frame_change(prev_bgr, bgr) > thr_cut):
+        expr_mode = str(c.get("expression_control_render", "dots (default)"))
+        need_head_refine_img = (
+            parts_mode
+            and c["mask_head_refine"] == FC.HEAD_REFINE[0]
+            and any(p in FC.PARTS_ESTIMATED for p in parts)
+        )
+        need_mask_compute = need_mk or (need_ov and c["mask_preview"] != "off") or (need_lm and expr_mode != "dots (default)")
+
+        # Pre-allocate ONLY the output tensors that are actually linked (1.0x RAM instead of 3.25x stack+float+div).
+        out_dev = mm.intermediate_device()
+        lm_t = torch.empty((frames, Ho, Wo, 3), dtype=torch.float32) if need_lm else torch.zeros((1, 1, 1, 3), dtype=torch.float32)
+        ov_t = torch.empty((frames, Ho, Wo, 3), dtype=torch.float32) if need_ov else torch.zeros((1, 1, 1, 3), dtype=torch.float32)
+        mk_t = torch.empty((frames, Ho, Wo), dtype=torch.float32) if need_mk else torch.zeros((1, 1, 1), dtype=torch.float32)
+
+        # Stage 1: Check persistent lightweight detection cache BEFORE loading YuNet / HRNet-W48.
+        thr_cut_det = float(c["temporal_scene_cut"]) if (smoothing or c["temporal_stable_order"]) else 0.0
+        det_cache_key = _detection_cache_key(
+            img, face_mask, face_finder, max_faces, passes, track_video,
+            finder_confidence, confident_pct, P.width, P.height, robust_mode, thr_cut_det,
+        )
+        cached_det = _det_cache_get(det_cache_key) if det_cache_key else None
+        det_frames_data: Optional[List[dict]] = None
+        if cached_det is not None and len(cached_det.get("frames", ())) == frames:
+            classes = cached_det["classes"]
+            classes_list = cached_det["classes_list"]
+            mesh = cached_det["mesh"]
+            status = cached_det.get("status", "")
+            robust_frames = list(cached_det.get("robust_frames", []))
+            det_frames_data = cached_det["frames"]
+            LOG.info("Face Landmarks: detection cache HIT (%d frame(s) — skipped YuNet + HRNet-W48)", frames)
+        else:
+            # Run detection once across all frames, storing compact per-frame detections (~9 KB/frame).
+            det_frames_data = []
+            prev_bgr_det = None
+            with allow_downloads(allow_download), detector_session(_check_interrupt):
+                det = _detector(device)                     # L9.583: held until the offload below
+                status = model_status()
+                try:
+                    classes = det.cls
+                    classes_list = list(det.config["classes"])
+                    mesh = det.mesh
+                    slots: List[Optional[dict]] = []        # tracked faces, PROCESSING px (left-to-right order kept)
+                    for i in range(frames):
+                        _check_interrupt()
+                        rgb = (img[i, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
+                        bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+                        work = FC.resize_image(bgr, P)
+                        starts: List[tuple] = []
+                        finder_boxes, tracked = None, 0
+                        box_source = "face_mask" if face_mask is not None else "finder"
+                        if face_mask is not None:
+                            mb = mask_box(face_mask, i)
+                            if mb and not P.identity:
+                                mb = (mb[0] * P.sx, mb[1] * P.sy, mb[2] * P.sx, mb[3] * P.sy, mb[4])
+                            starts = [square_box(*mb[:4])] if mb else []
                             slots = []
-                        live = [s for s in slots if s is not None] if (track_video and i > 0) else []
-                        starts = [box_of_points(s["points"][mesh]) for s in live]
-                        tracked = len(starts)
-                        if len(starts) < int(max_faces):
-                            fbs = find_faces(work, face_finder, finder_confidence)
-                            finder_boxes = len(fbs)
-                            for fb in fbs:
-                                cx, cy = fb[0] + fb[2] / 2, fb[1] + fb[3] / 2
-                                if any(b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[2] for b in starts):
-                                    continue        # already tracked
-                                starts.append(square_box(*fb[:4]))
-                                if len(starts) >= int(max_faces):
+                        else:
+                            # L9.252 F1: on a scene cut the old shot's boxes must not seed this frame's search.
+                            if (slots and thr_cut_det > 0 and prev_bgr_det is not None
+                                    and FC.frame_change(prev_bgr_det, bgr) > thr_cut_det):
+                                slots = []
+                            live = [s for s in slots if s is not None] if (track_video and i > 0) else []
+                            starts = [box_of_points(s["points"][mesh]) for s in live]
+                            tracked = len(starts)
+                            if len(starts) < int(max_faces):
+                                fbs = find_faces(work, face_finder, finder_confidence)
+                                finder_boxes = len(fbs)
+                                for fb in fbs:
+                                    cx, cy = fb[0] + fb[2] / 2, fb[1] + fb[3] / 2
+                                    if any(b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[2] for b in starts):
+                                        continue        # already tracked
+                                    starts.append(square_box(*fb[:4]))
+                                    if len(starts) >= int(max_faces):
+                                        break
+                        def _evaluate(found_):
+                            kept_, rejected_ = [], []
+                            for f in found_:
+                                if not P.identity:                  # back to source pixels
+                                    f = {**f, "proc_points": f["points"], "points": back.points(f["points"]),
+                                         "std": back.length(f["std"]), "300w": back.points(f["300w"]),
+                                         "wflw": back.points(f["wflw"]), "box": back.box(f["box"])}
+                                side = face_size(f["points"][mesh])
+                                f["face_size_px"] = side
+                                med = float(np.median(f["std"][mesh])) * STD_CALIBRATION
+                                f["median_std_px"] = med
+                                f["iris"] = np.asarray(f["points"])[classes == "iris"]
+                                if med > LOST_FACTOR * float(confident_pct) / 100.0 * side:
+                                    rejected_.append((f, "no face in the box (error estimate too large)"))
+                                    continue                # no face in this box (the card: "threshold it")
+                                kept_.append(f)
+                            return kept_, rejected_
+
+                        def _boxes(w_):
+                            out_ = []
+                            for fb in find_faces(w_, face_finder, finder_confidence):
+                                out_.append(square_box(*fb[:4]))
+                                if len(out_) >= int(max_faces):
                                     break
-                    def _evaluate(found_):
-                        kept_, rejected_ = [], []
-                        for f in found_:
-                            if not P.identity:                  # back to source pixels
-                                f = {**f, "proc_points": f["points"], "points": back.points(f["points"]),
-                                     "std": back.length(f["std"]), "300w": back.points(f["300w"]),
-                                     "wflw": back.points(f["wflw"]), "box": back.box(f["box"])}
-                            side = face_size(f["points"][mesh])
-                            f["face_size_px"] = side
-                            med = float(np.median(f["std"][mesh])) * STD_CALIBRATION
-                            f["median_std_px"] = med
-                            f["iris"] = np.asarray(f["points"])[classes == "iris"]
-                            if med > LOST_FACTOR * float(confident_pct) / 100.0 * side:
-                                rejected_.append((f, "no face in the box (error estimate too large)"))
-                                continue                # no face in this box (the card: "threshold it")
-                            kept_.append(f)
-                        return kept_, rejected_
+                            return out_
 
-                    def _boxes(w_):
-                        out_ = []
-                        for fb in find_faces(w_, face_finder, finder_confidence):
-                            out_.append(square_box(*fb[:4]))
-                            if len(out_) >= int(max_faces):
-                                break
-                        return out_
-
-                    robust = {"rung": None}
-                    det_in = work
-                    if robust_mode == FC.ROBUST_MODES[2] and face_mask is None:     # always: detect on the copy
-                        analysis = FC.analyse_frame(work)
-                        name_, det_in = FC.enhancement_ladder(work, analysis)[-1]
-                        robust = {"rung": f"always: {name_}", "analysis": analysis}
-                        if not tracked:
-                            starts = _boxes(det_in) or starts
-                    found = det.detect_many([det_in] * len(starts), starts, int(passes)) if starts else []
-                    kept, rejected = _evaluate(found)
-                    if not kept and robust_mode == FC.ROBUST_MODES[0] and face_mask is None:
-                        # L9.280: nothing found - analyse the frame and retry on enhanced DETECTION copies, then with
-                        # the box of a nearby frame. Outputs keep the original footage.
-                        analysis = FC.analyse_frame(work)
-                        robust = {"rung": None, "analysis": analysis, "tried": []}
-                        ladder = FC.enhancement_ladder(work, analysis)
-                        for name_, w_e in ladder:
-                            robust["tried"].append(name_)
-                            st = _boxes(w_e)
-                            if not st and face_finder != FINDER_WHOLE:         # small faces: a 1.5x look
-                                import cv2
-                                up = cv2.resize(w_e, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-                                st = [(b[0] / 1.5, b[1] / 1.5, b[2] / 1.5) for b in _boxes(up)]
-                                name_ = f"{name_} + 1.5x" if st else name_
-                            if not st:
-                                continue
-                            k_, r_ = _evaluate(det.detect_many([w_e] * len(st), st, int(passes)))
-                            robust["rejected"] = robust.get("rejected", 0) + len(r_)
-                            if k_:
-                                kept, robust["rung"], starts = k_, name_, st
-                                break
-                        if not kept and face_finder != FINDER_WHOLE:
-                            for j in [i + d for d in (1, -1, 2, -2, 3, 4, 6, 8) if 0 <= i + d < frames]:
-                                rgb_j = (img[j, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
-                                w_j = FC.resize_image(np.ascontiguousarray(rgb_j[:, :, ::-1]), P)
-                                st = _boxes(w_j) or _boxes(ladder[0][1] if j == i else
-                                                           FC.enhancement_ladder(w_j)[0][1])
+                        robust = {"rung": None}
+                        det_in = work
+                        if robust_mode == FC.ROBUST_MODES[2] and face_mask is None:     # always: detect on the copy
+                            analysis = FC.analyse_frame(work)
+                            name_, det_in = FC.enhancement_ladder(work, analysis)[-1]
+                            robust = {"rung": f"always: {name_}", "analysis": analysis}
+                            if not tracked:
+                                starts = _boxes(det_in) or starts
+                        found = det.detect_many([det_in] * len(starts), starts, int(passes)) if starts else []
+                        kept, rejected = _evaluate(found)
+                        if not kept and robust_mode == FC.ROBUST_MODES[0] and face_mask is None:
+                            analysis = FC.analyse_frame(work)
+                            robust = {"rung": None, "analysis": analysis, "tried": []}
+                            ladder = FC.enhancement_ladder(work, analysis)
+                            for name_, w_e in ladder:
+                                robust["tried"].append(name_)
+                                st = _boxes(w_e)
+                                if not st and face_finder != FINDER_WHOLE:         # small faces: a 1.5x look
+                                    import cv2
+                                    up = cv2.resize(w_e, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+                                    st = [(b[0] / 1.5, b[1] / 1.5, b[2] / 1.5) for b in _boxes(up)]
+                                    name_ = f"{name_} + 1.5x" if st else name_
                                 if not st:
                                     continue
-                                w_use = ladder[-1][1]
-                                k_, r_ = _evaluate(det.detect_many([w_use] * len(st), st, int(passes)))
+                                k_, r_ = _evaluate(det.detect_many([w_e] * len(st), st, int(passes)))
+                                robust["rejected"] = robust.get("rejected", 0) + len(r_)
                                 if k_:
-                                    kept, robust["rung"], starts = k_, f"box from frame {j}", st
+                                    kept, robust["rung"], starts = k_, name_, st
                                     break
-                        if kept:
-                            robust_frames.append(i)
-                    kept.sort(key=lambda f: float(np.mean(f["points"][:, 0])))
-                    # tracking uses the processing-space points (independent of screening and smoothing)
-                    slots = [({**f, "points": f["proc_points"]} if "proc_points" in f else f) for f in kept]
-                    shown = []
-                    for f in kept:                              # confidence and face screening (source px)
-                        side = f["face_size_px"]
-                        f["conf620"] = confidence(f["std"], side, confident_pct)
-                        f["conf_face"] = float(confidence(np.array([f["median_std_px"] / STD_CALIBRATION]), side,
-                                                          confident_pct)[0])
-                        if f["conf_face"] < float(c["screening_face_confidence_min"]):
-                            rejected.append((f, f"face confidence {f['conf_face']:.3f} is below "
-                                                f"screening_face_confidence_min"))
-                            continue
-                        shown.append(f)
-                    cut = False
-                    if smoothing or c["temporal_stable_order"]:
-                        tracks, next_ident, cut = _temporal(FC, c, shown, tracks, next_ident, prev_bgr, bgr, mesh,
-                                                            classes, smoothing)
-                    prev_bgr = bgr
-                    people, js_faces = [], []
-                    lm = np.zeros((Ho, Wo, 3), np.uint8)
-                    if pal["bg"] != (0, 0, 0):
-                        lm[:] = pal["bg"]
-                    ov = FC.resize_image(bgr, O).copy() if not O.identity else bgr.copy()
-                    fm = np.zeros((Ho, Wo), np.uint8)
-                    r = int(point_size)
-                    lm_col = pal["lm"]
-                    if float(c["strength_dot_intensity"]) < 1.0:
-                        k = float(c["strength_dot_intensity"])
-                        lm_col = tuple(int(round(b + (v - b) * k)) for v, b in zip(lm_col, pal["bg"]))
-                    opacity = float(c["strength_overlay_opacity"])
-                    rthr = float(c["strength_render_threshold"])
-                    low_op = float(c["strength_low_confidence_opacity"])
-                    line_k, line_w = float(c["strength_connection_lines"]), int(c["appearance_line_width"])
-                    line_runs = (FC.LINES_68 if landmark_set == SETS[0] else FC.LINES_98 if landmark_set == SETS[1]
-                                 else ())
-                    outs, drawn = [], []
-                    for f in shown:
-                        g = f if O.identity else {**f, "points": O.points(f["points"]), "300w": O.points(f["300w"]),
-                                                  "wflw": O.points(f["wflw"]), "iris": O.points(f["iris"]),
-                                                  "box": O.box(f["box"]), "std": O.length(f["std"]),
-                                                  "face_size_px": float(O.length(f["face_size_px"]))}
-                        outs.append(g)
-                        if morph:                        # L9.559: drawn / pose copy; masks + JSON keep the actor
-                            off68 = FC.creature_offsets(g["300w"], morph_parts, creature_cp)
-                            g = {**g, "points": FC.morph_dense(g["points"], classes, g["300w"], off68, morph_parts,
-                                                               creature_cp),
-                                 "300w": np.asarray(g["300w"], np.float64) + off68}
-                        drawn.append(g)
-                        c_face, c_iris = f["conf_face"], f["conf620"][classes == "iris"]
-                        if c["strength_pose_confidence_mode"] == POSE_CONF_MODES[1]:
-                            c_iris = detector_confidence(f["std"], f["face_size_px"])[classes == "iris"]
-                            c_face = float(detector_confidence(f["median_std_px"] / STD_CALIBRATION,
-                                                               f["face_size_px"]))
-                        face70 = openpose_face70(g, classes, c_face, c_iris)
-                        f["screened_pose"] = _screen_pose(face70, float(c["strength_pose_confidence_scale"]),
-                                                          float(c["screening_point_confidence_min"]))
-                        # Embed full 620 dense points (lmk, skin, lid, teeth_u, teeth_l, iris) inside pose_keypoint so
-                        # downstream H3 ControlNet / SwapControl nodes can drive pin-to-pin expressions + teeth + jaw
-                        # while standard OpenPose consumers read face_keypoints_2d unchanged.
-                        pts620_arr = np.asarray(g["points"], np.float64)
-                        conf620_det = detector_confidence(f["std"], f["face_size_px"])
-                        dense_payload = {
-                            "points": [[round(float(x), 2), round(float(y), 2), round(float(cf), 4)]
-                                       for (x, y), cf in zip(pts620_arr, conf620_det)],
-                            "classes": [str(v) for v in np.asarray(classes).tolist()],
-                        }
-                        people.append({"pose_keypoints_2d": [], "face_keypoints_2d": face70,
-                                       "hand_left_keypoints_2d": [], "hand_right_keypoints_2d": [],
-                                       "c2c_facepoints_620": dense_payload})
-                        expr_mode = str(c.get("expression_control_render", "dots (default)"))
-                        if expr_mode == "dots (default)":
-                            lm_pts = _set_points(g, landmark_set)
-                            if line_k > 0 and line_runs:
-                                FC.draw_lines(lm, lm_pts, line_runs, lm_col if not pal["kinds_on_lm"] else (
-                                    pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])),
-                                    line_w, line_k)
-                            lm_alpha = None
-                            if landmark_set == SETS[2] and low_mode in ("fade", "hide"):
-                                lm_alpha, _ = FC.point_alpha(f["conf620"], len(lm_pts), rthr, low_mode, low_op)
-                            if pal["kinds_on_lm"] and landmark_set == SETS[2]:
-                                for kk, sel, col in plan620:
-                                    FC.draw_points(lm, lm_pts[sel], pal["overlay"] or col, r,
-                                                   None if lm_alpha is None else lm_alpha[sel])
-                            else:
-                                col = lm_col
-                                if pal["kinds_on_lm"]:
-                                    col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
-                                FC.draw_points(lm, lm_pts, col, r, lm_alpha)
-                    if cut:
-                        largest_ident = None
-                    idents = [gg.get("identity") for gg in outs]
-                    if c["mask_faces"] == "largest face" and outs and all(x is not None for x in idents):
-                        picked, largest_ident = FC.sticky_largest([gg["face_size_px"] for gg in outs], idents,
-                                                                  largest_ident)
+                            if not kept and face_finder != FINDER_WHOLE:
+                                for j in [i + d for d in (1, -1, 2, -2, 3, 4, 6, 8) if 0 <= i + d < frames]:
+                                    rgb_j = (img[j, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
+                                    w_j = FC.resize_image(np.ascontiguousarray(rgb_j[:, :, ::-1]), P)
+                                    st = _boxes(w_j) or _boxes(ladder[0][1] if j == i else
+                                                               FC.enhancement_ladder(w_j)[0][1])
+                                    if not st:
+                                        continue
+                                    w_use = ladder[-1][1]
+                                    k_, r_ = _evaluate(det.detect_many([w_use] * len(st), st, int(passes)))
+                                    if k_:
+                                        kept, robust["rung"], starts = k_, f"box from frame {j}", st
+                                        break
+                            if kept:
+                                robust_frames.append(i)
+                        kept.sort(key=lambda f: float(np.mean(f["points"][:, 0])))
+                        slots = [({**f, "points": f["proc_points"]} if "proc_points" in f else f) for f in kept]
+                        prev_bgr_det = bgr
+                        det_frames_data.append({
+                            "kept": [_pack_face_for_cache(f) for f in kept],
+                            "rejected": [_pack_rejected_for_cache(rf, why) for rf, why in rejected],
+                            "box_source": box_source,
+                            "tracked": int(tracked),
+                            "finder_boxes": finder_boxes,
+                            "faces_inferred": len(found),
+                            "robust": robust,
+                        })
+                        pbar.update_absolute(i + 1, frames)
+                finally:
+                    if device != "cpu":
+                        det.to("cpu")
+                        mm.soft_empty_cache()
+            if det_cache_key:
+                _det_cache_put(det_cache_key, {
+                    "classes": np.asarray(classes),
+                    "classes_list": classes_list,
+                    "mesh": np.asarray(mesh, dtype=bool),
+                    "status": status,
+                    "robust_frames": list(robust_frames),
+                    "frames": det_frames_data,
+                })
+
+        # Stage 2: Screening, temporal smoothing, masking, and lazy zero-copy rendering (0 GPU / 0 YuNet).
+        plan620, class_warn = class_plan(classes, pal["kinds"])
+        for w_ in class_warn:
+            LOG.warning("Face Landmarks: %s", w_)
+        no_face_frames: List[int] = []
+        need_bgr_frame = (
+            need_ov
+            or (need_lm and expr_mode != "dots (default)")
+            or need_head_refine_img
+            or ((smoothing or c["temporal_stable_order"]) and float(c["temporal_scene_cut"]) > 0)
+        )
+        r = int(point_size)
+        lm_col = pal["lm"]
+        if float(c["strength_dot_intensity"]) < 1.0:
+            k = float(c["strength_dot_intensity"])
+            lm_col = tuple(int(round(b + (v - b) * k)) for v, b in zip(lm_col, pal["bg"]))
+        opacity = float(c["strength_overlay_opacity"])
+        rthr = float(c["strength_render_threshold"])
+        low_op = float(c["strength_low_confidence_opacity"])
+        line_k, line_w = float(c["strength_connection_lines"]), int(c["appearance_line_width"])
+        line_runs = (FC.LINES_68 if landmark_set == SETS[0] else FC.LINES_98 if landmark_set == SETS[1] else ())
+
+        for i in range(frames):
+            _check_interrupt()
+            df = det_frames_data[i]
+            box_source = df["box_source"]
+            tracked = df["tracked"]
+            finder_boxes = df["finder_boxes"]
+            faces_inferred = df["faces_inferred"]
+            robust = df["robust"]
+            # Shallow-copy cached dicts so temporal smoothing / screening never mutates cached arrays in place.
+            kept = [dict(f) for f in df["kept"]]
+            rejected = [(dict(rf), rf["why"]) for rf in df["rejected"]]
+
+            bgr = None
+            if need_bgr_frame:
+                rgb = (img[i, :, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
+                bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+
+            shown = []
+            for f in kept:                              # confidence and face screening (source px)
+                side = f["face_size_px"]
+                f["conf620"] = confidence(f["std"], side, confident_pct)
+                f["conf_face"] = float(confidence(np.array([f["median_std_px"] / STD_CALIBRATION]), side,
+                                                  confident_pct)[0])
+                if f["conf_face"] < float(c["screening_face_confidence_min"]):
+                    rejected.append((f, f"face confidence {f['conf_face']:.3f} is below "
+                                        f"screening_face_confidence_min"))
+                    continue
+                shown.append(f)
+            cut = False
+            if smoothing or c["temporal_stable_order"]:
+                tracks, next_ident, cut = _temporal(FC, c, shown, tracks, next_ident, prev_bgr, bgr, mesh,
+                                                    classes, smoothing)
+            prev_bgr = bgr
+            people, js_faces = [], []
+            lm = None
+            if need_lm:
+                lm = np.zeros((Ho, Wo, 3), np.uint8)
+                if pal["bg"] != (0, 0, 0):
+                    lm[:] = pal["bg"]
+            ov = None
+            if need_ov:
+                ov = FC.resize_image(bgr, O).copy() if not O.identity else bgr.copy()
+            fm = np.zeros((Ho, Wo), np.uint8) if need_mask_compute else None
+
+            outs, drawn = [], []
+            for f in shown:
+                g = f if O.identity else {**f, "points": O.points(f["points"]), "300w": O.points(f["300w"]),
+                                          "wflw": O.points(f["wflw"]), "iris": O.points(f["iris"]),
+                                          "box": O.box(f["box"]), "std": O.length(f["std"]),
+                                          "face_size_px": float(O.length(f["face_size_px"]))}
+                outs.append(g)
+                if morph:                        # L9.559: drawn / pose copy; masks + JSON keep the actor
+                    off68 = FC.creature_offsets(g["300w"], morph_parts, creature_cp)
+                    g = {**g, "points": FC.morph_dense(g["points"], classes, g["300w"], off68, morph_parts,
+                                                       creature_cp),
+                         "300w": np.asarray(g["300w"], np.float64) + off68}
+                drawn.append(g)
+                c_face, c_iris = f["conf_face"], f["conf620"][classes == "iris"]
+                if c["strength_pose_confidence_mode"] == POSE_CONF_MODES[1]:
+                    c_iris = detector_confidence(f["std"], f["face_size_px"])[classes == "iris"]
+                    c_face = float(detector_confidence(f["median_std_px"] / STD_CALIBRATION,
+                                                       f["face_size_px"]))
+                face70 = openpose_face70(g, classes, c_face, c_iris)
+                f["screened_pose"] = _screen_pose(face70, float(c["strength_pose_confidence_scale"]),
+                                                  float(c["screening_point_confidence_min"]))
+                pts620_arr = np.asarray(g["points"], np.float64)
+                conf620_det = detector_confidence(f["std"], f["face_size_px"])
+                dense_payload = {
+                    "points": [[round(float(x), 2), round(float(y), 2), round(float(cf), 4)]
+                               for (x, y), cf in zip(pts620_arr, conf620_det)],
+                    "classes": [str(v) for v in np.asarray(classes).tolist()],
+                }
+                people.append({"pose_keypoints_2d": [], "face_keypoints_2d": face70,
+                               "hand_left_keypoints_2d": [], "hand_right_keypoints_2d": [],
+                               "c2c_facepoints_620": dense_payload})
+                if need_lm and expr_mode == "dots (default)":
+                    lm_pts = _set_points(g, landmark_set)
+                    if line_k > 0 and line_runs:
+                        FC.draw_lines(lm, lm_pts, line_runs, lm_col if not pal["kinds_on_lm"] else (
+                            pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])),
+                            line_w, line_k)
+                    lm_alpha = None
+                    if landmark_set == SETS[2] and low_mode in ("fade", "hide"):
+                        lm_alpha, _ = FC.point_alpha(f["conf620"], len(lm_pts), rthr, low_mode, low_op)
+                    if pal["kinds_on_lm"] and landmark_set == SETS[2]:
+                        for kk, sel, col in plan620:
+                            FC.draw_points(lm, lm_pts[sel], pal["overlay"] or col, r,
+                                           None if lm_alpha is None else lm_alpha[sel])
                     else:
-                        picked = FC.mask_face_selection([gg["face_size_px"] for gg in outs], c["mask_faces"],
-                                                        int(c["mask_face_index"]))
-                    if c["mask_faces"] == "face index" and outs and not picked:
-                        index_missing.append(i)          # L9.252 F3: said in the JSON, never a silent empty mask
-                    if not parts_mode:
-                        for k in picked:
-                            FC.fill_hull(fm, outs[k]["points"][mesh], int(c["mask_hull_smoothing"]))
-                    else:                                # L9.279: head parts, refine, directional extend
-                        acc = np.zeros((Ho, Wo), np.float32)
-                        for k in picked:
-                            g = outs[k]
-                            sm = int(c["mask_hull_smoothing"])
-                            one = np.zeros((Ho, Wo), np.uint8)
-                            for part in parts:
-                                pm = FC.part_mask(part, (Ho, Wo), g["300w"], g["points"], classes, mesh, sm,
-                                                  creature_cp)
-                                if part in FC.PARTS_ESTIMATED and c["mask_head_refine"] == FC.HEAD_REFINE[0]:
-                                    sure = FC.part_mask("whole face", (Ho, Wo), g["300w"], g["points"], classes,
-                                                        mesh, sm)
-                                    if part in ("hair (estimated)", "head + hair (estimated)"):
-                                        # the head may follow the picture past the estimate (long hair, volume)
-                                        head = pm if part.startswith("head") else FC.part_mask(
-                                            "head + hair (estimated)", (Ho, Wo), g["300w"], g["points"], classes,
-                                            mesh, sm)
-                                        fit = FC.refine_head(ov, head, sure)
-                                        pm = fit if part.startswith("head") else (np.where(
-                                            sure > 0, 0, fit).astype(np.uint8) & FC.above_eyes((Ho, Wo), g["300w"]))
-                                    else:                # forehead / ears: the picture can only trim the estimate
-                                        pm = FC.refine_head(ov, np.maximum(pm, sure), sure) & pm
-                                one = np.maximum(one, pm)
-                            fr = FC.face_frame(g["300w"])
-                            if extend_any:
-                                Hf = fr.H / 100.0
-                                ext = MD.extend(one, up=c["mask_extend_up"] * Hf, down=c["mask_extend_down"] * Hf,
-                                                left=c["mask_extend_left"] * Hf, right=c["mask_extend_right"] * Hf,
-                                                angle_deg=fr.angle_deg if c["mask_extend_follow_tilt"] else 0.0,
-                                                falloff_px=c["mask_extend_falloff"] * Hf)
-                            else:
-                                ext = one.astype(np.float32) / 255.0
-                            acc = np.maximum(acc, ext)
-                        fm = np.round(acc * 255.0).astype(np.uint8)
-                    if shaped_mask:
-                        mask_f = FC.shape_mask(fm, int(c["mask_grow"]), int(c["mask_shrink"]),
-                                               float(c["mask_feather"]), float(c["mask_edge_softness"]),
-                                               float(c["mask_threshold"]))
-                    else:
-                        mask_f = None
-                    # VFX Production Expression & Micro-Texture rendering into landmark_image (uses the computed face hull mask)
-                    expr_mode = str(c.get("expression_control_render", "dots (default)"))
-                    if expr_mode != "dots (default)" and outs:
-                        from .facepoints_expression import render_expression_control
-                        src_bgr_o = FC.resize_image(bgr, O) if not O.identity else bgr
-                        fm_u8 = np.round(np.clip(mask_f * 255.0, 0, 255)).astype(np.uint8) if mask_f is not None else fm
-                        for g in drawn:
-                            render_expression_control(
-                                src_bgr_o, lm,
-                                np.asarray(g["points"], np.float64), classes,
-                                np.asarray(g["300w"], np.float64), np.asarray(g["iris"], np.float64),
-                                fm_u8,
-                                mode=expr_mode,
-                                line_w=max(1, int(line_w)),
-                                micro_strength=float(c.get("expression_micro_texture_strength", 0.75)),
-                                micro_scale=str(c.get("expression_micro_texture_scale", "speaking folds")),
-                                include_jaw=bool(c.get("expression_include_jaw", True)),
-                                include_mouth=bool(c.get("expression_include_mouth", True)),
-                            )
-                    if c["mask_invert"]:
-                        if mask_f is not None:
-                            mask_f = (1.0 - mask_f).astype(np.float32)
-                        else:
-                            fm = (255 - fm).astype(np.uint8)
-                    if c["mask_preview"] != "off":
-                        FC.preview_mask(ov, mask_f if mask_f is not None else fm.astype(np.float32) / 255.0,
-                                        c["mask_preview"])
-                    drawn_per_class: Dict[str, int] = {}
-                    finite_in_frame = 0
-                    for f, g, gd in zip(shown, outs, drawn):
-                        gp = np.asarray(gd["points"], np.float64)
-                        inside = (np.isfinite(gp).all(1) & (gp[:, 0] >= 0) & (gp[:, 0] < Wo) & (gp[:, 1] >= 0)
-                                  & (gp[:, 1] < Ho))
-                        finite_in_frame += int(inside.sum())
-                        if landmark_set == SETS[2]:
-                            alpha, factor = FC.point_alpha(f["conf620"], len(gd["points"]), rthr, low_mode, low_op,
-                                                           opacity)
-                            for kk, sel, col in plan620:
-                                FC.draw_points(ov, gd["points"][sel], pal["overlay"] or col, max(1, r - 1),
-                                               alpha[sel], factor[sel])
-                                drawn_per_class[kk] = drawn_per_class.get(kk, 0) + int(
-                                    (inside[sel] & (np.asarray(alpha)[sel] > 0)).sum())
-                        else:
-                            sp = np.asarray(_set_points(gd, landmark_set), np.float64)
-                            key = "68+iris" if landmark_set == SETS[0] else "98"
-                            drawn_per_class[key] = drawn_per_class.get(key, 0) + int(
-                                (np.isfinite(sp).all(1) & (sp[:, 0] >= 0) & (sp[:, 0] < Wo) & (sp[:, 1] >= 0)
-                                 & (sp[:, 1] < Ho)).sum()) if opacity > 0 else 0
+                        col = lm_col
+                        if pal["kinds_on_lm"]:
                             col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
-                            if line_k > 0 and line_runs:
-                                FC.draw_lines(ov, _set_points(gd, landmark_set), line_runs, col, line_w,
-                                              line_k * opacity)
-                            FC.draw_points(ov, _set_points(gd, landmark_set), col, r, opacity)
-                        js_faces.append(_face_json(f, g, O))
-                    pose.append({"people": people, "canvas_width": int(Wo), "canvas_height": int(Ho)})
-                    frame = {"faces": js_faces}
-                    if not shown:
-                        no_face_frames.append(i)
-                    frame["diagnostics"] = {
-                        "box_source": box_source, "tracked_boxes": int(tracked),
-                        "finder_boxes": finder_boxes, "faces_inferred": len(found), "faces_accepted": len(shown),
-                        "faces_rejected": len(rejected), "rejected_reasons": [why for _f, why in rejected],
-                        "points_finite_in_frame": int(finite_in_frame), "points_drawn_on_overlay": drawn_per_class}
-                    if len(robust) > 1 or robust["rung"]:
-                        frame["diagnostics"]["robust"] = robust
-                    if c["screening_keep_rejected_faces"]:
-                        frame["rejected_faces"] = [
-                            {"reason": why, "box": [round(float(v), 2) for v in O.box(f["box"])],
-                             "confidence": None if "conf_face" not in f else round(float(f["conf_face"]), 4),
-                             "median_std_px": round(float(f["median_std_px"]), 3)} for f, why in rejected]
-                    if cut:
-                        frame["scene_cut"] = True
-                    js_frames.append(frame)
-                    lm_imgs.append(torch.from_numpy(lm[:, :, ::-1].copy()))
-                    overlays.append(torch.from_numpy(ov[:, :, ::-1].copy()))
-                    masks.append(torch.from_numpy(fm) if mask_f is None else torch.from_numpy(mask_f))
-                    pbar.update_absolute(i + 1, frames)
-            finally:
-                if device != "cpu":
-                    det.to("cpu")
-                    mm.soft_empty_cache()
-        out_dev = mm.intermediate_device()
-        lm_t = (torch.stack(lm_imgs).float() / 255.0).to(out_dev)
-        ov_t = (torch.stack(overlays).float() / 255.0).to(out_dev)
-        if shaped_mask:
-            mk_t = torch.stack(masks).to(out_dev)
-        else:
-            mk_t = (torch.stack(masks).float() / 255.0).to(out_dev)
+                        FC.draw_points(lm, lm_pts, col, r, lm_alpha)
+            if cut:
+                largest_ident = None
+            idents = [gg.get("identity") for gg in outs]
+            if c["mask_faces"] == "largest face" and outs and all(x is not None for x in idents):
+                picked, largest_ident = FC.sticky_largest([gg["face_size_px"] for gg in outs], idents,
+                                                          largest_ident)
+            else:
+                picked = FC.mask_face_selection([gg["face_size_px"] for gg in outs], c["mask_faces"],
+                                                int(c["mask_face_index"]))
+            if c["mask_faces"] == "face index" and outs and not picked:
+                index_missing.append(i)          # L9.252 F3: said in the JSON, never a silent empty mask
+            mask_f = None
+            if need_mask_compute:
+                if not parts_mode:
+                    for k in picked:
+                        FC.fill_hull(fm, outs[k]["points"][mesh], int(c["mask_hull_smoothing"]))
+                else:                                # L9.279: head parts, refine, directional extend
+                    acc = np.zeros((Ho, Wo), np.float32)
+                    refine_img = ov if ov is not None else (
+                        (FC.resize_image(bgr, O) if not O.identity else bgr) if need_head_refine_img else None
+                    )
+                    for k in picked:
+                        g = outs[k]
+                        sm = int(c["mask_hull_smoothing"])
+                        one = np.zeros((Ho, Wo), np.uint8)
+                        for part in parts:
+                            pm = FC.part_mask(part, (Ho, Wo), g["300w"], g["points"], classes, mesh, sm,
+                                              creature_cp)
+                            if part in FC.PARTS_ESTIMATED and c["mask_head_refine"] == FC.HEAD_REFINE[0]:
+                                sure = FC.part_mask("whole face", (Ho, Wo), g["300w"], g["points"], classes,
+                                                    mesh, sm)
+                                if part in ("hair (estimated)", "head + hair (estimated)"):
+                                    head = pm if part.startswith("head") else FC.part_mask(
+                                        "head + hair (estimated)", (Ho, Wo), g["300w"], g["points"], classes,
+                                        mesh, sm)
+                                    fit = FC.refine_head(refine_img, head, sure)
+                                    pm = fit if part.startswith("head") else (np.where(
+                                        sure > 0, 0, fit).astype(np.uint8) & FC.above_eyes((Ho, Wo), g["300w"]))
+                                else:                # forehead / ears: the picture can only trim the estimate
+                                    pm = FC.refine_head(refine_img, np.maximum(pm, sure), sure) & pm
+                            one = np.maximum(one, pm)
+                        fr = FC.face_frame(g["300w"])
+                        if extend_any:
+                            Hf = fr.H / 100.0
+                            ext = MD.extend(one, up=c["mask_extend_up"] * Hf, down=c["mask_extend_down"] * Hf,
+                                            left=c["mask_extend_left"] * Hf, right=c["mask_extend_right"] * Hf,
+                                            angle_deg=fr.angle_deg if c["mask_extend_follow_tilt"] else 0.0,
+                                            falloff_px=c["mask_extend_falloff"] * Hf)
+                        else:
+                            ext = one.astype(np.float32) / 255.0
+                        acc = np.maximum(acc, ext)
+                    fm = np.round(acc * 255.0).astype(np.uint8)
+                if shaped_mask:
+                    mask_f = FC.shape_mask(fm, int(c["mask_grow"]), int(c["mask_shrink"]),
+                                           float(c["mask_feather"]), float(c["mask_edge_softness"]),
+                                           float(c["mask_threshold"]))
+            if need_lm and expr_mode != "dots (default)" and outs:
+                from .facepoints_expression import render_expression_control
+                src_bgr_o = FC.resize_image(bgr, O) if not O.identity else bgr
+                fm_u8 = np.round(np.clip(mask_f * 255.0, 0, 255)).astype(np.uint8) if mask_f is not None else fm
+                for g in drawn:
+                    render_expression_control(
+                        src_bgr_o, lm,
+                        np.asarray(g["points"], np.float64), classes,
+                        np.asarray(g["300w"], np.float64), np.asarray(g["iris"], np.float64),
+                        fm_u8,
+                        mode=expr_mode,
+                        line_w=max(1, int(line_w)),
+                        micro_strength=float(c.get("expression_micro_texture_strength", 0.75)),
+                        micro_scale=str(c.get("expression_micro_texture_scale", "speaking folds")),
+                        include_jaw=bool(c.get("expression_include_jaw", True)),
+                        include_mouth=bool(c.get("expression_include_mouth", True)),
+                    )
+            if need_mask_compute and c["mask_invert"]:
+                if mask_f is not None:
+                    mask_f = (1.0 - mask_f).astype(np.float32)
+                else:
+                    fm = (255 - fm).astype(np.uint8)
+            if need_ov and c["mask_preview"] != "off":
+                FC.preview_mask(ov, mask_f if mask_f is not None else fm.astype(np.float32) / 255.0,
+                                c["mask_preview"])
+            drawn_per_class: Dict[str, int] = {}
+            finite_in_frame = 0
+            for f, g, gd in zip(shown, outs, drawn):
+                gp = np.asarray(gd["points"], np.float64)
+                inside = (np.isfinite(gp).all(1) & (gp[:, 0] >= 0) & (gp[:, 0] < Wo) & (gp[:, 1] >= 0)
+                          & (gp[:, 1] < Ho))
+                finite_in_frame += int(inside.sum())
+                if need_ov:
+                    if landmark_set == SETS[2]:
+                        alpha, factor = FC.point_alpha(f["conf620"], len(gd["points"]), rthr, low_mode, low_op,
+                                                       opacity)
+                        for kk, sel, col in plan620:
+                            FC.draw_points(ov, gd["points"][sel], pal["overlay"] or col, max(1, r - 1),
+                                           alpha[sel], factor[sel])
+                            drawn_per_class[kk] = drawn_per_class.get(kk, 0) + int(
+                                (inside[sel] & (np.asarray(alpha)[sel] > 0)).sum())
+                    else:
+                        sp = np.asarray(_set_points(gd, landmark_set), np.float64)
+                        key = "68+iris" if landmark_set == SETS[0] else "98"
+                        drawn_per_class[key] = drawn_per_class.get(key, 0) + int(
+                            (np.isfinite(sp).all(1) & (sp[:, 0] >= 0) & (sp[:, 0] < Wo) & (sp[:, 1] >= 0)
+                             & (sp[:, 1] < Ho)).sum()) if opacity > 0 else 0
+                        col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
+                        if line_k > 0 and line_runs:
+                            FC.draw_lines(ov, _set_points(gd, landmark_set), line_runs, col, line_w,
+                                          line_k * opacity)
+                        FC.draw_points(ov, _set_points(gd, landmark_set), col, r, opacity)
+                js_faces.append(_face_json(f, g, O))
+            pose.append({"people": people, "canvas_width": int(Wo), "canvas_height": int(Ho)})
+            frame = {"faces": js_faces}
+            if not shown:
+                no_face_frames.append(i)
+            frame["diagnostics"] = {
+                "box_source": box_source, "tracked_boxes": int(tracked),
+                "finder_boxes": finder_boxes, "faces_inferred": faces_inferred, "faces_accepted": len(shown),
+                "faces_rejected": len(rejected), "rejected_reasons": [why for _f, why in rejected],
+                "points_finite_in_frame": int(finite_in_frame), "points_drawn_on_overlay": drawn_per_class}
+            if len(robust) > 1 or robust.get("rung"):
+                frame["diagnostics"]["robust"] = robust
+            if c["screening_keep_rejected_faces"]:
+                frame["rejected_faces"] = [
+                    {"reason": why, "box": [round(float(v), 2) for v in O.box(f["box"])],
+                     "confidence": None if "conf_face" not in f else round(float(f["conf_face"]), 4),
+                     "median_std_px": round(float(f["median_std_px"]), 3)} for f, why in rejected]
+            if cut:
+                frame["scene_cut"] = True
+            js_frames.append(frame)
+
+            # Zero-copy in-place writes into pre-allocated output tensors (no list+stack+float+div 3.25x RAM spike!)
+            if need_lm:
+                lm_t[i].copy_(torch.from_numpy(np.ascontiguousarray(lm[:, :, ::-1])))
+                lm_t[i].mul_(1.0 / 255.0)
+            if need_ov:
+                ov_t[i].copy_(torch.from_numpy(np.ascontiguousarray(ov[:, :, ::-1])))
+                ov_t[i].mul_(1.0 / 255.0)
+            if need_mk:
+                if mask_f is not None:
+                    mk_t[i].copy_(torch.from_numpy(mask_f))
+                else:
+                    mk_t[i].copy_(torch.from_numpy(fm))
+                    mk_t[i].mul_(1.0 / 255.0)
+            if cached_det is not None:
+                pbar.update_absolute(i + 1, frames)
+
+        if str(out_dev) != "cpu":
+            lm_t = lm_t.to(out_dev)
+            ov_t = ov_t.to(out_dev)
+            mk_t = mk_t.to(out_dev)
         info = {"format": "c2c-facepoints-1", "model": f"{REPO}@{REVISION[:7]}",
                 "weights_licence": "CC BY-NC 4.0 (non-commercial)", "status": status,
-                "image_size": [int(Wo), int(Ho)], "classes_620": det.config["classes"],
+                "image_size": [int(Wo), int(Ho)], "classes_620": classes_list,
                 "std_note": f"points_620 third value = the model's std in px; x{STD_CALIBRATION} calibrates it",
                 "frames": js_frames}
         notes = []
@@ -1172,8 +1654,12 @@ class FacepointsLandmarksC2C:
             notes.append(f"mask_face_index {int(c['mask_face_index'])} is past the number of faces in "
                          f"{len(index_missing)} frame(s) (first: {index_missing[0]}); face_mask is empty there")
         # an all-black landmark_image is only expected where no face was accepted: say so, never silently
-        diag = {"outputs": {name: _image_stats(t) for name, t in
-                            (("landmark_image", lm_t), ("overlay", ov_t), ("face_mask", mk_t))},
+        diag = {"outputs": {name: (_image_stats(t) if linked_flag else {"skipped": True, "shape": list(t.shape)})
+                            for name, t, linked_flag in (
+                                ("landmark_image", lm_t, need_lm),
+                                ("overlay", ov_t, need_ov),
+                                ("face_mask", mk_t, need_mk),
+                            )},
                 "frames_without_face": len(no_face_frames), "class_warnings": class_warn,
                 "frames_found_by_enhanced_detection": len(robust_frames)}
         if robust_frames:
@@ -1200,7 +1686,7 @@ class FacepointsLandmarksC2C:
             info["output_scale"] = [O.sx, O.sy]
             info["coordinates"] = "output pixels (image_size); source pixels = output / output_scale"
         self._info = info
-        return (pose, lm_t, ov_t, mk_t, json.dumps(info))
+        return (pose, lm_t, ov_t, mk_t, json.dumps(info) if need_json else "{}")
 
 
 def quality_word(error_pct: float) -> str:
