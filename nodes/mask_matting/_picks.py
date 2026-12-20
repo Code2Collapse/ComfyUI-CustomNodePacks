@@ -606,9 +606,9 @@ def _prompt_marks(m: Marks) -> bool:
 
 
 def _keep_marks(m: Marks) -> bool:
-    """A positive object's marks that say where it IS (a keep point, a positive box or a find stroke)."""
+    """A positive object's marks that say where it IS (keep point, positive box, find stroke, or paint/lasso stroke)."""
     return bool(any(l == 1 for _x, _y, l in m.points) or any(l == 1 for _b, l in m.boxes)
-                or any(s.mode == "find" for s in m.strokes))
+                or any(s.mode in ("find", "paint") for s in m.strokes))
 
 
 def keyframes_in(p: Picks, start: int = 0, stop: Optional[int] = None) -> List[int]:
@@ -787,8 +787,21 @@ def scene_json(p: Picks, width: int, height: int, frame_offset: int, frames: int
         kfs = []
         for f in fs:
             pr = prompts(p, width, height, frame_offset, at_frame=f, object_ids=[oid])
+            pos_pts = [[round(x, 2), round(y, 2)] for x, y in pr.positive]
+            # Brush-only / Lasso-only seed: provide a valid interior point from the paint stroke so scene_prompts
+            # parses cleanly (ONYX still seeds from the exact painted mask via seed_edits -> hero_mask -> add_mask!)
+            if not pos_pts and not pr.box:
+                rf_local = int(f - frame_offset)
+                st_list = pr.strokes if f == p.frame else pr.frame_strokes.get(rf_local, [])
+                for s in st_list:
+                    if s.get("mode") == "paint" and s.get("pts"):
+                        pts_s = s["pts"]
+                        cx = sum(pt[0] for pt in pts_s) / len(pts_s)
+                        cy = sum(pt[1] for pt in pts_s) / len(pts_s)
+                        pos_pts.append([round(float(cx), 2), round(float(cy), 2)])
+                        break
             kf: Dict[str, Any] = {"frame": int(f - frame_offset), "points": {
-                "positive": [[round(x, 2), round(y, 2)] for x, y in pr.positive],
+                "positive": pos_pts,
                 "negative": [[round(x, 2), round(y, 2)] for x, y in pr.negative]}}
             if pr.box:
                 kf["box"] = list(pr.box)
@@ -912,6 +925,47 @@ def cut_seed(p: Picks, width: int, height: int, frame_offset: int = 0) -> Option
 
 
 # ── L9.547 owner triage #6: take-away points kept out on EVERY frame, not only the pick frame ─────────────────────
+
+def neg_point_cuts_all(p: Picks, width: int, height: int, frame_offset: int = 0,
+                       frames: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Like ``neg_point_cuts``, but for EVERY prompted frame (the pick frame AND every keyframe in range) that
+    carries take-away (label == 0) points on the single positive object. Each returned dict has the same schema as
+    ``neg_point_cuts`` (run-local ``frame``, ``pos``, ``neg``, ``boxes``, ``cuts``)."""
+    if p.version != 2:
+        return []
+    stop = (int(frame_offset) + int(frames)) if frames is not None else None
+    plan = object_frames(p, int(frame_offset), stop)
+    if len(plan) != 1:
+        return []
+    oid, fs = next(iter(plan.items()))
+    obj = next((o for o in p.objects if o.id == oid), None)
+    if obj is None:
+        return []
+    W, H = float(width), float(height)
+
+    def px(x: float, y: float) -> List[float]:
+        return [float(min(W - 1.0, x * W)), float(min(H - 1.0, y * H))]
+
+    out: List[Dict[str, Any]] = []
+    for f in fs:
+        m = _marks_on(obj, f, p.frame)
+        negs = [(x, y) for x, y, l in m.points if l == 0]
+        if not negs:
+            continue
+        rf = int(f) - int(frame_offset)
+        if rf < 0 or (frames is not None and rf >= int(frames)):
+            continue
+        out.append({
+            "pos": [px(x, y) for x, y, l in m.points if l == 1],
+            "neg": [px(x, y) for x, y in negs],
+            "boxes": [[int(round(b[0] * W)), int(round(b[1] * H)), int(round(b[2] * W)), int(round(b[3] * H))]
+                      for b, l in m.boxes if l == 1],
+            "cuts": [{"pt": px(x, y), "box": None, "rle": None} for x, y in negs],
+            "frame": rf,
+            "plate_frame": int(f),
+        })
+    return out
+
 
 def neg_point_cuts(p: Picks, width: int, height: int, frame_offset: int = 0) -> Optional[Dict[str, Any]]:
     """The subject's pick-frame seed with each take-away point as a cut, or None.

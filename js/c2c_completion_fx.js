@@ -55,7 +55,20 @@ export const CLASSICS = ["confetti", "fireworks", "starwars", "tron", "spiderman
     "pacman", "sonic", "zelda", "halo", "gta", "tetris", "space-invaders", "street-fighter", "mortal-kombat", "doom", "metroid",
     "elden-ring", "among-us"];
 const SCENES = [...FILMS.map(([id]) => id), ...CLASSICS];
-const _isScene = (id) => id === "random" || SCENES.includes(id);
+const _isClip = (id) => typeof id === "string" && (id.startsWith("clip:") || id === "clip-random");
+const _isScene = (id) => id === "random" || _isClip(id) || SCENES.includes(id);
+let _cachedClips = [];
+let _clipsFolder = "";
+async function _fetchClips() {
+    try {
+        const r = await fetch("/c2c/completion_fx/clips");
+        if (!r.ok) return _cachedClips;
+        const j = await r.json();
+        _cachedClips = Array.isArray(j.clips) ? j.clips : [];
+        _clipsFolder = j.folder || "";
+    } catch (_) {}
+    return _cachedClips;
+}
 
 function _get(id, dflt) {
     try {
@@ -132,13 +145,31 @@ async function _load() {                                  // a browser remembers
     try { return (_player ??= await import(new URL("./c2c_film_fx/player.mjs", import.meta.url).href + (_tries ? `?r=${_tries}` : ""))); }
     catch (e) { _tries++; throw e; }
 }
-const _opts = () => ({ intensity: _setting("intensity", "normal"), length: _setting("length", "normal"), title: _setting("title", "COMPLETED"), quality: _setting("quality", "auto") });
+const _opts = () => ({
+    intensity: _setting("intensity", "normal"),
+    length: _setting("length", "normal"),
+    title: _setting("title", "COMPLETED"),
+    quality: _setting("quality", "auto"),
+    keyMode: _setting("clip_key_mode", "auto"),
+    clipAudio: !!_setting("clip_audio", true),
+    clipVolume: Number(_setting("clip_volume", 0.7)) || 0.7,
+    maxDurationMs: Number(_setting("clip_max_ms", 7000)) || 7000,
+});
 const _wires = (id) => { try { return !!window.__c2cNoodleFX?.preview(id); } catch (_) { return false; } };
 function _playScene(id) {
     if (_blocked() || document.hidden) return false;
-    const pick = _resolve(id);
     _busy = true;
-    _load().then((p) => p.play(pick, _opts())).catch((e) => { __c2cReport("completion_fx." + pick, e); _wires(); }).finally(() => { _busy = false; });
+    const run = async () => {
+        let pick = _resolve(id);
+        if (pick === "clip-random") {
+            const clips = _cachedClips.length ? _cachedClips : await _fetchClips();
+            if (!clips.length) return _wires();
+            pick = clips[(Math.random() * clips.length) | 0].id;
+        }
+        const p = await _load();
+        return p.play(pick, _opts());
+    };
+    run().catch((e) => { __c2cReport("completion_fx." + id, e); _wires(); }).finally(() => { _busy = false; });
     return true;
 }
 /** Public play: no id = what the settings say; a scene id, a classic id or a wire effect id plays that one. */
@@ -194,9 +225,20 @@ function _preview(id) {
 }
 async function _openChooser() {
     try {
-        const [g] = await Promise.all([import(new URL("./c2c_film_fx/gallery.mjs", import.meta.url).href), _load()]);
+        const [g, clips] = await Promise.all([
+            import(new URL("./c2c_film_fx/gallery.mjs", import.meta.url).href),
+            _fetchClips(),
+            _load(),
+        ]);
+        const clipEntries = [
+            ...(clips.length ? [["clip-random", `Random Live-Action Clip (${clips.length})`]] : []),
+            ...clips.map((c) => [c.id, `🎬 ${c.label} (${c.suggested_key})`]),
+        ];
         g.openGallery({
             groups: [
+                ["Live-Action Movie Clips (Real Characters — Spider-Man / VFX / MP4 / WebM)",
+                 clips.length ? `${clips.length} clip(s) loaded from ${_clipsFolder}` : `Drop or upload real .mp4 / .webm / .gif clips into ${_clipsFolder || "user/c2c_completion_clips/"} (GPU green-screen, alpha & black-screen keyer built-in!)`,
+                 clipEntries],
                 ["Lone Wolf Cinema (default)", "obsidian black, deep violet, blood crimson — 0% idle GPU/RAM", LONE_WOLF_SCENES],
                 ["Simple", "", [[WIRES, _label(WIRES)], ["random", "Random"]]],
                 ["Legacy Film scenes", "optional legacy scenes", FILMS.slice(LONE_WOLF_SCENES.length)],
@@ -205,6 +247,11 @@ async function _openChooser() {
             current: () => _setting("style", DEFAULT_SCENE), choose: (id) => _put("style", id),
             set: _randomSet, setSet: (ids) => _put("random_set", ids.join(",")),
             preview: _preview, playing: () => _player?.playing() ?? null, title: _setting("title", "COMPLETED"),
+            keyMode: () => _setting("clip_key_mode", "auto"),
+            setKeyMode: (m) => _put("clip_key_mode", m),
+            clipAudio: () => !!_setting("clip_audio", true),
+            setClipAudio: (v) => _put("clip_audio", !!v),
+            refresh: _openChooser,
         });
     } catch (e) { __c2cReport("completion_fx.chooser", e); }
 }

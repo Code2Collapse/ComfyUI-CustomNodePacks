@@ -145,19 +145,71 @@ FIT_WH = ["stretch", "pad", "crop"]          # -> LayerStyle fill / letterbox / 
 _FIT_MAP = {"stretch": "fill", "pad": "letterbox", "crop": "crop"}
 
 
+def _fit_resize_tensor_f32(
+    images: torch.Tensor,
+    target_w: int,
+    target_h: int,
+    fit: str,
+    method: str,
+    bg_hex: str = "#000000",
+    is_mask: bool = False,
+) -> torch.Tensor:
+    """Pure 32-bit float Nuke-methodology fit/crop/letterbox resize (zero 8-bit PIL quantization, HDR >1.0 safe)."""
+    from .image_suite._common import nuke_resize_bchw, parse_hex_color
+    filt_map = {
+        "lanczos": "lanczos4", "bicubic": "keys", "hamming": "mitchell",
+        "bilinear": "bilinear", "box": "box", "nearest": "impulse",
+    }
+    filt = filt_map.get(str(method or "lanczos").lower(), "lanczos4")
+    x = images.unsqueeze(-1).float() if is_mask else images.float()
+    b, oh, ow, c = x.shape
+    x_bchw = x.permute(0, 3, 1, 2).contiguous()
+
+    if fit == "letterbox":
+        if ow / float(oh) > target_w / float(target_h):
+            fw = target_w
+            fh = max(1, int(round(target_w / float(ow) * oh)))
+        else:
+            fh = target_h
+            fw = max(1, int(round(target_h / float(oh) * ow)))
+        scaled = nuke_resize_bchw(x_bchw, fh, fw, filt=filt)
+        canvas = torch.zeros((b, c, target_h, target_w), dtype=torch.float32, device=x.device)
+        if not is_mask:
+            col = parse_hex_color(bg_hex)
+            for ci in range(min(c, 3)):
+                canvas[:, ci] = col[ci]
+            if c > 3:
+                canvas[:, 3:] = 1.0
+        y0 = (target_h - fh) // 2
+        x0 = (target_w - fw) // 2
+        canvas[:, :, y0:y0 + fh, x0:x0 + fw] = scaled
+        out = canvas
+    elif fit == "crop":
+        if ow / float(oh) > target_w / float(target_h):
+            fw = max(1, int(round(oh * target_w / float(target_h))))
+            x0 = (ow - fw) // 2
+            cropped = x_bchw[:, :, :, x0:x0 + fw]
+        else:
+            fh = max(1, int(round(ow * target_h / float(target_w))))
+            y0 = (oh - fh) // 2
+            cropped = x_bchw[:, :, y0:y0 + fh, :]
+        out = nuke_resize_bchw(cropped, target_h, target_w, filt=filt)
+    else:  # fill / stretch
+        out = nuke_resize_bchw(x_bchw, target_h, target_w, filt=filt)
+
+    out_bhwc = out.permute(0, 2, 3, 1).to(dtype=images.dtype).contiguous()
+    return out_bhwc.squeeze(-1).clamp(0.0, 1.0) if is_mask else out_bhwc
+
+
 def resize_wh_or_scale(images, mode="off", width=1024, height=1024, scale=1.0,
                        divisible_by=16, fit="crop", method="lanczos", pad_color="#000000"):
     """Resize an IMAGE [B,H,W,C] / MASK [B,H,W] by explicit width/height OR a scale
-    factor, snapped to divisible_by, using the real LayerStyle fit_resize_image.
-
-    mode: 'off' (passthrough) | 'width/height' (use width,height; 0 = derive from
-    aspect) | 'scale' (multiply source size by `scale`).
-    fit: stretch / pad(letterbox) / crop. Returns (out, target_w, target_h).
+    factor, snapped to divisible_by, in pure 32-bit float using Nuke-methodology resampling.
     """
     if images is None or images.shape[0] == 0 or mode == "off":
         return images, 0, 0
     is_mask = (images.ndim == 3)
-    ow, oh = tensor2pil(images[0].unsqueeze(0)).size
+    oh, ow = int(images.shape[1]), int(images.shape[2])
 
     if mode == "scale":
         s = max(1e-4, float(scale))
@@ -177,47 +229,19 @@ def resize_wh_or_scale(images, mode="off", width=1024, height=1024, scale=1.0,
         th = max(d, int(round(th / d)) * d)
     tw, th = max(1, tw), max(1, th)
 
-    sampler = _SAMPLERS.get(method, Image.LANCZOS)
     ls_fit = _FIT_MAP.get(fit, "crop")
-    out = []
-    for i in range(images.shape[0]):
-        frame = images[i].unsqueeze(0)
-        if is_mask:
-            pil = tensor2pil(frame).convert("L").convert("RGB")
-            r = fit_resize_image(pil, tw, th, ls_fit, sampler, pad_color).convert("L")
-            out.append(image2mask(r))
-        else:
-            pil = tensor2pil(frame).convert("RGB")
-            r = fit_resize_image(pil, tw, th, ls_fit, sampler, pad_color)
-            out.append(pil2tensor(r))
-    return torch.cat(out, dim=0), tw, th
+    return _fit_resize_tensor_f32(images, tw, th, ls_fit, method, pad_color, is_mask=is_mask), tw, th
 
 
 def scale_tensor_by_aspect_ratio(images, aspect_ratio="original", proportional_width=1,
                                  proportional_height=1, fit="letterbox", method="lanczos",
                                  round_to_multiple="None", scale_to_side="longest",
                                  scale_to_length=1024, background_color="#000000"):
-    """Run LayerStyle's ImageScaleByAspectRatioV2 over an IMAGE batch [B,H,W,C].
-
-    Returns (resized_batch, target_width, target_height). Mask [B,H,W] also handled.
-    """
+    """Pure 32-bit float Nuke-methodology aspect-ratio scaling over an IMAGE [B,H,W,C] or MASK [B,H,W]."""
     if images is None or images.shape[0] == 0:
         return images, 0, 0
     is_mask = (images.ndim == 3)
-    sampler = _SAMPLERS.get(method, Image.LANCZOS)
-    first = images[0].unsqueeze(0)
-    ow, oh = tensor2pil(first if not is_mask else first).size
+    oh, ow = int(images.shape[1]), int(images.shape[2])
     tw, th = compute_target_size(ow, oh, aspect_ratio, proportional_width, proportional_height,
                                  scale_to_side, scale_to_length, round_to_multiple)
-    out = []
-    for i in range(images.shape[0]):
-        frame = images[i].unsqueeze(0)
-        if is_mask:
-            pil = tensor2pil(frame).convert("L").convert("RGB")
-            r = fit_resize_image(pil, tw, th, fit, sampler, background_color).convert("L")
-            out.append(image2mask(r))
-        else:
-            pil = tensor2pil(frame).convert("RGB")
-            r = fit_resize_image(pil, tw, th, fit, sampler, background_color)
-            out.append(pil2tensor(r))
-    return torch.cat(out, dim=0), tw, th
+    return _fit_resize_tensor_f32(images, tw, th, fit, method, background_color, is_mask=is_mask), tw, th

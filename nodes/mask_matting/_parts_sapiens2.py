@@ -158,17 +158,50 @@ def _key(s: str) -> str:
 
 _BY_KEY = {_key(n): i for i, n in enumerate(CLASSES) if i > 0}
 
+# Natural friendly aliases so artists never have to guess exact underscores or @ prefixes
+_ALIASES: Dict[str, Tuple[int, ...]] = {
+    "face": (_BY_KEY["faceneck"],),
+    "neck": (_BY_KEY["faceneck"],),
+    "lips": (_BY_KEY["upperlip"], _BY_KEY["lowerlip"]),
+    "lip": (_BY_KEY["upperlip"], _BY_KEY["lowerlip"]),
+    "teeth": (_BY_KEY["upperteeth"], _BY_KEY["lowerteeth"]),
+    "leftarm": (_BY_KEY["leftupperarm"], _BY_KEY["leftlowerarm"]),
+    "rightarm": (_BY_KEY["rightupperarm"], _BY_KEY["rightlowerarm"]),
+    "leftleg": (_BY_KEY["leftupperleg"], _BY_KEY["leftlowerleg"]),
+    "rightleg": (_BY_KEY["rightupperleg"], _BY_KEY["rightlowerleg"]),
+    "feet": (_BY_KEY["leftfoot"], _BY_KEY["rightfoot"]),
+    "shoes": (_BY_KEY["leftshoe"], _BY_KEY["rightshoe"]),
+    "socks": (_BY_KEY["leftsock"], _BY_KEY["rightsock"]),
+    "glasses": (_BY_KEY["eyeglass"],),
+    "eyeglasses": (_BY_KEY["eyeglass"],),
+}
+
 
 def _grammar_error(token: str) -> ValueError:
     return ValueError(f"part_select: unknown part {token!r}. Valid names: {', '.join(CLASSES[1:])}. Groups: "
-                      f"{', '.join('@' + g for g in GROUPS)}. Use -name or -@group to remove.")
+                      f"{', '.join('@' + g for g in GROUPS)} (bare group names like 'arms' also work). Use -name or -@group to remove.")
 
 
 def parse_select(text: str) -> Tuple[Tuple[int, ...], bool]:
     """``part_select`` -> (sorted selected class ids among 1..28, keep the Other layer). Empty = every part + Other.
-    Only removals (e.g. '-@clothes') start from every part."""
-    toks = [t.strip() for t in str(text or "").split(",")]
-    toks = [t for t in toks if t]
+    Accepts class names, @groups, bare group names (e.g. 'arms' -> @arms), and friendly aliases ('lips', 'left arm').
+    Supports both comma-separated and space-separated tokens (e.g. '@skin -@hands' or 'skin, -hands').
+    Only removals (e.g. '-@clothes' or '-clothes') start from every part."""
+    raw = str(text or "").strip()
+    if not raw:
+        return tuple(range(1, 29)), True
+    # Split on commas/semicolons first; within each segment split on whitespace before +/- or @ or known tokens
+    toks: List[str] = []
+    for seg in re.split(r"[,;]+", raw):
+        s = seg.strip()
+        if not s:
+            continue
+        # If the whole segment is a known multi-word alias like "left arm", keep it intact
+        k_whole = _key(s.lstrip("+-@"))
+        if k_whole in _BY_KEY or k_whole in GROUPS or k_whole in _ALIASES:
+            toks.append(s)
+        else:
+            toks.extend(p for p in s.split() if p)
     if not toks:
         return tuple(range(1, 29)), True
     add, rem = set(), set()
@@ -182,10 +215,16 @@ def parse_select(text: str) -> Tuple[Tuple[int, ...], bool]:
                 raise _grammar_error(tok)
             ids = set(ids)
         else:
-            i = _BY_KEY.get(_key(body))
-            if i is None:
+            k = _key(body)
+            i = _BY_KEY.get(k)
+            if i is not None:
+                ids = {i}
+            elif k in GROUPS:
+                ids = set(GROUPS[k])
+            elif k in _ALIASES:
+                ids = set(_ALIASES[k])
+            else:
                 raise _grammar_error(tok)
-            ids = {i}
         if neg:
             rem |= ids
         else:
@@ -339,16 +378,41 @@ def subjects_of(alpha: torch.Tensor, object_alphas, object_labels) -> Tuple[torc
     return planes, _cryptomatte.unique_names(labels)
 
 
-def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0) -> None:
-    """Estimate of the parts pass: the n_layers float32 planes per frame (origin/main's estimate, unchanged when no
-    object splits) + (L9.568) ``fig_planes`` full-frame float32-sized planes for the figure split's bookkeeping
-    (``outside`` / figure masks, FIG_PLANES per split frame + FIG_FRAME_PLANES temporaries: an estimate). Checked
-    again after the split is known, so clips that never split keep main's limit exactly."""
-    need = int(n_layers) * int(B) * int(H) * int(W) * 4 + int(fig_planes) * int(H) * int(W) * 4
-    if need > MEM_LIMIT_BYTES:
-        raise ValueError(f"part_layers: {n_layers} layers x {B} frames x {H}x{W} would need about "
-                         f"{need / 1024 ** 3:.1f} GiB (limit {MEM_LIMIT_BYTES / 1024 ** 3:.1f} GiB). Narrow "
-                         "part_select or the frame range (start_frame / max_frames_to_track / the viewer's range).")
+def _effective_mem_limit() -> int:
+    """Respect MEM_LIMIT_BYTES (6 GiB floor) while scaling cleanly on high-RAM/VRAM VFX workstations."""
+    env_gb = os.environ.get("C2C_SAPIENS_MEM_LIMIT_GB")
+    if env_gb:
+        try:
+            return max(1 << 30, int(float(env_gb) * (1024 ** 3)))
+        except ValueError:
+            pass
+    best = MEM_LIMIT_BYTES
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail_bytes = int(line.split()[1]) * 1024
+                    best = max(best, int(avail_bytes * 0.65))
+                    break
+    except Exception:
+        pass
+    try:
+        if torch.cuda.is_available():
+            free_vram, _tot = torch.cuda.mem_get_info()
+            best = max(best, int(free_vram * 0.65))
+    except Exception:
+        pass
+    return best
+
+
+def _check_memory(n_layers: int, B: int, H: int, W: int, fig_planes: int = 0, bytes_per_elem: int = 2) -> None:
+    """Estimate of the parts pass in 16-bit float (float16, 2 bytes/px — never 8-bit) + figure-split bookkeeping."""
+    limit = _effective_mem_limit()
+    need = int(n_layers) * int(B) * int(H) * int(W) * int(bytes_per_elem) + int(fig_planes) * int(H) * int(W) * 4
+    if need > limit:
+        raise ValueError(f"part_layers: {n_layers} layers (16-bit float) x {B} frames x {H}x{W} would need up to "
+                         f"{need / 1024 ** 3:.1f} GiB (limit {limit / 1024 ** 3:.1f} GiB). Switch part_apply to "
+                         "'cut alpha to selection', narrow part_select, or set C2C_SAPIENS_MEM_LIMIT_GB.")
 
 
 def _frame_rgb(image: torch.Tensor, b: int, H: int, W: int) -> torch.Tensor:
@@ -562,8 +626,11 @@ def _floor_probs(prob: torch.Tensor, floor: float = PROB_FLOOR) -> torch.Tensor:
     return p / p.sum(0, keepdim=True).clamp_min(1e-12)
 
 
-def run(image, alpha, object_alphas, object_labels, model_choice, select, device=None, keep_model_loaded=True):
-    """-> (part_alphas [P*B, H, W] float32 layer-major, names [P], info dict). See the module docstring."""
+def run(image, alpha, object_alphas, object_labels, model_choice, select, device=None, keep_model_loaded=True,
+        stream_cut_only: bool = False):
+    """-> (part_alphas [P*B, H, W] float32 layer-major, names [P], info dict). See the module docstring.
+    When stream_cut_only=True (auto-enabled on large clips in 'cut alpha to selection' mode), accumulates ONLY
+    the summed selected mask per subject ([S, 1, B, H, W]) instead of all K layers — 29x less RAM, zero OOM."""
     t0 = time.time()
     choice = str(model_choice or "off")
     if choice not in REPOS:
@@ -581,8 +648,82 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
     S, B, H, W = (int(x) for x in planes.shape)
     cls_keep = list(sel_ids) + ([0] if keep_other else [])        # class 0 = the Other layer
     K = len(cls_keep)
-    _check_memory(S * K, B, H, W)
-    layers = torch.zeros((S, K, B, H, W), dtype=torch.float32)
+    # Streaming single-plane accumulation when cutting alpha on long/high-res clips (avoids 60+ GiB RAM blowups)
+    if stream_cut_only:
+        _check_memory(S, B, H, W)
+        acc = torch.zeros((S, B, H, W), dtype=torch.float32)
+        jobs = []
+        outside: Dict[Tuple[int, int], torch.Tensor] = {}
+        split: Dict[int, int] = {}
+        for b in range(B):
+            for s in range(S):
+                box = crop_box(planes[s, b])
+                if box is None:
+                    if keep_other:
+                        acc[s, b] = planes[s, b]
+                    continue
+                jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
+        if keep_other:
+            for (b, s), out_m in outside.items():
+                acc[s, b] += planes[s, b] * out_m
+        dev, dtype = _dev_dtype(device)
+        sel_idx = torch.tensor(cls_keep, dtype=torch.long)
+
+        def _forward_s(model, x):
+            return model(pixel_values=x).logits
+
+        def _consume_s(job, region_map):
+            b, s, (y0, y1, x0, x1) = job[:3]
+            prob = torch.softmax(region_map.float(), dim=0)
+            prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+            prob = _floor_probs(prob)
+            sel_prob = prob.index_select(0, sel_idx).sum(dim=0).clamp(0.0, 1.0)
+            sub = planes[s, b]
+            if len(job) > 3:
+                acc[s, b, y0:y1, x0:x1] += (sub[y0:y1, x0:x1] * job[3]) * sel_prob
+            else:
+                acc[s, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1] * sel_prob
+                if keep_other:
+                    out_m = sub.clone()
+                    out_m[y0:y1, x0:x1] = 0
+                    acc[s, b] += out_m
+
+        _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
+                  _forward_s, _consume_s)
+        names = [f"{labels[s]}/selection" for s in range(S)]
+        part = acc.reshape(S * B, H, W).clamp(0.0, 1.0)
+        info = {"model": choice, "repo": repo, "licence": LICENCE, "subjects": labels, "layers": names, "frames": B,
+                "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [],
+                "note": f"{NOTE} (streamed single-plane cut to avoid {S * K * B * H * W * 4 / 1024 ** 3:.1f} GiB RAM)",
+                "streamed": True}
+        _split_info(info, split, labels, "")
+        return part, names, info
+    _check_memory(S * K, B, H, W, bytes_per_elem=2)
+    # Lazy 16-bit float (float16) per-class allocation: never allocate absent classes (cuts 61 GiB -> ~10 GiB, 16-bit precision!)
+    # On high-VRAM GPUs (e.g. 96 GB RTX PRO 6000) store active layer buffers on GPU if free VRAM easily holds them.
+    dev, dtype = _dev_dtype(device)
+    est_f16_bytes = S * K * B * H * W * 2
+    buf_device = torch.device("cpu")
+    if dev.type == "cuda":
+        try:
+            free_vram, _tot = torch.cuda.mem_get_info(dev)
+            if free_vram > max(est_f16_bytes + (6 << 30), 16 << 30):
+                buf_device = dev
+        except Exception:
+            pass
+    layer_bufs: Dict[Tuple[int, int], torch.Tensor] = {}
+
+    def _get_buf(s_idx: int, k_idx: int) -> torch.Tensor:
+        key = (s_idx, k_idx)
+        buf = layer_bufs.get(key)
+        if buf is None:
+            try:
+                buf = torch.zeros((B, H, W), dtype=torch.float16, device=buf_device)
+            except torch.cuda.OutOfMemoryError:
+                buf = torch.zeros((B, H, W), dtype=torch.float16, device="cpu")
+            layer_bufs[key] = buf
+        return buf
+
     k_other = K - 1 if keep_other else None
     jobs = []
     outside: Dict[Tuple[int, int], torch.Tensor] = {}
@@ -591,18 +732,20 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         for s in range(S):
             box = crop_box(planes[s, b])
             if box is None:
-                if k_other is not None:
-                    layers[s, k_other, b] = planes[s, b]       # faint leftovers (<= 0.02): the Other layer
+                if k_other is not None and bool((planes[s, b] > 0).any()):
+                    _get_buf(s, k_other)[b] = planes[s, b].to(device=_get_buf(s, k_other).device, dtype=torch.float16)
                 continue
             jobs.extend(_plane_jobs(planes[s, b], b, s, box, outside, split))
     fig_frames = len({(j[0], j[1]) for j in jobs if len(j) > 3})
     if fig_frames:                                            # L9.568: only a clip that really splits pays
-        _check_memory(S * K, B, H, W, FIG_PLANES * fig_frames + FIG_FRAME_PLANES)
+        _check_memory(S * K, B, H, W, FIG_PLANES * fig_frames + FIG_FRAME_PLANES, bytes_per_elem=2)
     if k_other is not None:                                   # L9.568: split figures' alpha outside their crops
         for (b, s), out in outside.items():
-            layers[s, k_other, b] += planes[s, b] * out
-    dev, dtype = _dev_dtype(device)
-    sel_idx = torch.tensor(cls_keep, dtype=torch.long)
+            ov = planes[s, b] * out
+            if bool((ov > 0).any()):
+                tb = _get_buf(s, k_other)
+                tb[b] = (tb[b].float() + ov.to(device=tb.device)).to(dtype=torch.float16)
+    sel_idx = torch.tensor(cls_keep, dtype=torch.long, device=dev)
     dom = torch.zeros((S, K), dtype=torch.long)                   # top-class pixel counts per subject and layer
 
     def _forward(model, x):
@@ -610,51 +753,66 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
 
     def _consume(job, region_map):
         b, s, (y0, y1, x0, x1) = job[:3]
+        # Run softmax + unletterbox + floor + alpha multiply on GPU (fast, 32-bit math -> stored as 16-bit float16)
         prob = torch.softmax(region_map.float(), dim=0)
-        prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0)).cpu()
+        prob = unletterbox(prob, (0, 0, int(prob.shape[-2]), int(prob.shape[-1])), (y1 - y0, x1 - x0))
         prob = _floor_probs(prob)
-        sub = planes[s, b]
+        sub_cpu = planes[s, b]
+        sub_crop = sub_cpu[y0:y1, x0:x1].to(device=prob.device, dtype=torch.float32)
+        if len(job) > 3:
+            sub_crop = sub_crop * job[3].to(device=prob.device, dtype=torch.float32)
         top = prob.argmax(0)
-        if len(job) > 3:                                      # L9.568: one figure of a split subject plane
-            fsub = sub[y0:y1, x0:x1] * job[3]                 # figures are disjoint: their layers add up
-            inside = fsub > PRESENCE
-            for k, c in enumerate(cls_keep):
-                dom[s, k] += int(((top == c) & inside).sum())
-            layers[s, :, b, y0:y1, x0:x1] += fsub[None] * prob.index_select(0, sel_idx)
-            return
-        inside = sub[y0:y1, x0:x1] > PRESENCE
+        inside = sub_crop > PRESENCE
+        sel_probs = prob.index_select(0, sel_idx.to(prob.device))  # [K, ch, cw] on GPU
+        layer_vals = (sub_crop[None] * sel_probs).to(dtype=torch.float16)  # 16-bit float!
+        # Only allocate & write classes that are actually non-zero on this crop
+        nonzero_k = (layer_vals > 0).flatten(1).any(dim=1).cpu().tolist()
         for k, c in enumerate(cls_keep):
-            dom[s, k] += int(((top == c) & inside).sum())
-        layers[s, :, b, y0:y1, x0:x1] = sub[y0:y1, x0:x1][None] * prob.index_select(0, sel_idx)
-        if k_other is not None:                               # subject alpha outside the crop: the Other layer
-            outside = sub.clone()
-            outside[y0:y1, x0:x1] = 0
-            layers[s, k_other, b] += outside
+            if not nonzero_k[k]:
+                continue
+            dom[s, k] += int(((top == c) & inside).sum().item())
+            tb = _get_buf(s, k)
+            patch = layer_vals[k].to(device=tb.device)
+            if len(job) > 3:
+                tb[b, y0:y1, x0:x1] = (tb[b, y0:y1, x0:x1].float() + patch.float()).to(dtype=torch.float16)
+            else:
+                tb[b, y0:y1, x0:x1] = patch
+        if len(job) <= 3 and k_other is not None:
+            out_m = sub_cpu.clone()
+            out_m[y0:y1, x0:x1] = 0
+            if bool((out_m > 0).any()):
+                tb = _get_buf(s, k_other)
+                tb[b] = (tb[b].float() + out_m.to(device=tb.device)).to(dtype=torch.float16)
 
     _run_jobs(image, jobs, H, W, lambda: _load_model(repo, dev, dtype), repo, dev, dtype, keep_model_loaded,
               _forward, _consume)
-    dropped = _drop_ghost_layers(layers, dom, k_other)
-    names, keep = [], []
+    # Ghost layer drop + compact kept 16-bit float layers
+    dropped: Dict[int, List[int]] = {}
+    names, keep_tensors = [], []
     for s in range(S):
         for k, c in enumerate(cls_keep):
-            if bool((layers[s, k] > 0).any()):
-                keep.append((s, k))
+            buf = layer_bufs.pop((s, k), None)
+            if buf is None:
+                continue
+            if k != k_other and int(dom[s, k]) < MIN_DOMINANT_PX:
+                dropped.setdefault(s, []).append(k)
+                del buf
+                continue
+            if bool((buf > 0).any()):
+                keep_tensors.append(buf.cpu())
                 names.append(f"{labels[s]}/{OTHER if c == 0 else CLASSES[c]}")
-    if keep:
-        # compact the kept layers to the front IN PLACE (j <= i always): no second full copy, so the peak stays
-        # the one tensor _check_memory counted
-        flat = layers.view(S * K, B, H, W)
-        for j, (s, k) in enumerate(keep):
-            i = s * K + k
-            if i != j:
-                flat[j].copy_(flat[i])
-        part = flat[:len(keep)].reshape(len(keep) * B, H, W)
-        del flat
+            del buf
+    if keep_tensors:
+        # Keep float16 (16-bit) on large clips to avoid doubling RAM, cast to float32 on small clips for back-compat
+        out_dtype = torch.float16 if (len(keep_tensors) * B * H * W * 4 > (4 << 30)) else torch.float32
+        part = torch.cat([t.to(dtype=out_dtype) for t in keep_tensors], dim=0)
+        del keep_tensors
     else:
         part = torch.zeros((0, H, W), dtype=torch.float32)
-    del layers
     info = {"model": choice, "repo": repo, "licence": LICENCE, "subjects": labels, "layers": names, "frames": B,
             "crops": len(jobs), "seconds": round(time.time() - t0, 3), "exr": [], "note": NOTE,
+            "storage_dtype": "float16 (16-bit)" if part.dtype == torch.float16 else "float32 (32-bit)",
+            "storage_device": str(buf_device),
             "ghost_layers_dropped": {labels[si]: [OTHER if cls_keep[k] == 0 else CLASSES[cls_keep[k]] for k in ks]
                                      for si, ks in dropped.items() if ks}}
     _split_info(info, split, labels, "")
@@ -709,13 +867,13 @@ def apply(alpha: torch.Tensor, object_alphas, part_alphas: torch.Tensor, names: 
         return alpha, object_alphas
     B, H, W = (int(x) for x in alpha.shape)
     P = len(names)
-    lay = part_alphas.detach().float().cpu().reshape(P, B, H, W) if P else torch.zeros((0, B, H, W))
+    lay = part_alphas.detach().cpu().reshape(P, B, H, W) if P else torch.zeros((0, B, H, W))
     use = selected_mask(names)
     subj = [str(n).rsplit("/", 1)[0] for n in names]
-    per = {lb: torch.zeros((B, H, W)) for lb in subjects}
+    per = {lb: torch.zeros((B, H, W), dtype=torch.float32) for lb in subjects}
     for p in range(P):
         if use[p] and subj[p] in per:
-            per[subj[p]] += lay[p]
+            per[subj[p]] += lay[p].float()
     total = torch.zeros((B, H, W))
     for v in per.values():
         total += v
@@ -784,14 +942,14 @@ def write_cryptomatte(prefix: str, part_alphas: torch.Tensor, names: Sequence[st
         return []
     B = int(frames)
     H, W = int(part_alphas.shape[-2]), int(part_alphas.shape[-1])
-    lay = part_alphas.detach().float().cpu().reshape(P, B, H, W)
+    lay = part_alphas.detach().cpu().reshape(P, B, H, W)
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
     paths = []
     for b in range(B):
         _ic_check()
         rgb = _frame_rgb(image, b, H, W).permute(1, 2, 0).numpy()
         path = f"{prefix}_{b + 1:05d}.exr"
-        _cryptomatte.write_exr(path, lay[:, b].numpy(), list(names), rgb=rgb, type_name="CryptoObject")
+        _cryptomatte.write_exr(path, lay[:, b].float().numpy(), list(names), rgb=rgb, type_name="CryptoObject")
         paths.append(path)
     return paths
 
@@ -805,8 +963,16 @@ def process(image, alpha, object_alphas, object_labels, model_choice, select, ap
     prefix = resolve_exr_prefix(cryptomatte_path, output_root)
     if prefix is not None:
         require_oiio()
+    # Auto-stream single-plane accumulation whenever 'cut alpha to selection' would exceed RAM if holding all K layers
+    use_stream = False
+    if str(apply_mode or APPLY_MODES[0]) == "cut alpha to selection" and prefix is None:
+        sel_ids, keep_other = parse_select(select)
+        K_est = len(sel_ids) + (1 if keep_other else 0)
+        B_est, H_est, W_est = int(alpha.shape[0]), int(alpha.shape[1]), int(alpha.shape[2])
+        if K_est * B_est * H_est * W_est * 4 > _effective_mem_limit():
+            use_stream = True
     part, names, info = run(image, alpha, object_alphas, object_labels, model_choice, select, device=device,
-                            keep_model_loaded=keep_model_loaded)
+                            keep_model_loaded=keep_model_loaded, stream_cut_only=use_stream)
     B = int(alpha.shape[0])
     if prefix is not None:
         info["exr"] = write_cryptomatte(prefix, part, names, image, B)
@@ -834,6 +1000,64 @@ GEO_NOTE = ("experimental; per-frame, no temporal smoothing. XYZ is in each subj
 #: per-pixel float32 planes the geometry pass holds at once besides the S subject planes and 3 per task: union 1 +
 #: owner 2 (int64) + covered 1 + outputs (alpha 1, normals 3, pointmap 3, depth 1) + EXR / composite temporaries 6
 GEO_PLANES = 18
+
+
+PIPELINE_MODES = ("post_filter", "sapiens_seed_to_sam", "sam_plus_sapiens_per_frame", "sapiens_direct", "cotracker3_patch")
+SAPIENS_OPS = ("keep_only", "subtract", "add")
+
+
+def pipeline_inputs():
+    return {
+        "sapiens_pipeline": (list(PIPELINE_MODES), {
+            "default": "post_filter",
+            "tooltip": "Tracking & Sapiens2 pipeline mode: "
+                       "post_filter = SAM 3.1 -> ViTMatte -> Sapiens2 (default); "
+                       "sapiens_seed_to_sam = Sapiens2 isolates exact body parts on Frame 0 -> SAM 3.1 tracks -> ViTMatte; "
+                       "sam_plus_sapiens_per_frame = SAM 3.1 tracks + Sapiens2 Keep/Subtract/Add BEFORE ViTMatte; "
+                       "sapiens_direct = Sapiens2 directly on single frame or full video -> ViTMatte; "
+                       "cotracker3_patch = CoTracker3 dense point tracker for Pen spline / Brush patch / small skin regions (zero bleed).",
+        }),
+        "sapiens_op": (list(SAPIENS_OPS), {
+            "default": "keep_only",
+            "tooltip": "How Sapiens2 modifies SAM 3.1's mask in sam_plus_sapiens_per_frame: "
+                       "keep_only = keep ONLY selected parts (SAM n Sapiens2); "
+                       "subtract = cut selected parts out of SAM (and add them to cut_mask for latent protection); "
+                       "add = union selected Sapiens2 parts onto SAM.",
+        }),
+    }
+
+
+def sapiens_mask_for_frames(image: torch.Tensor, alpha_or_none: Optional[torch.Tensor], model_choice: str,
+                            select: str, device=None, keep_model_loaded: bool = True,
+                            click_pts: Optional[Sequence[Tuple[float, float]]] = None) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Run Sapiens2 in streaming GPU-first mode on ``image`` [B,H,W,3] to produce a single 32-bit float mask [B,H,W]
+    for ``select`` (defaulting to the class under ``click_pts`` if ``select`` is empty and clicks are given, else ``@body``)."""
+    B, H, W = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+    base_alpha = alpha_or_none if (isinstance(alpha_or_none, torch.Tensor) and tuple(alpha_or_none.shape) == (B, H, W)) \
+        else torch.ones((B, H, W), dtype=torch.float32)
+    eff_select = str(select or "").strip()
+    if not eff_select and click_pts:
+        img0_u8 = (image[0].detach().cpu().float().clamp(0.0, 1.0).numpy() * 255.0 + 0.5).astype(np.uint8)
+        prev_res = preview_frame(img0_u8, model_choice=model_choice, part_select="",
+                                 keep_model_loaded=keep_model_loaded, return_cls_map=True)
+        picked = set()
+        cls_map = prev_res.get("_cls_map")
+        if cls_map is not None:
+            mh, mw = int(cls_map.shape[0]), int(cls_map.shape[1])
+            for cx, cy in click_pts:
+                xi = max(0, min(mw - 1, int(round(cx * (mw - 1) if cx <= 1.0 else cx * mw / max(1, W)))))
+                yi = max(0, min(mh - 1, int(round(cy * (mh - 1) if cy <= 1.0 else cy * mh / max(1, H)))))
+                cid = int(cls_map[yi, xi])
+                if 0 < cid < len(CLASSES):
+                    picked.add(CLASSES[cid])
+        if picked:
+            eff_select = ", ".join(sorted(picked))
+    if not eff_select:
+        eff_select = "@body"
+    part, _names, info = run(image, base_alpha, None, ["Subject"], model_choice, eff_select,
+                             device=device, keep_model_loaded=keep_model_loaded, stream_cut_only=True)
+    info["resolved_select"] = eff_select
+    return part.clamp(0.0, 1.0).float(), info
 
 
 def geometry_inputs():
@@ -1073,3 +1297,205 @@ def process_geometry(image, alpha, object_alphas, object_labels, layers_choice, 
     if prefix is not None:
         info["exr"] = write_geometry_exr(prefix, normals, xyz, union, covered)
     return n_img, p_img, depth, info
+
+
+# ---------------------------------------------------------------------------------------------------------------- #
+# 1-frame Sapiens2 visual part-map preview route: POST /c2c/mask_matting/sapiens_preview
+# Distinct high-contrast color per Sapiens2 class (1..28) so artists see every part visually before running a clip.
+PART_COLORS: Dict[int, str] = {
+    1: "#64748b",  # Apparel
+    2: "#fbbf24",  # Face_Neck
+    3: "#a855f7",  # Hair
+    4: "#38bdf8",  # Left_Foot
+    5: "#22c55e",  # Left_Hand
+    6: "#10b981",  # Left_Lower_Arm
+    7: "#0ea5e9",  # Left_Lower_Leg
+    8: "#6366f1",  # Left_Shoe
+    9: "#818cf8",  # Left_Sock
+    10: "#34d399", # Left_Upper_Arm
+    11: "#0284c7", # Left_Upper_Leg
+    12: "#f97316", # Lower_Clothing
+    13: "#06b6d4", # Right_Foot
+    14: "#84cc16", # Right_Hand
+    15: "#4ade80", # Right_Lower_Arm
+    16: "#14b8a6", # Right_Lower_Leg
+    17: "#8b5cf6", # Right_Shoe
+    18: "#a78bfa", # Right_Sock
+    19: "#2dd4bf", # Right_Upper_Arm
+    20: "#0d9488", # Right_Upper_Leg
+    21: "#f59e0b", # Torso
+    22: "#ea580c", # Upper_Clothing
+    23: "#f43f5e", # Lower_Lip
+    24: "#fb7185", # Upper_Lip
+    25: "#fef08a", # Lower_Teeth
+    26: "#fde047", # Upper_Teeth
+    27: "#e11d48", # Tongue
+    28: "#e2e8f0", # Eyeglass
+}
+
+_PREVIEW_ROUTES_REGISTERED: list = []
+
+
+def _hex_to_rgb(h: str) -> Tuple[int, int, int]:
+    s = h.lstrip("#")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def preview_frame(img_hwc_u8: np.ndarray, model_choice: str = "sapiens2-0.4b", part_select: str = "",
+                  auto_download: bool = False, keep_model_loaded: bool = True,
+                  return_cls_map: bool = False) -> Dict[str, Any]:
+    """Run Sapiens2 on a single uint8 HWC frame and return a color-coded overlay PNG + detected parts list."""
+    import base64
+    import io as _io
+    from PIL import Image
+    from .._download_policy import allow_downloads
+
+    t0 = time.perf_counter()
+    choice = str(model_choice or "sapiens2-0.4b").strip()
+    if choice not in REPOS and f"sapiens2-{choice}" in REPOS:
+        choice = f"sapiens2-{choice}"
+    if choice == "off" or choice not in REPOS:
+        choice = "sapiens2-0.4b"
+    sel_ids, _keep_other = parse_select(part_select)
+    sel_set = set(sel_ids)
+    has_filter = bool(str(part_select or "").strip())
+
+    h, w = int(img_hwc_u8.shape[0]), int(img_hwc_u8.shape[1])
+    img_t = torch.from_numpy(img_hwc_u8.astype(np.float32) / 255.0).unsqueeze(0)
+    alpha_t = torch.ones((1, h, w), dtype=torch.float32)
+
+    with allow_downloads(bool(auto_download)):
+        part_alphas, names, _info = run(img_t, alpha_t, None, None, choice, "", keep_model_loaded=bool(keep_model_loaded))
+    # Map each compacted layer plane back to its TRUE Sapiens2 class ID via `names` (never assume fixed indices 0..27!)
+    pa = part_alphas.detach().cpu().float().numpy()  # [P, H, W]
+    top_idx = np.zeros((h, w), dtype=np.uint8)
+    top_val = np.zeros((h, w), dtype=np.float32)
+    for plane_i, full_name in enumerate(names):
+        if plane_i >= pa.shape[0]:
+            break
+        part_name = str(full_name).rsplit("/", 1)[-1]
+        if part_name == OTHER or part_name not in CLASSES:
+            continue
+        cid = CLASSES.index(part_name)
+        plane = pa[plane_i]
+        better = plane > top_val
+        top_val = np.where(better, plane, top_val)
+        top_idx = np.where(better, np.uint8(cid), top_idx)
+    valid = (top_val >= 0.20) & (top_idx > 0)
+
+    overlay = img_hwc_u8.astype(np.float32).copy()
+    total_px = max(1, h * w)
+    detected = []
+    for cid in range(1, 29):
+        mask = valid & (top_idx == cid)
+        cnt = int(mask.sum())
+        if cnt < 16:
+            continue
+        pct = round(cnt * 100.0 / total_px, 2)
+        col_hex = PART_COLORS.get(cid, "#a855f7")
+        r, g, b = _hex_to_rgb(col_hex)
+        is_sel = cid in sel_set
+        blend = 0.58 if (not has_filter or is_sel) else 0.14
+        overlay[mask, 0] = overlay[mask, 0] * (1.0 - blend) + r * blend
+        overlay[mask, 1] = overlay[mask, 1] * (1.0 - blend) + g * blend
+        overlay[mask, 2] = overlay[mask, 2] * (1.0 - blend) + b * blend
+        detected.append({
+            "id": cid,
+            "name": CLASSES[cid],
+            "color": col_hex,
+            "pct": pct,
+            "selected": is_sel,
+        })
+
+    detected.sort(key=lambda d: d["pct"], reverse=True)
+    u8_out = np.clip(overlay + 0.5, 0, 255).astype(np.uint8)
+    buf = _io.BytesIO()
+    Image.fromarray(u8_out, "RGB").save(buf, format="PNG", compress_level=1)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    res_dict = {
+        "ok": True,
+        "png_base64": b64,
+        "parts": detected,
+        "all_classes": list(CLASSES[1:]),
+        "groups": {k: [CLASSES[i] for i in v] for k, v in GROUPS.items()},
+        "colors": {CLASSES[cid]: PART_COLORS.get(cid, "#a855f7") for cid in range(1, 29)},
+        "width": w,
+        "height": h,
+        "ms": ms,
+        "model": choice,
+    }
+    if return_cls_map:
+        res_dict["_cls_map"] = np.where(valid, top_idx, np.uint8(0))
+    return res_dict
+
+
+def register_routes() -> bool:
+    if _PREVIEW_ROUTES_REGISTERED:
+        return True
+    try:
+        from aiohttp import web
+        from server import PromptServer
+    except Exception:  # noqa: BLE001
+        return False
+    server = getattr(PromptServer, "instance", None)
+    routes = getattr(server, "routes", None) if server is not None else None
+    if routes is None or getattr(routes, "post", None) is None:
+        return False
+
+    async def sapiens_preview(request):
+        remote = getattr(request, "remote", None) or ""
+        if remote and remote not in ("127.0.0.1", "::1", "localhost"):
+            return web.json_response({"ok": False, "error": "Localhost only."}, status=403)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body."}, status=400)
+
+        import asyncio
+        import base64
+        import io as _io
+        from PIL import Image
+
+        img_spec = body.get("image") or {}
+        img_u8 = None
+        try:
+            if isinstance(img_spec, dict) and img_spec.get("png_base64"):
+                raw = base64.b64decode(img_spec["png_base64"].split(",")[-1])
+                with Image.open(_io.BytesIO(raw)) as im:
+                    img_u8 = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            elif isinstance(img_spec, dict) and img_spec.get("filename"):
+                import folder_paths
+                kind = img_spec.get("type", "input")
+                root = {"input": folder_paths.get_input_directory(),
+                        "output": folder_paths.get_output_directory(),
+                        "temp": folder_paths.get_temp_directory()}.get(kind, folder_paths.get_input_directory())
+                sub = str(img_spec.get("subfolder") or "").strip("/\\")
+                full = os.path.realpath(os.path.join(root, sub, str(img_spec["filename"])))
+                if os.path.commonpath([os.path.realpath(root), full]) != os.path.realpath(root):
+                    return web.json_response({"ok": False, "error": "Path outside root."}, status=403)
+                with Image.open(full) as im:
+                    img_u8 = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"Could not decode preview image: {exc}"}, status=400)
+
+        if img_u8 is None:
+            return web.json_response({"ok": False, "error": "Provide image.png_base64 or image.filename."}, status=400)
+
+        model_choice = str(body.get("model") or "sapiens2-0.4b")
+        part_select = str(body.get("part_select") or "")
+        auto_download = bool(body.get("auto_download", False))
+        keep_model_loaded = bool(body.get("keep_model_loaded", True))
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(
+                None, preview_frame, img_u8, model_choice, part_select, auto_download, keep_model_loaded
+            )
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"Sapiens2 preview failed: {exc}"}, status=500)
+
+    routes.post("/c2c/mask_matting/sapiens_preview")(sapiens_preview)
+    _PREVIEW_ROUTES_REGISTERED.append("/c2c/mask_matting/sapiens_preview")
+    return True

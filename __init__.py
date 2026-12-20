@@ -637,6 +637,132 @@ except Exception as _exc:  # pragma: no cover
     )
     _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY = {}, {}
 
+# C2C Image & Fast-Mask Suite (L9.589)
+try:
+    from .nodes.image_suite import (
+        NODE_CLASS_MAPPINGS as _IMAGE_SUITE_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _IMAGE_SUITE_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "ImageSuite", _exc,
+        hint="C2C Image & Fast-Mask Suite (L9.589); needs torch, numpy, Pillow/OpenCV.",
+        group="nodes",
+    )
+    _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY = {}, {}
+
+# Universal Protect-Aware Latent Mask Ops (C2C)
+try:
+    from .nodes.latent_mask_ops import (
+        NODE_CLASS_MAPPINGS as _LATENT_MASK_OPS_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _LATENT_MASK_OPS_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "LatentMaskOps", _exc,
+        hint="Universal Protect-Aware Latent Mask Ops (C2C); needs torch.",
+        group="nodes",
+    )
+    _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY = {}, {}
+
+# Olm VFX Color, Curves, 3D LUT & Scopes Suite (32-bit float HDR)
+try:
+    from .nodes.olm_vfx_suite import (
+        NODE_CLASS_MAPPINGS as _OLM_VFX_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _OLM_VFX_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "OlmVFXSuite", _exc,
+        hint="Olm 32-bit float ImageAdjust / CurveEditor / 3D LUT / Scopes; needs torch + numpy.",
+        group="nodes",
+    )
+    _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY = {}, {}
+
+# Pixaroma Pro & Olm DragCrop Suite
+try:
+    from .nodes.pixaroma_olm_pro import (
+        NODE_CLASS_MAPPINGS as _PIXAROMA_OLM_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _PIXAROMA_OLM_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "PixaromaOlmPro", _exc,
+        hint="GroupSwitchDashboard / PromptLibrary / RichNote / OlmDragCrop; needs torch.",
+        group="nodes",
+    )
+    _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY = {}, {}
+
+# 32-bit Float Face Crop & Stitch Back Pro (Any Aspect / Resolution, ONNX-free)
+try:
+    from .nodes.face_crop_pro import (
+        NODE_CLASS_MAPPINGS as _FACE_CROP_PRO_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _FACE_CROP_PRO_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "FaceCropPro", _exc,
+        hint="32-bit float FaceCropProC2C & FaceStitchProC2C; needs torch + opencv.",
+        group="nodes",
+    )
+    _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY = {}, {}
+
+# 32-bit Float VFX Compositing, Alpha Despill/EdgeExtend & Optical Lens Suite (Nuke/NKD/Pro-Alpha)
+try:
+    from .nodes.vfx_comp_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_COMP_PRO_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_COMP_PRO_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFXCompPro", _exc,
+        hint="32-bit float VFXMergePro / AlphaDespillEdgePro / OpticalLensDistort / OpticalDefocusPro; needs torch.",
+        group="nodes",
+    )
+    _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY = {}, {}
+
+# 32-bit Float VFX Element / Face / Mouth Seamless Replace Prep, Look-Dev Finish & Multi-Band Laplacian Composite Pro
+try:
+    from .nodes.vfx_element_replace_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_ELEM_REPLACE_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_ELEM_REPLACE_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFXElementReplacePro", _exc,
+        hint="32-bit float VFXElementReplacePrepC2C, VFXLookDevFinishC2C & VFXElementCompositeProC2C; needs torch + opencv.",
+        group="nodes",
+    )
+    _VFX_ELEM_REPLACE_MAPPINGS, _VFX_ELEM_REPLACE_DISPLAY = {}, {}
+
+# 32-bit Float Rust-Accelerated 2D Prep Pro (Click Clean-Plate Pro & Beauty Skin Soften / Surface Blend Pro)
+try:
+    from .nodes.vfx_2d_prep_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_2D_PREP_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_2D_PREP_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFX2DPrepPro", _exc,
+        hint="32-bit float Rust-accelerated VFXCleanPlateProC2C & VFXBeautySkinPrepC2C; needs torch + opencv.",
+        group="nodes",
+    )
+    _VFX_2D_PREP_MAPPINGS, _VFX_2D_PREP_DISPLAY = {}, {}
+
+# Generalized SOTA Flow-DiT Guidance, Dynamic Shift & Differential Latent Edit Lock (Qwen 2.1, Flux, Fibo, Ideogram, SDXL)
+try:
+    from .nodes.vfx_flow_dit_pro import (
+        NODE_CLASS_MAPPINGS as _VFX_FLOW_DIT_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _VFX_FLOW_DIT_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "VFXFlowDiTPro", _exc,
+        hint="FlowDiTProTunerC2C (CFG-Zero*, APG, FreSca, Dynamic Shift, Differential Lock); needs torch + comfy.",
+        group="nodes",
+    )
+    _VFX_FLOW_DIT_MAPPINGS, _VFX_FLOW_DIT_DISPLAY = {}, {}
+
 # Nano Banana (Google Gemini image API: gemini-3-pro-image + 2.5-flash-image)
 try:
     from .nodes.nano_banana import (
@@ -915,6 +1041,15 @@ _C2C_FAMILIES = [
     ("LocateAnything", _LOCATE_MAPPINGS, _LOCATE_DISPLAY),
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),
     ("Facepoints", _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY),
+    ("Image Suite", _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY),
+    ("Latent Mask Ops", _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY),
+    ("Olm VFX Color/LUT/Scopes", _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY),
+    ("Pixaroma Pro & DragCrop", _PIXAROMA_OLM_MAPPINGS, _PIXAROMA_OLM_DISPLAY),
+    ("Face Crop & Stitch Pro", _FACE_CROP_PRO_MAPPINGS, _FACE_CROP_PRO_DISPLAY),
+    ("VFX Comp & Optics Pro", _VFX_COMP_PRO_MAPPINGS, _VFX_COMP_PRO_DISPLAY),
+    ("VFX Element Replace Pro", _VFX_ELEM_REPLACE_MAPPINGS, _VFX_ELEM_REPLACE_DISPLAY),
+    ("VFX 2D Prep Pro (Rust)", _VFX_2D_PREP_MAPPINGS, _VFX_2D_PREP_DISPLAY),
+    ("Flow-DiT Pro Guidance", _VFX_FLOW_DIT_MAPPINGS, _VFX_FLOW_DIT_DISPLAY),
     ("Nano Banana", _NANOBANANA_MAPPINGS, _NANOBANANA_DISPLAY),
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
@@ -1315,6 +1450,12 @@ try:
         print("[C2C] depcheck routes registered (/c2c/depcheck/*).")
     except Exception as _dc:
         print(f"[C2C] depcheck routes deferred: {_dc}")
+    try:
+        from .nodes.completion_clips_routes import register_routes as _register_completion_clips_routes
+        _register_completion_clips_routes(_ps)
+        print("[C2C] completion clips routes registered (/c2c/completion_fx/*).")
+    except Exception as _cc:
+        print(f"[C2C] completion clips routes deferred: {_cc}")
     # ── Automation panels (L9.39): Scheduled Queue, Watch Folder, Webhooks. The OmniBar panels shipped long
     # ago but these modules were never imported, so every panel call 404'd. Each loop starts only when a job,
     # watcher or outbound endpoint exists.
