@@ -346,3 +346,33 @@ register(
             tooltip="While titles are hidden, pointing at a node shows its name and its node type.",
             consumer="nodes.node_identity.policy:effective_state"),
 )
+
+# L9.605 Precision Guard (docs/design/L9.605/README.md section 3.1, NEON_CONTRACT section 1). Read once per prompt by
+# the guard's snapshot. C2C_PRECISION=0 (or off) is the kill switch: nothing is installed. S1 detects only: "repair" and
+# the float lanczos are refused by POST /c2c/precision/config until S4 / S5 ship.
+_PG = ("Colour management",)
+_PG_C = "nodes._precision_guard.config:snapshot"
+register(
+    Setting("c2c.precision.mode", "combo", "off", "Precision guard", _PG, options=("off", "detect", "repair"),
+            env="C2C_PRECISION",
+            tooltip="Checks every node with an image input and output for lost precision (8-bit snapping, clipped "
+                    "HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair: not "
+                    "available yet. C2C_PRECISION=0 removes the guard entirely.", consumer=_PG_C),
+    Setting("c2c.precision.repairLevel", "combo", "balanced", "Precision guard: repair quality (slower = more bits)",
+            _PG, options=("fast", "balanced", "max"), env="C2C_PRECISION_LEVEL",
+            tooltip="How hard repair works (not available yet).", consumer=_PG_C),
+    Setting("c2c.precision.hdrRescue", "boolean", True, "Precision guard: keep HDR (values above 1) where possible",
+            _PG, tooltip="Lets repair keep values above 1 (not available yet).", consumer=_PG_C),
+    Setting("c2c.precision.maxCostX", "number", 6, "Precision guard: max run-time multiplier", _PG,
+            min=1, max=32, step=1, tooltip="Repair is skipped when it would make a node slower than this many times "
+                                           "(not available yet).", consumer=_PG_C),
+    Setting("c2c.precision.lanczosFloat", "boolean", False, "Precision guard: float lanczos resize (experimental)",
+            _PG, env="C2C_PRECISION_LANCZOS",
+            tooltip="Replaces core's 8-bit lanczos resize with a float one (not available yet).", consumer=_PG_C),
+    Setting("c2c.precision.ioAdvisor", "boolean", True, "Precision guard: check loaders and savers", _PG,
+            tooltip="Flags loaders and savers that read or write fewer bits than the source has.", consumer=_PG_C),
+    Setting("c2c.precision.badges", "combo", "warnings", "Precision guard: badges", _PG,
+            options=("off", "warnings", "all"),
+            tooltip="Which precision badges the canvas shows: warnings only (default), all, or none. The check "
+                    "itself always records.", consumer=_PG_C),
+)
