@@ -55,12 +55,24 @@ def _decl(key: str):
         return S, None
 
 
+def _env_valid(S, key: str) -> bool:
+    """An env value the settings layer would actually use (an invalid one is ignored there, so it must not lock the
+    setting read-only in the UI either)."""
+    decl = S._REG.get(PREFIX + key)
+    raw = os.environ.get(getattr(decl, "env", "") or "", "")
+    try:
+        S._coerce(decl, raw)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def env_locked() -> List[str]:
     out = []
     S = _settings()
     for k in KEYS:
         try:
-            if S is not None and S.is_env_locked(PREFIX + k):
+            if S is not None and S.is_env_locked(PREFIX + k) and _env_valid(S, k):
                 out.append(PREFIX + k)
         except Exception:  # noqa: BLE001
             pass
@@ -132,6 +144,8 @@ def stage(body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Tupl
         if k == "lanczosFloat" and val and not LANCZOS_AVAILABLE:
             return None, (400, {"error": "lanczos_float_unavailable", "field": k})
         changed[k] = val
+    if not changed:                       # an empty body changes nothing: no new epoch
+        return changed, None
     with _LOCK:
         _STAGED.update(changed)
         _EPOCH[0] += 1
@@ -149,7 +163,9 @@ def config_body(hooks: Dict[str, bool], installed: bool) -> Dict[str, Any]:
         v["mode"] = "off"
     body = {"version": 1, "installed": bool(installed), "killed": killed(), "hooks": dict(hooks),
             "repairAvailable": REPAIR_AVAILABLE, "repairReason": None if REPAIR_AVAILABLE else REPAIR_REASON,
-            "lanczosFloatAvailable": LANCZOS_AVAILABLE}
+            "lanczosFloatAvailable": LANCZOS_AVAILABLE,
+            # S3 routes (POST /classes, GET /registry): the UI hides "Ignore this node type" while false
+            "classesAvailable": False, "registryAvailable": False}
     body.update({k: v[k] for k in POSTABLE})
     body["epoch"] = epoch()
     body["env_locked"] = env_locked()

@@ -230,7 +230,9 @@ def _resend_cached(pctx: PromptCtx, executor: Any, prompt: Any) -> None:
         ct = (prompt.get(uid) or {}).get("class_type")
         if not ct:
             continue
-        rec = records.cached_copy(pctx.prompt_id, uid, uid, ct, pctx.snap["epoch"])
+        # The cached path has no dynprompt here: a subgraph-expanded id "7:3" belongs to the badge of top-level node "7"
+        # (contract 3/4: badges are keyed by display_node_id).
+        rec = records.cached_copy(pctx.prompt_id, uid, uid.split(":", 1)[0], ct, pctx.snap["epoch"])
         if rec is not None:
             records.add(rec, remember=False)
             _send(pctx, "c2c.precision.node", rec)

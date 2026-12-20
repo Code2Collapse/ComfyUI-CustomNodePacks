@@ -22,6 +22,7 @@ _LAST_BY_NODE: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
 _MESSAGES = {
     "quantised": "Output snapped to 8-bit levels inside this node; finer input detail is lost here.",
     "quantised_8": "Output snapped to 8-bit levels; the source is 8-bit (or generated), so little is lost.",
+    "quantised_unknown": "Output snapped to 8-bit levels; the source bit depth is unknown, so the loss may matter.",
     "clamped": "HDR values (above 1 or below 0) were clipped by this node.",
     "overshoot_clipped": "Resize ringing just outside 0..1 was clipped here (SDR source; normal).",
     "quantised+clamped": "Output snapped to 8-bit and HDR values were clipped by this node.",
@@ -39,7 +40,7 @@ def _inside(r: Optional[Tuple[float, float]]) -> bool:
 
 def verdict(in_stats: Optional[Dict[str, Any]], out_stats: Dict[str, Any], source: Dict[str, Any],
             in_hdr: bool) -> Tuple[str, str, Optional[str]]:
-    """(verdict, severity, reason) per the 2.1.4 table. S1 has no repair: reasons are input_8bit / not_allowlisted."""
+    """(verdict, severity, reason) per the 2.1.4 table. S1 has no repair: reasons are input_8bit / source_unknown / not_allowlisted."""
     if out_stats["grid"] == "carrier":
         return "carrier", "info", "not_allowlisted"
     quant = bool(in_stats) and in_stats["grid"] == "fine" and out_stats["grid"] == "8bit"
@@ -51,7 +52,10 @@ def verdict(in_stats: Optional[Dict[str, Any]], out_stats: Dict[str, Any], sourc
             return "quantised+clamped", "warn", "not_allowlisted"
         return "clamped", "warn", "not_allowlisted"
     if quant:
-        return "quantised", q_sev, ("not_allowlisted" if deep else "input_8bit")
+        if deep:
+            return "quantised", q_sev, "not_allowlisted"
+        # contract 3: input_8bit means the source IS 8-bit / generated; an unknown source says so instead
+        return "quantised", q_sev, ("source_unknown" if source.get("kind") == "unknown" else "input_8bit")
     if clip:
         return "overshoot_clipped", "info", "not_allowlisted"
     if out_stats["grid"] == "undetermined" and not in_stats:
@@ -61,7 +65,9 @@ def verdict(in_stats: Optional[Dict[str, Any]], out_stats: Dict[str, Any], sourc
     return "ok", "none", None
 
 
-def message_for(v: str, severity: str) -> Optional[str]:
+def message_for(v: str, severity: str, reason: Optional[str] = None) -> Optional[str]:
+    if v == "quantised" and reason == "source_unknown":
+        return _MESSAGES["quantised_unknown"]
     if v == "quantised" and severity != "warn":
         return _MESSAGES["quantised_8"]
     return _MESSAGES.get(v)
@@ -72,8 +78,8 @@ def actions_for(v: str, severity: str) -> List[Dict[str, Any]]:
     advisor adds replace_node / insert_after / set_widget."""
     if severity == "none":
         return []
-    return [{"kind": "open_doc", "anchor": v.replace("+", "-")},
-            {"kind": "set_override", "value": "off"}]
+    # contract 5.3: the UI adds "Stop checking this node" (set_override off) itself on every badge - not repeated here
+    return [{"kind": "open_doc", "anchor": v.replace("+", "-")}]
 
 
 def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, severity: str, reason: Optional[str],
@@ -87,7 +93,7 @@ def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, sever
             "in_grid": (in_stats or {}).get("grid", "none"), "out_grid": (out_stats or {}).get("grid", "none"),
             "in_range": _rng(in_stats), "out_range": _rng(out_stats),
             "source": provenance.public(source), "rescue": None, "reason": reason,
-            "message": message_for(v, severity), "actions": actions_for(v, severity),
+            "message": message_for(v, severity, reason), "actions": actions_for(v, severity),
             "ms": round(float(ms), 3), "cached": False, "epoch": int(epoch)}
 
 
