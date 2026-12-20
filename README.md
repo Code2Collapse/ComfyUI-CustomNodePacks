@@ -47,6 +47,8 @@
 
 ## Overview
 
+> **Recent changes (2026-12-21, L9.592 + L9.593).** **MaskOps messages and QC**: when a second pass needs a text prompt, the error now names only the text-capable segmenters you can run here. A MaskOps / ONYX run shows ONE "MaskFailure" progress bar instead of one per step (20 on a 6-frame clip). The matte viewer QC flicker score no longer turns red on a clean hard (binary) matte of a smoothly moving subject, while a real 1-pixel edge crawl still reads red. Node inputs and outputs are unchanged.
+
 > **Recent changes (2026-12-21, L9.600).** **Load Video (C2C) shows the real HDR peak of float EXR sources**: the probe now sends `hdr_peak`, the brightest finite value of the first selected frame (it follows skip_first_frames), so the HDR chip on the player is right before you run anything. It is computed once per file and frame and cached; non-EXR sources send nothing new. Node inputs and outputs are unchanged. Full test suite on Linux: 0 new failures (5 fewer than main).
 
 > **Recent changes (2026-12-17, L9.583).** **Facepoints preview and a running workflow no longer fight over the model**: the live preview and a queued Face Landmarks run now take turns with the face detector (before, the preview could move the model off the GPU in the middle of a run, which failed with a CPU/GPU type error). If a long run holds the model for more than 30 s, the preview answers "busy" instead of hanging, and a preview never swallows a Cancel meant for the queued run. Full test suite on Linux: 0 new failures.
