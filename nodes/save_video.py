@@ -432,7 +432,12 @@ class SaveVideoC2C:
             guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan, channels)
             if guard is not None:                     # L9.579: the player shows the fault before Write file
                 images = guard.check(images)
-            proxy = write_proxy(images, eff_fps, "save_preview_first")
+            try:
+                proxy = write_proxy(images, eff_fps, "save_preview_first")
+            except BaseException:
+                if stream_info is not None:           # L9.584: a refused streamed preview stops its decode too
+                    images.close()
+                raise
             last = images[-1:] if torch.is_tensor(images) else (images.last_frame if images.last_frame is not None
                                                                  else torch.zeros(1, 64, 64, 3))
             if stream_info is not None:
@@ -450,10 +455,7 @@ class SaveVideoC2C:
                 ui_prev["warnings"] = ui_prev["warnings"] + guard.messages()
                 ui_prev["sanity"] = guard.report()
             return {"ui": {"c2c_save_video": [ui_prev]}, "result": ("", last)}
-        source_proxy = None
-        if stream_info is None and not _proxy_off():         # a streamed save's frames are read once: no proxy
-            from .c2c_video.save_encode import write_proxy
-            source_proxy = write_proxy(images, eff_fps, "save_source")
+        source_images = images       # L9.584: the source proxy is written once the guard has passed (see below)
         images, audio, range_note, (r_in, r_out) = HIO.export_range(images, audio, int(range_in), int(range_out),
                                                                      eff_fps)
         common.update(range=range_note, range_in=r_in, range_out=r_out)
@@ -494,11 +496,14 @@ class SaveVideoC2C:
         # here). A stream: each chunk as the encoder reads it. Never changes a pixel.
         guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan, channels)
         if guard is not None:
-            try:
-                images = guard.check(images)
-            except _SanityError:
-                _remove_proxy(source_proxy)   # L9.579: a refused save leaves no save_source proxy behind
-                raise
+            images = guard.check(images)
+        # L9.584: the A/B source proxy of the arriving frames, written only after the guard passed: a refused save
+        # (or any refusal above) writes none and so retires none - the node's 2 newest proxies stay (was: 1).
+        source_proxy = None
+        if stream_info is None and not _proxy_off():         # a streamed save's frames are read once: no proxy
+            from .c2c_video.save_encode import write_proxy
+            source_proxy = write_proxy(source_images, eff_fps, "save_source")
+        source_images = None
 
         _, h, w, _ = images.shape
         naming_eff = effective_naming(str(naming), str(naming_resolved or ""))
@@ -771,21 +776,6 @@ def _remove_partial(path: str) -> None:
         pass
 
 
-def _remove_proxy(proxy: dict | None) -> None:
-    """L9.579: delete a temp proxy write_proxy made for a save that was then refused (temp folder only)."""
-    if not isinstance(proxy, dict) or proxy.get("type") != "temp" or not proxy.get("filename"):
-        return
-    import os
-    try:
-        import folder_paths
-        path = os.path.join(folder_paths.get_temp_directory(), str(proxy.get("subfolder") or ""),
-                            str(proxy["filename"]))
-        if os.path.isfile(path):
-            os.remove(path)
-    except (ImportError, OSError):
-        pass
-
-
 class _SanityGuard:
     """L9.579: the sampled Linear / sRGB sanity guard of one save. Reads samples only; never writes a frame."""
 
@@ -798,7 +788,8 @@ class _SanityGuard:
         self.cm = cm_plan.cm if cm_plan is not None else None
         self.integer_out, self.half_out = _sink(spec)
         # encode_video writes alpha only when the format supports it and channels is not RGB
-        self.alpha_written = bool(spec.supports_alpha) and str(channels or "auto") != "RGB"
+        self.channels = str(channels or "auto")
+        self.alpha_written = bool(spec.supports_alpha) and self.channels != "RGB"
         self.stats = CM.SanityStats()
         self.k = 0
         self.seen = 0
@@ -839,6 +830,9 @@ class _SanityGuard:
         so each chunk is checked as the encoder reads it."""
         self.n = int(images.shape[0])
         if torch.is_tensor(images):
+            # L9.584: the encoder's own decision (channels=auto drops an alpha whose max is NaN or <= 0.001), on the
+            # whole tensor, so alpha NaN / Inf counts as C1 only when it really reaches the file
+            self.alpha_written = bool(self.spec.supports_alpha) and SE.frames_carry_alpha(images, self.channels)
             for a in range(0, self.n, self.CHUNK):
                 self._observe(images[a:a + self.CHUNK])
             self._raise_if(("C1", "C2", "C3"))
