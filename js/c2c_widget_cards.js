@@ -31,7 +31,7 @@ const C2C_PACKS = [
     "ComfyUI-CustomNodePacks", "ComfyUI-WanNodeExperiments", "ComfyUI-NukeMaxNodes", "ComfyUI-MiniMaxSuite",
     "ComfyUI-WanAnimatePreprocessV2", "ComfyUI-LTX-Enhanced", "ComfyUI-OmniScale", "ComfyUI-GLM_Image",
     "ComfyUI-WanAnimalPreprocessor", "ComfyUI-MiniMax-H3-Suite", "ComfyUI-NukeNodePack", "ComfyUI-WanAnimalPreprocess",
-    "ComfyUI-H2Vault", "ComfyUI-MAGI2",
+    "ComfyUI-H2Vault", "ComfyUI-MAGI2", "ComfyUI-ObsidianImage", "ComfyUI-3d-Crazy-Exp",
 ].map((p) => p.toLowerCase());
 
 /** The pack folder of a definition ("custom_nodes.ComfyUI-X.nodes" -> "comfyui-x"), or null when not a C2C pack. */
@@ -78,6 +78,46 @@ export const CARDS = {
         }),
     ],
     MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" } }),  // a share of the box, not px
+    VFXElementReplacePrepC2C: (d) => autoRows(d, {
+        units: { target_size: "px", mask_expand_px: "px", control_mask_dilate_px: "px" },
+        more: ["control_mask_dilate_px", "ref_fill_ratio", "control_guide_mode"],
+        moreLabel: "Advanced Prep & Control Guide",
+    }),
+    VFXElementCompositeProC2C: (d) => autoRows(d, {
+        units: { mask_grow_px: "px", feather_px: "px", max_shift_px: "px" },
+        more: ["pyramid_levels", "max_shift_px", "micro_detail_boost", "register_mode", "lighting_preserve", "feather_mode"],
+        moreLabel: "Registration, Lighting & Rust Feather",
+    }),
+    VFXLookDevFinishC2C: (d) => autoRows(d, {
+        units: { sss_radius_px: "px", light_wrap_radius_px: "px" },
+        more: ["sss_radius_px", "light_wrap_radius_px", "sss_tint_r", "sss_tint_g", "sss_tint_b"],
+        moreLabel: "SSS Scatter & Light-Wrap Tuning",
+    }),
+    VFXCleanPlateProC2C: (d) => autoRows(d, {
+        units: { click_max_radius_px: "px", mask_grow_px: "px", inward_feather_px: "px" },
+        more: ["click_color_tolerance", "click_max_radius_px", "smooth_iters", "inward_feather_px"],
+        moreLabel: "Click Flood & Diffusion Tuning",
+    }),
+    VFXBeautySkinPrepC2C: (d) => autoRows(d, {
+        units: { smooth_radius_px: "px", inward_feather_px: "px" },
+        more: ["edge_preserve_range", "inward_feather_px", "redness_reduce", "micro_pore_sharpen"],
+        moreLabel: "Color Correction & Micro-Pores",
+    }),
+    VFXMergeProC2C: (d) => autoRows(d, {
+        units: { light_wrap_radius_px: "px" },
+        more: ["fg_premultiplied", "preserve_hdr", "edge_light_wrap", "light_wrap_radius_px"],
+        moreLabel: "HDR & Interactive Light-Wrap",
+    }),
+    AlphaDespillEdgeProC2C: (d) => autoRows(d, {
+        units: { edge_extend_px: "px", edge_choke_px: "px" },
+        more: ["core_threshold", "premult_output", "edge_choke_px", "use_rust_voronoi_extend"],
+        moreLabel: "Choke & Rust Voronoi Extend",
+    }),
+    OpticalLensDistortC2C: (d) => autoRows(d, {
+        units: { chromatic_aberration_px: "px" },
+        more: ["p1", "p2", "border_mode", "chromatic_aberration_px"],
+        moreLabel: "Decentering & Chromatic Aberration",
+    }),
     LoadVideoC2C: (d) => autoRows(d, {
         units: { force_rate: "fps", custom_width: "px", custom_height: "px", frame_load_cap: "f",
             skip_first_frames: "f", seconds_cap: "s", handle_frames: "f", handle_target: "f", sequence_fps: "fps" },
@@ -92,6 +132,51 @@ export const CARDS = {
     }),
     SaveVideoC2C: (d) => autoRows(d, {
         units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", review_slate_frames: "f", tile_size: "px" },
+    }),
+    // L9.589 C2C Image & Fast-Mask Suite — Wave 1
+    LoadImageC2C: (d) => autoRows(d, {
+        units: { crop_x: "px", crop_y: "px", crop_w: "px", crop_h: "px", rotate_deg: "°", pad_left: "px", pad_right: "px", pad_top: "px", pad_bottom: "px" },
+    }),
+    SaveImageC2C: (d) => autoRows(d, {
+        units: { quality: "%" },
+    }),
+    ImageCropRotatePadC2C: (d) => autoRows(d, {
+        units: { crop_x: "px", crop_y: "px", crop_w: "px", crop_h: "px", rotate_deg: "°", pad_left: "px", pad_right: "px", pad_top: "px", pad_bottom: "px" },
+    }),
+    ImageResizeC2C: (d) => autoRows(d, {
+        units: { width: "px", height: "px", megapixels: "MP", scale_by: "×" },
+    }),
+    // L9.589 Waves 2-4
+    RealignToSourceC2C: (d) => autoRows(d, {
+        units: { max_shift_px: "px", downscale_width: "px" },
+    }),
+    KeepDetailC2C: (d) => autoRows(d, {
+        units: { radius: "px" },
+    }),
+    ColorMatchC2C: (d) => autoRows(d, {}),
+    ImageToolboxC2C: (d) => autoRows(d, {
+        units: { exposure_ev: "EV", rotate_90: "°", batch_split_at: "f" },
+    }),
+    EditLockC2C: (d) => autoRows(d, {
+        units: { feather_px: "px" },
+    }),
+    EditLockRestoreC2C: (d) => autoRows(d, {
+        units: { feather_px: "px" },
+    }),
+    LaMaInpaintC2C: (d) => autoRows(d, {
+        units: { mask_grow_px: "px", feather_px: "px", tile_size: "px" },
+    }),
+    MaskByNameC2C: (d) => autoRows(d, {
+        units: { expand_px: "px", feather_px: "px" },
+    }),
+    MaskByTouchC2C: (d) => autoRows(d, {
+        units: { expand_px: "px", feather_px: "px" },
+    }),
+    LatentMaskOpsC2C: (d) => autoRows(d, {
+        units: {
+            despeckle_px: "px", close_gaps_px: "px", temporal_expand: "f", temporal_smooth: "f",
+            expand_px: "px", feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f",
+        },
     }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {

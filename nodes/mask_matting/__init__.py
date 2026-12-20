@@ -149,3 +149,11 @@ try:
 except Exception as _anc_exc:  # noqa: BLE001
     import logging as _lg
     _lg.getLogger("MEC.MaskMatting").warning("[MEC] track health route not registered: %s", _anc_exc)
+
+# 1-frame Sapiens2 visual part preview route: POST /c2c/mask_matting/sapiens_preview
+try:
+    from ._parts_sapiens2 import register_routes as _reg_sap
+    _reg_sap()
+except Exception as _sap_exc:  # noqa: BLE001
+    import logging as _lg
+    _lg.getLogger("MEC.MaskMatting").warning("[MEC] sapiens2 preview route not registered: %s", _sap_exc)

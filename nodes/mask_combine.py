@@ -81,34 +81,42 @@ def conform(items: list[tuple[str, torch.Tensor]], size_mode: str) -> tuple[list
 
 
 def combine(ms: list[torch.Tensor], operation: str) -> torch.Tensor:
-    """Running in-place reduction: peak memory is the result plus one input, whatever the mask count (a torch.stack
-    of N masks held N extra copies - 124 frames of 2K is ~1 GB per mask)."""
+    """Running in-place reduction: peak memory is the result plus at most 1 frame temporary, whatever the mask count
+    or resolution (avoids allocating full-clip float32 copies on 158x4K video)."""
     if operation not in OPERATIONS:
         raise ValueError(f"Mask Combine: unknown operation {operation!r}; choose one of {', '.join(OPERATIONS)}.")
-    r = ms[0].float().clone()
-    if r.shape[0] != max(m.shape[0] for m in ms):                   # a 1-frame first mask expanded over the clip
-        r = r.expand(max(m.shape[0] for m in ms), -1, -1).clone()
+    if len(ms) == 1:
+        m0 = ms[0]
+        if m0.dtype == torch.float32 and m0.is_contiguous():
+            # Fast check: avoid cloning a multi-GB single-mask passthrough when already in [0, 1]
+            if m0.numel() == 0 or (float(m0.min()) >= 0.0 and float(m0.max()) <= 1.0):
+                return m0
+        return m0.float().clamp(0.0, 1.0).contiguous()
+    frames = max(m.shape[0] for m in ms)
+    r = ms[0].expand(frames, -1, -1).float().clone() if ms[0].shape[0] != frames else ms[0].float().clone()
     if operation == "screen":
-        r = 1.0 - r.clamp_(0, 1)                                     # r holds prod(1 - m)
+        r.clamp_(0.0, 1.0).neg_().add_(1.0)                          # in-place: r holds prod(1 - m)
     for m in ms[1:]:
         if operation == "union (max)":
             torch.maximum(r, m, out=r)
         elif operation in ("add (clamped)", "average"):
             r.add_(m)
-        elif operation == "subtract (first minus rest)":
-            r.mul_(1.0 - m.clamp(0, 1))
+        elif operation in ("subtract (first minus rest)", "screen"):
+            # Frame-by-frame in-place: 1 frame temporary (~40 MB) instead of full 158-frame temporary (~13 GB)!
+            for fi in range(r.shape[0]):
+                inv = m[fi].clamp(0.0, 1.0)
+                inv.neg_().add_(1.0)
+                r[fi].mul_(inv)
         elif operation == "intersect (min)":
             torch.minimum(r, m, out=r)
         elif operation == "multiply":
             r.mul_(m)
-        elif operation == "screen":
-            r.mul_(1.0 - m.clamp(0, 1))
         elif operation == "difference":
             r.sub_(m).abs_()
     if operation == "average":
         r.div_(len(ms))
     elif operation == "screen":
-        r = 1.0 - r
+        r.neg_().add_(1.0)
     return r.clamp_(0.0, 1.0).contiguous()
 
 

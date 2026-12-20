@@ -675,14 +675,15 @@ def _coloured(chunks, colour: CM.Colour | None):
 
 def decode_with_plan(h: C2CVideo, plan: DecoderPlan | None = None,
                      colour: CM.Colour | None = None,
-                     square: tuple[int, int] | None = None) -> tuple[Any, Any, DecoderPlan]:
+                     square: tuple[int, int] | None = None,
+                     want_mask: bool = True) -> tuple[Any, Any, DecoderPlan]:
     """IMAGE + MASK of the selection, through ``plan``'s reader (falls back to the exact reader); and the plan used.
     ``square`` (L7.116): resample every chunk to that size in float after the colour transform."""
     if len(h) == 0:
         raise RuntimeError("No frames to decode.")
     (image, mask), used = _with_fallback(
         h, plan, lambda chunks: _decode_chunks(h, _squared(_coloured(chunks(_image_chunk_frames(h)), colour), square),
-                                               square))
+                                               square, want_mask=want_mask))
     return image, mask, used
 
 
@@ -693,22 +694,25 @@ def _squared(chunks, size: tuple[int, int] | None):
     return (PAR.resample_chunk(c, size[0], size[1]) for c in chunks)
 
 
-def _decode_chunks(h: C2CVideo, chunks, size: tuple[int, int] | None = None) -> tuple[Any, Any]:
+def _decode_chunks(h: C2CVideo, chunks, size: tuple[int, int] | None = None,
+                   want_mask: bool = True) -> tuple[Any, Any]:
     torch = _import_torch()
     n = len(h)
     ProgressBar, interrupt = _progress_and_interrupt()
     pbar = ProgressBar(n) if ProgressBar is not None else None
     ow, oh = (int(size[0]), int(size[1])) if size is not None else (h.width, h.height)
     image = torch.empty((n, oh, ow, 3), dtype=torch.float32)
-    if h.has_alpha:
+    if want_mask and h.has_alpha:
         mask = torch.empty((n, oh, ow), dtype=torch.float32)
-    else:
+    elif want_mask:
         mask = torch.zeros((n, 64, 64), dtype=torch.float32)
+    else:
+        mask = None
     offset = 0
     for chunk in chunks:
         interrupt()
         bn = chunk.shape[0]
-        if h.has_alpha and chunk.shape[-1] >= 4:
+        if want_mask and h.has_alpha and chunk.shape[-1] >= 4:
             image[offset:offset + bn] = torch.from_numpy(chunk[..., :3])
             mask[offset:offset + bn] = 1.0 - torch.from_numpy(chunk[..., 3])
         else:
@@ -1041,8 +1045,8 @@ def execute_video_load(
     used = plan
     if decode:
         ow, oh = square if square is not None else (loaded.width, loaded.height)
-        check_image_budget(node_name, count, ow, oh, loaded.has_alpha)
-        image, mask, used = decode_with_plan(loaded, plan, colour, square)
+        check_image_budget(node_name, count, ow, oh, bool(loaded.has_alpha and needs_mask))
+        image, mask, used = decode_with_plan(loaded, plan, colour, square, want_mask=needs_mask)
     if needs_latent:
         if image is not None:                       # decoded once: encode exactly those (colour-managed) frames
             latent = _encode_chunks(loaded, vae, (image[i:i + _CHUNK].numpy() for i in range(0, count, _CHUNK)))

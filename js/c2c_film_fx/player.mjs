@@ -76,6 +76,16 @@ export function stop() { _turn++; _now?.stop("stopped"); }
 /** Play once. Resolves with "done", "skipped", "hidden", "resized"... when the screen is clean again; rejects on a fault. */
 export async function play(id, opt = {}) {
     stop();
+    if (typeof id === "string" && id.startsWith("clip:")) {
+        const mod = await _import("./video_overlay.mjs");
+        const fn = id.slice(5);
+        _now = { id, stop: () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); } };
+        try {
+            return await mod.playLiveClip(fn, opt);
+        } finally {
+            if (_now?.id === id) _now = null;
+        }
+    }
     const turn = _turn, cv = _canvas(), q = opt.quality || "auto";
     let cut = 1;                                          // auto: the picture size goes down in steps on a slow computer
     const fx = await makeEffect(cv, id, { ...opt, w: innerWidth, h: innerHeight, scale: _scale(q), seed: (rng(performance.now() | 0)() * 1e6) | 0 });

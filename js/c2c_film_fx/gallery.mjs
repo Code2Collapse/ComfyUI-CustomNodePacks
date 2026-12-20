@@ -23,7 +23,40 @@ export function openGallery(api) {
     box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-label", "Finish effects");
     const style = el("style", "", CSS), say = el("p", "", "Click a picture to play it."), x = el("button", "b", "Close");
     say.setAttribute("role", "status");
-    head.append(el("h2", "", "Finish effects"), say, x); box.append(head, main); back.append(style, box);
+    // Live-Action Movie Clip Upload + GPU Keying Mode + Audio bar
+    const upBtn = el("button", "b", "Upload Movie Clip (.mp4/.webm/.gif)");
+    upBtn.style.cssText = "background:rgba(139,92,246,0.22);border-color:rgba(168,85,247,0.65);color:#f3e8ff;";
+    const upInput = document.createElement("input");
+    upInput.type = "file"; upInput.accept = ".mp4,.webm,.mov,.m4v,.gif,.webp"; upInput.multiple = true; upInput.style.display = "none";
+    upBtn.onclick = () => upInput.click();
+    upInput.onchange = async () => {
+        if (!upInput.files?.length) return;
+        say.textContent = "Uploading live-action clip(s)...";
+        const fd = new FormData();
+        for (const f of upInput.files) fd.append("file", f, f.name);
+        try {
+            const res = await fetch("/c2c/completion_fx/upload", { method: "POST", body: fd });
+            const j = await res.json();
+            if (j.ok && j.saved?.length) {
+                api.choose(j.saved[0].id);
+                if (api.refresh) { close(); api.refresh(); }
+            } else { say.textContent = "Upload failed."; }
+        } catch (e) { say.textContent = "Upload error: " + e.message; }
+    };
+    const keySel = document.createElement("select");
+    keySel.style.cssText = "font:inherit;color:inherit;background:#120d1f;border:1px solid var(--c2c-border,#2a3560);border-radius:6px;padding:3px 7px;";
+    for (const [val, txt] of [["auto", "Key: Auto"], ["chroma_green", "Key: Green Screen"], ["chroma_blue", "Key: Blue Screen"], ["screen_black", "Key: Black Screen"], ["alpha_webm", "Key: Alpha WebM"], ["cinema_letterbox", "Key: Cinema 2.39:1"]]) {
+        const o = document.createElement("option"); o.value = val; o.textContent = txt; keySel.append(o);
+    }
+    if (api.keyMode) keySel.value = api.keyMode();
+    keySel.onchange = () => { api.setKeyMode?.(keySel.value); say.textContent = "GPU keyer set to " + keySel.options[keySel.selectedIndex].text; };
+
+    const audLab = el("label", "", ""); audLab.style.padding = "0";
+    const audCb = el("input"); audCb.type = "checkbox"; audCb.checked = api.clipAudio ? api.clipAudio() : true;
+    audCb.onchange = () => api.setClipAudio?.(audCb.checked);
+    audLab.append(audCb, "Audio");
+
+    head.append(el("h2", "", "Finish effects"), upBtn, upInput, keySel, audLab, say, x); box.append(head, main); back.append(style, box);
     let open = true;
     const close = () => { if (!open) return; open = false; removeEventListener("keydown", key, true); back.remove(); prev?.focus?.(); };
     // Esc first ends a playing effect (the player listens too), then closes the gallery
@@ -40,7 +73,7 @@ export function openGallery(api) {
             use.onclick = () => { api.choose(id); mark(); say.textContent = id === "random" ? "A random effect plays after each run." : `${label} plays after each run.`; };
             cb.onchange = () => { if (cb.checked) chosen.add(id); else chosen.delete(id); api.setSet([...chosen]); };
             const name = el("b", "", label); name.title = label; row.append(name, use); card.append(pic, row);
-            if (id !== "random" && id !== "wires-only") { card.append(lab); jobs.push([id, cv]); } else { const c = cv.getContext("2d"); c.fillStyle = "#dfe8ff"; c.font = "600 22px system-ui"; c.textAlign = "center"; c.fillText(id === "random" ? "?" : "wires", 188, 124); }
+            if (id !== "random" && id !== "wires-only" && !id.startsWith("clip:") && id !== "clip-random") { card.append(lab); jobs.push([id, cv]); } else { const c = cv.getContext("2d"); c.fillStyle = id.startsWith("clip:") || id === "clip-random" ? "#c084fc" : "#dfe8ff"; c.font = "600 18px system-ui"; c.textAlign = "center"; c.fillText(id === "random" ? "?" : id === "wires-only" ? "wires" : id === "clip-random" ? "🎬 RANDOM CLIP" : "🎬 LIVE CLIP", 188, 124); }
             grid.append(card); cards.push({ id, el: card, use });
         }
     }

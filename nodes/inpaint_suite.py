@@ -684,52 +684,43 @@ _CV2_INTERP = {
 
 
 def _resize_image_alg(image: torch.Tensor, target_h: int, target_w: int, alg: str) -> torch.Tensor:
-    """Resize (B,H,W,C) image with the requested algorithm. Distinct paths per name."""
+    """Resize (B,H,W,C) image in pure 32-bit float using Nuke-methodology resampling (zero 8-bit truncation, HDR >1.0 safe)."""
     if image.shape[1] == target_h and image.shape[2] == target_w:
         return image
-    if alg in _TORCH_INTERP:
-        mode = _TORCH_INTERP[alg]
-        img_bchw = image.permute(0, 3, 1, 2).contiguous()
-        if mode in ("nearest", "area"):
-            out = F.interpolate(img_bchw, size=(target_h, target_w), mode=mode)
-        else:
-            out = F.interpolate(img_bchw, size=(target_h, target_w), mode=mode, align_corners=False)
-        return out.permute(0, 2, 3, 1).contiguous()
-    # lanczos / box / hamming -> cv2 if available, else bicubic torch fallback
-    if HAS_CV2 and alg in _CV2_INTERP:
-        out = []
-        for b in range(image.shape[0]):
-            arr = (image[b].clamp(0, 1).detach().cpu().numpy() * 255.0).astype(np.uint8)
-            res = cv2.resize(arr, (target_w, target_h), interpolation=_CV2_INTERP[alg])
-            out.append(torch.from_numpy(res).to(image.device, image.dtype) / 255.0)
-        return torch.stack(out, dim=0)
-    img_bchw = image.permute(0, 3, 1, 2).contiguous()
-    out = F.interpolate(img_bchw, size=(target_h, target_w), mode="bicubic", align_corners=False)
-    return out.permute(0, 2, 3, 1).contiguous()
+    from .image_suite._common import nuke_resize_bchw
+    filt_map = {
+        "nearest": "impulse",
+        "bilinear": "bilinear",
+        "bicubic": "keys",
+        "lanczos": "lanczos4",
+        "box": "box",
+        "hamming": "mitchell",
+        "area": "box",
+    }
+    filt = filt_map.get(str(alg or "lanczos").lower(), "lanczos4")
+    img_bchw = image.permute(0, 3, 1, 2).contiguous().float()
+    out = nuke_resize_bchw(img_bchw, target_h, target_w, filt=filt)
+    return out.permute(0, 2, 3, 1).to(dtype=image.dtype).contiguous()
 
 
 def _resize_mask_alg(mask: torch.Tensor, target_h: int, target_w: int, alg: str) -> torch.Tensor:
-    """Resize (B,H,W) mask with the requested algorithm."""
+    """Resize (B,H,W) mask in pure 32-bit float using Nuke-methodology resampling (zero 8-bit truncation)."""
     if mask.shape[1] == target_h and mask.shape[2] == target_w:
         return mask
-    if alg in _TORCH_INTERP:
-        mode = _TORCH_INTERP[alg]
-        m4 = mask.unsqueeze(1)
-        if mode in ("nearest", "area"):
-            out = F.interpolate(m4, size=(target_h, target_w), mode=mode)
-        else:
-            out = F.interpolate(m4, size=(target_h, target_w), mode=mode, align_corners=False)
-        return out.squeeze(1).clamp(0.0, 1.0)
-    if HAS_CV2 and alg in _CV2_INTERP:
-        out = []
-        for b in range(mask.shape[0]):
-            arr = (mask[b].clamp(0, 1).detach().cpu().numpy() * 255.0).astype(np.uint8)
-            res = cv2.resize(arr, (target_w, target_h), interpolation=_CV2_INTERP[alg])
-            out.append(torch.from_numpy(res).to(mask.device, mask.dtype) / 255.0)
-        return torch.stack(out, dim=0).clamp(0.0, 1.0)
-    m4 = mask.unsqueeze(1)
-    out = F.interpolate(m4, size=(target_h, target_w), mode="bicubic", align_corners=False)
-    return out.squeeze(1).clamp(0.0, 1.0)
+    from .image_suite._common import nuke_resize_bchw
+    filt_map = {
+        "nearest": "impulse",
+        "bilinear": "bilinear",
+        "bicubic": "keys",
+        "lanczos": "lanczos4",
+        "box": "box",
+        "hamming": "mitchell",
+        "area": "box",
+    }
+    filt = filt_map.get(str(alg or "lanczos").lower(), "keys")
+    m4 = mask.unsqueeze(1).float()
+    out = nuke_resize_bchw(m4, target_h, target_w, filt=filt)
+    return out.squeeze(1).clamp(0.0, 1.0).to(dtype=mask.dtype).contiguous()
 
 
 def _pad_to_multiple(x: int, m: int) -> int:
@@ -2593,6 +2584,11 @@ class InpaintStitchProMEC:
                     "tooltip": ("[blend] seam_qc: frames whose seam error differs from the median by more than this "
                                 "(0-1 image units) are flagged and repaired on the ring only, from the nearest "
                                 "unflagged frames before / after. 0 = report only.")}),
+                # L9.589 W1-E: appended last, default False keeps all existing workflows bit-identical
+                "undo_transform": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": ("When stitching from LoadImageC2C / ImageCropRotatePadC2C, undo crop, rotation, "
+                                "and padding back onto the original canvas.")}),
             },
         }
 
@@ -2618,7 +2614,14 @@ class InpaintStitchProMEC:
                        roto_quality_override: str = "from_crop",
                        stitch_mode: str = "blend", original_image=None, mask=None,
                        registration: str = "off", registration_max_shift: int = 16, seam_qc: bool = False,
-                       seam_repair_threshold: float = 0.0, **mode_values):
+                       seam_repair_threshold: float = 0.0, undo_transform: bool = False, **mode_values):
+        # L9.589 W1-E: reversible undo for LoadImageC2C / ImageCropRotatePadC2C stitchers
+        if undo_transform and isinstance(stitcher, dict) and "c2c_transform" in stitcher:
+            if inpainted_image is None:
+                raise ValueError("Inpaint Stitch Pro: connect inpainted_image when undo_transform is enabled.")
+            from .image_suite._common import undo_crop_rotate_pad
+            with torch.no_grad():
+                return undo_crop_rotate_pad(inpainted_image, stitcher)
         unknown = set(mode_values) - set(_PASTE_KEYS) - set(_SMART_STITCH_KEYS) - set(_CONTEXT_KEYS)
         if unknown:
             raise TypeError(f"inpaint_stitch() got unexpected keyword arguments: {sorted(unknown)}")

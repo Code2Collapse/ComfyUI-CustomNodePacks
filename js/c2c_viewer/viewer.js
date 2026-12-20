@@ -42,7 +42,7 @@ import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrush
 import {
     addMark, addObject, boxToPlate, editKey, fitView, fromPicksV2, handleAt, hasSelection, listExcludeEntries,
     listKeyframes, lookMatte, makeStroke, marksOn, panBy, pressAction, proxySize, removeExcludeEntry, removeKeyframe,
-    removeNearestMark, removeObject, resizeBox, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
+    removeNearestMark, removeObject, resizeBox, sampleBezierSpline, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
     toolKey, viewRect, withMarks, zoomAt, keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
 import { claimUndo } from "../_c2c_undo_scope.js";
@@ -136,9 +136,15 @@ const CSS = `
 .c2cv-spacer { flex:1 1 auto; }
 .c2cv [hidden] { display:none !important; }
 /* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
-.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 5px; }
-/* content-sized columns: equal 1fr columns cut "Brush B" to "Brush..." at the Nodes 2.0 default width */
-.c2cv-toolbox .c2c-ui-pillbar { grid-template-columns:repeat(7, auto) !important; }
+.c2cv-toolbox .c2c-ui-pill { font-size:10.5px; padding:2px 5px; white-space:nowrap; }
+/* single-line content-sized tool bar: never wraps onto 2 rows */
+.c2cv-toolbox .c2c-ui-pillbar { display:inline-flex !important; flex-wrap:nowrap !important; gap:2px; align-items:center; }
+.c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge,#211936); font-size:10.5px; color:var(--cu-ink,#ece9f6); }
+.c2cv-pen-bar[hidden] { display:none; }
+.c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge,#211936); background:var(--cu-well,#0d0917); color:var(--cu-ink,#ece9f6); font-size:10.5px; cursor:pointer; }
+.c2cv-pen-bar button.is-add { background:rgba(168,85,247,0.28); border-color:#a855f7; color:#f3e8ff; }
+.c2cv-pen-bar button.is-cut { background:rgba(239,68,68,0.28); border-color:#ef4444; color:#fee2e2; }
+.c2cv-pen-bar button.is-ok { background:rgba(124,58,237,0.45); border-color:#a855f7; color:#ffffff; font-weight:600; }
 /* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
 .c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
@@ -299,7 +305,7 @@ export function createViewer(node, opts) {
         wrapper: "", selVer: 0, peek: false,
         // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
-        colorTol: 18, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
+        colorTol: 10, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
         keyframeMode: null,
         colorRegions: new Map(),
         preGrade: { enabled: false, split: 0.5, mode: "off", lift: 0, gamma: 1, gain: 1, saturation: 1 },
@@ -515,15 +521,173 @@ export function createViewer(node, opts) {
         brush: "Brush (B): paint the matte exactly. [ ] size, Shift+[ ] softness, Alt+right-drag sets both, right button or Ctrl erases",
         erase: "Erase (E): erase from the matte. [ ] size, Shift+[ ] softness, right button or Ctrl paints",
         lasso: "Lasso (L): draw a closed shape - left adds it, right (or Ctrl) takes it away",
+        pen: "Pen (N): Photoshop Bezier spline — click for corner, drag for smooth curve; Alt-click or right-click starts Subtract (−); click first point or Enter to close, Backspace removes last point, Esc cancels",
         color: "Color (K): click any colour (skin, cloth, ornament) to segment by CIELAB ΔE; Alt-click or right-click cuts that colour; [ ] tolerance, Shift+[ ] flood/global",
     };
     const toolBar = pillBar([["pick", "Pick W"], ["point", "Point P"], ["box", "Box R"], ["brush", "Brush B"],
-        ["erase", "Erase E"], ["lasso", "Lasso L"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
+        ["erase", "Erase E"], ["lasso", "Lasso L"], ["pen", "Pen N"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
     { value: "pick", onChange: (v) => setTool(v) });
     for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");
     brushInfo.hidden = true;
     view.append(brushInfo);
+    // Nuke-style live pixel HUD (XY · linear RGB · Zoom%) at bottom-right of canvas
+    const nukeHud = el("div", "c2cv-tag");
+    nukeHud.style.cssText = "top:auto; bottom:8px; left:auto; right:8px; font-family:monospace; font-size:10px; padding:2px 6px; background:rgba(5,4,10,0.82); border:1px solid var(--cu-edge,#211936); pointer-events:none;";
+    nukeHud.hidden = true;
+    view.append(nukeHud);
+    let _pixCache = { frame: -1, w: 0, h: 0, data: null };
+    function updateNukeHud(e) {
+        if (!st.plate) { nukeHud.hidden = true; return; }
+        const pt = platePoint(e);
+        if (!pt || !pt.inside) { nukeHud.hidden = true; return; }
+        const px = Math.min(st.plate.width - 1, Math.max(0, Math.floor(pt.x * st.plate.width)));
+        const py = Math.min(st.plate.height - 1, Math.max(0, Math.floor(pt.y * st.plate.height)));
+        const zPct = Math.round((st.vw?.zoom || 1) * 100);
+        const img = plateImageAt(st.frame);
+        let rgbTxt = "";
+        if (img) {
+            const iw = img.naturalWidth || img.width || 0;
+            const ih = img.naturalHeight || img.height || 0;
+            if (iw && ih) {
+                if (_pixCache.frame !== st.frame || _pixCache.w !== iw || _pixCache.h !== ih) {
+                    try {
+                        const oc = document.createElement("canvas");
+                        oc.width = iw; oc.height = ih;
+                        const og = oc.getContext("2d", { willReadFrequently: true });
+                        og.drawImage(img, 0, 0, iw, ih);
+                        _pixCache = { frame: st.frame, w: iw, h: ih, data: og.getImageData(0, 0, iw, ih).data };
+                    } catch (_e) { _pixCache = { frame: st.frame, w: 0, h: 0, data: null }; }
+                }
+                if (_pixCache.data) {
+                    const sx = Math.min(_pixCache.w - 1, Math.max(0, Math.floor(pt.x * _pixCache.w)));
+                    const sy = Math.min(_pixCache.h - 1, Math.max(0, Math.floor(pt.y * _pixCache.h)));
+                    const o = (sy * _pixCache.w + sx) * 4;
+                    const r = (_pixCache.data[o] / 255).toFixed(2);
+                    const gr = (_pixCache.data[o + 1] / 255).toFixed(2);
+                    const b = (_pixCache.data[o + 2] / 255).toFixed(2);
+                    rgbTxt = ` · R ${r} G ${gr} B ${b}`;
+                }
+            }
+        }
+        nukeHud.textContent = `X:${px} Y:${py}${rgbTxt} · ${zPct}%`;
+        nukeHud.hidden = false;
+    }
+    // Floating Photoshop-style Pen control bar (Add/Cut toggle + Finish + Undo Pt + Cancel)
+    const penBar = el("div", "c2cv-pen-bar");
+    penBar.hidden = true;
+    let penDefaultMode = "paint";
+    const penModeBtn = document.createElement("button");
+    penModeBtn.type = "button";
+    const penFinishBtn = document.createElement("button");
+    penFinishBtn.type = "button";
+    penFinishBtn.textContent = "Finish (Enter)";
+    penFinishBtn.className = "is-ok";
+    const penPopBtn = document.createElement("button");
+    penPopBtn.type = "button";
+    penPopBtn.textContent = "Undo Pt (⌫)";
+    const penCancelBtn = document.createElement("button");
+    penCancelBtn.type = "button";
+    penCancelBtn.textContent = "Cancel (Esc)";
+    const syncPenBar = () => {
+        const show = st.tab === "pick" && st.tool === "pen" && !qcMode;
+        penBar.hidden = !show;
+        if (!show) return;
+        const mode = pen ? pen.mode : penDefaultMode;
+        const isCut = mode === "erase";
+        penModeBtn.textContent = isCut ? "− Subtract (X)" : "+ Add (X)";
+        penModeBtn.className = isCut ? "is-cut" : "is-add";
+        const cnt = pen?.nodes?.length || 0;
+        penFinishBtn.hidden = cnt < 3;
+        penPopBtn.hidden = cnt < 1;
+        penCancelBtn.hidden = cnt < 1;
+    };
+    penModeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = (pen ? pen.mode : penDefaultMode) === "erase" ? "paint" : "erase";
+        penDefaultMode = next;
+        if (pen) pen.mode = next;
+        syncPenBar();
+        updateBrushInfo();
+        draw();
+    });
+    penFinishBtn.addEventListener("click", (e) => { e.stopPropagation(); commitPenSpline(); syncPenBar(); updateBrushInfo(); });
+    penPopBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (pen?.nodes?.length) {
+            pen.nodes.pop();
+            if (!pen.nodes.length) pen = null;
+            syncPenBar(); updateBrushInfo(); draw();
+        }
+    });
+    penCancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pen = null;
+        syncPenBar(); updateBrushInfo();
+        setStatus("Pen spline cancelled.");
+        draw();
+    });
+    penBar.append(penModeBtn, penFinishBtn, penPopBtn, penCancelBtn);
+    view.append(penBar);
+    // Floating Color K control bar: +Add / −Cut / +New Obj + live ΔE slider + Flood/Global + Chroma mode
+    const colorBar = el("div", "c2cv-pen-bar");
+    colorBar.hidden = true;
+    let colorAction = "add"; // "add" | "cut" | "new"
+    let colorSpaceMode = "exact"; // "exact" (L*1.35 separates fair vs dark skin) | "lab" (1.0) | "chroma" (0.35)
+    let lastColorClick = null; // { nx, ny, frame, baseMask, baseW, baseH, action }
+    const colModeBtn = document.createElement("button");
+    colModeBtn.type = "button";
+    const colTolLbl = document.createElement("span");
+    colTolLbl.style.cssText = "font-size:10.5px; color:var(--cu-ink,#ece9f6); min-width:40px;";
+    const colTolSlider = document.createElement("input");
+    colTolSlider.type = "range";
+    colTolSlider.min = "2"; colTolSlider.max = "36"; colTolSlider.step = "0.5";
+    colTolSlider.style.cssText = "width:76px; accent-color:#a855f7; cursor:pointer;";
+    const colFloodBtn = document.createElement("button");
+    colFloodBtn.type = "button";
+    const colChromaBtn = document.createElement("button");
+    colChromaBtn.type = "button";
+    const syncColorBar = () => {
+        const show = st.tab === "pick" && st.tool === "color" && !qcMode;
+        colorBar.hidden = !show;
+        if (!show) return;
+        colModeBtn.textContent = colorAction === "cut" ? "− Cut" : colorAction === "new" ? "+ New Obj" : "+ Add";
+        colModeBtn.className = colorAction === "cut" ? "is-cut" : "is-add";
+        colTolSlider.value = String(st.colorTol);
+        colTolLbl.textContent = `ΔE ${st.colorTol}`;
+        colFloodBtn.textContent = st.colorContiguous ? "Flood" : "Global";
+        colFloodBtn.className = st.colorContiguous ? "is-add" : "";
+        colChromaBtn.textContent = colorSpaceMode === "exact" ? "Exact" : colorSpaceMode === "chroma" ? "Chroma" : "L*a*b*";
+        colChromaBtn.className = colorSpaceMode === "exact" || colorSpaceMode === "chroma" ? "is-add" : "";
+    };
+    colModeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        colorAction = colorAction === "add" ? "cut" : colorAction === "cut" ? "new" : "add";
+        syncColorBar(); updateBrushInfo();
+    });
+    const reRunLastColor = () => {
+        if (!lastColorClick || lastColorClick.frame !== st.frame) return;
+        onColorPick(lastColorClick.nx, lastColorClick.ny, lastColorClick.action === "cut", {
+            liveAdjust: true, forcedAction: lastColorClick.action,
+        });
+    };
+    colTolSlider.addEventListener("input", (e) => {
+        e.stopPropagation();
+        st.colorTol = Math.min(48, Math.max(2, Number(colTolSlider.value) || 10));
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colFloodBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        st.colorContiguous = !st.colorContiguous;
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colChromaBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        colorSpaceMode = colorSpaceMode === "exact" ? "lab" : colorSpaceMode === "lab" ? "chroma" : "exact";
+        syncColorBar(); updateBrushInfo(); reRunLastColor();
+    });
+    colorBar.append(colModeBtn, colTolLbl, colTolSlider, colFloodBtn, colChromaBtn);
+    view.append(colorBar);
     const undoBtn = button("↶", { onClick: () => undoRedo("undo") });
     undoBtn.classList.add("c2cv-icon");
     undoBtn.title = "Undo (Ctrl+Z)";
@@ -854,6 +1018,14 @@ export function createViewer(node, opts) {
         if (o1 && o1.polarity === "neg") return false;          // a take-away object has nothing to preview as a keep region
         const m = o1 ? marksOn(st.sel, o1, st.frame) : null;
         const pts = (m?.points || []).map((q) => ({ x: q.x, y: q.y, label: q.label ? 1 : 0 }));
+        for (const s of m?.strokes || []) {
+            if (s?.mode !== "find" || !Array.isArray(s.pts) || !s.pts.length) continue;
+            const n = Math.min(5, s.pts.length);
+            for (let i = 0; i < n; i += 1) {
+                const idx = n === 1 ? 0 : Math.round((i * (s.pts.length - 1)) / (n - 1));
+                pts.push({ x: s.pts[idx][0], y: s.pts[idx][1], label: 1 });
+            }
+        }
         const boxes = (m?.boxes || []).filter((b) => b.label).map((b) => b.box.slice(0, 4));
         if (!pts.length && !boxes.length) return false;
         if (auto) {
@@ -1088,9 +1260,11 @@ export function createViewer(node, opts) {
         }
     }
 
-    /** Pick-drag: sample up to 5 points along the stroke, run SAM detect live so the user sees the exact mask immediately,
-     *  and store the subject + stroke so Render carries the exact dragged region. */
-    async function onPickDrag(pts) {
+    /** Pick-drag: sample up to 5 points along the stroke.
+     *  - Alt-drag: cuts the dragged region (on seed frame: SAM cutPart with RLE; on keyframe N: take-away (-) points in keyframes["N"]).
+     *  - Normal / Shift drag on keyframe N != sel.frame: adds a "find" stroke to keyframes["N"] without touching Frame 0!
+     *  - Normal drag on seed frame (or first pick): runs SAM detect live and preserves existing cuts & keyframes. */
+    async function onPickDrag(pts, mods = {}) {
         if (!st.plate || !pickStep() || !pts?.length) return;
         if (st.busy) {
             setStatus("Busy rendering — drag ignored until done (or press Cancel).", "warn", { holdMs: 3200, toast: true });
@@ -1102,6 +1276,76 @@ export function createViewer(node, opts) {
             const idx = n === 1 ? 0 : Math.round((i * (pts.length - 1)) / (n - 1));
             sampled.push({ x: pts[idx][0], y: pts[idx][1], label: 1 });
         }
+        const onKeyframe = hasSelection(st.sel) && st.frame !== (st.sel.frame | 0);
+        // 1. Alt-drag = CUT along the stroke (works on BOTH seed frame and any keyframe!)
+        if (mods.alt) {
+            if (!hasSelection(st.sel)) {
+                setStatus("Click or drag the subject first, then Alt-drag to cut ornaments/regions away.", "warn");
+                return;
+            }
+            if (onKeyframe) {
+                st.keyframeMode = st.frame;
+                let nextSel = withMarks(st.sel, st.sel.frame);
+                for (const q of sampled) nextSel = addMark(nextSel, st.frame, "points", { x: q.x, y: q.y, label: 0 });
+                commit(nextSel, `KF ${st.frame}: ${sampled.length} cut (−) points added along drag (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
+            const mid = sampled[Math.floor(sampled.length / 2)];
+            let reg = null;
+            try {
+                const r = await detect({ points: sampled }, "Finding dragged region to cut…");
+                reg = r.objects?.[0] || null;
+            } catch (e) {
+                setStatus(humanError(e), "warn");
+            }
+            if (reg) {
+                const cutBox = reg.box || (reg.mask ? maskTightBox(reg.mask, reg.w, reg.h) : null);
+                const cr = cutPart(st.sel, mid.x, mid.y, reg.mask || null, cutBox);
+                if (!cr.ok) { setStatus(cr.reason, "warn"); update(); return; }
+                if (cr.sel.cut?.length) {
+                    const last = cr.sel.cut[cr.sel.cut.length - 1];
+                    if (last && reg.w && reg.h) { last.rleW = reg.w; last.rleH = reg.h; }
+                }
+                commit(cr.sel, `Drag-cut region (${sampled.length} SAM points along stroke).`, "ok");
+                return;
+            }
+            let nextSel = st.sel;
+            for (const q of sampled) {
+                const cr = cutPart(nextSel, q.x, q.y, null, null);
+                if (cr.ok) nextSel = cr.sel;
+            }
+            commit(nextSel, `Drag-cut added (${sampled.length} cut points along stroke).`, "ok");
+            return;
+        }
+        // 2. Normal / Shift drag on ANY keyframe N != sel.frame: NEVER wipe Frame 0!
+        if (onKeyframe) {
+            st.keyframeMode = st.frame;
+            const nextSel = addMark(st.sel, st.frame, "strokes", makeStroke("find", pts));
+            commit(nextSel, `KF ${st.frame}: drag-pick added (frame ${st.sel.frame | 0} untouched). Alt-click/drag to cut.`, "ok");
+            scheduleLiveMarkPreview();
+            return;
+        }
+        // 3. Shift-drag on seed frame: add region to existing subject without wiping cuts/keyframes
+        if (mods.shift && hasSelection(st.sel)) {
+            const mid = sampled[Math.floor(sampled.length / 2)];
+            try {
+                const r = await detect({ points: sampled }, "Finding dragged part to add…");
+                const reg = r.objects?.[0] || null;
+                if (reg) {
+                    const objs = st.detFrame === st.frame ? st.objects : [];
+                    const ar = addPart(st.sel, objs, mid.x, mid.y, reg.mask || null);
+                    if (ar.ok) {
+                        commit(addMark(ar.sel, st.frame, "strokes", makeStroke("find", pts)),
+                            `Shift-drag added part (${sampled.length} SAM points).`, "ok");
+                        return;
+                    }
+                }
+            } catch (e) { setStatus(humanError(e), "warn"); }
+            commit(addMark(st.sel, st.frame, "strokes", makeStroke("find", pts)), "Find stroke added on seed frame.", "ok");
+            return;
+        }
+        // 4. Plain drag on seed frame (or first pick)
         const prevCuts = (st.sel && (st.sel.frame | 0) === st.frame && Array.isArray(st.sel.cut) && st.sel.cut.length)
             ? [...st.sel.cut] : [];
         try {
@@ -1120,7 +1364,7 @@ export function createViewer(node, opts) {
                 let nextSel = st.sel?.objects ? { ...cs.sel, objects: st.sel.objects, active: st.sel.active } : cs.sel;
                 if (prevCuts.length) nextSel = { ...nextSel, cut: prevCuts };
                 nextSel = addMark(nextSel, st.frame, "strokes", makeStroke("find", pts));
-                commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click ornaments to cut.`);
+                commit(nextSel, `Drag-picked subject (${sampled.length} SAM points along stroke). Alt-click/drag ornaments to cut.`);
                 return;
             }
         } catch (e) {
@@ -1153,30 +1397,19 @@ export function createViewer(node, opts) {
             selectionChanged();
             return;
         }
-        // Keyframe mode on frame N != sel.frame: Pick W clicks add marks into keyframes["N"] (NEVER move sel.frame!).
-        if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0) && st.keyframeMode === st.frame) {
+        // Multi-frame anchor on ANY frame N != sel.frame: Pick W clicks automatically add/refine marks in keyframes["N"]
+        // (NEVER wipe sel.frame, NEVER auto-inject a full-character bounding box that swallows ornaments/cuts!).
+        if (hasSelection(st.sel) && st.frame !== (st.sel.frame | 0)) {
+            st.keyframeMode = st.frame;
             if (mods.alt) {
                 commit(addMark(st.sel, st.frame, "points", { x, y, label: 0 }),
-                    `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`);
+                    `KF ${st.frame}: cut (−) point added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
                 return;
             }
-            const reg = await regionAt(x, y, `Finding subject for KF ${st.frame}…`);
-            let nextSel = withMarks(st.sel, st.sel.frame);
-            if (reg) {
-                reg.id = 0;
-                reg.label = "points_preview";
-                st.objects = [reg];
-                st.detFrame = st.frame;
-                tintCache.clear();
-                const box = reg.box || (reg.mask ? maskTightBox(reg.mask, reg.w, reg.h) : null);
-                const pt = reg.mask ? (interiorPoint(reg.mask, reg.w, reg.h) || { x, y }) : { x, y };
-                if (box) nextSel = addMark(nextSel, st.frame, "boxes", { box, label: 1 });
-                nextSel = addMark(nextSel, st.frame, "points", { x: pt.x, y: pt.y, label: 1 });
-                commit(nextSel, `KF ${st.frame}: subject anchored (box + point; frame ${st.sel.frame | 0} untouched). Alt-click to add cut points.`, "ok");
-            } else {
-                nextSel = addMark(nextSel, st.frame, "points", { x, y, label: 1 });
-                commit(nextSel, `KF ${st.frame}: keep (+) point added (frame ${st.sel.frame | 0} untouched).`, "ok");
-            }
+            const nextSel = addMark(st.sel, st.frame, "points", { x, y, label: 1 });
+            commit(nextSel, `KF ${st.frame}: keep (+) point added (frame ${st.sel.frame | 0} untouched). Alt-click/drag to cut.`, "ok");
+            scheduleLiveMarkPreview();
             return;
         }
         if (mods.shift || mods.alt) {
@@ -1499,24 +1732,26 @@ export function createViewer(node, opts) {
                     const sc = Math.min(1, 256 / Math.max(1, pw, ph));
                     const mw = Math.max(1, Math.round(pw * sc)), mh = Math.max(1, Math.round(ph * sc));
                     const hm = await hitMapOf(viewUrl(api, rf.alpha), mw, mh);
-                    const box = maskTightBox(hm.mask, hm.w, hm.h);
                     const pt = interiorPoint(hm.mask, hm.w, hm.h);
-                    if (box && pt) {
+                    if (pt) {
                         let nextSel = withMarks(st.sel, st.sel.frame);
                         nextSel = { ...nextSel, active: 0 };
-                        nextSel = addMark(nextSel, target, "boxes", { box, label: 1 });
+                        // NEVER add a full-character bounding box here (it swallows ornaments/cuts on the keyframe);
+                        // seed only the interior keep (+) point and let the artist add + / Alt-cut marks on frame `target`.
                         nextSel = addMark(nextSel, target, "points", { x: pt.x, y: pt.y, label: 1 });
                         st.tab = "pick";
-                        commit(nextSel, `KF ${target} added from rendered matte (box + centre; frame ${st.sel.frame | 0} untouched). Click to refine or Render.`, "ok");
-                        return { ok: true, mode: "auto_from_result", frame: target, box, point: pt };
+                        setTool("pick");
+                        commit(nextSel, `KF ${target} added from rendered matte (centre + point; frame ${st.sel.frame | 0} untouched). Click to add +, Alt-click/drag to cut.`, "ok");
+                        scheduleLiveMarkPreview();
+                        return { ok: true, mode: "auto_from_result", frame: target, point: pt };
                     }
                 } catch (_e) { /* fall through to click-to-seed */ }
             }
         }
-        // No rendered Result matte on frame `target`: jump to frame `target`, stay in KF N mode for Pick / Point / Box!
+        // No rendered Result matte on frame `target`: jump to frame `target`, stay in Pick mode so clicking runs SAM live!
         st.tab = "pick";
-        setTool("point");
-        setStatus(`KF ${target} mode: click the subject on frame ${target} (Point/Pick/Box) to anchor frame ${target}. Frame ${st.sel.frame | 0} stays intact.`, "warn");
+        setTool("pick");
+        setStatus(`KF ${target} ready: click the subject on frame ${target} to anchor it (Alt-click to cut). Frame ${st.sel.frame | 0} stays intact.`, "warn");
         update();
         return { ok: false, mode: "await_click", frame: target };
     }
@@ -1553,6 +1788,23 @@ export function createViewer(node, opts) {
     // ── canvas interaction ──────────────────────────────────────────────────────────────────────────────────────
     let wiping = false;
     let drag = null;                                // L9.428: the tool gesture in progress
+    let pen = null;                                 // Photoshop-style cubic Bezier spline in progress: { mode, frame, nodes: [{x,y,inX,inY,outX,outY}] }
+
+    function commitPenSpline() {
+        if (!pen || pen.nodes.length < 3) {
+            setStatus("Pen spline needs at least 3 anchor points before closing.", "warn");
+            return false;
+        }
+        const poly = sampleBezierSpline(pen.nodes, true, 16);
+        const mode = pen.mode;
+        const targetFrame = pen.frame;
+        const nAnchors = pen.nodes.length;
+        pen = null;
+        if (hasSelection(st.sel) && targetFrame !== (st.sel.frame | 0)) st.keyframeMode = targetFrame;
+        commit(addMark(st.sel, targetFrame, "strokes", makeStroke(mode, poly, { r: 0, soft: 0, closed: true })),
+            `Pen spline ${mode === "paint" ? "added (+)" : "subtracted (−)"} (${nAnchors} anchors, frame ${targetFrame}).`, "ok");
+        return true;
+    }
     let space = false;
     let hover = null;                               // last pointer position (box px) for the brush ring
     const boxSize = () => ({ cw: Math.max(1, canvas.clientWidth), ch: Math.max(1, canvas.clientHeight) });
@@ -1583,10 +1835,13 @@ export function createViewer(node, opts) {
         selectionChanged();
     }
     function setTool(t) {
+        if (pen && t !== "pen") pen = null;
         st.tool = t;
         setPill(toolBar, t);
         canvas.style.cursor = t === "brush" || t === "erase" ? "none" : "crosshair";
         updateBrushInfo();
+        syncPenBar();
+        syncColorBar();
         draw();
     }
     function updateBrushInfo() {
@@ -1594,6 +1849,12 @@ export function createViewer(node, opts) {
         if (st.tool === "brush" || st.tool === "erase") {
             brushInfo.textContent = `${b.size}px · soft ${b.soft}%`;
             brushInfo.title = "Brush size in plate pixels and edge softness: [ ] size, Shift+[ ] softness, Alt+right-drag sets both";
+        } else if (st.tool === "pen") {
+            const cnt = pen?.nodes?.length || 0;
+            const mode = pen ? pen.mode : penDefaultMode;
+            const modeLbl = mode === "erase" ? "Subtract (−)" : "Add (+)";
+            brushInfo.textContent = cnt ? `Pen ${modeLbl} · ${cnt} pt${cnt === 1 ? "" : "s"}` : `Pen ${modeLbl}`;
+            brushInfo.title = "Photoshop Bezier Pen: click for corner, drag for smooth handles, drag any anchor/handle to edit, Alt+drag breaks tangent, click curve to insert point, right-click anchor to delete, X flips Add/Cut, Enter closes.";
         } else if (st.tool === "color") {
             brushInfo.textContent = `Color ΔE ${st.colorTol} · ${st.colorContiguous ? "flood" : "global"}`;
             brushInfo.title = "CIELAB colour tolerance: [ ] adjusts ΔE, Shift+[ ] toggles flood-fill vs whole frame. Click adds colour, Alt-click or right-click cuts colour.";
@@ -1602,9 +1863,10 @@ export function createViewer(node, opts) {
         }
         brushInfo.hidden = !brushInfo.textContent || !st.plate || st.tab !== "pick";
     }
-    function onColorPick(nx, ny, isCut) {
+    function onColorPick(nx, ny, isCut, opts = {}) {
         const img = plateImageAt(st.frame);
         if (!img) { setStatus("Wait for the plate frame to load first.", "warn"); return; }
+        const effAction = opts.forcedAction || (isCut ? "cut" : colorAction);
         const w = Math.min(512, img.naturalWidth || img.width || 512);
         const h = Math.max(1, Math.round(w * ((img.naturalHeight || img.height || 512) / Math.max(1, img.naturalWidth || img.width || 512))));
         const oc = document.createElement("canvas");
@@ -1612,11 +1874,12 @@ export function createViewer(node, opts) {
         const og = oc.getContext("2d", { willReadFrequently: true });
         og.drawImage(img, 0, 0, w, h);
         const rgba = og.getImageData(0, 0, w, h).data;
-        const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous);
-        if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (try raising ΔE with ]).", "warn"); return; }
+        const lumaW = colorSpaceMode === "exact" ? 1.35 : colorSpaceMode === "chroma" ? 0.35 : 1.0;
+        const ck = colorKeyMask(rgba, w, h, nx, ny, st.colorTol, st.colorContiguous, lumaW);
+        if (!ck || ck.count < 4) { setStatus("No matching colour pixels found (raise ΔE slider).", "warn"); return; }
         const { label: colorName, hex } = nameLabColor(ck.labMean[0], ck.labMean[1], ck.labMean[2]);
         const seedPt = interiorPoint(ck.mask, ck.w, ck.h) || { x: nx, y: ny };
-        // Keep object dimensions aligned if an existing SAM detection is loaded on this frame
+        // Keep object dimensions aligned if an existing detection is loaded on this frame
         const o0 = st.detFrame === st.frame && st.objects.length ? st.objects[0] : null;
         let regMask = ck.mask, rw = ck.w, rh = ck.h;
         if (o0 && (o0.w !== rw || o0.h !== rh)) {
@@ -1630,8 +1893,11 @@ export function createViewer(node, opts) {
             }
             regMask = res; rw = o0.w; rh = o0.h;
         }
-        // Helper: create a NEW named Cryptomatte v2 object for a colour pick. It never touches an existing object's
-        // points / boxes / label (owner order 2026-12-16: a Color K click must not turn the skin-only Subject into skin + dhoti).
+        // Snapshot the mask before this click so dragging ΔE slider live-recomputes cleanly without accumulating!
+        if (!opts.liveAdjust) {
+            const baseMask = (o0?.mask && o0.w === rw && o0.h === rh) ? new Uint8Array(o0.mask) : null;
+            lastColorClick = { nx, ny, frame: st.frame, baseMask, baseW: rw, baseH: rh, action: effAction };
+        }
         const appendNamedColorObject = (baseSel, polarity) => {
             const s0 = withMarks(baseSel, baseSel?.frame ?? st.frame);
             const keepActive = s0.active;
@@ -1640,56 +1906,93 @@ export function createViewer(node, opts) {
             let s1 = addObject(s0, polarity, objLabel);
             const idx = s1.active;
             if (s1.objects[idx]) s1.objects[idx] = { ...s1.objects[idx], color: hex, labMean: ck.labMean };
+            // Seed with exact interior point (NO giant bounding box that swallows background/ornaments!)
             s1 = addMark(s1, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 });
-            if (ck.box) s1 = addMark(s1, st.frame, "boxes", { box: ck.box, label: 1 });
             const newId = s1.objects[idx]?.id;
             if (newId != null) st.colorRegions.set(newId, { frame: st.frame, mask: regMask, w: rw, h: rh, color: hex, polarity });
-            // the object you were marking stays the active one: later Point / Box marks must not land on the colour object
             return { sel: { ...s1, active: Math.min(keepActive, s1.objects.length - 1) }, objLabel };
         };
         const hasContent = !!st.sel?.subject || (st.sel?.objects || []).some((o) =>
             (o.points?.length || 0) + (o.boxes?.length || 0) + (o.strokes?.length || 0) + Object.keys(o.keyframes || {}).length > 0);
         const pct = Math.round((ck.count / (ck.w * ck.h)) * 100);
-        if (isCut) {
-            if (!hasContent) { setStatus("Pick or colour-select the subject first, then Alt-click / right-click to cut a colour.", "warn"); return; }
+        if (effAction === "cut") {
+            if (!hasContent) { setStatus("Pick or colour-select the subject first, then cut a colour.", "warn"); return; }
+            if (st.frame !== (st.sel?.frame | 0)) {
+                st.keyframeMode = st.frame;
+                commit(addMark(st.sel, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 0 }),
+                    `KF ${st.frame}: colour cut (−) "${colorName}" added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
             if (st.sel?.subject) {
-                const r = cutPart(st.sel, nx, ny, regMask, ck.box);
+                const baseSel = opts.liveAdjust && st.sel.cut?.length ? { ...st.sel, cut: st.sel.cut.slice(0, -1) } : st.sel;
+                const r = cutPart(baseSel, nx, ny, regMask, ck.box);
                 if (!r.ok) { setStatus(r.reason, "warn"); return; }
+                if (r.sel.cut?.length) {
+                    const last = r.sel.cut[r.sel.cut.length - 1];
+                    if (last) { last.rleW = rw; last.rleH = rh; }
+                }
                 st.sel = r.sel;
-                setStatus(`Colour cut: ${colorName} (ΔE ${st.colorTol}, ${pct}% of frame, Lab ${ck.labMean.join(",")}).`, "ok");
+                setStatus(`Colour cut: ${colorName} (ΔE ${st.colorTol}, ${pct}% of frame). Adjust ΔE slider to fine-tune.`, "ok");
             } else {
                 const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "neg");
                 st.sel = withObj;
-                setStatus(`Excluded colour "${objLabel}" as a take-away object (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
+                setStatus(`Excluded colour "${objLabel}" (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
             }
             tintCache.clear();
-            selectionChanged();
+            selectionChanged(!opts.liveAdjust);
             return;
         }
-        if (!hasContent) {
-            const obj = { id: 0, label: "color", score: 1, box: ck.box, mask: regMask, w: rw, h: rh, count: ck.count };
+        // First click OR "+ Add" mode on an existing Subject: UNION cleanly into the Subject hero_mask (no duplicate Skin #2!)
+        if (!hasContent || effAction === "add") {
+            const onKf = hasContent && st.frame !== (st.sel?.frame | 0);
+            if (onKf) {
+                st.keyframeMode = st.frame;
+                commit(addMark(st.sel, st.frame, "points", { x: seedPt.x, y: seedPt.y, label: 1 }),
+                    `KF ${st.frame}: colour keep (+) "${colorName}" added (frame ${st.sel.frame | 0} untouched).`, "ok");
+                scheduleLiveMarkPreview();
+                return;
+            }
+            let merged = new Uint8Array(regMask);
+            const prevBase = opts.liveAdjust ? lastColorClick?.baseMask : (o0?.mask && o0.w === rw && o0.h === rh ? o0.mask : null);
+            if (hasContent && prevBase && prevBase.length === merged.length) {
+                for (let i = 0; i < merged.length; i += 1) if (prevBase[i]) merged[i] = 1;
+            }
+            let mergedCount = 0;
+            for (let i = 0; i < merged.length; i += 1) if (merged[i]) mergedCount += 1;
+            const obj = { id: 0, label: "color", score: 1, box: maskTightBox(merged, rw, rh), mask: merged, w: rw, h: rh, count: mergedCount };
             st.objects = [obj];
             st.detFrame = st.frame;
             tintCache.clear();
-            const r = clickSubject(st.objects, nx, ny, st.frame);
-            let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
-            // Nothing was picked yet: the colour becomes the Subject (named + swatch for the Cryptomatte id)
-            nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
-            st.sel = nextSel;
-            setStatus(`Subject "${colorName}" selected by colour (ΔE ${st.colorTol}, ${pct}% of frame). Click another colour for a separate Cryptomatte object, or Alt-click to cut.`, "ok");
-            selectionChanged();
-        } else {
-            const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "pos");
-            st.sel = withObj;
-            tintCache.clear();
-            setStatus(`New object "${objLabel}" from colour (ΔE ${st.colorTol}, ${pct}% of frame). Your existing picks were not changed.`, "ok");
-            selectionChanged();
+            if (!hasContent) {
+                const r = clickSubject(st.objects, nx, ny, st.frame);
+                let nextSel = withMarks(st.sel?.objects ? { ...r.sel, objects: st.sel.objects, active: st.sel.active } : r.sel, st.frame);
+                nextSel = { ...nextSel, objects: nextSel.objects.map((o, i) => (i === 0 ? { ...o, label: colorName, color: hex, labMean: ck.labMean } : o)) };
+                st.sel = nextSel;
+                setStatus(`Subject "${colorName}" selected (ΔE ${st.colorTol}, ${pct}% of frame). Click more areas to add, or adjust ΔE slider.`, "ok");
+            } else {
+                const mergedPct = Math.round((mergedCount / (rw * rh)) * 100);
+                setStatus(`Added "${colorName}" to Subject (ΔE ${st.colorTol}, total ${mergedPct}% of frame).`, "ok");
+            }
+            selectionChanged(!opts.liveAdjust);
+            return;
         }
+        // Explicit "+ New Obj" mode: separate Cryptomatte object
+        const { sel: withObj, objLabel } = appendNamedColorObject(st.sel, "pos");
+        st.sel = withObj;
+        tintCache.clear();
+        setStatus(`New object "${objLabel}" from colour (ΔE ${st.colorTol}, ${pct}% of frame).`, "ok");
+        selectionChanged();
     }
     function undoRedo(which) {
         const snap = which === "undo" ? history.undo(st.sel) : history.redo(st.sel);
         if (snap === null) { setStatus(which === "undo" ? "Nothing to undo." : "Nothing to redo."); return; }
         st.sel = snap;
+        lastColorClick = null;
+        if (!hasSelection(st.sel) && st.objects?.[0]?.label === "color") {
+            st.objects = [];
+            tintCache.clear();
+        }
         setStatus(which === "undo" ? "Undone." : "Redone.");
         selectionChanged(false);
     }
@@ -1751,13 +2054,94 @@ export function createViewer(node, opts) {
             drag = { kind: a.action, mode: a.mode, pts: [[pt.x, pt.y]] };
             draw();
         }
+        if (a.action === "pen") {
+            if (pen && pen.frame !== st.frame) pen = null;
+            const rr = curRect();
+            const pxDist = (nx, ny) => Math.hypot((nx - pt.x) * rr.w, (ny - pt.y) * rr.h);
+            if (pen && pen.nodes.length) {
+                // 1. Hit existing tangent handle knob -> drag to refine curve (Alt breaks symmetry like Photoshop!)
+                for (let i = 0; i < pen.nodes.length; i += 1) {
+                    const nd = pen.nodes[i];
+                    if (Math.hypot(nd.outX - nd.x, nd.outY - nd.y) > 1e-4 && pxDist(nd.outX, nd.outY) <= 9) {
+                        drag = { kind: "pen_handle_edit", idx: i, which: "out", breakSym: e.altKey };
+                        draw();
+                        return;
+                    }
+                    if (Math.hypot(nd.inX - nd.x, nd.inY - nd.y) > 1e-4 && pxDist(nd.inX, nd.inY) <= 9) {
+                        drag = { kind: "pen_handle_edit", idx: i, which: "in", breakSym: e.altKey };
+                        draw();
+                        return;
+                    }
+                }
+                // 2. Hit existing anchor square
+                const hitIdx = pen.nodes.findIndex((nd) => pxDist(nd.x, nd.y) <= 10);
+                if (hitIdx >= 0) {
+                    // Right-click or Alt+click on an existing anchor deletes it (Photoshop Pen −)
+                    if (e.button === 2 || e.altKey) {
+                        pen.nodes.splice(hitIdx, 1);
+                        if (!pen.nodes.length) pen = null;
+                        syncPenBar(); updateBrushInfo(); draw();
+                        return;
+                    }
+                    // Click first anchor when >= 3 points -> close & commit!
+                    if (hitIdx === 0 && pen.nodes.length >= 3) {
+                        commitPenSpline();
+                        syncPenBar(); updateBrushInfo();
+                        return;
+                    }
+                    // Double-click on last anchor when >= 3 points -> close & commit!
+                    if (e.detail >= 2 && hitIdx === pen.nodes.length - 1 && pen.nodes.length >= 3) {
+                        commitPenSpline();
+                        syncPenBar(); updateBrushInfo();
+                        return;
+                    }
+                    // Otherwise drag anchor to reposition it smoothly!
+                    drag = { kind: "pen_move", idx: hitIdx };
+                    draw();
+                    return;
+                }
+                // 3. Click on an existing curve segment -> insert anchor point (Photoshop Pen +)
+                if (e.button === 0 && pen.nodes.length >= 2) {
+                    let bestSeg = -1, bestD = 8;
+                    for (let i = 0; i < pen.nodes.length - 1; i += 1) {
+                        const a0 = pen.nodes[i], b0 = pen.nodes[i + 1];
+                        for (let s = 1; s < 16; s += 1) {
+                            const t = s / 16, u = 1 - t;
+                            const sx = u * u * u * a0.x + 3 * u * u * t * a0.outX + 3 * u * t * t * b0.inX + t * t * t * b0.x;
+                            const sy = u * u * u * a0.y + 3 * u * u * t * a0.outY + 3 * u * t * t * b0.inY + t * t * t * b0.y;
+                            const d0 = pxDist(sx, sy);
+                            if (d0 < bestD) { bestD = d0; bestSeg = i; }
+                        }
+                    }
+                    if (bestSeg >= 0) {
+                        const ins = { x: pt.x, y: pt.y, inX: pt.x, inY: pt.y, outX: pt.x, outY: pt.y };
+                        pen.nodes.splice(bestSeg + 1, 0, ins);
+                        drag = { kind: "pen_handle", idx: bestSeg + 1 };
+                        syncPenBar(); updateBrushInfo(); draw();
+                        return;
+                    }
+                }
+            }
+            if (!pen) {
+                const startMode = (e.button === 2 || e.altKey || e.ctrlKey) ? "erase" : penDefaultMode;
+                pen = { mode: startMode, frame: st.frame, nodes: [] };
+            }
+            const nd = { x: pt.x, y: pt.y, inX: pt.x, inY: pt.y, outX: pt.x, outY: pt.y };
+            pen.nodes.push(nd);
+            drag = { kind: "pen_handle", idx: pen.nodes.length - 1 };
+            syncPenBar();
+            updateBrushInfo();
+            setStatus(`Pen ${pen.mode === "paint" ? "Add (+)" : "Subtract (−)"}: ${pen.nodes.length} pt(s). Drag for curve, click 1st point or Enter to close.`, "ok");
+            draw();
+        }
     });
     canvas.addEventListener("pointermove", (e) => {
         hover = boxXY(e);
         if (wiping) { const pt = platePoint(e); if (pt) { st.wipe = pt.x; draw(); } return; }
         if (!drag) {
             hoverTag(e);
-            if (st.tool === "brush" || st.tool === "erase") draw();
+            updateNukeHud(e);
+            if (st.tool === "brush" || st.tool === "erase" || st.tool === "pen") draw();
             return;
         }
         const pt = platePoint(e);
@@ -1776,6 +2160,36 @@ export function createViewer(node, opts) {
             const m = marksOn(drag.base, drag.base.objects[drag.h.oi], st.frame);
             const box = resizeBox(m.boxes[drag.h.bi].box, drag.h.corner, pt.x, pt.y);
             st.sel = setBox(drag.base, st.frame, drag.h.oi, drag.h.bi, box);
+        } else if (drag.kind === "pen_handle" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                nd.outX = pt.x;
+                nd.outY = pt.y;
+                if (!e.altKey) {
+                    nd.inX = nd.x - (pt.x - nd.x);
+                    nd.inY = nd.y - (pt.y - nd.y);
+                }
+            }
+        } else if (drag.kind === "pen_handle_edit" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                const breakSym = drag.breakSym || e.altKey;
+                if (drag.which === "out") {
+                    nd.outX = pt.x; nd.outY = pt.y;
+                    if (!breakSym) { nd.inX = nd.x - (pt.x - nd.x); nd.inY = nd.y - (pt.y - nd.y); }
+                } else {
+                    nd.inX = pt.x; nd.inY = pt.y;
+                    if (!breakSym) { nd.outX = nd.x - (pt.x - nd.x); nd.outY = nd.y - (pt.y - nd.y); }
+                }
+            }
+        } else if (drag.kind === "pen_move" && pen && pt) {
+            const nd = pen.nodes[drag.idx];
+            if (nd) {
+                const dx = pt.x - nd.x, dy = pt.y - nd.y;
+                nd.x = pt.x; nd.y = pt.y;
+                nd.inX += dx; nd.inY += dy;
+                nd.outX += dx; nd.outY += dy;
+            }
         } else if (pt) {
             drag.pts.push([pt.x, pt.y]);
         }
@@ -1797,8 +2211,8 @@ export function createViewer(node, opts) {
         if (d.kind === "pick") {
             const r = curRect();
             const len = d.pts.reduce((acc, q, i) => i ? acc + Math.hypot((q[0] - d.pts[i - 1][0]) * r.w, (q[1] - d.pts[i - 1][1]) * r.h) : 0, 0);
-            if (len < 6 || d.mods.shift || d.mods.alt || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
-            onPickDrag(d.pts);
+            if (len < 6 || d.mods.ctrl) { if (d.start.inside) onPick(d.start.x, d.start.y, d.mods); return; }
+            onPickDrag(d.pts, d.mods);
             return;
         }
         if (d.kind === "box") {
@@ -1825,6 +2239,10 @@ export function createViewer(node, opts) {
             if (d.pts.length < 3) { setStatus("Draw a closed shape with the lasso.", "warn"); draw(); return; }
             commit(addMark(st.sel, st.frame, "strokes", makeStroke(d.mode, d.pts, { r: 0, soft: 0, closed: true })),
                 `Lasso ${d.mode === "paint" ? "added" : "taken away"}.`);
+            return;
+        }
+        if (d.kind === "pen_handle" || d.kind === "pen_handle_edit" || d.kind === "pen_move") {
+            draw();
             return;
         }
         draw();
@@ -1867,7 +2285,28 @@ export function createViewer(node, opts) {
         const ed = editKey(e);
         if (ed === "undo" || ed === "redo") { e.preventDefault(); e.stopPropagation(); undoRedo(ed); return; }
         if (ed === "fit") { e.preventDefault(); e.stopPropagation(); st.vw = fitView(); draw(); return; }
-        if (ed === "delete") { e.preventDefault(); e.stopPropagation(); return; }   // never deletes the node from here
+        if (ed === "delete") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (pen && pen.nodes.length) {
+                pen.nodes.pop();
+                if (!pen.nodes.length) pen = null;
+                syncPenBar();
+                updateBrushInfo();
+                draw();
+            }
+            return;
+        }   // never deletes the node from here
+        if (st.tool === "pen" && (e.key === "x" || e.key === "X") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            e.preventDefault(); e.stopPropagation();
+            const next = (pen ? pen.mode : penDefaultMode) === "erase" ? "paint" : "erase";
+            penDefaultMode = next;
+            if (pen) pen.mode = next;
+            syncPenBar(); updateBrushInfo(); draw();
+            return;
+        }
+        if (pen && e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commitPenSpline(); syncPenBar(); updateBrushInfo(); return; }
+        if (pen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pen = null; syncPenBar(); updateBrushInfo(); setStatus("Pen spline cancelled."); draw(); return; }
         if (st.tab !== "pick" || qcMode) return;
         const t = toolKey(e);
         if (t) { e.preventDefault(); e.stopPropagation(); setTool(t); return; }
@@ -2008,6 +2447,8 @@ export function createViewer(node, opts) {
     }
 
     function paintPick(g, r, T) {
+        // Nuke / FrameMaskEditor pixel-crisp zoom: disable bilinear blur at >= 2x zoom so individual pixels stay razor-sharp!
+        g.imageSmoothingEnabled = (st.vw?.zoom || 1) < 2.0;
         const img = plateImageAt(st.frame);
         if (img) {
             const pgCanvas = preGradedCanvasFor(img, st.frame);
@@ -2175,6 +2616,81 @@ export function createViewer(node, opts) {
             drawStroke({ mode: d.mode, r: rr, pts: d.pts }, true);
         } else if (d?.kind === "lasso" || d?.kind === "pick") {
             if (d.pts.length > 1) drawStroke({ mode: d.kind === "pick" ? "find" : d.mode, closed: d.kind === "lasso", pts: d.pts, r: 0 }, true);
+        }
+        if (pen && pen.frame === st.frame && pen.nodes.length) {
+            const isCut = pen.mode === "erase";
+            const col = isCut ? T.danger : T.accent;
+            g.save();
+            // Smooth cubic Bezier path preview
+            g.beginPath();
+            g.moveTo(X(pen.nodes[0].x), Y(pen.nodes[0].y));
+            for (let i = 1; i < pen.nodes.length; i += 1) {
+                const a = pen.nodes[i - 1], b = pen.nodes[i];
+                g.bezierCurveTo(X(a.outX), Y(a.outY), X(b.inX), Y(b.inY), X(b.x), Y(b.y));
+            }
+            if (pen.nodes.length >= 3) {
+                g.save();
+                const last = pen.nodes[pen.nodes.length - 1], first = pen.nodes[0];
+                g.bezierCurveTo(X(last.outX), Y(last.outY), X(first.inX), Y(first.inY), X(first.x), Y(first.y));
+                g.closePath();
+                g.fillStyle = col;
+                g.globalAlpha = 0.16;
+                g.fill();
+                g.restore();
+            }
+            g.strokeStyle = col;
+            g.lineWidth = 2;
+            g.stroke();
+            // Rubber-band preview from last anchor to cursor (exact under zoom/pan using r)
+            if (hover && !drag && r.w > 0 && r.h > 0) {
+                const curX = Math.max(0, Math.min(1, (hover[0] - r.x) / r.w));
+                const curY = Math.max(0, Math.min(1, (hover[1] - r.y) / r.h));
+                const last = pen.nodes[pen.nodes.length - 1];
+                g.save();
+                g.setLineDash([5, 4]);
+                g.strokeStyle = col;
+                g.globalAlpha = 0.8;
+                g.lineWidth = 1.5;
+                g.beginPath();
+                g.moveTo(X(last.x), Y(last.y));
+                g.bezierCurveTo(X(last.outX), Y(last.outY), X(curX), Y(curY), X(curX), Y(curY));
+                g.stroke();
+                // Snap-to-close ring around first anchor
+                if (pen.nodes.length >= 3 && Math.hypot(X(pen.nodes[0].x) - hover[0], Y(pen.nodes[0].y) - hover[1]) <= 12) {
+                    g.setLineDash([]);
+                    g.lineWidth = 2;
+                    g.beginPath();
+                    g.arc(X(pen.nodes[0].x), Y(pen.nodes[0].y), 9, 0, Math.PI * 2);
+                    g.stroke();
+                }
+                g.restore();
+            }
+            // Tangent handles & anchor squares (Photoshop Pen look)
+            for (let i = 0; i < pen.nodes.length; i += 1) {
+                const nd = pen.nodes[i];
+                const ax = X(nd.x), ay = Y(nd.y);
+                const hasIn = Math.hypot(nd.inX - nd.x, nd.inY - nd.y) > 1e-4;
+                const hasOut = Math.hypot(nd.outX - nd.x, nd.outY - nd.y) > 1e-4;
+                if (hasIn || hasOut) {
+                    g.strokeStyle = T.ink;
+                    g.globalAlpha = 0.65;
+                    g.lineWidth = 1;
+                    g.beginPath();
+                    if (hasIn) { g.moveTo(ax, ay); g.lineTo(X(nd.inX), Y(nd.inY)); }
+                    if (hasOut) { g.moveTo(ax, ay); g.lineTo(X(nd.outX), Y(nd.outY)); }
+                    g.stroke();
+                    g.globalAlpha = 1;
+                    g.fillStyle = col;
+                    if (hasIn) { g.beginPath(); g.arc(X(nd.inX), Y(nd.inY), 3, 0, Math.PI * 2); g.fill(); }
+                    if (hasOut) { g.beginPath(); g.arc(X(nd.outX), Y(nd.outY), 3, 0, Math.PI * 2); g.fill(); }
+                }
+                g.fillStyle = i === 0 ? col : "#ffffff";
+                g.strokeStyle = i === 0 ? "#ffffff" : col;
+                g.lineWidth = 1.5;
+                g.fillRect(ax - 3.5, ay - 3.5, 7, 7);
+                g.strokeRect(ax - 3.5, ay - 3.5, 7, 7);
+            }
+            g.restore();
         }
         if ((st.tool === "brush" || st.tool === "erase") && (hover || d?.kind === "adjust")) {
             const [hx, hy] = d?.kind === "adjust" ? d.s.origin : hover;
