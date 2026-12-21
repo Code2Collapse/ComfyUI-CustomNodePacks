@@ -1259,28 +1259,37 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         syncAllManagedHide();
         refreshSoon();
     };
-    // L9.603 D1 (fe 1.61+): Convert to Subgraph overwrites node.onConnectionsChange with its own
-    // multiplexer AFTER mount and does not fire graph.onNodeConnectionChange. Using a configurable
-    // accessor property on the node guarantees our onConn() runs even if fe reassigns the handler.
-    let curConn = node.onConnectionsChange;
-    const wrappedConn = function (...a) {
-        const r = typeof curConn === "function" ? curConn.apply(this, a) : undefined;
-        onConn();
-        return r;
+    // L9.603 D1 + R2-1: Convert to Subgraph chains or replaces node.onConnectionsChange AFTER mount.
+    // Wrap EVERY assigned function in a fresh closure with a shared re-entrancy flag so:
+    //  - useChainCallback(node.onConnectionsChange, fn) captures the PREVIOUS wrapper (zero recursion),
+    //  - full replacement (node.onConnectionsChange = fn) still triggers onConn(),
+    //  - onConn() fires once after the entire chain completes.
+    let inConn = false;
+    const makeConnWrap = (fn) => function (...a) {
+        if (inConn) return typeof fn === "function" ? fn.apply(this, a) : undefined;
+        inConn = true;
+        try {
+            return typeof fn === "function" ? fn.apply(this, a) : undefined;
+        } finally {
+            inConn = false;
+            onConn();
+        }
     };
+    let rawConn = node.onConnectionsChange;
+    let curConnWrap = makeConnWrap(rawConn);
     try {
         Object.defineProperty(node, "onConnectionsChange", {
             configurable: true,
             enumerable: true,
-            get() { return wrappedConn; },
+            get() { return curConnWrap; },
             set(fn) {
-                if (fn === wrappedConn) return;
-                curConn = fn;
+                rawConn = fn;
+                curConnWrap = makeConnWrap(fn);
             },
         });
         undo.push(() => {
             delete node.onConnectionsChange;
-            if (curConn !== undefined) node.onConnectionsChange = curConn;
+            if (rawConn !== undefined) node.onConnectionsChange = rawConn;
         });
     } catch (_e) {
         undo.push(chain(node, "onConnectionsChange", onConn));
