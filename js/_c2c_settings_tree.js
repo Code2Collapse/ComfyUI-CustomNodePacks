@@ -231,6 +231,13 @@ export const TREE = [
     ["c2c.video.cm.builtinConfig", "Built-in OCIO config"],
     ["c2c.video.cm.ocioConfig", "OCIO config file (used when $OCIO is not set)"],
     ["c2c.video.cm.view", "Display view (empty = the config's default)"],
+    ["c2c.precision.mode", "Precision guard"],
+    ["c2c.precision.repairLevel", "Precision guard: repair quality (slower = more bits)"],
+    ["c2c.precision.hdrRescue", "Precision guard: keep HDR (values above 1) where possible"],
+    ["c2c.precision.maxCostX", "Precision guard: max run-time multiplier"],
+    ["c2c.precision.lanczosFloat", "Precision guard: float lanczos resize (experimental)"],
+    ["c2c.precision.ioAdvisor", "Precision guard: check loaders and savers"],
+    ["c2c.precision.badges", "Precision guard: badges"],
   ]],
   ["Models & downloads", [
     ["c2c.models.neverDownload", "Never download models"],
