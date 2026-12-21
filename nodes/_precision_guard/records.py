@@ -85,19 +85,25 @@ def actions_for(v: str, severity: str) -> List[Dict[str, Any]]:
 def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, severity: str, reason: Optional[str],
           in_stats: Optional[Dict[str, Any]], out_stats: Optional[Dict[str, Any]], source: Dict[str, Any],
           ms: float, epoch: int, message: Optional[str] = None,
-          actions: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """``message`` / ``actions`` override the L1 defaults (S3 advisor verdicts carry their own)."""
+          actions: Optional[List[Dict[str, Any]]] = None, rescue: Optional[Dict[str, Any]] = None,
+          plain_verdict: Optional[str] = None) -> Dict[str, Any]:
+    """``message`` / ``actions`` override the L1 defaults (S3 advisor verdicts carry their own). S4: ``rescue`` (the
+    repair that ran) and ``plain_verdict`` (the verdict of the plain pass 0) on rescued / rescue_skipped /
+    rescue_failed records; ``plain_verdict`` is absent on every other record."""
     def _rng(s):
         r = (s or {}).get("range")
         return [round(r[0], 6), round(r[1], 6)] if r else None
-    return {"v": 1, "prompt_id": prompt_id, "node_id": str(uid), "display_node_id": str(display),
-            "class_type": class_type, "verdict": v, "severity": severity,
-            "in_grid": (in_stats or {}).get("grid", "none"), "out_grid": (out_stats or {}).get("grid", "none"),
-            "in_range": _rng(in_stats), "out_range": _rng(out_stats),
-            "source": provenance.public(source), "rescue": None, "reason": reason,
-            "message": message if message is not None else message_for(v, severity, reason),
-            "actions": list(actions) if actions is not None else actions_for(v, severity),
-            "ms": round(float(ms), 3), "cached": False, "epoch": int(epoch)}
+    rec = {"v": 1, "prompt_id": prompt_id, "node_id": str(uid), "display_node_id": str(display),
+           "class_type": class_type, "verdict": v, "severity": severity,
+           "in_grid": (in_stats or {}).get("grid", "none"), "out_grid": (out_stats or {}).get("grid", "none"),
+           "in_range": _rng(in_stats), "out_range": _rng(out_stats),
+           "source": provenance.public(source), "rescue": dict(rescue) if rescue else None, "reason": reason,
+           "message": message if message is not None else message_for(v, severity, reason),
+           "actions": list(actions) if actions is not None else actions_for(v, severity),
+           "ms": round(float(ms), 3), "cached": False, "epoch": int(epoch)}
+    if plain_verdict is not None:
+        rec["plain_verdict"] = plain_verdict
+    return rec
 
 
 # ── store ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -158,11 +164,16 @@ def replace(rec: Dict[str, Any]) -> None:
         _LAST_BY_NODE.move_to_end(key)
 
 
+def _rescue_ms(recs: List[Dict[str, Any]]) -> float:
+    """S4: time spent in repair passes (pass 0 excluded); cached re-sends count 0."""
+    return round(sum(float((r.get("rescue") or {}).get("ms") or 0) for r in recs if not r.get("cached")), 3)
+
+
 def _summary(prompt_id: str, recs: List[Dict[str, Any]], epoch: int) -> Dict[str, Any]:
     return {"v": 1, "prompt_id": prompt_id, "checked": len(recs),
             "by_verdict": dict(Counter(r["verdict"] for r in recs)),
             "by_severity": dict(Counter(r["severity"] for r in recs if r["severity"] != "none")),
-            "guard_ms": round(sum(float(r.get("ms") or 0) for r in recs), 3), "rescue_ms": 0.0,
+            "guard_ms": round(sum(float(r.get("ms") or 0) for r in recs), 3), "rescue_ms": _rescue_ms(recs),
             "epoch": int(epoch)}
 
 
@@ -175,7 +186,7 @@ def finish(prompt_id: str, epoch: int) -> Optional[Dict[str, Any]]:
         s = {"v": 1, "prompt_id": prompt_id, "checked": len(recs),
              "by_verdict": dict(Counter(r["verdict"] for r in recs)),
              "by_severity": dict(Counter(r["severity"] for r in recs if r["severity"] != "none")),
-             "guard_ms": round(sum(float(r.get("ms") or 0) for r in recs), 3), "rescue_ms": 0.0,
+             "guard_ms": round(sum(float(r.get("ms") or 0) for r in recs), 3), "rescue_ms": _rescue_ms(recs),
              "epoch": int(epoch)}
         p["summary"] = s
         return s

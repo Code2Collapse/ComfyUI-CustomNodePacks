@@ -9,7 +9,10 @@ untouched (same objects). No class attribute of any node is ever replaced.
 | H4 | ``execution.get_output_from_returns`` | detect for async nodes that finish later (pending branch) |
 
 S3 adds the L3 I/O advisor inside H3 (``advisor.py``: reader probes, writer checks, verified actions).
-H5 (cache-key salt) and H6 (lanczos) belong to S4 / S5 and are not installed here.
+S4 adds L2 repair inside H3 (``rescue.py``; EXPERIMENTAL, opt-in: only when the node's effective mode is ``repair``)
+and H5 = ``comfy_execution.caching.CacheKeySetInputSignature.get_immediate_node_signature``: the cache key of a node
+whose output repair may change gets a salt (design 4.1), so toggling repair re-runs only that node and its
+descendants. H6 (lanczos) belongs to S5 and is not installed here.
 Each hook is installed only if ``inspect.signature`` of the current target (following ``__wrapped__``) starts with the
 parameter names the guard uses; otherwise it is skipped and ``hooks`` reports it. Every guard exception is caught,
 logged once per class, and the executor sees the original result.
@@ -20,11 +23,12 @@ import contextvars
 import functools
 import inspect
 import logging
+import math
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import advisor, config, detect, provenance, records, registry
+from . import advisor, config, detect, provenance, records, registry, rescue
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
@@ -38,11 +42,14 @@ EXPECTED = {
                 "execution_list", "pending_subgraph_results", "pending_async_nodes"),
     "get_output_data": ("prompt_id", "unique_id", "obj", "input_data_all"),
     "get_output_from_returns": ("return_values", "obj"),
+    "cache_salt": ("self", "dynprompt", "node_id", "ancestor_order_mapping"),
 }
 
 _PROMPT: "contextvars.ContextVar[Optional[PromptCtx]]" = contextvars.ContextVar("c2c_precision_prompt", default=None)
 _NODE: "contextvars.ContextVar[Optional[NodeCtx]]" = contextvars.ContextVar("c2c_precision_node", default=None)
 _IN_H3: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_in_h3", default=False)
+# S4: >= 1 while a repair pass re-calls get_output_data (Tensor Inspector skips those calls, design 2.2.1)
+PASS_INDEX: "contextvars.ContextVar[int]" = contextvars.ContextVar("c2c_precision_pass", default=0)
 
 HOOKS: Dict[str, bool] = {"execute_async": False, "execute": False, "get_output_data": False,
                           "get_output_from_returns": False, "cache_salt": False, "lanczos": False}
@@ -115,7 +122,7 @@ def _node_mode(pctx: PromptCtx, uid: str) -> str:
             key = key.rsplit(":", 1)[0]
     if m is None:
         return pctx.snap["effective_mode"]
-    if m == "repair" and not config.REPAIR_AVAILABLE:
+    if m == "repair" and not config.repair_available():
         return "detect"
     return m
 
@@ -164,7 +171,7 @@ def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, sr
 
 
 def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, output, t_spent: float,
-             cls=None) -> None:
+             cls=None, override: Optional[Dict[str, Any]] = None) -> None:
     t0 = time.perf_counter()
     items = []
     for i in outs:
@@ -212,11 +219,21 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
         return                                    # a writer whose format / widgets cannot be read: no record
     if io is not None and (io[0] != "ok" or out_stats is None):
         v, sev, reason, msg, acts = io
+    rescue_info = plain = None
+    if override is not None:                      # S4: the repair outcome (rescued / rescue_skipped / rescue_failed)
+        v, sev, reason = override["verdict"], override["severity"], override["reason"]
+        msg, acts = override["message"], override["actions"]
+        rescue_info, plain = override.get("rescue"), override.get("plain_verdict")
+    elif io is None and sev == "warn" and v in rescue.REPAIRABLE:
+        hint = _repair_hint(pctx, nctx, prompt_inputs, in_hdr)
+        if hint:                                  # detect mode on an allow-listed node: offer "Try repair"
+            reason, acts = "mode", [{"kind": "set_override", "value": "repair"}] + records.actions_for(v, sev)
     source = dict(src, hdr=in_hdr)
     provenance.put(nctx.uid, nctx.class_type, out_prov)
     ms = t_spent + (time.perf_counter() - t0) * 1000.0
     rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, v, sev, reason, in_stats,
-                        out_stats, source, ms, pctx.snap["epoch"], message=msg, actions=acts)
+                        out_stats, source, ms, pctx.snap["epoch"], message=msg, actions=acts, rescue=rescue_info,
+                        plain_verdict=plain)
     records.add(rec)
     _send(pctx, "c2c.precision.node", rec)
     if late_state is not None and late:
@@ -226,6 +243,183 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
         if pend is not None:
             _late_update(pctx, nctx, cls, in_stats, out_stats, pend[0], pctx.server,
                          getattr(pctx.server, "client_id", None))
+
+
+def _repair_hint(pctx: PromptCtx, nctx: NodeCtx, prompt_inputs, in_hdr: bool) -> bool:
+    """Detect mode, warn verdict, allow-listed class with a recipe for these settings -> reason ``mode`` + action."""
+    if not config.repair_available() or _node_mode(pctx, nctx.uid) != "detect":
+        return False
+    e = rescue.entry_for(nctx.class_type)
+    if e is None or rescue.is_vetoed(nctx.class_type):
+        return False
+    rows = e.hdr if in_hdr else e.sdr
+    return any(rescue.when_matches(r.when, prompt_inputs or {}, static=True) for r in rows)
+
+
+# ── S4 repair (design 2.2) ──────────────────────────────────────────────────────────────────────────────────────
+class RepairPlan:
+    __slots__ = ("entry", "refuse", "xs", "fp", "src", "in_hdr", "forced", "values", "input_data_all")
+
+
+def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in, in_stats, vids):
+    """Gates that need no node call (2.2.2 gates 1-2, provenance). None = class not allow-listed (plain record)."""
+    entry, refuse = rescue.pre_gate(nctx.class_type, cls, obj, input_data_all, img_in)
+    if entry is None:
+        return None
+    rp = RepairPlan()
+    rp.entry, rp.refuse, rp.input_data_all = entry, refuse, input_data_all
+    rp.xs = rescue.image_inputs(input_data_all, img_in)
+    rp.values = rescue.widget_values(input_data_all)
+    prompt_inputs = {}
+    try:
+        prompt_inputs = (nctx.dynprompt.get_node(nctx.uid).get("inputs") or {}) if nctx.dynprompt is not None else {}
+    except Exception:  # noqa: BLE001
+        prompt_inputs = {}
+    rp.src = provenance.for_node(nctx.class_type, prompt_inputs, img_in, vids)
+    rp.in_hdr = bool(rp.src.get("hdr")) or provenance.data_hdr((in_stats or {}).get("range"))
+    rp.forced = pctx.overrides.get(nctx.uid) == "repair" if pctx.overrides else False
+    if not rp.forced and pctx.overrides:          # an override on the subgraph instance covers its inner nodes
+        key = nctx.uid
+        while ":" in key and not rp.forced:
+            key = key.rsplit(":", 1)[0]
+            rp.forced = pctx.overrides.get(key) == "repair"
+    rp.fp = rescue.fingerprint(rp.xs) if (refuse is None and rp.xs) else {}
+    return rp
+
+
+def _interrupt_types():
+    try:
+        import comfy.model_management as mm  # type: ignore
+        return (mm.InterruptProcessingException,)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _doc(anchor: str) -> Dict[str, Any]:
+    return {"kind": "open_doc", "anchor": anchor}
+
+
+async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_s: float, call_orig):
+    """Run gates 3-5, the strategy passes and the envelope. Returns (result, override or None). On any refusal or
+    failure the ORIGINAL ``res`` object is returned unchanged."""
+    _, outs, img_in, in_stats, vids, cls = plan
+    output = res[0]
+    p: Dict[int, Any] = {}
+    for i in outs:
+        if isinstance(output, (list, tuple)) and i < len(output) and isinstance(output[i], list) \
+                and len(output[i]) == 1 and detect.is_image_tensor(output[i][0]):
+            p[i] = output[i][0]
+    if not p:
+        return res, None
+    ct = nctx.class_type
+    out0 = detect.combine([detect.stats(t, f"{ct}|out:{i}") for i, t in p.items()], "8bit")
+    if out0 is None:
+        return res, None
+    v0, sev0, _r0 = records.verdict(in_stats, out0, rp.src, rp.in_hdr)
+    if v0 not in rescue.REPAIRABLE:
+        return res, None                           # nothing lost in pass 0: plain record, no repair
+
+    def skip(reason, msg=None, acts=None):
+        a = list(acts or []) + [_doc("rescue_skipped")]
+        return res, {"verdict": "rescue_skipped", "severity": sev0, "reason": reason,
+                     "message": msg or rescue.skip_message(reason), "actions": a, "rescue": None,
+                     "plain_verdict": v0}
+
+    if rp.refuse:
+        return skip(rp.refuse)
+    deep = (rp.src.get("bits") or 0) > 8 or rp.in_hdr
+    if not rp.forced and not deep:                 # gate 3: a global repair never runs on 8-bit / generated sources
+        r = "source_unknown" if (rp.src.get("kind") or "unknown") == "unknown" else "input_8bit"
+        return skip(r, acts=[{"kind": "set_override", "value": "repair"}] if r == "source_unknown" else None)
+    if not rescue.unchanged(rp.xs, rp.fp):
+        return skip("impure")                      # pass 0 changed its own input: a re-run would see other data
+    snap = pctx.snap
+    row, why = rescue.select(rp.entry, rp.values, rp.in_hdr, bool(snap.get("hdrRescue", True)))
+    if row is None:
+        if why == "hdr_off":
+            return skip("hdr_not_supported", rescue.skip_message("hdr_not_supported", hdr_off=True),
+                        [{"kind": "set_setting", "id": "c2c.precision.hdrRescue", "value": True}])
+        return skip(why)
+    sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
+    n_slices = 0
+    if sid == "R4":
+        _lo, hi = rescue._full_range(rp.xs.values())
+        n_slices = min(rescue.MAX_SLICES, int(math.ceil(hi))) if hi > 1.0 else 1
+    calls = rescue.calls_for(sid, n, rp.entry, n_slices)
+    max_x = float(snap.get("maxCostX", 6) or 6)
+    est = rescue.estimate_cost(ct, ckey, calls, rp.entry)
+    if est > max_x + 1e-9:
+        acts = []
+        need = int(math.ceil(est))
+        if need <= 32:
+            acts.append({"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need})
+        return skip("cost", rescue.skip_message("cost", est, max_x), acts)
+    mem = rescue.memory_gate(ct, sid, rp.xs, list(p.values()))
+    if mem:
+        return skip(mem)
+
+    k_pass = [0]
+
+    async def call(new_imgs):
+        ida = dict(rp.input_data_all)
+        for name, t in new_imgs.items():
+            ida[name] = [t]
+        k_pass[0] += 1
+        tok = PASS_INDEX.set(k_pass[0])
+        try:
+            r = await call_orig(ida)
+        finally:
+            PASS_INDEX.reset(tok)
+        out, ui, hs, pend = r
+        if pend or hs:
+            raise rescue.RescueFailed("a repair pass returned a pending task or a subgraph")
+        got = {}
+        for i in p:
+            v = out[i] if i < len(out) else None
+            got[i] = v[0] if isinstance(v, list) and len(v) == 1 else None
+        return got
+
+    t1 = time.perf_counter()
+    failed_why = None
+    try:
+        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call)
+    except _interrupt_types():
+        raise                                        # Stop / interrupt: never swallowed
+    except rescue.RescueFailed as exc:
+        rep, ncalls, failed_why = None, k_pass[0] + 1, str(exc)
+    except Exception as exc:  # noqa: BLE001 - a pass raised: plain result kept
+        _log_once(f"repair:{ct}", exc)
+        return skip("error")
+    t_rep = time.perf_counter() - t1
+    t0 = max(t0_s, 1e-4)
+    cost_x = round((t0 + t_rep) / t0, 2)
+    ceiling = rp.entry.ceiling.get(ckey)
+    info = {"strategy": sid, "calls": int(ncalls), "cost_x": cost_x, "ceiling_bits": ceiling,
+            "envelope_violations": 0, "ms": round(t_rep * 1000.0, 3)}
+    if sid == "R3":
+        info["n"] = n
+    viol = 0
+    if rep is not None:
+        eb = rescue.env_bias(sid, rp.entry)
+        for i in p:
+            vi, _mx = rescue.envelope(p[i], rep[i], eb, f"{ct}|env:{i}")
+            viol += vi
+        info["envelope_violations"] = viol
+    if rep is None or viol > 0:
+        rescue.veto(ct)
+        if failed_why:
+            log.info("[precision] repair %s on %s failed: %s", sid, ct, failed_why)
+        return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
+                     "message": rescue.FAILED_MESSAGE, "actions": [_doc("rescue_failed")], "rescue": info,
+                     "plain_verdict": v0}
+    rescue.learn(ct, ckey, int(ncalls), cost_x)
+    new_out = list(output)
+    for i, t in rep.items():
+        new_out[i] = [t.to(dtype=p[i].dtype)]
+    new_res = (new_out,) + tuple(res[1:])
+    return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
+                     "message": rescue.rescued_message(sid, ceiling, cost_x), "actions": [_doc("rescued")],
+                     "rescue": info, "plain_verdict": v0}
 
 
 def _late_update(pctx: PromptCtx, nctx: NodeCtx, cls, in_stats, out_stats, probed, srv, sid) -> None:
@@ -397,7 +591,7 @@ def _make_h3(orig):
             if nctx is None or str(unique_id) != nctx.uid:
                 return await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
         nctx.reached = True
-        plan = None
+        plan = rplan = None
         t_in = 0.0
         try:
             t0 = time.perf_counter()
@@ -412,13 +606,30 @@ def _make_h3(orig):
                 else:
                     in_stats, vids = _input_side(nctx.class_type, img_in, vid_in, input_data_all)
                     plan = ("detect", outs, img_in, in_stats, vids, cls)
+                    if outs and HOOKS["cache_salt"] and _node_mode(pctx, nctx.uid) == "repair":
+                        rplan = _repair_pre(pctx, nctx, cls, obj, input_data_all, img_in, in_stats, vids)
             t_in = (time.perf_counter() - t0) * 1000.0
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3-in:{nctx.class_type}", exc)
-            plan = None
+            plan = rplan = None
         tok = _IN_H3.set(True)
         try:
+            t_p0 = time.perf_counter()
             res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+            t_p0 = time.perf_counter() - t_p0
+            override = None
+            if plan is not None and rplan is not None:
+                out_, ui_, hs_, pend_ = res
+                if not pend_ and not hs_ and not ui_:
+                    async def call_orig(ida):
+                        return await orig(prompt_id, unique_id, obj, ida, *args, **kwargs)
+                    try:
+                        res, override = await _repair(pctx, nctx, plan, rplan, res, t_p0, call_orig)
+                    except _interrupt_types():
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - the plain result is kept
+                        _log_once(f"repair:{nctx.class_type}", exc)
+                        override = None
         finally:
             _IN_H3.reset(tok)
         if plan is None:
@@ -432,7 +643,7 @@ def _make_h3(orig):
                 _STASH[(pctx.prompt_id, nctx.uid)] = {"plan": plan, "t": t_in}
             elif not has_subgraph:
                 _, outs, img_in, in_stats, vids, cls_ = plan
-                _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, t_in, cls_)
+                _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, t_in, cls_, override=override)
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3:{nctx.class_type}", exc)
         return res
@@ -465,6 +676,40 @@ def _make_h4(orig):
     return get_output_from_returns
 
 
+def _salt(pctx: PromptCtx, dynprompt, node_id):
+    """Design 4.1: ``("__c2c_precision__", strategy ids, repairLevel, hdrRescue, maxCostX, registry_version)`` for a
+    node whose output repair may change under this prompt's snapshot; None otherwise (detect / off never salt)."""
+    if _node_mode(pctx, node_id) != "repair":
+        return None
+    if not dynprompt.has_node(node_id):
+        return None
+    node = dynprompt.get_node(node_id)
+    ids = rescue.salt_strategies(node.get("class_type"), node.get("inputs") or {})
+    if not ids:
+        return None
+    s = pctx.snap
+    return ("__c2c_precision__", ids, str(s.get("repairLevel")), bool(s.get("hdrRescue")),
+            float(s.get("maxCostX") or 0), registry.REGISTRY_VERSION)
+
+
+def _make_h5(orig):
+    @functools.wraps(orig, updated=())
+    async def get_immediate_node_signature(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs):
+        sig = await orig(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs)
+        pctx = _PROMPT.get()
+        if pctx is None:
+            return sig
+        try:
+            salt = _salt(pctx, dynprompt, node_id)
+            if salt is not None and isinstance(sig, list):
+                return sig + [salt]
+        except Exception as exc:  # noqa: BLE001
+            _log_once("H5", exc)
+        return sig
+    setattr(get_immediate_node_signature, MARK, True)
+    return get_immediate_node_signature
+
+
 # ── install / uninstall ───────────────────────────────────────────────────────────────────────────────────────
 def signature_ok(fn, expected) -> bool:
     try:
@@ -477,12 +722,22 @@ def signature_ok(fn, expected) -> bool:
 def _targets():
     import execution as ex  # type: ignore
     pe = getattr(ex, "PromptExecutor", None)
+    try:
+        from comfy_execution import caching as _caching  # type: ignore
+        ck = getattr(_caching, "CacheKeySetInputSignature", None)
+    except Exception:  # noqa: BLE001
+        ck = None
     return {
         "execute_async": (pe, "execute_async", _make_h1),
         "execute": (ex, "execute", _make_h2),
         "get_output_data": (ex, "get_output_data", _make_h3),
         "get_output_from_returns": (ex, "get_output_from_returns", _make_h4),
+        "cache_salt": (ck, "get_immediate_node_signature", _make_h5),
     }
+
+
+def _sync_repair_flag() -> None:
+    config.set_repair_hooks(HOOKS["execute_async"] and HOOKS["get_output_data"] and HOOKS["cache_salt"])
 
 
 def install() -> Dict[str, bool]:
@@ -499,7 +754,7 @@ def install() -> Dict[str, bool]:
         try:
             if owner is None:
                 continue
-            cur = getattr(owner, attr, None)
+            cur = owner.__dict__.get(attr) if isinstance(owner, type) else getattr(owner, attr, None)
             if cur is None:
                 log.warning("[precision] %s missing in core: hook %s skipped", attr, key)
                 continue
@@ -516,6 +771,7 @@ def install() -> Dict[str, bool]:
             HOOKS[key] = True
         except Exception as exc:  # noqa: BLE001
             _log_once(f"install:{key}", exc)
+    _sync_repair_flag()
     log.info("[precision] hooks: %s", {k: v for k, v in HOOKS.items()})
     return dict(HOOKS)
 
@@ -523,8 +779,9 @@ def install() -> Dict[str, bool]:
 def uninstall() -> None:
     """Restore an attribute only if its current value is the guard's own wrapper."""
     for key, (owner, attr, orig) in list(_ORIG.items()):
-        cur = getattr(owner, attr, None)
+        cur = owner.__dict__.get(attr) if isinstance(owner, type) else getattr(owner, attr, None)
         if cur is not None and getattr(cur, MARK, False) and getattr(cur, "__wrapped__", None) is orig:
             setattr(owner, attr, orig)
             HOOKS[key] = False
             _ORIG.pop(key, None)
+    _sync_repair_flag()

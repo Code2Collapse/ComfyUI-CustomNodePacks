@@ -8,7 +8,7 @@ the one user deny file; they never walk the filesystem.
 """
 from __future__ import annotations
 
-from . import advisor, config, hooks, records, registry
+from . import advisor, config, hooks, records, registry, rescue
 
 
 def _refuse(request, what):
@@ -25,8 +25,8 @@ def config_body():
 
 
 def registry_body():
-    """Contract 2 ``GET /registry``. ``allow`` is empty until S4 ships allow-list entries with evidence."""
-    return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": {},
+    """Contract 2 ``GET /registry``. ``allow`` = the S4 repair recipes (rescue.allow_body)."""
+    return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": rescue.allow_body(),
             "deny": registry.effective_deny(), "by_design": sorted(registry.BY_DESIGN), "io": advisor.io_body()}
 
 

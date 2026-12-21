@@ -1,7 +1,7 @@
 # Precision Guard (C2C)
 
 Precision Guard checks, node by node, where your images lose bit depth or HDR range. It does not change any image
-in `detect` mode. Turn it on in Settings > C2C > Colour management > "Precision guard" (`off` / `detect`).
+in `detect` mode. Turn it on in Settings > C2C > Colour management > "Precision guard" (`off` / `detect` / `repair`).
 Environment: `C2C_PRECISION=0` (or `off`) switches the guard off completely; `C2C_PRECISION=detect` forces detect.
 
 **Why it exists.** ComfyUI passes images between nodes as 32-bit float, so a 10/12/16-bit or HDR source keeps its
@@ -96,5 +96,48 @@ appears a moment later.
   1080p (measured on CPU).
 - Only outputs declared as `IMAGE` are checked, plus the loaders and savers the guard knows ("Precision guard: check
   loaders and savers" turns that part off).
-- Repair (re-running a node to recover bits) and a float lanczos resize are planned, opt-in and experimental; they
-  are not in this version.
+- Repair (below) is opt-in and **experimental**: it is measured on CPU only, not yet A/B-tested on real GPU
+  workflows. A float lanczos resize is planned and not in this version.
+
+## repair
+
+`repair` mode (experimental, off by default) re-runs a node on transformed copies of its input and combines the
+results, to recover what the node's 8-bit step or 0..1 clip removed. It only acts when all of these hold:
+
+- the mode is `repair` globally or on the node (right-click > Precision > Repair);
+- the node is on the repair list and its settings match the recipe: core Sharpen Image and Image Blend (`normal`
+  mode) for HDR inputs; Constrain Image for Video (custom-scripts); KJ Batch Uncrop;
+- something was really lost in the plain run, and (for the global mode) the source is deeper than 8 bits or HDR;
+- the predicted run time is within "Precision guard: max run-time multiplier" (default 6x) and memory is enough.
+
+Every repair is checked against the plain result on 4096 sampled pixels. If the check fails, the plain result is
+kept and that node type is not repaired again until the server restarts. With `off` or `detect` no image is ever
+changed. Measured (CPU, 1x64x1024 16-bit ramp, error against a float reference):
+
+| Node | Recipe | Plain | Repaired |
+|---|---|---|---|
+| Constrain Image for Video | `fast` / `balanced` / `max` | 6.8 bits | 8.0 / 9.9 / 11.1 bits |
+| KJ Batch Uncrop, `border_blending` 0 | bit-plane split | 7.0 bits | 15.0 bits |
+| KJ Batch Uncrop, `border_blending` 0.25 | `fast` / `balanced` / `max` | 7.0 bits | 8.0 / 10.0 / 12.0 bits |
+| Sharpen Image, HDR input (max 3.6) | affine range | 244 LSB RMSE (clipped) | 0.0004 LSB, HDR kept |
+| Image Blend `normal`, HDR input | affine range | 163 LSB RMSE (clipped) | 0.0 LSB, HDR kept |
+| KJ Batch Uncrop, HDR input | HDR slices | 244 LSB RMSE (clipped) | 0.58 LSB (8-bit precision), HDR kept |
+
+Cost on the same images: 1.4x (`fast`), about 4.5x (`balanced`), about 18x (`max`, so it is refused at the default
+6x limit), 2.6x (bit-plane split), 2.6-4x (affine range), 4.5x (HDR slices).
+
+## rescued
+
+The node was repaired; the badge shows about how many bits of precision the result keeps. Experimental.
+
+## rescue_skipped
+
+The node lost precision but was not repaired; the badge tooltip says why (the cost limit, memory, an 8-bit source,
+settings the recipe does not cover, or a node type that cannot be re-run safely) and offers the fix where there is
+one (raise the cost limit, switch HDR repair on, force repair on this node).
+
+## rescue_failed
+
+A repair was tried and its result did not match the plain result closely enough, so the plain result was kept and
+this node type is not repaired again until the server restarts. Strong sharpening of noisy HDR content can cause this
+(the affine recipe needs headroom it cannot find). Use `detect` on that node, or save the HDR before it as EXR.
