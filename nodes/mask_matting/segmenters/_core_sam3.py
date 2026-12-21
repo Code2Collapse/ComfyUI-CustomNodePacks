@@ -146,7 +146,8 @@ def _at_work(fn):
 class CoreSAM3:
     """One SAM 3 / 3.1 checkpoint loaded through core.
 
-    Words: the detector head finds every match above THRESHOLD (strongest first, at most MAX_OBJECTS), each mask
+    Words: the detector head finds every match above THRESHOLD, or above the caller's own threshold when detect() is
+    given one (L9.616; strongest first, at most MAX_OBJECTS), each mask
     refined by core's SAM decoder pass on the object's box (core's SAM3_Detect does the same, refine_iterations=2).
     Clicks and boxes: the SAM decoder, one object per box (the clicks go with every box), else one object from the
     clicks; REFINE passes feed the mask back with the same prompts. A decoder mask has no detector score, so its
@@ -226,24 +227,30 @@ class CoreSAM3:
 
     # ── one frame ──
     @_at_work
-    def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes) -> List[Dict[str, Any]]:
+    def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes,
+               threshold: Optional[float] = None) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
-        [{"mask": HxW float, "box": [x0, y0, x1, y1] px or None, "score": float}]."""
+        [{"mask": HxW float, "box": [x0, y0, x1, y1] px or None, "score": float}].
+        threshold (L9.616): the word matches' score cut (sigmoid probability, kept when above it); None = THRESHOLD
+        (0.5, core SAM3_Detect's default). Clicks / boxes are not filtered by it."""
         H, W = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
         words = self._encode(text) if text else None                 # the text encoder first: it is a separate model
         net, frame, image_hwc, device, dtype = self._prepare(frame_hwc)
         if words is not None:
-            return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype)
+            thr = self.THRESHOLD if threshold is None else float(threshold)
+            return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype, thr)
         return self._segment_prompts(net, frame, pos, neg, boxes, H, W, device, dtype)
 
-    def _detect_words(self, net, frame, image_hwc, words, H, W, device, dtype) -> List[Dict[str, Any]]:
+    def _detect_words(self, net, frame, image_hwc, words, H, W, device, dtype,
+                      threshold: Optional[float] = None) -> List[Dict[str, Any]]:
+        thr = self.THRESHOLD if threshold is None else float(threshold)
         emb, att = words
         emb = emb.to(device=device, dtype=dtype)
         att = att.to(device) if att is not None else torch.ones(emb.shape[0], emb.shape[1], dtype=torch.int64,
                                                                    device=device)
-        res = net(frame, text_embeddings=emb, text_mask=att, boxes=None, threshold=self.THRESHOLD, orig_size=(H, W))
-        probs = res["scores"][0].float().sigmoid()
-        keep = probs > self.THRESHOLD
+        res = net(frame, text_embeddings=emb, text_mask=att, boxes=None, threshold=thr, orig_size=(H, W))
+        probs = res["scores"][0].float().sigmoid()       # core returns every query's logit; the cut is the caller's
+        keep = probs > thr
         kept_boxes, kept_scores, kept_masks = res["boxes"][0][keep].float().cpu(), probs[keep].cpu(), res["masks"][0][keep]
         try:
             from comfy_extras.nodes_sam3 import _refine_mask       # core's own refinement (run time, not copied)
