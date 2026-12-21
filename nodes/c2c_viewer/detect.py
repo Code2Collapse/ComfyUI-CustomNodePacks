@@ -172,13 +172,29 @@ def _busy() -> bool:
     return _runs > 0 or any(getattr(d, "busy", False) for d in list(_loaded.values()))
 
 
+def _guard_can_release(d) -> bool:
+    if isinstance(d, _core.CoreSAM3):           # the matte's shared handle: its own rules (busy / pinned / loading)
+        return _core.guard_can_release(d)
+    return True
+
+
+def _guard_loaded() -> bool:
+    return not _busy() and any(_guard_can_release(d) for d in list(_loaded.values()))
+
+
 def _release() -> None:
+    """For the memory guard. A CoreSAM3 entry is the SAME handle the matte holds (_default_factory returns
+    _core.get(...)): a plain unload() here would undo the guard's reload-on-read and unload a pinned handle
+    (L9.620 round 3), so it goes through _core.guard_release_handle instead."""
     if _busy():
         return
     with _lock:
         for d in _loaded.values():
             try:
-                d.unload()
+                if isinstance(d, _core.CoreSAM3):
+                    _core.guard_release_handle(d)
+                else:
+                    d.unload()
             except Exception:  # noqa: BLE001
                 pass
         _loaded.clear()
@@ -188,19 +204,22 @@ def get_detector(tag: str, path: str):
     with _lock:
         det = _loaded.get(path)
         # the core handle is shared with the matte (L7.125): when the matte released it, load it again
-        if det is not None and not (isinstance(det, _core.CoreSAM3) and det.model is None):
+        if det is not None and not (isinstance(det, _core.CoreSAM3) and not det.loaded):
             return det
     det = DETECTOR_FACTORY(tag, path)
     with _lock:
         for other in list(_loaded):                     # one detection model in memory at a time
+            old = _loaded.pop(other)
+            if old is det:                              # the shared core handle came back: keep it (L9.620)
+                continue
             try:
-                _loaded.pop(other).unload()
+                old.unload()
             except Exception:  # noqa: BLE001
                 pass
         _loaded[path] = det
     try:
         from .._c2c_memguard import register
-        register("c2c_viewer_detect", _release, lambda: bool(_loaded) and not _busy())
+        register("c2c_viewer_detect", _release, _guard_loaded)
     except Exception:  # noqa: BLE001
         pass
     return det
