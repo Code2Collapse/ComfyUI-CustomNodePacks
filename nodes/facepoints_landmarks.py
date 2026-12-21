@@ -466,6 +466,16 @@ def preview_mode():
         _PREVIEW.active = prev
 
 
+class _NullBar:
+    """Progress bar stand-in for the live preview (L9.603 B1)."""
+
+    def update_absolute(self, *_a, **_k) -> None:
+        pass
+
+    def update(self, *_a, **_k) -> None:
+        pass
+
+
 def _check_interrupt():
     """ComfyUI's interrupt check, skipped for the live preview (preview_mode)."""
     if not getattr(_PREVIEW, "active", False):
@@ -1153,6 +1163,14 @@ class FacepointsLandmarksC2C:
         import comfy.model_management as mm
         import comfy.utils
 
+        # L9.613 (as L9.611 / L9.612): the head / hair refine (facepoints_controls.refine_head, cv2.grabCut) seeds its
+        # colour GMMs by k-means on OpenCV's shared theRNG(); reset it once per run so an identical re-run equals the
+        # first run. Inline, not mask_matting._classic.reset_cv_rng: this node does not import the MaskOps package.
+        try:
+            import cv2 as _cv2_rng
+            _cv2_rng.setRNGSeed(0)
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         from . import facepoints_controls as FC
         from ._download_policy import allow_downloads, model_status
         from .facepoints_engine import box_of_points, square_box
@@ -1183,7 +1201,9 @@ class FacepointsLandmarksC2C:
             else:
                 _FP_SKIPPED.pop(str(_unique_id), None)
 
-        pbar = comfy.utils.ProgressBar(frames)
+        # L9.603 B1: the live-preview route runs outside any prompt - core's progress hook then reads a missing
+        # PromptServer.last_prompt_id (500 on a fresh server) or reports under the last prompt's id. No bar there.
+        pbar = _NullBar() if getattr(_PREVIEW, "active", False) else comfy.utils.ProgressBar(frames)
         pose, js_frames = [], []
         status = ""
         tracks: List = []

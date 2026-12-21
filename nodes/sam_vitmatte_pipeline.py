@@ -265,6 +265,13 @@ class SAMViTMattePipelineMEC:
             not isinstance(trimap, torch.Tensor) or trimap.ndim not in (2, 3)
         ):
             raise ValueError("SAMViTMattePipelineMEC trimap expects MASK [H,W] or [B,H,W]")
+        # L9.613 (as L9.611 / L9.612): the model-free GrabCut path seeds its colour GMMs by k-means on OpenCV's shared
+        # theRNG(); reset it once per run so an identical re-run equals the first run (fresh-thread state).
+        try:
+            from .mask_matting._classic import reset_cv_rng
+            reset_cv_rng()
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
 
         with torch.no_grad():
             return self._execute_impl(
