@@ -6,7 +6,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { measureRootContent, installResizeFloor } from "./c2c_ui/index.js";
-import { setHidden } from "./_widget_visibility.js";
+import { setHidden, vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
 import { relayoutNode } from "./_c2c_node_layout.js";
 import {
     MARGIN,
@@ -370,11 +370,21 @@ function mountLoaderWidget(node, cfg) {
         debounceTimer = setTimeout(() => refresh(), DEBOUNCE_MS);
     };
 
-    const nodeWidth = () => node.size?.[0] || 340;
+    const nodeWidth = () => Math.max(280, Math.min(1200, node.size?.[0] || 340));
     const getReserved = (w) => reservedHeight(w || nodeWidth(), cfg.hasPreview, aspect, ui);
     const fitNode = () => requestAnimationFrame(() => {
+        if (!node.graph) return;
         if (node.__c2cCard && !node.__c2cCard.disposed) {
             try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+        }
+        if (vueNodesActive()) {
+            // In Nodes 2.0, heal any previously bloated saved height (>1400px) before fitting
+            const need = node.computeSize?.();
+            if (need && node.size?.[1] > Math.max(1400, need[1] + 240)) {
+                node.setSize?.([node.size[0], need[1]]);
+            }
+            vueFitNodeHeight(node);
+            return;
         }
         const need = node.computeSize?.();
         if (!need || !node.setSize) return;
@@ -385,10 +395,12 @@ function mountLoaderWidget(node, cfg) {
         serialize: false,
         margin: MARGIN,
         getMinHeight: () => getReserved(nodeWidth()),
+        getMaxHeight: () => getReserved(nodeWidth()),
     });
     // A28: LiteGraph's computeSize passes the node's MINIMUM content width, core's arrange the real one; a
     // width-derived height measured at the smaller width left the node ~120 px taller than computeSize (measured)
     widgetRef.computeSize = (w) => [w, getReserved(Math.max(w || 0, nodeWidth()))];
+    widgetRef.computeLayoutSize = undefined;   // Nodes 2.0: fixed height, never flex-grow into runaway spare height
     if (player) holdPlayerWidth(node, player);          // the transport on ONE line (L9.52)
     if (cfg.hideCorePreview) muteCorePreviewSize(node);
     tagDomWidget(widgetRef);       // Nodes 2.0 inside a new subgraph shows a stale copy; _vue_dom_rebind swaps ours in
@@ -764,8 +776,12 @@ function hideCorePreview(node) {
         if (node.__c2cCard && !node.__c2cCard.disposed) {
             try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
         }
-        const need = node.computeSize?.();
-        if (need) node.setSize([node.size[0], need[1]]);
+        if (vueNodesActive()) {
+            vueFitNodeHeight(node);
+        } else {
+            const need = node.computeSize?.();
+            if (need) node.setSize([node.size[0], need[1]]);
+        }
         node.setDirtyCanvas?.(true, true);
     }
     return true;
@@ -881,7 +897,21 @@ if (!globalThis.__c2cVideoLoadersExt) {
             const onConfigure = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function (...args) {
                 this._c2cColourConfigured = true;              // saved data: no new-node colour default
-                return onConfigure?.apply(this, args);
+                const r = onConfigure?.apply(this, args);
+                // Self-heal workflows that previously saved a runaway bloated height (e.g. 11,000+ px)
+                setTimeout(() => {
+                    if (!this.graph) return;
+                    if (this.__c2cCard && !this.__c2cCard.disposed) {
+                        try { this.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+                    }
+                    const need = this.computeSize?.();
+                    if (need && this.size?.[1] > Math.max(1200, need[1] + 200)) {
+                        this.setSize?.([this.size[0], need[1]]);
+                        if (vueNodesActive()) vueFitNodeHeight(this);
+                        this.setDirtyCanvas?.(true, true);
+                    }
+                }, 120);
+                return r;
             };
         },
     });
