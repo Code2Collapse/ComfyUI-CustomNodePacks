@@ -66,6 +66,55 @@ _RELEASE_URL = "https://github.com/PeterL1n/BackgroundMattingV2/releases/tag/v1.
 _RECOMMENDED_FILE = "torchscript_resnet50_fp32.pth"
 
 
+# L9.625: the scripted MattingRefine asserts H and W are divisible by 4, and with its default
+# refine_mode="sampling" it asks topk for refine_sample_pixels // 16 patches of the (H/4) x (W/4) refine
+# grid, which fails ("selected index k out of range") on frames below ~80k pixels.
+_SIZE_MULTIPLE = 4
+
+
+def _pad_to_multiple(t: torch.Tensor, mult: int = _SIZE_MULTIPLE) -> torch.Tensor:
+    """Replicate-pad a (B,C,H,W) tensor on the bottom/right to the next multiple of ``mult``."""
+    H, W = int(t.shape[-2]), int(t.shape[-1])
+    ph, pw = (-H) % mult, (-W) % mult
+    if ph == 0 and pw == 0:
+        return t
+    return F.pad(t, (0, pw, 0, ph), mode="replicate")
+
+
+def _refine_overrides(model, H: int, W: int) -> dict:
+    """Attribute values that keep sampling refinement inside the refine grid of an HxW (already /4) frame.
+
+    Empty when the model has no such attributes or the defaults already fit, so valid frames run untouched.
+    """
+    try:
+        mode = getattr(model, "refine_mode")
+        pixels = int(getattr(model, "refine_sample_pixels"))
+    except Exception:
+        return {}
+    if mode != "sampling":
+        return {}
+    grid = (H // 4) * (W // 4)
+    if pixels // 16 <= grid:
+        return {}
+    return {"refine_sample_pixels": 16 * grid}
+
+
+def _call_with_overrides(model, overrides: dict, *args):
+    """Run ``model(*args)`` with ``overrides`` set as attributes, restoring the old values afterwards."""
+    saved = {}
+    try:
+        for k, v in overrides.items():
+            saved[k] = getattr(model, k)
+            setattr(model, k, v)
+        return model(*args)
+    finally:
+        for k, v in saved.items():
+            try:
+                setattr(model, k, v)
+            except Exception:  # pragma: no cover - restoring a value we just read
+                logger.warning("[bgmattingv2] could not restore %s", k)
+
+
 def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.Tensor:
     """Approximate background plate by Gaussian-blurring under the matte.
 
@@ -185,9 +234,17 @@ class BGMattingV2Matter(BaseMatter):
             outs = []
             with torch.no_grad():
                 for i in interruptible_range(B, label="bgmv2"):
-                    src = x[i:i + 1]
-                    bg = bgr[i:i + 1]
-                    res = self._model(src, bg)
+                    src = _pad_to_multiple(x[i:i + 1])
+                    bg = _pad_to_multiple(bgr[i:i + 1])
+                    Hp, Wp = int(src.shape[-2]), int(src.shape[-1])
+                    overrides = _refine_overrides(self._model, Hp, Wp)
+                    try:
+                        res = _call_with_overrides(self._model, overrides, src, bg)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"BackgroundMattingV2 could not matte a {W}x{H} frame (run as {Wp}x{Hp}): {exc}. "
+                            f"Very small or unusual frame sizes can fail inside the model; upscale the frame "
+                            f"(and its background plate) to at least 256x256, or pick another matter.") from exc
                     # Repo returns (pha, fgr, err, ref) at coarse, plus a
                     # refined pha. Pick whichever pha is present.
                     if isinstance(res, (list, tuple)):
@@ -201,7 +258,7 @@ class BGMattingV2Matter(BaseMatter):
                             pha = res[0]
                     else:
                         pha = res
-                    outs.append(pha[0, 0].float().cpu())
+                    outs.append(pha[0, 0, :H, :W].float().cpu())
             alpha = torch.stack(outs, 0).clamp(0, 1)
             return {"alpha": alpha,
                     "info": {"backend": "bgmattingv2",
