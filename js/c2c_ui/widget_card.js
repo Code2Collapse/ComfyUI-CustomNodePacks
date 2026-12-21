@@ -316,7 +316,7 @@ const isLinked = (node, name) => {
     const L = node.graph?.links;
     if (L) {
         const l = typeof L.get === "function" ? L.get(s.link) : L[s.link];
-        if (l) return true;
+        return Boolean(l);
     }
     return true;
 };
@@ -1255,15 +1255,44 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             } catch (_e) { /* cosmetic */ }
         });
     }));
-    undo.push(chain(node, "onConnectionsChange", () => {
+    const onConn = () => {
         syncAllManagedHide();
         refreshSoon();
+    };
+    const ensureConnHook = () => {
+        if (state.disposed) return;
+        if (node.onConnectionsChange && node.onConnectionsChange.__c2cCardConn === state) return;
+        const wrapped = function (...a) {
+            const r = prev?.apply(this, a);
+            onConn();
+            return r;
+        };
+        const prev = node.onConnectionsChange;
+        wrapped.__c2cCardConn = state;
+        node.onConnectionsChange = wrapped;
+        undo.push(() => { if (node.onConnectionsChange === wrapped) node.onConnectionsChange = prev; });
+    };
+    ensureConnHook();
+    // L9.603 D1: Convert to Subgraph replaces node.onConnectionsChange on the cloned node AFTER mount.
+    // Re-attach on onAdded / microtask AND listen on node.graph.onNodeConnectionChange so wiring always locks/unlocks.
+    queueMicrotask(ensureConnHook);
+    undo.push(chain(node, "onAdded", (g) => {
+        ensureConnHook();
+        if (g && !state._graphConnHooked) {
+            state._graphConnHooked = true;
+            undo.push(chain(g, "onNodeConnectionChange", (changedNode) => {
+                if (!changedNode || changedNode === node) onConn();
+            }));
+        }
     }));
-    if (typeof node.disconnectInput === "function") {
-        undo.push(chain(node, "disconnectInput", () => {
-            syncAllManagedHide();
-            refreshSoon();
+    if (node.graph && !state._graphConnHooked) {
+        state._graphConnHooked = true;
+        undo.push(chain(node.graph, "onNodeConnectionChange", (changedNode) => {
+            if (!changedNode || changedNode === node) onConn();
         }));
+    }
+    if (typeof node.disconnectInput === "function") {
+        undo.push(chain(node, "disconnectInput", onConn));
     }
     undo.push(chain(node, "onSerialize", (o) => {
         if (!Array.isArray(node.inputs) || !Array.isArray(o?.inputs)) return;
