@@ -221,10 +221,14 @@ app.registerExtension({
             try {
                 const named = info?.[NAMED_KEY];
                 if (named && typeof named === "object" && !Array.isArray(named)) {
-                    const effDefaults = (isVfxComp && !("feather_mode" in named))
+                    const hadFeather = Array.isArray(named.__c2c_names)
+                        ? named.__c2c_names.includes("feather_mode")
+                        : ("feather_mode" in named);
+                    const isLegacyX11 = isVfxComp && !hadFeather;
+                    const effDefaults = isLegacyX11
                         ? { ...defaults, feather_mode: "outward_classic" }
                         : defaults;
-                    if (isVfxComp && !("feather_mode" in named)) x11Classic = true;
+                    if (isLegacyX11) x11Classic = true;
                     guarded = repairByName(this, named, effDefaults);
                     if (x11Classic) {
                         const fw = this.widgets?.find((w) => w?.name === "feather_mode");
