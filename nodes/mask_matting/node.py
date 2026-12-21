@@ -46,6 +46,7 @@ from . import _four_step              # 2026-12-14 Neon 4-step spec: protect pas
 from . import _cleanup                # L9.547 S2: anti-speck stack (min_blob_px / keep_largest_n / max_hole_px)
 from . import _antibleed              # L9.547 S3: anti-bleed stack (temporal_median / edge_snap / chroma_guard)
 from . import _parts_sapiens2         # L9.560: Sapiens2 body-part ID layers (part_alphas / part_names, opt-in)
+from . import _clean_plate            # L9.577: auto clean plate for BGMv2 (opt-in, appended inputs + output)
 
 #: L9.462 slice 1: MaskOpsMEC bidirectional_merge (same tuple as _onyx_pipeline.BIDIR_MERGE_CHOICES; kept here so
 #: the node module does not import the pipeline at load time)
@@ -1077,7 +1078,9 @@ def _with_sections(spec):
 
 
 def _plate_like(plate, img_bhwc):
-    """A clean plate as [B,H,W,3] like the image: first frame broadcast if it has one, resized if the size differs."""
+    """A clean plate like the image, resized if the size differs: [1,H,W,3] when one frame serves every frame (the
+    first frame when the plate has fewer frames than the clip), [B,H,W,3] when it is per frame. L9.577 D1: the one
+    frame is no longer expanded to B copies (the BGMv2 backend reads plate frame min(i, n - 1)); values unchanged."""
     bg = plate if plate.ndim == 4 else plate.unsqueeze(0)
     bg = bg[..., :3].to(device=img_bhwc.device, dtype=img_bhwc.dtype)
     B, H, W = img_bhwc.shape[:3]
@@ -1085,7 +1088,7 @@ def _plate_like(plate, img_bhwc):
         bg = torch.nn.functional.interpolate(bg.permute(0, 3, 1, 2), size=(H, W), mode="bilinear",
                                              align_corners=False).permute(0, 2, 3, 1)
     if bg.shape[0] != B:
-        bg = bg[:1].expand(B, -1, -1, -1) if bg.shape[0] == 1 or bg.shape[0] < B else bg[:B]
+        bg = bg[:1] if bg.shape[0] == 1 or bg.shape[0] < B else bg[:B]
     return bg.contiguous()
 
 
@@ -1223,6 +1226,17 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
         if _cp_set and not (onyx and bool(L.get("colour_band_matte"))):          # L9.602
             notes.append(f"{', '.join(_cp_set)} not used: they shape the colour band matte, which runs with "
                          "colour_band_matte on and pipeline = onyx.")
+        _acp_mode = str(L.get("auto_clean_plate") or "off")                      # L9.577: only when not off
+        if _acp_mode != "off":
+            _native = str(L.get("backend") or _engines.NATIVE) == _engines.NATIVE
+            _bgm = _strip_badge(_normalize_legacy_choice("matter", L.get("matter"))) == "bgmattingv2"
+            if L.get("background_plate") is not None and _native and not onyx and _bgm:
+                notes.append("auto_clean_plate not used: background_plate is wired, and a user plate always wins. "
+                             "Unwire it to use the auto plate, or set auto_clean_plate = off.")
+            elif not _native or onyx or not _bgm:
+                notes.append("auto_clean_plate does nothing here: v1 works with pipeline = cascade (legacy) and "
+                             "matter = bgmattingv2 only (ONYX plate is the planned next step). Switch both, or set "
+                             "auto_clean_plate = off.")
         sf = int(L.get("start_frame") or 0)
         if B > 1 and sf >= B:
             notes.append(f"start_frame {sf} is past the last frame ({B - 1}): it is clamped to frame {B - 1}, so a "
@@ -1332,7 +1346,8 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       + ("hard_edge_band", "colour_band_matte") \
                       + _parts_sapiens2.ALL_NAMES \
                       + ("sapiens_pipeline", "sapiens_op") \
-                      + COLOUR_PARTS_NAMES   # + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + COLOUR_PARTS_NAMES \
+                      + _clean_plate.NAMES   # + L9.577; + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1392,6 +1407,8 @@ class MaskOpsMEC:
         "IMAGE", "IMAGE", "MASK",
         # 2026-12-17: appended last, the first 28 never move (tracked ornament/holdout cuts for latent protection)
         "MASK",
+        # L9.577 (O1, owner 2026-12-21): appended last, the first 29 never move
+        "IMAGE",
     )
     RETURN_NAMES = (
         "mask", "alpha", "preview", "trimap", "bbox", "bbox_json", "score", "info",
@@ -1406,6 +1423,7 @@ class MaskOpsMEC:
         "part_alphas", "part_names",
         "normals", "pointmap", "depth",
         "cut_mask",
+        "clean_plate",
     )
     OUTPUT_TOOLTIPS = (
         "Coarse mask from the segmenter (B,H,W).",
@@ -1448,6 +1466,8 @@ class MaskOpsMEC:
         "frame without a pointmap.",
         "Tracked union of all subtracted cut objects / Protect holdouts (B,H,W 32-bit float). Wire straight into "
         "LatentMaskOpsC2C.protect_mask or MiniMaxH3_SetAVNoiseMask.protect_mask so subtracted ornaments never bleed in latent space.",
+        "Experimental (auto_clean_plate): the clean plate built from the clip (1 frame, source colours, 0..1). One "
+        "black frame at the image size when auto_clean_plate is off, refused or skipped (info.clean_plate says why).",
     )
 
     @classmethod
@@ -1705,10 +1725,12 @@ class MaskOpsMEC:
                 # L9.39: the clean plate BackgroundMattingV2 is built for (it synthesised one from a blurred,
                 # masked copy of the shot otherwise). A socket, appended last: saved links keep their slots.
                 "background_plate": ("IMAGE", {"tooltip":
-                    "matter = bgmattingv2 only: the same shot WITHOUT the subject (a clean plate). One frame serves "
-                    "every frame; a plate batch as long as the clip is used frame by frame; a different size is "
-                    "resized to the image. Not connected: a plate is synthesised from the coarse mask, which is "
-                    "much less accurate."}),
+                    "cascade pipeline + matter = bgmattingv2 only (ONYX does not read it yet): the same shot WITHOUT "
+                    "the subject (a clean plate). One frame serves every frame; a plate batch as long as the clip is "
+                    "used frame by frame (and trimmed with the viewer's preview window); a batch of any other length "
+                    "uses its first frame (info warns). A different size is resized to the image; with a pre-key "
+                    "grade on, the plate is graded like the clip. Not connected: a plate is synthesised from the "
+                    "coarse mask, which is much less accurate (or built from the clip: auto_clean_plate)."}),
                 # L7.114: the viewer's selection, APPENDED last (old saves keep their widget order). Empty = the
                 # node runs as it always did. The viewer hides this row; with C2C_VIEWER=0 it is a plain text box.
                 "picks": ("STRING", {
@@ -1895,6 +1917,8 @@ class MaskOpsMEC:
                                "band, everywhere (times each part's strength). 1 = as before, 0 = the matter's "
                                "alpha (same as colour_band_matte off).",
                 }),
+                # L9.577: auto clean plate (appended LAST; off = bit-identical outputs, no info key)
+                **_clean_plate.appended_inputs(),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -2016,7 +2040,9 @@ class MaskOpsMEC:
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
                 cryptomatte_path="", geometry_layers="off", geometry_model="0.4b",
                 sapiens_pipeline="post_filter", sapiens_op="keep_only",
-                colour_parts="", colour_band_strength=1.0):
+                colour_parts="", colour_band_strength=1.0,
+                auto_clean_plate="off", clean_plate_samples=32, clean_plate_margin_px=0,
+                clean_plate_fill="telea"):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -2034,7 +2060,14 @@ class MaskOpsMEC:
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
             + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op") \
-            + COLOUR_PARTS_NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call
+            + COLOUR_PARTS_NAMES \
+            + _clean_plate.NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call; L9.577
+        # L9.577: the auto clean plate options (None = off: never entered, no info / cache key); read via self._acp
+        self._acp = None
+        self._acp_runs = []
+        self._acp_window = None
+        self._acp = _clean_plate.options(auto_clean_plate, clean_plate_samples, clean_plate_margin_px,
+                                         clean_plate_fill)
         _sap_pipe = str(sapiens_pipeline or "post_filter").strip().lower()
         if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
             _sap_pipe = "post_filter"
@@ -2050,6 +2083,13 @@ class MaskOpsMEC:
             _parts_sapiens2.check_geometry_args(geometry_layers, geometry_model, cryptomatte_path or "")
         # L9.535: the graded copy for pass 1 / 2 segmenters + pass 3 matter (read in _execute_impl); "off" = None
         _pg, _pg_info = _pre_grade.apply(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain, pre_saturation)
+        # L9.577 (N9, D5): the same grade as a pointwise function (the auto plate and a wired plate are graded per
+        # frame in the BGMv2 backend); None when the grade is off. Built only when someone reads it (no extra cost
+        # at defaults).
+        self._pre_grade_fn = None
+        if _pg is not None and (self._acp is not None or background_plate is not None):
+            self._pre_grade_fn, _ = _pre_grade.make_grade(image, pre_grade_mode, pre_lift, pre_gamma, pre_gain,
+                                                          pre_saturation)
         if _pg_info is not None and str(backend) != _engines.NATIVE:
             _pg_info["note"] = f"backend {backend} runs its own node on the original plate: pre-key grade not used"
         self._pre_graded = _pg
@@ -2262,6 +2302,8 @@ class MaskOpsMEC:
             # L9.535 / L9.547: the graded copy never outlives a run that fails (pass 1, refine or smooth)
             self._pre_graded = None
             self._pre_grade_sig = None
+            self._pre_grade_fn = None
+            self._acp_runs = []
             _dropped = [n_ for n_ in _anc_notes if "skipped" in n_ and "anchor on frame" in n_]
             if _dropped and isinstance(exc, ValueError) and str(exc).startswith("No prompts found"):
                 # L9.547 owner triage #2 (gpu96 rerun i4): the dropped anchor WAS the only prompt - say that, with
@@ -2280,6 +2322,7 @@ class MaskOpsMEC:
         finally:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
+            self._pre_grade_fn = None
             self._run_rng = self._run_image = self._run_rebuild = None
         four = dict(four, edge_mode=edge_mode)            # L9.590: read by _hard_rebinarise
         _parts = dict(part_layers=("off" if _sap_pipe != "post_filter" else part_layers),
@@ -2351,8 +2394,48 @@ class MaskOpsMEC:
             out = _with_info_key(out, "sapiens_pipeline", _sap_pipe_info)
         if self._colour_band:                         # L9.602: GET /c2c/maskops/colour_parts (Neon's chips)
             _remember_colour_parts(unique_id, out)
+        out, clean_plate = self._clean_plate_output(out, image, unique_id, dict(
+            backend=backend, pipeline=pipeline, matter=matter, background_plate=background_plate))
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
-                             part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float())
+                             part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float(),
+                             clean_plate)
+
+    def _clean_plate_output(self, out, image, unique_id, args):
+        """L9.577 O1 output (index 29) + info.clean_plate. Off: a 1xHxWx3 float32 zero image (the geo_n rule) and
+        ``out`` unchanged. On: the plate built by the run (or restored from the stage cache), else zeros and a
+        'skipped' info naming why nothing read it."""
+        if isinstance(image, torch.Tensor) and image.ndim == 4:
+            zeros = torch.zeros((1, int(image.shape[1]), int(image.shape[2]), 3), dtype=torch.float32)
+        else:
+            zeros = torch.zeros(1, 64, 64, 3, dtype=torch.float32)
+        runs = list(getattr(self, "_acp_runs", None) or [])
+        self._acp_runs = []
+        opts = getattr(self, "_acp", None)
+        if opts is None:
+            return out, zeros
+        if not runs:
+            if str(args.get("backend") or _engines.NATIVE) != _engines.NATIVE:
+                why = "backend is not native"
+            elif str(args.get("pipeline", "")).strip().lower() == "onyx":
+                why = "pipeline onyx (v1.2)"
+            elif _strip_badge(_normalize_legacy_choice("matter", args.get("matter"))) != "bgmattingv2":
+                why = "matter is not bgmattingv2"
+            elif args.get("background_plate") is not None:
+                why = "user plate wired"
+            else:
+                why = "matter is not bgmattingv2"
+            info = _clean_plate.skipped_info(opts, why)
+            _clean_plate.remember(unique_id, info, None)
+            return _with_info_key(out, "clean_plate", info), zeros
+        first = runs[0]
+        info = dict(first["info"])
+        if len(runs) > 1:                             # keyframe segments: one plate each (O2); the first is output
+            info["segments"] = [r["info"] for r in runs]
+        _clean_plate.remember(unique_id, info, first.get("previews"))
+        plate = first.get("plate")
+        if isinstance(plate, torch.Tensor) and tuple(plate.shape[1:3]) == tuple(zeros.shape[1:3]):
+            zeros = plate.clamp(0.0, 1.0).float().cpu()
+        return _with_info_key(out, "clean_plate", info), zeros
 
     def _interface_band(self, out, band_px, feather):
         """L9.536: (interface_band [B,H,W], info or None). Zeros like alpha when band_px = 0 / no Protect pass."""
@@ -2686,6 +2769,11 @@ class MaskOpsMEC:
             for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
                 args[name] = _picks.slice_frames(args.get(name), start, stop, B)
             _pg = _picks.slice_frames(_pg, start, stop, B)
+            # L9.577 D6 (owner 2026-12-21: fixed by default): a per-frame plate as long as the clip is trimmed like
+            # the image (a 1-frame plate, or any other length, is left as is)
+            _bp = args.get("background_plate")
+            if isinstance(_bp, torch.Tensor) and _bp.ndim == 4 and int(_bp.shape[0]) == B:
+                args["background_plate"] = _picks.slice_frames(_bp, start, stop, B)
             args["start_frame"] = max(0, int(args["start_frame"]) - start)
             if int(args["end_frame"]) >= 0:
                 args["end_frame"] = max(0, int(args["end_frame"]) - start)
@@ -2853,6 +2941,7 @@ class MaskOpsMEC:
             viewer["seed_edits"] = _seed_e
         edit = (lambda o: o) if _segment else (lambda o: _apply_pick_edits(o, pr, args["image"]))
         self._pre_graded = _pg
+        self._acp_window = (int(start), int(stop))       # L9.577: info.clean_plate.segment (clip frames)
         try:
             if lead_plate is None:
                 return edit(self._execute_main(**args, picks="", _viewer=viewer))
@@ -2943,6 +3032,9 @@ class MaskOpsMEC:
                 band_scale=1.0, matte_tile=1024, temporal_stabilise=True,
                 matte_overlap=64, matte_tile_batch=4, split_masks=True, background_plate=None, _viewer=None):
         _plate_note = _multi_note = ""          # L9.39: what info says about the plate / per-object matting
+        _plate_warn = ""                        # L9.577 D3: a plate batch shorter than the clip (info warning)
+        _acp_res = None                         # L9.577: the auto clean plate of this run (PlateResult)
+        _acp_cached = None                      # L9.577: the same, restored from the stage cache
         _mask_notes: list = []                  # L9.261: holdout / core masks resized to the matte (never dropped)
 
         def _fit_mask(m, hw, what):
@@ -3839,7 +3931,8 @@ class MaskOpsMEC:
                         external_trimap=external_trimap, matte_tile=matte_tile, matte_overlap=matte_overlap,
                         matte_tile_batch=matte_tile_batch, memory_size=memory_size, auto_download=auto_download,
                         precision=precision, attention=attention, offload=offload,
-                        background_plate=background_plate).items()})      # L9.39: a new plate re-mattes
+                        background_plate=background_plate,
+                        **(dict(getattr(self, "_acp", None) or {}))).items()})      # L9.39 / L9.577 (only when on)
                     _s2 = _cache.get(_k2)
                 if _s2 is None:
                     # Trimap
@@ -3906,6 +3999,42 @@ class MaskOpsMEC:
                         if mat_key == "bgmattingv2" and background_plate is not None:
                             _vit_kw["background"] = _plate_like(background_plate, img_bhwc)
                             _plate_note = "user plate"
+                            _pfn = getattr(self, "_pre_grade_fn", None)
+                            if key_bhwc is not img_bhwc and _pfn is not None:
+                                # L9.577 D5 (owner 2026-12-21: fixed by default): BGMv2 differences the graded clip,
+                                # so the plate is graded with the clip's own grade (per frame in the backend)
+                                _vit_kw["background_grade"] = _pfn
+                                _plate_note = "user plate (pre-graded like the clip)"
+                            _nbp = int(background_plate.shape[0]) if background_plate.ndim == 4 else 1
+                            if 1 < _nbp < B:                             # L9.577 D3 (O7): said, not an error
+                                _plate_warn = (f"background_plate has {_nbp} frames but the clip has {B}: only its "
+                                               "first frame is used. Give one frame, or one per clip frame.")
+                        elif mat_key == "bgmattingv2" and getattr(self, "_acp", None):
+                            # L9.577: the auto clean plate, built from the ungraded clip; the backend grades it per
+                            # frame like key_bhwc (N9). Refused: today's synthesis, unchanged.
+                            _seg_i = (locals().get("seg_out") or {}).get("info")
+                            _acp_res = _clean_plate.estimate(
+                                img_bhwc, mask_t,
+                                grade_fn=(getattr(self, "_pre_grade_fn", None) if key_bhwc is not img_bhwc
+                                          else None),
+                                tracking=(_seg_i.get("tracking") if isinstance(_seg_i, dict) else None),
+                                mode=self._acp["auto_clean_plate"], samples=self._acp["clean_plate_samples"],
+                                margin_px=self._acp["clean_plate_margin_px"], fill=self._acp["clean_plate_fill"],
+                                device=("cpu" if str(device) == "cpu" else str(device)),
+                                segment=getattr(self, "_acp_window", None))
+                            if _acp_res.usable:
+                                _vit_kw["background"] = _acp_res.plate
+                                _vit_kw["background_frame_ok"] = _acp_res.frame_ok
+                                if _acp_res.gains is not None:
+                                    _vit_kw["background_gain"] = _acp_res.gains
+                                if _acp_res.grade_fn is not None:
+                                    _vit_kw["background_grade"] = _acp_res.grade_fn
+                                if self._acp["clean_plate_fill"] == _clean_plate.FILLS[1]:
+                                    _vit_kw["background_coverage"] = (_acp_res.coverage_n > 0)[None]
+                                _plate_note = "auto clean plate"
+                            else:
+                                _plate_note = ("synthesised from the coarse mask (connect background_plate for a "
+                                               "real one)")
                         elif mat_key == "bgmattingv2":
                             _plate_note = "synthesised from the coarse mask (connect background_plate for a real one)"
                         # L9.39: per-object matting needs one frame and a backend with matte_multi; otherwise the
@@ -3938,14 +4067,27 @@ class MaskOpsMEC:
                         alpha_t = mask_t
                     if _cache is not None:
                         _vstage["edge"] = "ran"
-                        _cache.put(_k2, {"trimap_t": trimap_t, "alpha_t": alpha_t, "mat_key": mat_key,
-                                         "dee": [d, e, edge], "model_free": _model_free.get("matter"),
-                                         "notes": [_plate_note, _multi_note]})
+                        _s2_val = {"trimap_t": trimap_t, "alpha_t": alpha_t, "mat_key": mat_key,
+                                   "dee": [d, e, edge], "model_free": _model_free.get("matter"),
+                                   "notes": [_plate_note, _multi_note]}
+                        if _plate_warn:
+                            _s2_val["plate_warn"] = _plate_warn
+                        if _acp_res is not None:              # L9.577: the plate rides with the edge stage
+                            _s2_val["clean_plate"] = {
+                                "plate": _acp_res.plate, "gains": _acp_res.gains, "frame_ok": _acp_res.frame_ok,
+                                "coverage": (None if _acp_res.coverage_n is None else _acp_res.coverage_n > 0),
+                                "info": dict(_acp_res.info), "previews": dict(_acp_res.previews)}
+                        _cache.put(_k2, _s2_val)
                 else:
                     _vstage["edge"] = "reused"
                     trimap_t, alpha_t, mat_key = _s2["trimap_t"], _s2["alpha_t"], _s2["mat_key"]
                     d, e, edge = _s2["dee"]
                     _plate_note, _multi_note = _s2.get("notes") or ["", ""]     # L9.39 info, kept with the stage
+                    _plate_warn = _s2.get("plate_warn") or ""
+                    _cpc = _s2.get("clean_plate")
+                    if isinstance(_cpc, dict):                # L9.577: restored with the stage (info.cached)
+                        _acp_cached = {"plate": _cpc.get("plate"), "previews": dict(_cpc.get("previews") or {}),
+                                       "info": {**dict(_cpc.get("info") or {}), "cached": True}}
                     if _s2["model_free"]:
                         _model_free["matter"] = _s2["model_free"]
 
@@ -4202,6 +4344,18 @@ class MaskOpsMEC:
                 info_obj["objects"] = onyx_objects_meta
             if _plate_note:
                 info_obj["background_plate"] = _plate_note
+            if _plate_warn:
+                info_obj["background_plate_warning"] = _plate_warn
+            if getattr(self, "_acp", None) is not None:    # L9.577: info.clean_plate is added by execute
+                if _acp_res is not None:
+                    self._acp_runs.append({"plate": _acp_res.output_image() if _acp_res.usable else None,
+                                           "info": dict(_acp_res.info), "previews": dict(_acp_res.previews)})
+                elif _acp_cached is not None:
+                    _p = _acp_cached.get("plate")
+                    self._acp_runs.append({"plate": (_p.clamp(0.0, 1.0).float() if isinstance(_p, torch.Tensor)
+                                                     and _acp_cached["info"].get("status") in ("ok", "partial")
+                                                     else None),
+                                           "info": _acp_cached["info"], "previews": _acp_cached["previews"]})
             if _multi_note:
                 info_obj["multi_object"] = _multi_note
             if _mask_notes:

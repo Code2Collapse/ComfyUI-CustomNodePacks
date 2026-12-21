@@ -125,22 +125,36 @@ class BGMattingV2Matter(BaseMatter):
     @torch.no_grad()
     def matte(self, image_bhwc, coarse_mask, *, trimap=None,
               edge_radius: int = 4, memory_size: int = 8,
-              background=None):
-        """``background`` (B,H,W,C) is the clean plate when available."""
+              background=None, background_gain=None, background_coverage=None,
+              background_frame_ok=None, background_grade=None):
+        """``background`` (B,H,W,C) or (1,H,W,C) is the clean plate when available.
+
+        L9.577 (D2, D1): with a plate, the input frame and the plate frame are moved to the device ONE frame at a time
+        inside the loop (plate frame i = background[min(i, nb - 1)], so a 1-frame plate is never expanded to B
+        frames). Values are unchanged for a user plate (same cast, same frame). Optional, the auto clean plate:
+        ``background_gain`` [B,3] (plate * g_i, clamped to [0, 1]); ``background_grade`` a pointwise grade applied
+        after the gain (float32 on the device, then the cast); ``background_coverage`` bool [1,H,W] and
+        ``background_frame_ok`` bool [B]: where the plate was never seen, or on a frame the plate does not fit,
+        the frame's own synthesis is used (torch.where only; no arithmetic blend). The no-plate synthesis path
+        is unchanged (whole batch, as before)."""
         try:
             self.load()
             img = to_bhwc(image_bhwc)
             B, H, W, _ = img.shape
-            x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+            x = None
+            bg_all = None
+            cov = None
+            nb = 0
 
             # ---- Background plate resolution ----
             if background is not None:
-                bg = to_bhwc(background)
-                if bg.shape[0] == 1 and B > 1:
-                    bg = bg.expand(B, -1, -1, -1)
-                bgr = bg.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+                bg_all = to_bhwc(background)
+                nb = int(bg_all.shape[0])
+                if background_coverage is not None:
+                    cov = torch.as_tensor(background_coverage).to(self.device).bool().reshape(1, 1, H, W)
                 plate_source = "user_plate"
             elif coarse_mask is not None:
+                x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                 # Synthesise from blurred input gated by the coarse mask.
                 a = coarse_mask.to(self.device, dtype=self._dtype)
                 if a.ndim == 3:
@@ -155,11 +169,42 @@ class BGMattingV2Matter(BaseMatter):
                     "image OR a `coarse_mask`. Provide one of them."
                 )
 
+            def _plate_frame(i, src):
+                """L9.577: plate frame i on the device, in the model dtype (gain, grade and per-pixel synthesis)."""
+                b = bg_all[min(i, nb - 1)].unsqueeze(0)                       # [1,H,W,C], never expanded
+                if background_gain is not None or background_grade is not None:
+                    b = b[..., :3].to(self.device).float()
+                    if background_gain is not None:
+                        g = torch.as_tensor(background_gain)[i].to(self.device).float().view(1, 1, 1, -1)
+                        b = (b * g).clamp(0, 1)
+                    if background_grade is not None:
+                        b = background_grade(b).float()
+                    bg_i = b.permute(0, 3, 1, 2).to(dtype=self._dtype)
+                else:
+                    bg_i = b.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+                frame_ok = True if background_frame_ok is None else bool(background_frame_ok[i])
+                if cov is not None or not frame_ok:
+                    if coarse_mask is None:
+                        return bg_i
+                    nm = int(coarse_mask.shape[0]) if coarse_mask.ndim == 3 else 1
+                    a_i = (coarse_mask[min(i, nm - 1)] if coarse_mask.ndim == 3 else coarse_mask)
+                    a_i = a_i.to(self.device, dtype=self._dtype).reshape(1, 1, H, W)
+                    synth_i = _synth_bgr_plate(src, a_i)
+                    keep = cov if cov is not None else torch.ones(1, 1, H, W, dtype=torch.bool, device=bg_i.device)
+                    if not frame_ok:
+                        keep = torch.zeros_like(keep)
+                    bg_i = torch.where(keep, bg_i, synth_i)
+                return bg_i
+
             outs = []
             with torch.no_grad():
                 for i in interruptible_range(B, label="bgmv2"):
-                    src = x[i:i + 1]
-                    bg = bgr[i:i + 1]
+                    if bg_all is not None:      # L9.577 D2: one input frame + one plate frame on the device
+                        src = img[i:i + 1].permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+                        bg = _plate_frame(i, src)
+                    else:
+                        src = x[i:i + 1]
+                        bg = bgr[i:i + 1]
                     res = self._model(src, bg)
                     # Repo returns (pha, fgr, err, ref) at coarse, plus a
                     # refined pha. Pick whichever pha is present.

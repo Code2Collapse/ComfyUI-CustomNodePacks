@@ -1,0 +1,1168 @@
+"""L9.577 slice 1: auto clean plate for MaskOpsMEC (BackgroundMattingV2 on the cascade pipeline). Apache-2.0, written
+from scratch (masked temporal median + per-channel exposure gain; no code ported). Design:
+docs/design/L9.577/README.md (rev 3, review 3 READY TO BUILD) - section numbers below refer to it.
+
+``auto_clean_plate = "off"`` (the default) never enters this module: the node adds no info key and no cache key.
+
+What ``estimate`` does on a locked-off shot (section 5.2), reading the clip only as one-frame slices:
+  P0  per-frame coarse matte at the 1280 px gate proxy: area, edge motion (symmetric Hausdorff of consecutive
+      mattes), validity (tracked range from the segmenter's own report, empty matte, matte dropout).
+  R   consensus reference = masked median of up to 16 valid frames' gate proxies; band-passed block texture gate
+      (affine / translation / not measurable) with the noise floor max(sigma_n, 0.5/255) (review 3, R3-1); ECC
+      noise-floor self-check.
+  A   every frame: coarse phase correlation (320 px, init only) -> masked ECC (affine or translation) against the
+      reference; motion_t = largest corner displacement, skew_t = affine shear; scene change, misaligned and warned
+      frames; skew is significant only with texture in the top and the bottom third AND above the clip's own
+      spread (median + 4 MAD of unwarned frames) (review 3, R3-2 b).
+  S   K evenly spaced eligible samples; auto margin from the edge motion.
+  E+B (static + exposure match) two-pass per-channel gains on 320 px proxies, then every frame's gain, residual
+      and row banding; plain static with an unmeasurable gate runs the residual check only (O12, provisional).
+  M   bit-packed full-resolution exclusion masks (cv2.dilate, rectangle 2m+1).
+  C   band-streamed masked lower median (int16 counts, holes = 0.0, finite).
+  F   Telea fill of never-seen pixels (or keep them for the per-pixel synthesis), outputs.
+
+Status words: the gate accuracy and the band code are UNIT TESTED on synthetic clips; image quality is NOT VERIFIED
+(experimental until the section 11 A/B)."""
+from __future__ import annotations
+
+import base64
+import logging
+import math
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import torch
+
+try:
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
+logger = logging.getLogger("MEC.MaskMatting.CleanPlate")
+
+MODES = ("off", "static (temporal median)", "static + exposure match")
+FILLS = ("telea", "synthesised (as before)")
+NAMES = ("auto_clean_plate", "clean_plate_samples", "clean_plate_margin_px", "clean_plate_fill")
+
+# ── constants (section 13 O3: provisional until the section 11 A/B) ──
+GATE_PROXY = 1280             # gate proxy long side, px
+COARSE_PROXY = 320            # phase-correlation initialiser long side, px
+EXPO_PROXY = 320              # exposure proxy long side, px
+REF_N = 16
+TEX_BLOCK = 32
+TEX_MIN_BLOCKS = 16
+TEX_T = 4.0
+KAPPA = 0.1362                # the band-pass + Sobel chain on unit white noise (MEASURED, probe_texture2.py)
+SIGMA_FLOOR = 0.5 / 255.0     # review 3 R3-1: texture-gate noise floor (without it a noise-free flat field is "textured")
+FLOOR_MAX_PX = 0.25
+CC_SCENE = 0.5
+MOTION_LIMIT_PX = 1.5
+WARN_PX = 0.5
+SKEW_PX = 0.5
+SKEW_MAD_K = 4.0
+MISALIGNED_MAX = 0.10
+HOLE_REFUSE = 0.25
+RESID_WARN = 0.04
+BAND_WARN = 0.03
+GAP_MAX = 8
+GAP_CAP = 0.60
+UNGATED_PARTIAL = 0.50
+MARGIN_CAP = 64
+ECC_CRIT = (3, 30, 1e-4)      # cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30 iterations, eps 1e-4
+TELEA_RADIUS = 5
+TELEA_MAX_SIDE = 1024
+_MIB = 1 << 20
+BAND_BUDGET = 160 * _MIB
+TOTAL_BUDGET = 470 * _MIB
+CUDA_BAND_BUDGET = 96 * _MIB
+LIST_CAP = 64
+
+
+def appended_inputs() -> Dict[str, Any]:
+    """The four inputs appended LAST to MaskOpsMEC's optional inputs (section 3; old saves keep their order)."""
+    return {
+        "auto_clean_plate": (list(MODES), {
+            "default": "off",
+            "tooltip": "Experimental. Build a clean plate (the shot without the subject) from the clip itself for "
+                       "matter = bgmattingv2, instead of the blurred synthesis, when background_plate is not wired. "
+                       "Needs a locked-off camera and a subject that moves; the node checks both and says why when it "
+                       "falls back. v1: cascade (legacy) pipeline with matter = bgmattingv2 only. Under ONYX or with "
+                       "another matter this does nothing yet (the node says so in info). 'static + exposure match' "
+                       "also corrects global exposure / white-balance drift. off = as before.",
+        }),
+        "clean_plate_samples": ("INT", {
+            "default": 32, "min": 8, "max": 256, "step": 1,
+            "tooltip": "Most frames sampled for the clean plate, evenly spaced over the usable frames (all of them "
+                       "when the clip is shorter). Above 128 the median is slow on the CPU (about a minute at 4K).",
+        }),
+        "clean_plate_margin_px": ("INT", {
+            "default": 0, "min": 0, "max": 256, "step": 1,
+            "tooltip": "How far the subject's coarse mask is grown before its pixels are left out of the plate. "
+                       "0 = auto: max(8, 1% of the short side) plus half the mask edge's per-frame motion (motion "
+                       "blur trail), at most 64 px.",
+        }),
+        "clean_plate_fill": (list(FILLS), {
+            "default": "telea",
+            "tooltip": "Pixels the clip never shows (the subject covered them in every sample): telea = inpaint them "
+                       "in the plate; synthesised (as before) = BGMv2 uses the blurred synthesis on exactly those "
+                       "pixels.",
+        }),
+    }
+
+
+def is_off(mode: Any) -> bool:
+    return str(mode or "off") == "off"
+
+
+def options(mode: Any, samples: Any, margin_px: Any, fill: Any) -> Optional[Dict[str, Any]]:
+    """The validated options, or None when off (nothing below runs). Bad values raise naming the input."""
+    m = str(mode or "off")
+    if m not in MODES:
+        raise ValueError(f"auto_clean_plate {m!r} is not one of {', '.join(MODES)}.")
+    if m == "off":
+        return None
+    f = str(fill or FILLS[0])
+    if f not in FILLS:
+        raise ValueError(f"clean_plate_fill {f!r} is not one of {', '.join(FILLS)}.")
+    k = int(32 if samples is None else samples)
+    if not 8 <= k <= 256:
+        raise ValueError(f"clean_plate_samples must be from 8 to 256 (got {k}).")
+    mp = int(0 if margin_px is None else margin_px)
+    if not 0 <= mp <= 256:
+        raise ValueError(f"clean_plate_margin_px must be from 0 to 256 (got {mp}); 0 = auto.")
+    return {"auto_clean_plate": m, "clean_plate_samples": k, "clean_plate_margin_px": mp, "clean_plate_fill": f}
+
+
+@dataclass
+class PlateResult:
+    status: str                                   # ok | partial | refused
+    info: Dict[str, Any]
+    plate: Optional[torch.Tensor] = None          # [1,H,W,3] float32, source colours, finite (unclamped)
+    gains: Optional[torch.Tensor] = None          # [B,3] float32 or None
+    frame_ok: Optional[torch.Tensor] = None       # [B] bool
+    coverage_n: Optional[torch.Tensor] = None     # [H,W] int16
+    grade_fn: Optional[Callable[[torch.Tensor], torch.Tensor]] = None
+    previews: Dict[str, np.ndarray] = field(default_factory=dict)   # encoded, 1-D uint8
+
+    @property
+    def usable(self) -> bool:
+        return self.status in ("ok", "partial") and self.plate is not None
+
+    def output_image(self) -> Optional[torch.Tensor]:
+        """The O1 output: clamp(plate, 0, 1) in source colours (IMAGE is [0, 1])."""
+        return None if self.plate is None else self.plate.clamp(0.0, 1.0).float()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# small helpers
+# ══════════════════════════════════════════════════════════════════════
+def _cv2():
+    import cv2
+    return cv2
+
+
+def _cap(lst: Sequence[int]) -> List[Any]:
+    lst = [int(v) for v in lst]
+    if len(lst) <= LIST_CAP:
+        return lst
+    return lst[:LIST_CAP] + [f"+{len(lst) - LIST_CAP} more"]
+
+
+def _frame_np(img: torch.Tensor, t: int, r0: Optional[int] = None, r1: Optional[int] = None) -> np.ndarray:
+    """One frame (or rows of it) as float32 numpy RGB; a view when the clip is a CPU float32 tensor."""
+    x = img[t] if r0 is None else img[t, r0:r1]
+    x = x[..., :3]
+    if x.device.type != "cpu" or x.dtype != torch.float32:
+        x = x.detach().to("cpu", torch.float32)
+    return x.detach().numpy()
+
+
+def _mask_np(m: torch.Tensor, t: int) -> np.ndarray:
+    x = m[t] if m.ndim == 3 else m
+    return x.detach().to("cpu", torch.float32).numpy() > 0.02
+
+
+def _luma(rgb: np.ndarray) -> np.ndarray:
+    out = rgb[..., 0] * np.float32(0.2126)
+    out += rgb[..., 1] * np.float32(0.7152)
+    out += rgb[..., 2] * np.float32(0.0722)
+    return out.astype(np.float32, copy=False)
+
+
+def _proxy_dims(H: int, W: int, long_side: int) -> Tuple[int, int, float]:
+    s = min(1.0, float(long_side) / float(max(H, W)))
+    if s >= 1.0:
+        return H, W, 1.0
+    return max(1, int(round(H * s))), max(1, int(round(W * s))), s
+
+
+def _resize_area(a: np.ndarray, ph: int, pw: int) -> np.ndarray:
+    if a.shape[0] == ph and a.shape[1] == pw:
+        return a
+    return _cv2().resize(a, (pw, ph), interpolation=_cv2().INTER_AREA)
+
+
+def _proxy_mask(full: np.ndarray, ph: int, pw: int) -> np.ndarray:
+    if full.shape[0] == ph and full.shape[1] == pw:
+        return full.copy()
+    return _resize_area(full.astype(np.float32), ph, pw) > 0
+
+
+def _dilate(m: np.ndarray, r: int) -> np.ndarray:
+    if r <= 0:
+        return m.copy()
+    cv2 = _cv2()
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * r + 1, 2 * r + 1))
+    return cv2.dilate(m.astype(np.uint8), k) > 0
+
+
+def _hausdorff(a: np.ndarray, b: np.ndarray) -> float:
+    """Symmetric Hausdorff distance (px) between two bool masks; 0 when either is empty."""
+    if not a.any() or not b.any():
+        return 0.0
+    cv2 = _cv2()
+    da = cv2.distanceTransform((~a).astype(np.uint8), cv2.DIST_L2, 5)    # distance to the nearest a pixel
+    db = cv2.distanceTransform((~b).astype(np.uint8), cv2.DIST_L2, 5)
+    d1 = float(da[b & ~a].max()) if (b & ~a).any() else 0.0
+    d2 = float(db[a & ~b].max()) if (a & ~b).any() else 0.0
+    return max(d1, d2)
+
+
+def _rss() -> Optional[int]:
+    try:
+        import psutil
+        return int(psutil.Process().memory_info().rss)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class _Peak:
+    """Sampled RSS above the start (checked at every pass / band boundary: a lower bound, not the OS peak)."""
+
+    def __init__(self):
+        self.base = _rss()
+        self.peak = 0
+
+    def tick(self):
+        r = _rss()
+        if r is not None and self.base is not None:
+            self.peak = max(self.peak, r - self.base)
+
+    def mb(self) -> Optional[float]:
+        return None if self.base is None else round(self.peak / _MIB, 1)
+
+
+# ══════════════════════════════════════════════════════════════════════
+# band planner (section 7)
+# ══════════════════════════════════════════════════════════════════════
+def fixed_bytes(H: int, W: int, K: int) -> int:
+    eh, ew, _ = _proxy_dims(H, W, EXPO_PROXY)
+    return 12 * H * W + 2 * H * W + K * H * ((W + 7) // 8) + K * (6 * eh * ew) + K * (eh * ew)
+
+
+def row_bytes(W: int, K: int) -> int:
+    return W * (12 * K + 24)
+
+
+def plan_bands(H: int, W: int, K: int) -> Dict[str, Any]:
+    """R rows per band for the CPU median and the predicted peak extra memory; K is reduced (and said) when fewer
+    than 8 rows would fit (section 7: BAND = min(160 MiB, 470 MiB - F), R = max(8, floor(BAND / row)))."""
+    K0 = int(K)
+    k = K0
+    while k >= 2:
+        F = fixed_bytes(H, W, k)
+        band = min(BAND_BUDGET, TOTAL_BUDGET - F)
+        r = band // row_bytes(W, k) if band > 0 else 0
+        if r >= 8:
+            break
+        k -= 1
+    k = max(2, k)
+    F = fixed_bytes(H, W, k)
+    band = min(BAND_BUDGET, TOTAL_BUDGET - F)
+    R = int(max(8, band // row_bytes(W, k))) if band > 0 else 8
+    R = min(R, H)
+    pred = F + R * row_bytes(W, k) + 8 * _MIB
+    return {"R": R, "K": k, "samples_reduced_from": (K0 if k != K0 else None),
+            "fixed_mib": round(F / _MIB, 1), "peak_mib": round(pred / _MIB, 1)}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# gate pieces (section 5.2 steps 2-3)
+# ══════════════════════════════════════════════════════════════════════
+def _bandpass(p: np.ndarray) -> np.ndarray:
+    cv2 = _cv2()
+    return cv2.GaussianBlur(p, (5, 5), 0) - cv2.GaussianBlur(p, (0, 0), 8)
+
+
+def _grads(bp: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    cv2 = _cv2()
+    return cv2.Sobel(bp, cv2.CV_32F, 1, 0, ksize=3) / 8, cv2.Sobel(bp, cv2.CV_32F, 0, 1, ksize=3) / 8
+
+
+def _block_sums(a: np.ndarray, nby: int, nbx: int) -> np.ndarray:
+    return a[:nby * TEX_BLOCK, :nbx * TEX_BLOCK].reshape(nby, TEX_BLOCK, nbx, TEX_BLOCK).sum(axis=(1, 3),
+                                                                                            dtype=np.float32)
+
+
+def block_sigma(p: np.ndarray, valid: np.ndarray) -> float:
+    """Immerkaer noise sigma of a proxy: median of the 25 % lowest 32 px blocks (>= 50 % valid)."""
+    cv2 = _cv2()
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+    r = np.abs(cv2.filter2D(p, -1, k, borderType=cv2.BORDER_REFLECT))
+    v = cv2.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    nby, nbx = p.shape[0] // TEX_BLOCK, p.shape[1] // TEX_BLOCK
+    if nby == 0 or nbx == 0:
+        return float(np.sqrt(np.pi / 2) / 6 * (r[v].mean() if v.any() else 0.0))
+    cnt = _block_sums(v.astype(np.float32), nby, nbx)
+    sm = _block_sums(np.where(v, r, 0).astype(np.float32), nby, nbx)
+    ok = cnt >= 0.5 * TEX_BLOCK * TEX_BLOCK
+    if not ok.any():
+        return float(np.sqrt(np.pi / 2) / 6 * (r[v].mean() if v.any() else 0.0))
+    vals = np.sort((sm[ok] / cnt[ok]) * (np.sqrt(np.pi / 2) / 6))
+    return float(np.median(vals[: max(1, len(vals) // 4)]))
+
+
+def texture_gate(ref: np.ndarray, ref_valid: np.ndarray, sigma_n: float) -> Dict[str, Any]:
+    """Band-passed block texture gate on the reference proxy (section 5.2 step 2, with review 3 R3-1's floor)."""
+    cv2 = _cv2()
+    PH, PW = ref.shape
+    gx, gy = _grads(_bandpass(ref))
+    v = cv2.erode(ref_valid.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    nby, nbx = PH // TEX_BLOCK, PW // TEX_BLOCK
+    thr = (TEX_T * KAPPA * max(float(sigma_n), SIGMA_FLOOR)) ** 2
+    res = {"sigma_n_255": round(float(sigma_n) * 255, 3), "sigma_floor_255": round(SIGMA_FLOOR * 255, 3),
+           "texture_blocks": 0, "valid_blocks": 0, "texture_share": 0.0, "texture_quadrants": 0,
+           "texture_top_third": 0, "texture_bottom_third": 0, "aperture_ratio": None,
+           "model": "not measurable", "textured_mask": np.zeros((max(nby, 0), max(nbx, 0)), bool),
+           "block_valid": np.zeros((max(nby, 0), max(nbx, 0)), bool)}
+    if nby == 0 or nbx == 0:
+        return res
+    cnt = _block_sums(v.astype(np.float32), nby, nbx)
+    vx, vy = np.where(v, gx, 0), np.where(v, gy, 0)
+    a = _block_sums(vx * vx, nby, nbx)
+    c = _block_sums(vy * vy, nby, nbx)
+    b = _block_sums(vx * vy, nby, nbx)
+    ok = cnt >= 0.5 * TEX_BLOCK * TEX_BLOCK
+    with np.errstate(invalid="ignore", divide="ignore"):
+        am, cm, bm = a / np.maximum(cnt, 1), c / np.maximum(cnt, 1), b / np.maximum(cnt, 1)
+        lam = 0.5 * (am + cm - np.sqrt((am - cm) ** 2 + 4 * bm ** 2))
+    tex = ok & (lam > thr)
+    yc = (np.arange(nby) * TEX_BLOCK + TEX_BLOCK / 2.0)[:, None] * np.ones((1, nbx))
+    xc = np.ones((nby, 1)) * (np.arange(nbx) * TEX_BLOCK + TEX_BLOCK / 2.0)[None, :]
+    quads = [int((tex & (yc < PH / 2) & (xc < PW / 2)).sum()), int((tex & (yc < PH / 2) & (xc >= PW / 2)).sum()),
+             int((tex & (yc >= PH / 2) & (xc < PW / 2)).sum()), int((tex & (yc >= PH / 2) & (xc >= PW / 2)).sum())]
+    n_tex, n_all = int(tex.sum()), int(ok.sum())
+    share = n_tex / max(n_all, 1)
+    nq = sum(q >= 4 for q in quads)
+    res.update(texture_blocks=n_tex, valid_blocks=n_all, texture_share=round(share, 4), texture_quadrants=int(nq),
+               texture_top_third=int((tex & (yc < PH / 3)).sum()),
+               texture_bottom_third=int((tex & (yc >= 2 * PH / 3)).sum()), textured_mask=tex, block_valid=ok)
+    if n_tex:
+        A, C, Bx = float(am[tex].sum()), float(cm[tex].sum()), float(bm[tex].sum())
+        d = math.sqrt((A - C) ** 2 + 4 * Bx ** 2)
+        lmin, lmax = 0.5 * (A + C - d), 0.5 * (A + C + d)
+        res["aperture_ratio"] = round(lmin / lmax, 4) if lmax > 0 else 0.0
+    if share >= 0.10 and nq == 4 and n_tex >= TEX_MIN_BLOCKS:
+        res["model"] = "affine"
+    elif n_tex >= TEX_MIN_BLOCKS and (res["aperture_ratio"] or 0.0) >= 0.1:
+        res["model"] = "translation"
+    return res
+
+
+def skew_flags(skew: Dict[int, float], motion: Dict[int, float], measurable: bool) -> Tuple[List[int], float]:
+    """Review 3 R3-2 (b), the skew-significance rule: a frame's skew counts only when the shear is measurable
+    (affine model, texture in the top AND the bottom third of the frame) and it exceeds max(SKEW_PX, median + 4 MAD
+    of the skew of the clip's unwarned frames). On a smooth background with a large hole the shear estimate is noisy
+    on every frame (review 3 measured 0.40-0.66 px on unskewed frames); the clip's own spread then raises the bar."""
+    vals = [skew[t] for t in motion if motion[t] <= WARN_PX and t in skew]
+    thr = SKEW_PX
+    if vals:
+        med = float(np.median(vals))
+        mad = float(np.median(np.abs(np.asarray(vals) - med)))
+        thr = max(SKEW_PX, med + SKEW_MAD_K * mad)
+    if not measurable:
+        return [], thr
+    return sorted(t for t in skew if skew[t] > thr), thr
+
+
+def matte_prepass(matte_bhw, B: int, PH: int, PW: int) -> Tuple[np.ndarray, np.ndarray]:
+    """P0 (step 1): per frame the matte's area share and its edge motion e_t (symmetric Hausdorff distance between
+    the gate-proxy mattes of t-1 and t, proxy px; 0 when either is empty). One previous proxy matte is kept."""
+    area = np.zeros(B, np.float32)
+    edge = np.zeros(B, np.float32)
+    prev = None
+    for t in range(B):
+        _ic_check()
+        mf = _mask_np(matte_bhw, t)
+        area[t] = float(mf.mean())
+        pm = _proxy_mask(mf, PH, PW)
+        edge[t] = _hausdorff(prev, pm) if prev is not None else 0.0
+        prev = pm
+    return area, edge
+
+
+def margins_from_edges(e_full: np.ndarray, short: int, margin_px: int = 0) -> List[int]:
+    """Step 4 margin rule: a manual margin as given; auto = max(8, ceil(1 % of the short side)) + ceil(0.5 x
+    max(e_t, e_t+1)) (full-res px; half the edge's per-frame motion = a 180-degree shutter trail), at most 64."""
+    B = len(e_full)
+    if int(margin_px) > 0:
+        return [int(margin_px)] * B
+    base = max(8, int(math.ceil(0.01 * short)))
+    out = []
+    for t in range(B):
+        e_next = float(e_full[t + 1]) if t + 1 < B else 0.0
+        out.append(int(min(MARGIN_CAP, base + math.ceil(0.5 * max(float(e_full[t]), e_next)))))
+    return out
+
+
+def auto_margins(matte_bhw, margin_px: int = 0) -> List[int]:
+    """The per-frame exclusion margins (full-res px) ``estimate`` uses for this matte."""
+    B, H, W = int(matte_bhw.shape[0]), int(matte_bhw.shape[-2]), int(matte_bhw.shape[-1])
+    PH, PW, s = _proxy_dims(H, W, GATE_PROXY)
+    _area, edge = matte_prepass(matte_bhw, B, PH, PW)
+    return margins_from_edges(edge / s, min(H, W), margin_px)
+
+
+def _znorm(p: np.ndarray, v: np.ndarray) -> np.ndarray:
+    if not v.any():
+        return np.zeros_like(p, dtype=np.float32)
+    m, s = float(p[v].mean()), float(p[v].std())
+    z = (p - m) / max(s, 1e-6)
+    z[~v] = 0
+    return z.astype(np.float32)
+
+
+class _Gate:
+    """Coarse phase correlation (init only) -> masked ECC, against one reference proxy."""
+
+    def __init__(self, ref: np.ndarray, scale: float, model: str):
+        cv2 = _cv2()
+        self.ref = ref
+        self.PH, self.PW = ref.shape
+        self.s = scale
+        self.mode = cv2.MOTION_AFFINE if model == "affine" else cv2.MOTION_TRANSLATION
+        self.affine = model == "affine"
+        ch, cw, _ = _proxy_dims(self.PH, self.PW, COARSE_PROXY)
+        self.cw, self.ch = cw, ch
+        self.hann = cv2.createHanningWindow((cw, ch), cv2.CV_32F) if cw >= 2 and ch >= 2 else None
+        self.ref_c = _resize_area(ref, ch, cw)
+        self.corners = np.array([[0, 0, 1], [self.PW - 1, 0, 1], [0, self.PH - 1, 1], [self.PW - 1, self.PH - 1, 1]],
+                                float)
+
+    def coarse(self, p: np.ndarray, v: np.ndarray) -> Tuple[float, float]:
+        if self.hann is None:
+            return 0.0, 0.0
+        cv2 = _cv2()
+        b = _resize_area(p, self.ch, self.cw)
+        vv = _resize_area(v.astype(np.float32), self.ch, self.cw) > 0.999
+        (sx, sy), _r = cv2.phaseCorrelate(_znorm(self.ref_c, vv), _znorm(b, vv), self.hann)
+        return float(sx) * self.PW / self.cw, float(sy) * self.PH / self.ch
+
+    def measure(self, p: np.ndarray, v: np.ndarray) -> Optional[Dict[str, float]]:
+        """{'motion', 'skew', 'cc', 'corners'} in full-res px; None when ECC does not converge."""
+        cv2 = _cv2()
+        cx, cy = self.coarse(p, v)
+        w = np.array([[1, 0, cx], [0, 1, cy]], np.float32)
+        try:
+            cc, w = cv2.findTransformECC(self.ref, p, w, self.mode, ECC_CRIT, v.astype(np.uint8) * 255, 5)
+        except cv2.error:
+            return None
+        w = w.astype(float)
+        disp = ((w @ self.corners.T).T - self.corners[:, :2]) / self.s
+        skew = abs(w[0, 1] + w[1, 0]) * self.PH / self.s if self.affine else 0.0
+        return {"motion": float(np.linalg.norm(disp, axis=1).max()), "skew": float(skew), "cc": float(cc),
+                "corners": disp}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# masked median helpers
+# ══════════════════════════════════════════════════════════════════════
+def _masked_median_stack(stack: np.ndarray, excl: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Lower masked median along axis 0 (in place: ``stack`` is overwritten). excl [K,...] bool, broadcastable."""
+    stack[np.broadcast_to(excl, stack.shape)] = np.inf
+    n = (~excl).sum(0, dtype=np.int16)
+    stack.sort(axis=0)
+    idx = np.broadcast_to((np.maximum(n - 1, 0) // 2).astype(np.intp), stack.shape[1:])
+    med = np.take_along_axis(stack, idx[None], 0)[0]
+    return med, n
+
+
+def band_median(img: torch.Tensor, tk: Sequence[int], ex: np.ndarray, gains: Optional[np.ndarray], R: int,
+                plate: np.ndarray, N: np.ndarray, *, device: str = "cpu", torch_path: bool = False,
+                on_band: Optional[Callable[[], None]] = None) -> None:
+    """Pass C (section 5.2 step 7): band-streamed masked lower median into ``plate`` / ``N`` (in place)."""
+    H, W = plate.shape[:2]
+    K = len(tk)
+    use_torch = torch_path or str(device).startswith("cuda")
+    band = np.empty((R, W, 3, K), np.float32)                # once; time is the last, contiguous axis
+    for r0 in range(0, H, R):
+        _ic_check()
+        r1 = min(H, r0 + R)
+        r = r1 - r0
+        for k in range(K):
+            band[:r, :, :, k] = _frame_np(img, int(tk[k]), r0, r1)
+            if gains is not None:
+                band[:r, :, :, k] /= gains[k]
+        n = np.full((r, W), K, np.int16)
+        for k in range(K):                                   # one sample's mask at a time
+            exk = np.unpackbits(ex[k, r0:r1], axis=-1, count=W).view(bool)
+            np.copyto(band[:r, :, :, k], np.inf, where=exk[..., None])
+            n -= exk
+        if use_torch:
+            dev = torch.device(device if str(device).startswith("cuda") else "cpu")
+            tb = torch.from_numpy(band[:r]).to(dev)
+            vals = torch.sort(tb, dim=-1).values
+            idx_t = torch.from_numpy((np.maximum(n - 1, 0) // 2).astype(np.int64)).to(dev)
+            idx_t = idx_t[:, :, None, None].expand(r, W, 3, 1)
+            plate[r0:r1] = torch.gather(vals, -1, idx_t)[..., 0].cpu().numpy()
+            del tb, vals, idx_t
+        else:
+            band[:r].sort(axis=-1)                           # in place
+            idx = (np.maximum(n - 1, 0) // 2)[..., None].astype(np.intp)
+            for c in range(3):
+                plate[r0:r1, :, c] = np.take_along_axis(band[:r, :, c, :], idx, -1)[..., 0]
+        plate[r0:r1][n == 0] = 0.0                           # finite placeholder, never +inf
+        N[r0:r1] = n
+        if on_band is not None:
+            on_band()
+
+
+def _telea_fill(plate: np.ndarray, hole: np.ndarray) -> None:
+    """Telea inpaint of ``hole`` pixels on the hole bbox at <= 1024 px long side; only hole pixels are pasted."""
+    if not hole.any():
+        return
+    cv2 = _cv2()
+    H, W = hole.shape
+    ys, xs = np.nonzero(hole)
+    pad = 4 * TELEA_RADIUS
+    y0, y1 = max(0, int(ys.min()) - pad), min(H, int(ys.max()) + 1 + pad)
+    x0, x1 = max(0, int(xs.min()) - pad), min(W, int(xs.max()) + 1 + pad)
+    crop = plate[y0:y1, x0:x1]
+    hcrop = hole[y0:y1, x0:x1]
+    ch, cw = crop.shape[:2]
+    sc = min(1.0, TELEA_MAX_SIDE / float(max(ch, cw)))
+    if sc < 1.0:
+        rh, rw = max(1, int(round(ch * sc))), max(1, int(round(cw * sc)))
+        small = cv2.resize(crop, (rw, rh), interpolation=cv2.INTER_AREA)
+        hsmall = cv2.resize(hcrop.astype(np.float32), (rw, rh), interpolation=cv2.INTER_AREA) > 0
+    else:
+        small, hsmall = crop, hcrop
+    if hsmall.all():                                         # nothing known to fill from: keep the placeholder
+        return
+    m8 = hsmall.astype(np.uint8) * 255
+    filled = np.empty_like(small)
+    for c in range(3):
+        filled[..., c] = cv2.inpaint(np.ascontiguousarray(small[..., c]), m8, TELEA_RADIUS, cv2.INPAINT_TELEA)
+    if sc < 1.0:
+        filled = cv2.resize(filled, (cw, ch), interpolation=cv2.INTER_LINEAR)
+    crop[hcrop] = filled[hcrop]
+
+
+# ══════════════════════════════════════════════════════════════════════
+# previews + bounded store + route (sections 6 and 12)
+# ══════════════════════════════════════════════════════════════════════
+_MAX = 16
+_MAX_BYTES = 32 * _MIB
+_MAX_ENTRY = 3 * _MIB
+_PREVIEW_SIDE = 1024
+_LAST: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_LOCK = threading.Lock()
+
+
+def previews(plate: np.ndarray, N: np.ndarray, K: int) -> Dict[str, Any]:
+    """Encoded previews (1-D uint8 numpy arrays): plate JPEG q85, coverage and holes 8-bit PNG, long side <= 1024."""
+    cv2 = _cv2()
+    H, W = N.shape
+    ph, pw, _ = _proxy_dims(H, W, _PREVIEW_SIDE)
+    rgb = np.clip(plate, 0.0, 1.0)
+    rgb = _resize_area(rgb, ph, pw)
+    bgr = (rgb[..., ::-1] * 255.0 + 0.5).astype(np.uint8)
+    ok1, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    cov = _resize_area((N.astype(np.float32) / max(K, 1)), ph, pw)
+    ok2, cpng = cv2.imencode(".png", (np.clip(cov, 0, 1) * 255.0 + 0.5).astype(np.uint8))
+    hol = _resize_area((N == 0).astype(np.float32), ph, pw) > 0
+    ok3, hpng = cv2.imencode(".png", hol.astype(np.uint8) * 255)
+    out: Dict[str, Any] = {"width": int(pw), "height": int(ph), "source_width": int(W), "source_height": int(H)}
+    if ok1 and ok2 and ok3:
+        out.update(plate=jpg.reshape(-1).astype(np.uint8), coverage=cpng.reshape(-1).astype(np.uint8),
+                   holes=hpng.reshape(-1).astype(np.uint8))
+    return out
+
+
+def _entry_bytes(e: Dict[str, Any]) -> int:
+    n = 0
+    for v in (e.get("previews") or {}).values():
+        if isinstance(v, np.ndarray):
+            n += int(v.nbytes)
+    return n
+
+
+def remember(node_id: Any, info: Dict[str, Any], prev: Optional[Dict[str, Any]]) -> None:
+    """Bounded LRU (16 entries, 32 MiB): the info dict and the encoded previews only, never a tensor."""
+    if node_id is None:
+        return
+    key = str(node_id)
+    e = {"info": dict(info or {}), "previews": dict(prev or {})}
+    if _entry_bytes(e) > _MAX_ENTRY:
+        e = {"info": {**e["info"], "previews": "dropped (too large)"}, "previews": {}}
+    with _LOCK:
+        _LAST.pop(key, None)
+        _LAST[key] = e
+        total = sum(_entry_bytes(v) for v in _LAST.values())
+        while _LAST and (len(_LAST) > _MAX or total > _MAX_BYTES):
+            _k, old = _LAST.popitem(last=False)
+            total -= _entry_bytes(old)
+
+
+def last(node_id: Any) -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        e = _LAST.get(str(node_id))
+        if e is not None:
+            _LAST.move_to_end(str(node_id))
+        return e
+
+
+def store_stats() -> Dict[str, int]:
+    with _LOCK:
+        return {"entries": len(_LAST), "bytes": sum(_entry_bytes(v) for v in _LAST.values())}
+
+
+def payload(node_id: Any) -> Optional[Dict[str, Any]]:
+    """The route's 200 body (section 12), or None (404)."""
+    e = last(node_id)
+    if e is None:
+        return None
+    body: Dict[str, Any] = {"id": str(node_id)}
+    pv = e.get("previews") or {}
+    for k in ("source_width", "source_height", "width", "height"):
+        if k in pv:
+            body[k] = pv[k]
+    for k, mime in (("plate", "image/jpeg"), ("coverage", "image/png"), ("holes", "image/png")):
+        v = pv.get(k)
+        if isinstance(v, np.ndarray) and v.size:
+            body[k] = f"data:{mime};base64," + base64.b64encode(bytes(v)).decode("ascii")
+    body["info"] = e.get("info") or {}
+    return body
+
+
+async def clean_plate_handler(request):  # noqa: ANN001
+    """GET /c2c/maskops/clean_plate?id=<executing node id>. Local UI only; reads the bounded store."""
+    from aiohttp import web
+    try:
+        from .._local_ui_guard import refuse_remote
+    except Exception:  # noqa: BLE001
+        refuse_remote = None
+    if refuse_remote is None:
+        return web.json_response({"error": "LOCAL_UI_ONLY", "message": "local guard unavailable"}, status=403)
+    deny = refuse_remote(request, "The clean plate route")
+    if deny is not None:
+        return deny
+    nid = request.rel_url.query.get("id", "")
+    body = payload(nid)
+    if body is None:
+        return web.json_response({"id": nid, "error": "no auto clean plate recorded for this node yet",
+                                  "fix": "Set auto_clean_plate and queue the workflow once."}, status=404)
+    return web.json_response(body)
+
+
+def register_routes() -> bool:
+    try:
+        from server import PromptServer
+    except Exception:  # noqa: BLE001
+        return False
+    inst = getattr(PromptServer, "instance", None)
+    routes = getattr(inst, "routes", None) if inst else None
+    if routes is None or not hasattr(routes, "get"):
+        return False
+    routes.get("/c2c/maskops/clean_plate")(clean_plate_handler)
+    return True
+
+
+# ══════════════════════════════════════════════════════════════════════
+# skipped / refused info
+# ══════════════════════════════════════════════════════════════════════
+def skipped_info(opts: Dict[str, Any], why_key: str) -> Dict[str, Any]:
+    """info.clean_plate for a run where nothing reads the auto plate (section 9 'skipped')."""
+    whys = {
+        "user plate wired": ("background_plate is wired: a user plate always wins, so no auto plate was built.",
+                             "Unwire background_plate to use the auto plate, or set auto_clean_plate = off."),
+        "matter is not bgmattingv2": ("v1 builds the plate only for matter = bgmattingv2.",
+                                      "Switch the matter to bgmattingv2, or set auto_clean_plate = off."),
+        "pipeline onyx (v1.2)": ("ONYX does not pass a plate to its matter yet (L9.577 v1.2).",
+                                 "Switch to pipeline = cascade (legacy) and matter = bgmattingv2, or set "
+                                 "auto_clean_plate = off."),
+        "backend is not native": ("Only the native Mask + Matting backend reads the auto plate.",
+                                  "Switch backend to the native one, or set auto_clean_plate = off."),
+    }
+    why, fix = whys.get(why_key, (why_key, "Set auto_clean_plate = off."))
+    return {"mode": opts.get("auto_clean_plate"), "status": "skipped", "skipped": why_key, "used_by": [],
+            "why": why, "fix": fix, "experimental": True}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# the estimator
+# ══════════════════════════════════════════════════════════════════════
+def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, tracking: Optional[dict] = None,
+             mode: str = MODES[1], samples: int = 32, margin_px: int = 0, fill: str = FILLS[0],
+             device: Any = "cpu", band_rows: Optional[int] = None, torch_median: bool = False,
+             normalise: bool = True, segment: Optional[Sequence[int]] = None,
+             gate_only: bool = False) -> PlateResult:
+    """Build the auto clean plate (section 5.2). ``img_bhwc`` [B,H,W,>=3] in SOURCE colours (ungraded),
+    ``matte_bhw`` [B,H,W] the coarse matte. ``grade_fn`` is passed through for the backend (plate graded per
+    frame there). ``band_rows`` / ``torch_median`` / ``normalise`` are test hooks (band size; the torch sort path on
+    the CPU; single-pass exposure; ``gate_only`` stops after the gate pass with its info and no plate). The clip and
+    the matte are read only by frame index (``x[t]``, ``x[t, r0:r1]``), so a lazy frame source works too."""
+    cv2 = _cv2()
+    t_all = time.perf_counter()
+    split: Dict[str, float] = {}
+    peak = _Peak()
+    B, H, W = int(img_bhwc.shape[0]), int(img_bhwc.shape[1]), int(img_bhwc.shape[2])
+    expo = str(mode) == MODES[2]
+    synth_fill = str(fill) == FILLS[1]
+    info: Dict[str, Any] = {
+        "mode": str(mode), "status": "ok", "used_by": ["bgmattingv2"],
+        "source": "image (graded like the key per frame)" if grade_fn is not None else "image",
+        "frames": B, "segment": list(segment) if segment is not None else [0, B],
+    }
+
+    dbg: Dict[str, Any] = {}
+
+    def _refuse(why: str, fix: str) -> PlateResult:
+        info.update(status="refused", why=why, fix=fix, holes_filled="none", cached=False)
+        if gate_only and dbg:                         # test hook: per-frame gate values
+            info.update(dbg)
+        info["time_s"] = round(time.perf_counter() - t_all, 3)
+        info["time_split_s"] = {k: round(v, 3) for k, v in split.items()}
+        info["experimental"] = True
+        return PlateResult("refused", info, grade_fn=grade_fn)
+
+    if B < 2:
+        return _refuse("a single usable frame has no other frames to see behind the subject",
+                       "wire background_plate (a shot clean plate), or use another matter")
+    if getattr(matte_bhw, "ndim", None) not in (2, 3) or tuple(matte_bhw.shape[-2:]) != (H, W):
+        return _refuse("the coarse matte does not match the image size",
+                       "wire background_plate, or set auto_clean_plate = off")
+    PH, PW, s = _proxy_dims(H, W, GATE_PROXY)
+    short = min(H, W)
+    m_base = max(8, int(math.ceil(0.01 * short)))
+
+    # ── P0: matte pre-pass (step 1) ──
+    t0 = time.perf_counter()
+    area, edge = matte_prepass(matte_bhw, B, PH, PW)
+    out_of_range: List[int] = []
+    tracked_range = None
+    if isinstance(tracking, dict) and "first_frame" in tracking and "last_frame" in tracking:
+        lo, hi = int(tracking["first_frame"]), int(tracking["last_frame"])
+        tracked_range = [lo, hi]
+        out_of_range = [t for t in range(B) if t < lo or t > hi]
+    empty = [t for t in range(B) if area[t] < 1e-4 and t not in out_of_range]
+    nonempty = area >= 1e-4
+    dropout = []
+    for t in range(B):
+        if t in out_of_range or not nonempty[t]:
+            continue
+        lo, hi = max(0, t - 5), min(B, t + 6)
+        nb = [area[u] for u in range(lo, hi) if nonempty[u] and u != t]
+        if nb and area[t] < 0.25 * float(np.median(nb)):
+            dropout.append(t)
+    invalid = set(out_of_range) | set(empty) | set(dropout)
+    valid = [t for t in range(B) if t not in invalid]
+    info.update(frames_valid=len(valid), frames_out_of_range=_cap(out_of_range), frames_empty_mask=_cap(empty),
+                frames_matte_dropout=_cap(dropout))
+    if tracked_range is not None:
+        info["tracked_range"] = tracked_range
+    split["p0"] = time.perf_counter() - t0
+    if not valid:
+        return _refuse("the coarse matte is empty: nothing tells where the subject is",
+                       "check the segmenter's prompt, or wire background_plate")
+
+    e_full = edge / s                                # full-res px
+    _margins = margins_from_edges(e_full, short, margin_px)
+
+    def margin(t: int) -> int:
+        return _margins[t]
+
+    def proxy_luma(t: int) -> np.ndarray:
+        return _resize_area(_luma(_frame_np(img_bhwc, t)), PH, PW)
+
+    def frame_excl(t: int) -> np.ndarray:
+        return _dilate(_proxy_mask(_mask_np(matte_bhw, t), PH, PW), int(math.ceil(margin(t) * s)) + 1)
+
+    # ── R: consensus reference (step 2) ──
+    t0 = time.perf_counter()
+    nv = len(valid)
+    ref_idx = sorted({valid[int(i)] for i in np.round(np.linspace(0, nv - 1, min(REF_N, nv))).astype(int)})
+    stack = np.empty((len(ref_idx), PH, PW), np.float32)
+    ex_st = np.empty((len(ref_idx), PH, PW), bool)
+    for i, t in enumerate(ref_idx):
+        _ic_check()
+        stack[i] = proxy_luma(t)
+        ex_st[i] = frame_excl(t)
+    first_proxy = stack[0].copy()
+    first_valid = ~ex_st[0]
+    ref, ref_n = _masked_median_stack(stack, ex_st)
+    del stack, ex_st
+    ref_valid = ref_n >= min(3, len(ref_idx))
+    ref = np.where(ref_valid, ref, float(ref[ref_valid].mean()) if ref_valid.any() else 0.0).astype(np.float32)
+    sigma_n = block_sigma(first_proxy, first_valid)
+    tg = texture_gate(ref, ref_valid, sigma_n)
+    model = tg["model"]
+    camera_motion = "measured"
+    floor_px = None
+    if model != "not measurable":
+        g0 = _Gate(ref, s, model)
+        rng = np.random.default_rng(9)
+        noisy = (ref + rng.standard_normal(ref.shape).astype(np.float32) * np.float32(sigma_n)).astype(np.float32)
+        fl = g0.measure(noisy, ref_valid)
+        floor_px = None if fl is None else round(fl["motion"], 4)
+        if fl is None or fl["motion"] > FLOOR_MAX_PX:
+            model = "not measurable"
+            camera_motion = "not measurable (noise)"
+    if model == "not measurable" and camera_motion == "measured":
+        camera_motion = "not measurable (the background is too flat)"
+    gate_info: Dict[str, Any] = {
+        "method": f"consensus reference (masked median of {len(ref_idx)} frames) -> phase correlation "
+                  f"{COARSE_PROXY} px (init) -> ECC {max(PH, PW)} px, gauss 5",
+        "model": model,
+        "rotation_zoom": ("measured" if model == "affine" else
+                          "not measured (texture in < 4 quadrants)" if model == "translation" else "not measured"),
+        "proxy_scale": round(s, 4), "reference_frames": _cap(ref_idx), "reference_weak": False,
+        "texture_blocks": tg["texture_blocks"], "texture_share": tg["texture_share"],
+        "texture_quadrants": tg["texture_quadrants"], "aperture_ratio": tg["aperture_ratio"],
+        "sigma_n_255": tg["sigma_n_255"], "sigma_floor": tg["sigma_floor_255"],
+        "floor_px": floor_px, "tolerance_px": 0.25, "warn_px": WARN_PX,
+    }
+    split["reference"] = time.perf_counter() - t0
+    peak.tick()
+
+    # ── A: gate pass, every frame (step 3) ──
+    t0 = time.perf_counter()
+    motion: Dict[int, float] = {}
+    skew: Dict[int, float] = {}
+    ccs: Dict[int, float] = {}
+    scene: List[int] = []
+    unmeasurable: List[int] = []
+    ungated: List[int] = []
+    tex_mask, blk_ok = tg["textured_mask"], tg["block_valid"]
+    nby, nbx = tex_mask.shape
+    skew_ok_texture = tg["texture_top_third"] >= 4 and tg["texture_bottom_third"] >= 4
+    cons: Dict[int, float] = {}                  # consecutive-frame correlation (locates a scene cut)
+    if model != "not measurable":
+        gate = _Gate(ref, s, model)
+        vset = set(valid)
+        prev_p = prev_v = None
+        for t in range(B):
+            _ic_check()
+            if t in vset:
+                ex = frame_excl(t)
+            else:
+                a = next((u for u in range(t - 1, max(-1, t - GAP_MAX - 1), -1) if u in vset), None)
+                b = next((u for u in range(t + 1, min(B, t + GAP_MAX + 1)) if u in vset), None)
+                if a is None or b is None:
+                    ungated.append(t)
+                    prev_p = None
+                    continue
+                emax = max(edge[a], edge[b])
+                un = _proxy_mask(_mask_np(matte_bhw, a), PH, PW) | _proxy_mask(_mask_np(matte_bhw, b), PH, PW) | \
+                    _proxy_mask(_mask_np(matte_bhw, t), PH, PW)
+                ex = _dilate(un, int(math.ceil(emax * max(t - a, b - t))) + 2)
+                if ex.mean() > GAP_CAP:
+                    ungated.append(t)
+                    prev_p = None
+                    continue
+            v = ref_valid & ~ex
+            if nby and nbx:
+                cnt = _block_sums(v.astype(np.float32), nby, nbx)
+                left = int((tex_mask & (cnt >= 0.5 * TEX_BLOCK * TEX_BLOCK)).sum())
+            else:
+                left = 0
+            if left < TEX_MIN_BLOCKS:
+                unmeasurable.append(t)
+                prev_p = None
+                continue
+            p_t = proxy_luma(t)
+            if prev_p is not None:
+                vv = v & prev_v
+                if vv.sum() > 64:
+                    a_, b_ = p_t[vv] - p_t[vv].mean(), prev_p[vv] - prev_p[vv].mean()
+                    den = float(np.sqrt((a_ * a_).sum() * (b_ * b_).sum()))
+                    cons[t] = float((a_ * b_).sum() / den) if den > 0 else 1.0
+            prev_p, prev_v = p_t, v
+            r = gate.measure(p_t, v)
+            if r is None or r["cc"] < CC_SCENE:
+                scene.append(t)
+                if r is not None:
+                    ccs[t] = r["cc"]
+                continue
+            motion[t], skew[t], ccs[t] = r["motion"], r["skew"], r["cc"]
+    split["pass_a"] = time.perf_counter() - t0
+    peak.tick()
+
+    dbg.update(_motion={int(k): float(v) for k, v in motion.items()},
+               _skew={int(k): float(v) for k, v in skew.items()})
+    warned = sorted(t for t, mv in motion.items() if mv > WARN_PX)
+    skewed, skew_thr = skew_flags(skew, motion, model == "affine" and skew_ok_texture)
+    misaligned = sorted({t for t, mv in motion.items() if mv > MOTION_LIMIT_PX} | set(skewed))
+    gated = len(motion) + len(scene)
+    gate_info.update(
+        max_px=round(max(motion.values()), 4) if motion else None,
+        max_frame=(max(motion, key=motion.get) if motion else None),
+        skew_px_max=round(max(skew.values()), 4) if skew else None,
+        skew_threshold_px=round(skew_thr, 4),
+        skew_rule=("texture in the top and bottom third and above max(0.5 px, median + 4 MAD of unwarned frames)"
+                   if skew_ok_texture else "not measured (no texture in the top or the bottom third)"),
+        cc_min=round(min(ccs.values()), 4) if ccs else None)
+    ref_warned = [t for t in ref_idx if t in set(warned)]
+    if ref_idx and len(ref_warned) > 0.25 * len(ref_idx):
+        gate_info["reference_weak"] = True
+    info.update(
+        margin_px=margin(valid[0]) if int(margin_px) > 0 else m_base,
+        edge_motion_px_max=round(float(e_full.max()), 2),
+        camera_motion_px=(round(max(motion.values()), 4) if motion else None) if model != "not measurable" else None,
+        camera_motion=camera_motion, motion_limit_px=MOTION_LIMIT_PX, gate=gate_info,
+        frames_misaligned=_cap(misaligned), frames_misaligned_warn=_cap([t for t in warned if t not in misaligned]),
+        frames_skew=_cap(skewed), frames_scene_change=_cap(scene), frames_unmeasurable=_cap(unmeasurable),
+        frames_ungated=_cap(ungated))
+    warnings: List[str] = []
+    if model == "not measurable":
+        warnings.append(f"camera motion {camera_motion.replace('not measurable ', 'not measurable: ')}; the plate is "
+                        "used assuming a static camera, and a frame whose background does not fit it gets the "
+                        "synthesis (O12, provisional)")
+    if gate_info["reference_weak"]:
+        warnings.append("no single camera position holds most of the clip")
+    # R3-3: a pan makes the consensus reference fail on its own frames -> "the camera moves", not a scene cut
+    ref_bad = [t for t in ref_idx if t in set(scene) or t in set(misaligned)]
+    mv_max = max(motion.values()) if motion else float("nan")
+    if model != "not measurable" and ref_idx and len(ref_bad) > 0.5 * len(ref_idx):
+        return _refuse(f"the camera moves: {len(ref_bad)} of {len(ref_idx)} reference frames do not line up with "
+                       "the clip's consensus position",
+                       "wire background_plate (a shot clean plate), or set auto_clean_plate = off")
+    if scene:
+        # the cut frame: the lowest correlation with the frame before it (the consensus of a clip cut near its middle
+        # is a mix of both shots, so the first frame that fails it need not be the cut)
+        cut = min(cons, key=cons.get) if cons and min(cons.values()) < CC_SCENE else scene[0]
+        gate_info["cut_frame"] = int(cut)
+        return _refuse(f"the clip is not one shot: frame {cut} does not match the rest (scene changes at frame "
+                       f"{cut})", "split the clip at the cut, or wire background_plate")
+    if gated and len(misaligned) > MISALIGNED_MAX * gated:
+        return _refuse(f"the camera moves ({mv_max:.2f} px; {len(misaligned)} of {gated} checked frames beyond "
+                       f"{MOTION_LIMIT_PX} px)",
+                       "wire background_plate (a shot clean plate), or set auto_clean_plate = off")
+    if ungated:
+        warnings.append(f"camera motion was checked on {round(100.0 * (B - len(ungated)) / B)} % of frames "
+                        f"({len(ungated)} frames have no trusted matte nearby)")
+
+    if gate_only:                                    # test hook: the gate's decision, no plate
+        if warnings:
+            info["warnings"] = warnings
+        info["time_s"] = round(time.perf_counter() - t_all, 3)
+        info["time_split_s"] = {k: round(v, 3) for k, v in split.items()}
+        info["_motion"] = {int(k): float(v) for k, v in motion.items()}
+        info["_skew"] = {int(k): float(v) for k, v in skew.items()}
+        return PlateResult("ok", info, grade_fn=grade_fn)
+
+    # ── S: samples (step 4) ──
+    t0 = time.perf_counter()
+    bad = set(misaligned) | set(scene)
+    eligible = [t for t in valid if t not in bad]
+    if len(eligible) < 2:
+        return _refuse("a single usable frame has no other frames to see behind the subject",
+                       "wire background_plate (a shot clean plate), or use another matter")
+    plan = plan_bands(H, W, min(len(eligible), int(samples)))
+    K = plan["K"]
+    tk = sorted({eligible[int(i)] for i in np.round(np.linspace(0, len(eligible) - 1, K)).astype(int)})
+    K = len(tk)
+    margins = [margin(t) for t in tk]
+    EH, EW, se = _proxy_dims(H, W, EXPO_PROXY)
+
+    def expo_proxy(t: int) -> np.ndarray:
+        return _resize_area(_frame_np(img_bhwc, t), EH, EW).astype(np.float32)
+
+    def expo_excl(t: int, m: int) -> np.ndarray:
+        return _dilate(_proxy_mask(_mask_np(matte_bhw, t), EH, EW), int(math.ceil(m * se)) + 1)
+
+    sp = np.empty((K, EH, EW, 3), np.float16)
+    sx = np.empty((K, EH, EW), bool)
+    for i, t in enumerate(tk):
+        _ic_check()
+        sp[i] = expo_proxy(t)
+        sx[i] = expo_excl(t, margins[i])
+    split["samples"] = time.perf_counter() - t0
+
+    # ── E + B: exposure (step 5) ──
+    t0 = time.perf_counter()
+    gains_k = np.ones((K, 3), np.float32)
+    gains_b: Optional[np.ndarray] = None
+    frame_ok = np.ones(B, bool)
+    for t in misaligned:
+        frame_ok[t] = False
+    expo_info: Dict[str, Any] = {"applied": bool(expo), "passes": 0}
+    unmatched: List[int] = []
+
+    def gains_against(I: np.ndarray, P: np.ndarray, exc: np.ndarray) -> Optional[np.ndarray]:
+        g = np.ones(3, np.float32)
+        nq_min = 0.01 * exc.size
+        okc = True
+        for c in range(3):
+            q = (~exc) & np.isfinite(P[..., c]) & (P[..., c] > 0.02) & (P[..., c] < 0.98) & (I[..., c] < 0.98)
+            if q.sum() < nq_min:
+                okc = False
+                break
+            g[c] = float(np.median(I[..., c][q] / P[..., c][q]))
+        if not okc:
+            return None
+        return np.clip(g, 0.5, 2.0).astype(np.float32)
+
+    def proxy_median(norm: np.ndarray) -> np.ndarray:
+        st = (sp.astype(np.float32) / norm[:, None, None, :]).astype(np.float32)
+        med, n = _masked_median_stack(st, sx[..., None])
+        med = med.astype(np.float32)
+        med[np.broadcast_to((n == 0), med.shape)] = np.nan
+        return med
+
+    P2 = None
+    if expo or model == "not measurable":
+        if expo:
+            P1 = proxy_median(gains_k)
+            for i in range(K):
+                g = gains_against(sp[i].astype(np.float32), P1, sx[i])
+                if g is None:
+                    unmatched.append(tk[i])
+                else:
+                    gains_k[i] = g
+            passes = 1
+            if normalise:
+                P2 = proxy_median(gains_k)
+                for i in range(K):
+                    g = gains_against(sp[i].astype(np.float32), P2, sx[i])
+                    gains_k[i] = 1.0 if g is None else g
+                passes = 2
+                anchor = np.exp(np.log(gains_k).mean(axis=0)).astype(np.float32)
+                gains_k = (gains_k / anchor).astype(np.float32)
+                P2 = proxy_median(gains_k)
+            else:                                    # test hook: the rev 1 single pass (unnormalised median,
+                gains_k = np.ones((K, 3), np.float32)   # gains fitted afterwards) - seamed under a gain ramp
+                P2 = P1
+            expo_info["passes"] = passes
+            res = []
+            for i in range(K):
+                I = sp[i].astype(np.float32) / gains_k[i]
+                q = (~sx[i])[..., None] & np.isfinite(P2)
+                if q.any():
+                    res.append(np.abs(I - P2)[q])
+            expo_info["seam_px_residual"] = round(float(np.median(np.concatenate(res))), 5) if res else None
+        else:
+            P2 = proxy_median(gains_k)
+        # pass B: every frame at 320 px
+        gains_b = np.ones((B, 3), np.float32)
+        high, banding = [], []
+        for t in range(B):
+            _ic_check()
+            I = expo_proxy(t)
+            exc = expo_excl(t, margin(t))
+            if expo:
+                g = gains_against(I, P2, exc)
+                if g is not None:
+                    gains_b[t] = g
+                elif t not in unmatched:
+                    unmatched.append(t)
+            In = I / gains_b[t]
+            q = (~exc)[..., None] & np.isfinite(P2) & (P2 > 0.02)
+            if not q.any():
+                continue
+            r = float(np.median(np.abs(In - P2)[q]))
+            if r > RESID_WARN:
+                high.append(t)
+                if model == "not measurable" or t in set(unmeasurable):
+                    frame_ok[t] = False                      # O12: the plate does not fit this frame
+            ratio = np.where(q, In / np.where(q, P2, 1.0), np.nan).mean(axis=-1)
+            rows = np.array_split(np.arange(EH), 16)
+            bm = [float(np.nanmean(ratio[rr])) for rr in rows if np.isfinite(ratio[rr]).any()]
+            if len(bm) >= 2 and (max(bm) - min(bm)) > BAND_WARN:
+                banding.append(t)
+        expo_info.update(frames_high_residual=_cap(high), frames_banding=_cap(banding),
+                         frames_unmatched=_cap(sorted(set(unmatched))))
+        if expo:
+            expo_info["gain_min"] = [round(float(v), 4) for v in gains_b.min(axis=0)]
+            expo_info["gain_max"] = [round(float(v), 4) for v in gains_b.max(axis=0)]
+        else:
+            gains_b = None
+            expo_info["note"] = "residual check only (static mode, camera motion not measurable)"
+    info["exposure"] = expo_info
+    del sp, sx
+    split["exposure"] = time.perf_counter() - t0
+    peak.tick()
+
+    # ── M: bit-packed exclusion masks (step 6) ──
+    t0 = time.perf_counter()
+    Wp = (W + 7) // 8
+    EX = np.empty((K, H, Wp), np.uint8)
+    for i, t in enumerate(tk):
+        _ic_check()
+        m = _mask_np(matte_bhw, t).astype(np.uint8)
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * margins[i] + 1, 2 * margins[i] + 1))
+        EX[i] = np.packbits(cv2.dilate(m, k).view(bool), axis=-1)
+    split["masks"] = time.perf_counter() - t0
+    peak.tick()
+
+    # ── C: band-streamed masked median (step 7) ──
+    t0 = time.perf_counter()
+    plate = np.empty((H, W, 3), np.float32)
+    N = np.empty((H, W), np.int16)
+    dev = str(device)
+    if dev.startswith("cuda"):
+        R = int(max(8, CUDA_BAND_BUDGET // (12 * K * W)))
+    else:
+        R = int(plan["R"])
+    if band_rows is not None:
+        R = int(band_rows)
+    R = max(1, min(R, H))
+    band_median(img_bhwc, tk, EX, gains_k if expo else None, R, plate, N, device=dev, torch_path=torch_median,
+                on_band=peak.tick)
+    del EX
+    split["median"] = time.perf_counter() - t0
+
+    # ── coverage + fill (steps 8-9) ──
+    t0 = time.perf_counter()
+    hole = N == 0
+    holes_pct = float(hole.mean()) * 100.0
+    low = (N > 0) & (N < max(3, K // 8))
+    status = "ok"
+    if hole.any() and not synth_fill:
+        _telea_fill(plate, hole)
+        holes_filled = "telea"
+    elif hole.any():
+        holes_filled = "synthesised"
+    else:
+        holes_filled = "none"
+    if holes_pct > HOLE_REFUSE * 100.0:
+        status = "partial"
+        warnings.append(f"the subject barely moves: {holes_pct:.1f} % of the background was never seen")
+        info["fix"] = "wire a shot clean plate, or set clean_plate_fill = synthesised"
+    if ungated and len(ungated) > UNGATED_PARTIAL * B:
+        status = "partial"
+    split["fill"] = time.perf_counter() - t0
+    peak.tick()
+    prev = previews(plate, N, K)
+    info.update(
+        status=status, samples=K, samples_reduced_from=plan["samples_reduced_from"], sample_frames=_cap(tk),
+        margin_px=(int(margin_px) if int(margin_px) > 0 else m_base), margin_px_max=int(max(margins)),
+        coverage_pct=round(100.0 - holes_pct, 2), low_conf_pct=round(float(low.mean()) * 100.0, 2),
+        holes_pct=round(holes_pct, 2), holes_filled=holes_filled, cached=False,
+        band_rows=R, peak_extra_mb=peak.mb(), peak_extra_mb_predicted=plan["peak_mib"], experimental=True)
+    if warnings:
+        info["warnings"] = warnings
+        if status == "ok":
+            pass
+    info["time_s"] = round(time.perf_counter() - t_all, 3)
+    info["time_split_s"] = {k: round(v, 3) for k, v in split.items()}
+    return PlateResult(
+        status=status, info=info,
+        plate=torch.from_numpy(plate).unsqueeze(0),
+        gains=(torch.from_numpy(gains_b) if gains_b is not None and expo else None),
+        frame_ok=torch.from_numpy(frame_ok), coverage_n=torch.from_numpy(N), grade_fn=grade_fn, previews=prev)

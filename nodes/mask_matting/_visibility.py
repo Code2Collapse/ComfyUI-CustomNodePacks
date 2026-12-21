@@ -95,6 +95,8 @@ FEATURE = (
     "hard_edge_band",                 # L9.547 carry: ONYX's trimap only
     "colour_band_matte",              # L9.550: ONYX's edge stage only
     "colour_parts", "colour_band_strength",   # L9.602: shown while colour_band_matte is on (TOGGLES)
+    # L9.577: auto clean plate (the sub-options are shown only while auto_clean_plate is not off, TOGGLES)
+    "auto_clean_plate", "clean_plate_samples", "clean_plate_margin_px", "clean_plate_fill",
     # L7.147: read only by the ONYX call (node.py -> run_onyx: tracking merge + object_alphas order)
     "bidirectional_merge", "object_order",
     # ViTMatte cascade tiling (gated on matter + pipeline in tiling_visible)
@@ -227,6 +229,8 @@ TOGGLES: Dict[str, Any] = {
     "colour_band_matte": ("pipeline", "cascade (legacy)"),    # L9.550: ONYX's edge stage only
     "colour_parts": "colour_band_matte",                      # L9.602: read only while the colour band matte is on
     "colour_band_strength": "colour_band_matte",              # L9.602
+    # L9.577: the auto clean plate's options matter only while it is on
+    **dict.fromkeys(("clean_plate_samples", "clean_plate_margin_px", "clean_plate_fill"), ("auto_clean_plate", "off")),
     "band_scale": ("pipeline", "cascade (legacy)"),
     "temporal_stabilise": ("pipeline", "cascade (legacy)"),
     # L7.147: only run_onyx reads these (the cascade never merges two passes or packs object_alphas). Not gated on

@@ -17,7 +17,7 @@ Image quality: NOT VERIFIED (no GPU A/B yet); experimental.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
 
@@ -88,27 +88,50 @@ def _manual(x: torch.Tensor, lift: float, gamma: float, gain: float, sat: float)
     return y
 
 
-def apply(image: torch.Tensor, mode: str, lift: float = 0.0, gamma: float = 1.0, gain: float = 1.0,
-          saturation: float = 1.0) -> Tuple[Optional[torch.Tensor], Optional[Dict[str, Any]]]:
-    """(graded BHWC copy, info summary); (None, None) for "off". Alpha channels (if any) are passed through."""
+def make_grade(image: torch.Tensor, mode: str, lift: float = 0.0, gamma: float = 1.0, gain: float = 1.0,
+               saturation: float = 1.0) -> Tuple[Optional[Callable[[torch.Tensor], torch.Tensor]],
+                                                Optional[Dict[str, Any]]]:
+    """L9.577: the clip's grade as a pointwise function. The clip statistics are measured ONCE here (clip_stats, as
+    apply always did) and captured; ``fn(x)`` grades any [..., 3] float tensor on any device with those constants
+    (_auto / _manual are per pixel), so a source-space clean plate graded by ``fn`` equals the graded clip's
+    background exactly. Returns (fn, info) with ``info`` = apply's info without ``mean_luma_after``; (None, None) for
+    "off"."""
     mode = str(mode or "off")
     if mode not in GRADE_MODES:
         raise ValueError(f"pre_grade_mode {mode!r} is not one of {', '.join(GRADE_MODES)}.")
     if mode == "off" or not isinstance(image, torch.Tensor) or image.ndim != 4:
         return None, None
-    rgb = image[..., :3].float()
     info: Dict[str, Any] = {"mode": mode, "applies_to": ["pass1_segmenter", "pass2_protect", "pass3_matter"],
                             "original_kept_for": ["foreground", "preview", "despill", "clean_foreground"],
                             "image_quality": "NOT VERIFIED (experimental)"}
+    st: Optional[Dict[str, float]] = None
     if mode in ("auto_clip_normalize", "auto_plus_manual"):
-        st = clip_stats(rgb)
-        rgb = _auto(rgb, st)
+        st = clip_stats(image[..., :3].float())
         info["auto"] = {k: round(v, 5) if isinstance(v, float) else v for k, v in st.items()}
+    man = None
     if mode in ("manual", "auto_plus_manual"):
-        rgb = _manual(rgb, float(lift), float(gamma), float(gain), float(saturation))
-        info["manual"] = {"lift": float(lift), "gamma": float(gamma), "gain": float(gain),
-                          "saturation": float(saturation)}
-    out = rgb.to(image.dtype)
+        man = (float(lift), float(gamma), float(gain), float(saturation))
+        info["manual"] = {"lift": man[0], "gamma": man[1], "gain": man[2], "saturation": man[3]}
+
+    def fn(x: torch.Tensor) -> torch.Tensor:
+        y = x
+        if st is not None:
+            y = _auto(y, st)
+        if man is not None:
+            y = _manual(y, *man)
+        return y
+
+    return fn, info
+
+
+def apply(image: torch.Tensor, mode: str, lift: float = 0.0, gamma: float = 1.0, gain: float = 1.0,
+          saturation: float = 1.0) -> Tuple[Optional[torch.Tensor], Optional[Dict[str, Any]]]:
+    """(graded BHWC copy, info summary); (None, None) for "off". Alpha channels (if any) are passed through.
+    L9.577: the grade itself is make_grade's function (same operations in the same order: values unchanged)."""
+    fn, info = make_grade(image, mode, lift, gamma, gain, saturation)
+    if fn is None:
+        return None, None
+    out = fn(image[..., :3].float()).to(image.dtype)
     if image.shape[-1] > 3:
         out = torch.cat([out, image[..., 3:]], dim=-1)
     info["mean_luma_after"] = round(float(_luma(out[..., :3].float()).mean()), 5)

@@ -158,6 +158,14 @@ except Exception as _cp_exc:  # noqa: BLE001
     import logging as _lg
     _lg.getLogger("MEC.MaskMatting").warning("[MEC] colour parts route not registered: %s", _cp_exc)
 
+# L9.577: GET /c2c/maskops/clean_plate (the auto clean plate's previews + info; local UI only; guarded likewise)
+try:
+    from ._clean_plate import register_routes as _reg_cplate
+    _reg_cplate()
+except Exception as _cpl_exc:  # noqa: BLE001
+    import logging as _lg
+    _lg.getLogger("MEC.MaskMatting").warning("[MEC] clean plate route not registered: %s", _cpl_exc)
+
 # 1-frame Sapiens2 visual part preview route: POST /c2c/mask_matting/sapiens_preview
 try:
     from ._parts_sapiens2 import register_routes as _reg_sap
