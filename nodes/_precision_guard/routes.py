@@ -28,7 +28,8 @@ def config_body():
 def registry_body():
     """Contract 2 ``GET /registry``. ``allow`` = the S4 repair recipes (rescue.allow_body)."""
     return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": rescue.allow_body(),
-            "deny": registry.effective_deny(), "by_design": sorted(registry.BY_DESIGN), "io": advisor.io_body()}
+            "deny": registry.effective_deny(), "by_design": sorted(registry.BY_DESIGN), "io": advisor.io_body(),
+            "lanczos_callers": sorted(registry.LANCZOS_CALLERS)}
 
 
 def register_routes(server) -> None:

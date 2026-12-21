@@ -20,7 +20,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
-REGISTRY_VERSION = 3          # 1 = S1 static lists; 2 = S3 I/O tables + user deny file; 3 = S4 repair allow-list
+REGISTRY_VERSION = 4          # 1 = S1 static lists; 2 = S3 I/O tables + user deny file; 3 = S4 repair allow-list;
+#                               4 = S5 lanczos callers
 
 # 2.3 / 3.3: intentional 8-bit outputs and model-input hints (PACKS class (d)); verdict ``by_design``, no detection.
 BY_DESIGN = frozenset({
@@ -43,6 +44,36 @@ DENY_MODULE_PREFIXES = ("comfyui_controlnet_aux", "comfyui-segment-anything-2")
 # 2.1.3 header-probe loaders handled in provenance.py (S1). The S3 reader table (VHS, CNP video, KJ) is advisor.READERS.
 LOADERS = frozenset({"LoadImage", "LoadEXRMEC"})
 HDR_SOURCES = frozenset({"LoadEXRMEC"})
+
+# 2.4 / 4.1 (S5): core classes whose output goes through comfy.utils.lanczos (CORE #19-25, core 0.46.3 READ: every one
+# reaches it through comfy.utils.common_upscale). value = the widget that selects the method (lanczos only when it is
+# "lanczos"; a linked or missing widget counts as lanczos), None = lanczos is hard-coded (or the method sits in a nested
+# dynamic input). While lanczosFloat is on these get the H5 cache-key salt; over-approximation is accepted (design 4.1).
+LANCZOS_CALLERS: Dict[str, Optional[str]] = {
+    "ImageScale": "upscale_method", "ImageScaleBy": "upscale_method", "ImageScaleToTotalPixels": "upscale_method",
+    "ImageScaleToMaxDimension": "upscale_method", "ResizeAndPadImage": "interpolation",
+    "ResizeImageMaskNode": "scale_method",
+    "FluxKontextImageScale": None, "TextEncodeQwenImage21": None, "ReferenceMultiLatent": None,
+    "TextEncodeFibo2": None, "ImageCropToMask": None, "ImageStitch": None,
+    "MiniMaxH3ImageToVideo": None, "MiniMaxH3AddGuide": None, "MiniMaxH3ReferenceToVideo": None,
+    "MiniMaxH3ImageConditioning": None, "PH3ImageConditioning": None,
+    "Trellis2Conditioning": None, "Pixal3DConditioning": None, "Pixal3DMultiViewConditioning": None,
+    "TripoSplatPreprocessImage": None,
+}
+
+
+def lanczos_salt(class_type, inputs) -> bool:
+    """True when this node may call comfy.utils.lanczos (static, before execution)."""
+    if class_type not in LANCZOS_CALLERS:
+        return False
+    widget = LANCZOS_CALLERS[class_type]
+    if widget is None or not isinstance(inputs, dict) or widget not in inputs:
+        return True
+    v = inputs[widget]
+    if isinstance(v, (list, tuple)):                 # linked: [node_id, slot]
+        return True
+    return v == "lanczos"
+
 
 USER_FILE_REL = ("c2c", "precision_classes.json")
 MAX_ENTRIES = 2000
