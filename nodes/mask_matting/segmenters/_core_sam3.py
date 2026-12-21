@@ -177,6 +177,8 @@ class CoreSAM3:
     THRESHOLD = THRESHOLD
     REFINE = REFINE
     _busy = 0
+    _model = _clip = None
+    _released = False   # emptied by the memory guard (not by unload()): reading model / clip loads it again (L9.620)
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
@@ -189,6 +191,38 @@ class CoreSAM3:
         """At work. ComfyUI frees memory before it loads a model; our memory guard hooks that and used to release
         this very handle while its model was on the way to the GPU (L9.519: 'NoneType' has no attribute 'model')."""
         return self._busy > 0
+
+    @property
+    def loaded(self) -> bool:
+        """Both models in memory. Never loads (the guard and the viewer ask this)."""
+        return self._model is not None and self._clip is not None
+
+    def _held(self, name: str):
+        """model / clip for a holder of this handle. After the memory guard emptied it (core loaded another model:
+        its text encoder, SAM3_Detect, a sampler) the read loads it again instead of handing out None (L9.620:
+        'NoneType' object has no attribute 'model_patches_models' in code that holds the handle outside at_work).
+        After unload() it stays None, as before."""
+        if getattr(self, name) is None and self._released:
+            with self.at_work():                                      # the guard cannot empty it between load and read
+                self._ensure()
+                return getattr(self, name)
+        return getattr(self, name)
+
+    @property
+    def model(self):
+        return self._held("_model")
+
+    @model.setter
+    def model(self, value):
+        self._model = value
+
+    @property
+    def clip(self):
+        return self._held("_clip")
+
+    @clip.setter
+    def clip(self, value):
+        self._clip = value
 
     @contextlib.contextmanager
     def at_work(self):
@@ -220,8 +254,9 @@ class CoreSAM3:
         """Reload after unload(): the viewer, a backend and ONYX can all hold this handle, and release() (another
         checkpoint requested, or the memory guard) empties it while they still do. Reloading on use keeps the
         memory saving and removes the 'NoneType has no attribute model' crash."""
-        if self.model is None or self.clip is None:
+        if not self.loaded:
             self._load()
+            self._released = False
 
     # ── helpers ──
     @_at_work
@@ -409,8 +444,12 @@ class CoreSAM3:
                                 target_device=device, target_dtype=dtype)
         return TrackResult(res, O, (H, W))
 
-    def unload(self):
-        self.model = self.clip = None                                 # core's model management holds weak refs only
+    def unload(self, *, reload_on_read: bool = False):
+        """Drop the models (core's model management holds weak refs only, so this frees them once no caller holds
+        them). reload_on_read: the memory guard's release; the handle stays the current one, so model / clip load
+        again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
+        self._model = self._clip = None
+        self._released = bool(reload_on_read)
         self._words.clear()
         try:
             import comfy.model_management as mm
@@ -498,7 +537,7 @@ def release() -> None:
 
 def _guard_loaded() -> bool:
     h = _current.get("handle")
-    return h is not None and h.model is not None and not h.busy
+    return h is not None and h.loaded and not h.busy
 
 
 def _guard_release() -> None:
@@ -506,7 +545,7 @@ def _guard_release() -> None:
     again is seen by the guard again."""
     h = _current.get("handle")
     if h is not None and not h.busy:
-        h.unload()
+        h.unload(reload_on_read=True)
 
 
 class IncompatibleWeight(RuntimeError):

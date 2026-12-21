@@ -188,7 +188,7 @@ def get_detector(tag: str, path: str):
     with _lock:
         det = _loaded.get(path)
         # the core handle is shared with the matte (L7.125): when the matte released it, load it again
-        if det is not None and not (isinstance(det, _core.CoreSAM3) and det.model is None):
+        if det is not None and not (isinstance(det, _core.CoreSAM3) and not det.loaded):
             return det
     det = DETECTOR_FACTORY(tag, path)
     with _lock:
