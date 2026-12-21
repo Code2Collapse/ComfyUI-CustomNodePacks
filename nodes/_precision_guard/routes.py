@@ -90,7 +90,7 @@ def register_routes(server) -> None:
         try:
             registry.update_user_deny(*parsed)
         except ValueError as exc:
-            return web.json_response({"error": str(exc), "field": "deny_add"}, status=400)
+            return web.json_response({"error": str(exc), "field": ""}, status=400)  # either list may overflow
         except OSError as exc:
             return web.json_response({"error": f"could not write the class list: {exc}", "field": ""}, status=500)
         return web.json_response(registry_body())

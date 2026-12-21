@@ -465,7 +465,7 @@ def reader_verdict(class_type: str, src: Dict[str, Any], uid: str):
         return None
     acts = [_replace(n, d, k, uid) for n, d, k in e["replacements"]]   # ``keeps`` states what each one really keeps
     msg = _MSG["io_8bit_reader_hdr"] if src.get("hdr") else _MSG["io_8bit_reader"].format(bits=bits)
-    return "io_8bit_reader", "warn", "io_format", msg, _finish(acts, "io_8bit_reader")
+    return "io_8bit_reader", "warn", "io_reader", msg, _finish(acts, "io_8bit_reader")
 
 
 # ── writers ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -679,7 +679,7 @@ def writer_verdict(class_type: str, cls, prompt_inputs: Dict[str, Any], in_stats
         return ("io_hdr_clamp", "warn", "io_format", _MSG["io_hdr_clamp"],
                 _finish(info.get("fix_hdr") or [], "io_hdr_clamp"))
     if info.get("fake"):
-        return ("fake_highbit", sev, "io_format", _MSG["fake_highbit"].format(pbits=info.get("pbits") or 10),
+        return ("fake_highbit", sev, "io_feed", _MSG["fake_highbit"].format(pbits=info.get("pbits") or 10),
                 _finish(info.get("fix_fake") or [], "fake_highbit"))
     if info.get("bits") == 8 and (deep_bits or in_hdr or fine_file):
         msg = _MSG["io_8bit_writer"].format(bits=bits) if deep_bits else _MSG["io_8bit_writer_x"]

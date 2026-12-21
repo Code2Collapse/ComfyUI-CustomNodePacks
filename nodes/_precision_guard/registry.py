@@ -50,6 +50,7 @@ MAX_NAME = 256
 
 _CLASS_CACHE: Dict[type, Optional[str]] = {}
 _USER_LOCK = threading.Lock()
+_WRITE_LOCK = threading.Lock()  # serialises the whole read-modify-write of the user file (S3 verify #1)
 _USER: Dict[str, frozenset] = {}          # {"deny": frozenset, "undeny": frozenset}; empty dict = not loaded yet
 
 
@@ -64,7 +65,9 @@ def user_file_path() -> Optional[str]:
 
 def _clean(names: Iterable) -> List[str]:
     out = []
-    for n in names or []:
+    if not isinstance(names, (list, tuple)):  # "deny": "abc" must not become three one-letter entries (S3 verify #4)
+        return out
+    for n in names:
         if isinstance(n, str) and n.strip() and len(n) <= MAX_NAME:
             out.append(n.strip())
     return sorted(set(out))
@@ -131,6 +134,11 @@ def validate_classes_body(body) -> Tuple[Optional[Tuple[List[str], List[str]]], 
 def update_user_deny(deny_add: List[str], deny_remove: List[str]) -> Dict[str, frozenset]:
     """Apply a POST /classes change, write the file atomically, swap the in-memory copy. Raises OSError on a write
     failure (the in-memory copy is then unchanged)."""
+    with _WRITE_LOCK:
+        return _update_user_deny(deny_add, deny_remove)
+
+
+def _update_user_deny(deny_add: List[str], deny_remove: List[str]) -> Dict[str, frozenset]:
     cur = _load_user()
     deny, undeny = set(cur["deny"]), set(cur["undeny"])
     for n in deny_add:
