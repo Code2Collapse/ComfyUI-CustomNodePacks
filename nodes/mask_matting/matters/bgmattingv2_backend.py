@@ -133,7 +133,8 @@ class BGMattingV2Matter(BaseMatter):
         inside the loop (plate frame i = background[min(i, nb - 1)], so a 1-frame plate is never expanded to B
         frames). Values are unchanged for a user plate (same cast, same frame). Optional, the auto clean plate:
         ``background_gain`` [B,3] (plate * g_i, clamped to [0, 1]); ``background_grade`` a pointwise grade applied
-        after the gain (float32 on the device, then the cast); ``background_coverage`` bool [1,H,W] and
+        after the gain (float32 on the plate's own device, like the clip's grade, then moved and cast);
+        ``background_coverage`` bool [1,H,W] and
         ``background_frame_ok`` bool [B]: where the plate was never seen, or on a frame the plate does not fit,
         the frame's own synthesis is used (torch.where only; no arithmetic blend). The no-plate synthesis path
         is unchanged (whole batch, as before)."""
@@ -173,13 +174,16 @@ class BGMattingV2Matter(BaseMatter):
                 """L9.577: plate frame i on the device, in the model dtype (gain, grade and per-pixel synthesis)."""
                 b = bg_all[min(i, nb - 1)].unsqueeze(0)                       # [1,H,W,C], never expanded
                 if background_gain is not None or background_grade is not None:
-                    b = b[..., :3].to(self.device).float()
+                    # L9.577 round 3 (D5): gain and grade on the plate's OWN device, where the node graded the clip
+                    # (pre_grade runs on the image's device), then moved and cast. Grading on the model device gave
+                    # a plate one float32 step off the graded clip on CUDA (MEASURED 1.19e-7, T33).
+                    b = b[..., :3].float()
                     if background_gain is not None:
-                        g = torch.as_tensor(background_gain)[i].to(self.device).float().view(1, 1, 1, -1)
+                        g = torch.as_tensor(background_gain)[i].to(b.device).float().view(1, 1, 1, -1)
                         b = (b * g).clamp(0, 1)
                     if background_grade is not None:
                         b = background_grade(b).float()
-                    bg_i = b.permute(0, 3, 1, 2).to(dtype=self._dtype)
+                    bg_i = b.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                 else:
                     bg_i = b.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                 frame_ok = True if background_frame_ok is None else bool(background_frame_ok[i])
