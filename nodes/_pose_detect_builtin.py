@@ -234,6 +234,34 @@ def _person_box_and_points(person: dict, w: int, h: int, conf_min: float = 0.3) 
     return (x0, y0, x1, y1), (sel or pts[:4])
 
 
+_SAM3_FALLBACK_LOGGED: set = set()
+# Errors a missing, incompatible or unloadable model (or a full GPU) raises. Anything else on the SAM 3 path is a bug in
+# this module (L9.614: wrong CoreSAM3 call signatures raised TypeError and fell back to YOLO without a trace).
+_SAM3_EXPECTED_ERRORS = (ImportError, OSError, RuntimeError, MemoryError)
+
+
+def _log_sam3_fallback(reason: str, exc: Optional[BaseException] = None) -> None:
+    """Say ONCE per reason (and exception class) why the built-in segmentation left Core SAM 3 for YOLO-seg."""
+    key = (reason, type(exc).__name__ if exc is not None else None)
+    if key in _SAM3_FALLBACK_LOGGED:
+        return
+    _SAM3_FALLBACK_LOGGED.add(key)
+    if exc is None:
+        logger.info("[FootAnchorBuiltin] %s; trying YOLO-seg fallback.", reason)
+    elif isinstance(exc, _SAM3_EXPECTED_ERRORS):
+        logger.warning("[FootAnchorBuiltin] %s (%s: %s); trying YOLO-seg fallback.", reason, type(exc).__name__, exc)
+    else:
+        logger.error("[FootAnchorBuiltin] %s with an unexpected %s: %s; trying YOLO-seg fallback.", reason,
+                     type(exc).__name__, exc, exc_info=exc)
+
+
+def _np_mask(m) -> torch.Tensor:
+    """A CoreSAM3 mask (HxW ndarray or tensor) as a CPU float32 tensor clamped to 0..1."""
+    if isinstance(m, torch.Tensor):
+        return m.detach().to("cpu", torch.float32).clamp(0, 1)
+    return torch.from_numpy(np.ascontiguousarray(np.asarray(m, dtype=np.float32))).clamp(0, 1)
+
+
 def segment_subject_builtin(
     img_bhwc: np.ndarray,
     frames: list,
@@ -283,31 +311,36 @@ def segment_subject_builtin(
             if ckpt:
                 core = _core_sam3.get(f"builtin/{os.path.basename(ckpt)}", ckpt)
                 img_t = torch.from_numpy(np.ascontiguousarray(img_bhwc[..., :3])).float()
+                # L9.614: CoreSAM3 takes one HxWx3 float32 numpy frame and positional prompts:
+                # detect(frame, text, pos, neg, boxes) -> [{"mask": HxW ndarray, ...}] and
+                # mask_from_prompts(frame, pos, neg, box) -> (HxW ndarray, score).
+                seed_np = np.ascontiguousarray(np.asarray(img_bhwc[seed_t, :, :, :3], dtype=np.float32))
                 # Seed frame mask
                 seed_mask = None
                 txt = str(prompt_text or "").strip()
                 if txt and pos_box is None:
-                    det = core.detect(img_t[seed_t], txt)
-                    if det and len(det) > 0:
-                        seed_mask = det[0]["mask"].float().clamp(0, 1)
-                if seed_mask is None and (pos_box is not None or pos_pts):
-                    seed_mask = core.mask_from_prompts(
-                        img_t[seed_t], positive_points=pos_pts, negative_points=neg_pts, bbox=pos_box,
-                    ).float().clamp(0, 1)
-                if seed_mask is None:
-                    det = core.detect(img_t[seed_t], txt or "person")
+                    det = core.detect(seed_np, txt, [], [], [])
                     if det:
-                        seed_mask = det[0]["mask"].float().clamp(0, 1)
+                        seed_mask = _np_mask(det[0]["mask"])
+                if seed_mask is None and (pos_box is not None or pos_pts):
+                    m, _score = core.mask_from_prompts(seed_np, list(pos_pts), list(neg_pts), pos_box)
+                    seed_mask = _np_mask(m)
+                    if float(seed_mask.max()) <= 0.0:
+                        seed_mask = None                  # SAM found nothing on the pose prompts: try the words
+                if seed_mask is None:
+                    det = core.detect(seed_np, txt or "person", [], [], [])
+                    if det:
+                        seed_mask = _np_mask(det[0]["mask"])
                 if seed_mask is not None:
                     target_m = _track_core_bidir(core, img_t, seed_t, seed_mask)
                     occ_m = None
                     occ_txt = str(occluder_text or "").strip()
                     if occ_txt:
-                        odet = core.detect(img_t[seed_t], occ_txt)
+                        odet = core.detect(seed_np, occ_txt, [], [], [])
                         if odet:
                             occ_seed = torch.zeros((h, w), dtype=torch.float32)
                             for d in odet:
-                                occ_seed = torch.maximum(occ_seed, d["mask"].float().clamp(0, 1))
+                                occ_seed = torch.maximum(occ_seed, _np_mask(d["mask"]))
                             occ_m = _track_core_bidir(core, img_t, seed_t, occ_seed)
                     elif auto_occluder and neg_pts:
                         # Other people in frame whose ankles/bottom sit LOWER (closer to camera) than target
@@ -322,16 +355,21 @@ def segment_subject_builtin(
                                     continue
                                 obox, opts = _person_box_and_points(other, w, h)
                                 if obox is not None and obox[3] > t_bottom + 4:
-                                    om = core.mask_from_prompts(
-                                        img_t[seed_t], positive_points=opts, negative_points=pos_pts[:2], bbox=obox,
-                                    ).float().clamp(0, 1)
-                                    occ_seed = torch.maximum(occ_seed, om)
+                                    om, _score = core.mask_from_prompts(seed_np, list(opts), list(pos_pts[:2]), obox)
+                                    occ_seed = torch.maximum(occ_seed, _np_mask(om))
                                     found_occ = True
                             if found_occ:
                                 occ_m = _track_core_bidir(core, img_t, seed_t, occ_seed)
                     return target_m, occ_m, f"builtin:CoreSAM3({os.path.basename(ckpt)})"
-    except Exception as exc:
-        logger.warning("[FootAnchorBuiltin] Core SAM 3 segmentation failed (%s); trying YOLO-seg fallback.", exc)
+                _log_sam3_fallback("Core SAM 3 found no subject on the seed frame")
+            else:
+                _log_sam3_fallback("no SAM 3 / 3.1 weights in models/sam3 or models/sam3.1")
+        else:
+            _log_sam3_fallback("ComfyUI core SAM 3 is not available")
+    except Exception as exc:  # noqa: BLE001 - a missing / unloadable model falls back; the reason is logged
+        if type(exc).__name__ == "InterruptProcessingException":
+            raise                                         # Cancel stays a cancel, not a YOLO run
+        _log_sam3_fallback("Core SAM 3 segmentation failed", exc)
 
     # 2) Fallback: Ultralytics person_yolov8m-seg.pt
     seg_path = _find_model(("ultralytics/segm", "yolo"), [

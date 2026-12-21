@@ -120,6 +120,14 @@ class BackgroundRemoverMEC:
         keep_model_loaded: bool = True,
         allow_download: bool = False,
     ):
+        # L9.612 (as L9.611): the model-free path's cv2.grabCut seeds its colour GMMs by k-means on OpenCV's shared
+        # theRNG(), which advanced across runs - identical re-runs gave different masks. setRNGSeed(0) restores a fresh
+        # thread's default state (0xffffffff), so every run equals a first run.
+        try:
+            import cv2 as _cv2_rng
+            _cv2_rng.setRNGSeed(0)
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         from ._download_policy import allow_downloads
         with _PB.session("BgRemover"), allow_downloads(allow_download):
             return self._remove_bg_impl(image, model_name, threshold, invert,

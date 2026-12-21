@@ -316,7 +316,7 @@ const isLinked = (node, name) => {
     const L = node.graph?.links;
     if (L) {
         const l = typeof L.get === "function" ? L.get(s.link) : L[s.link];
-        if (l) return true;
+        return Boolean(l);
     }
     return true;
 };
@@ -1255,15 +1255,38 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             } catch (_e) { /* cosmetic */ }
         });
     }));
-    undo.push(chain(node, "onConnectionsChange", () => {
+    const onConn = () => {
         syncAllManagedHide();
         refreshSoon();
-    }));
+    };
+    // L9.603 D1 (fe 1.61+): Convert to Subgraph overwrites node.onConnectionsChange with its own
+    // multiplexer AFTER mount and does not fire graph.onNodeConnectionChange. Using a configurable
+    // accessor property on the node guarantees our onConn() runs even if fe reassigns the handler.
+    let curConn = node.onConnectionsChange;
+    const wrappedConn = function (...a) {
+        const r = typeof curConn === "function" ? curConn.apply(this, a) : undefined;
+        onConn();
+        return r;
+    };
+    try {
+        Object.defineProperty(node, "onConnectionsChange", {
+            configurable: true,
+            enumerable: true,
+            get() { return wrappedConn; },
+            set(fn) {
+                if (fn === wrappedConn) return;
+                curConn = fn;
+            },
+        });
+        undo.push(() => {
+            delete node.onConnectionsChange;
+            if (curConn !== undefined) node.onConnectionsChange = curConn;
+        });
+    } catch (_e) {
+        undo.push(chain(node, "onConnectionsChange", onConn));
+    }
     if (typeof node.disconnectInput === "function") {
-        undo.push(chain(node, "disconnectInput", () => {
-            syncAllManagedHide();
-            refreshSoon();
-        }));
+        undo.push(chain(node, "disconnectInput", onConn));
     }
     undo.push(chain(node, "onSerialize", (o) => {
         if (!Array.isArray(node.inputs) || !Array.isArray(o?.inputs)) return;

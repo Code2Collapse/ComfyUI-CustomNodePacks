@@ -54,6 +54,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 import weakref
 from pathlib import Path
@@ -277,19 +278,152 @@ def _empty_cache_after_oom() -> None:
 
 
 def _learn_oom_chunk(label: str, chunk: int) -> None:
-    """Remember the chunk size that is safe after an OOM (smallest wins); mirrored into the probe profile if any."""
+    """Remember the chunk size that is safe after an OOM (smallest wins); mirrored into the probe profile if any.
+    L9.596: a new smaller size is also written to the per-GPU store, so the next ComfyUI start begins there."""
+    _oom_store_load()
     chunk = max(1, int(chunk))
     prev = _OOM_CHUNK.get(label)
     if prev is None or chunk < prev:
         _OOM_CHUNK[label] = chunk
+        _oom_store_save()
     prof = _PROFILES.get(label)
     if prof is not None:
         prof["oom_chunk"] = _OOM_CHUNK[label]
 
 
 def _oom_cap(label: str, chunk: int) -> int:
+    _oom_store_load()
     learned = _OOM_CHUNK.get(label)
     return max(1, min(int(chunk), learned)) if learned else int(chunk)
+
+
+# L9.596: the learned OOM chunks persist across restarts in ``<user>/default/c2c/autobatch_oom.json`` (next to the
+# autobatch config; ``C2C_AUTOBATCH_OOM_FILE`` overrides the path, ``C2C_AUTOBATCH_OOM_PERSIST=0`` turns it off).
+# Keyed by GPU name + total VRAM: a size learned on one card is never applied to another. A CPU-only run has no key
+# and persists nothing. Shape: {"version": 1, "devices": {"<gpu name>|<total MiB>": {"<label>": chunk}}}.
+_OOM_STORE_VERSION = 1
+_OOM_STORE_LOADED: str | None = None        # the device key whose entries are in _OOM_CHUNK ("" = nothing to load)
+_OOM_STORE_LOCK = threading.RLock()
+
+
+def _oom_store_path() -> Path | None:
+    override = os.environ.get("C2C_AUTOBATCH_OOM_FILE", "").strip()
+    if override:
+        return Path(override)
+    if os.environ.get("PYTEST_CURRENT_TEST"):     # a test run never writes the user's own file
+        return None
+    cfg = _config_path()
+    return cfg.with_name("autobatch_oom.json") if cfg is not None else None
+
+
+def _oom_persist_enabled() -> bool:
+    return os.environ.get("C2C_AUTOBATCH_OOM_PERSIST", "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _oom_device_key() -> str | None:
+    """'<GPU name>|<total VRAM MiB>' of the device the nodes run on; None without CUDA."""
+    try:
+        if not torch.cuda.is_available():
+            return None
+        device = _get_torch_device()
+        if getattr(device, "type", None) != "cuda":
+            return None
+        props = torch.cuda.get_device_properties(device)
+        return f"{props.name}|{int(props.total_memory) // (1 << 20)}"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _oom_store_read(path: Path) -> dict[str, dict[str, int]]:
+    """{device key: {label: chunk}} from the file; anything unreadable or malformed is skipped (never raises)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[C2C autobatch] ignoring unreadable OOM store %s: %s", path, exc)
+        return {}
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devices, dict):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for key, labels in devices.items():
+        if not isinstance(key, str) or not isinstance(labels, dict):
+            continue
+        clean = {str(lb): int(v) for lb, v in labels.items()
+                 if isinstance(lb, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 1}
+        out[key] = clean
+    return out
+
+
+def _oom_store_write(path: Path, devices: dict[str, dict[str, int]]) -> None:
+    """Atomic: a unique temp file in the same folder, then os.replace. A failure is logged, never raised."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"version": _OOM_STORE_VERSION, "devices": devices}, indent=2, sort_keys=True),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[C2C autobatch] could not save the learned OOM chunks to %s: %s", path, exc)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _oom_store_load() -> None:
+    """Once per process and device key: merge the stored sizes of this GPU into _OOM_CHUNK (smallest wins)."""
+    global _OOM_STORE_LOADED
+    if _OOM_STORE_LOADED is not None:
+        return
+    with _OOM_STORE_LOCK:
+        if _OOM_STORE_LOADED is not None:
+            return
+        key = _oom_device_key() if _oom_persist_enabled() else None
+        path = _oom_store_path() if key else None
+        _OOM_STORE_LOADED = key if (key and path is not None) else ""
+        if not _OOM_STORE_LOADED:
+            return
+        for label, chunk in _oom_store_read(path).get(key, {}).items():
+            prev = _OOM_CHUNK.get(label)
+            if prev is None or chunk < prev:
+                _OOM_CHUNK[label] = chunk
+
+
+def _oom_store_save() -> None:
+    key = _OOM_STORE_LOADED
+    path = _oom_store_path() if key else None
+    if not key or path is None or not _oom_persist_enabled():
+        return
+    with _OOM_STORE_LOCK:
+        devices = _oom_store_read(path)                 # keep the other cards' entries
+        devices[key] = {str(lb): int(v) for lb, v in _OOM_CHUNK.items()}
+        _oom_store_write(path, devices)
+
+
+def reset_oom_chunks(label: str | None = None) -> list[str]:
+    """L9.596 reset path: forget the learned OOM chunk of ``label`` (all labels when None) for this GPU, in memory
+    and in the store. Returns the labels that were forgotten."""
+    _oom_store_load()
+    with _OOM_STORE_LOCK:
+        labels = [label] if label is not None else list(_OOM_CHUNK)
+        gone = [lb for lb in labels if _OOM_CHUNK.pop(lb, None) is not None]
+        for lb in labels:
+            prof = _PROFILES.get(lb)
+            if prof is not None:
+                prof.pop("oom_chunk", None)
+        key = _OOM_STORE_LOADED
+        path = _oom_store_path() if key else None
+        if key and path is not None and path.exists():
+            devices = _oom_store_read(path)
+            mine = devices.get(key, {})
+            for lb in labels:
+                if mine.pop(lb, None) is not None and lb not in gone:
+                    gone.append(lb)
+            devices[key] = mine
+            _oom_store_write(path, devices)
+    return gone
 
 
 def _get_torch_device():
@@ -1267,6 +1401,8 @@ def _run_frame_probe(
 
 
 def status() -> dict[str, Any]:
+    _oom_store_load()                                               # L9.596: the stored sizes of this GPU too
+    store = _oom_store_path() if _OOM_STORE_LOADED else None
     return {
         "mode": _resolve_mode(_CONFIG_CACHE or load_config()),
         "kill_switch": not _autobatch_enabled(),
@@ -1278,6 +1414,7 @@ def status() -> dict[str, Any]:
         "history": list(_CALL_HISTORY),
         "profiles": {k: dict(v) for k, v in _PROFILES.items()},
         "oom_chunk": dict(_OOM_CHUNK),   # L9.522 learned limits after out-of-memory halvings   # measured setup_s / frame_s / gpu_bpf (L7.82)
+        "oom_store": {"device": _OOM_STORE_LOADED or None, "path": str(store) if store else None},   # L9.596
         "adapters": _adapters.status(),                             # L2.54 operation adapters (Universal only)
     }
 
@@ -2499,10 +2636,27 @@ def register_routes() -> bool:
         _sync_wrappers_from_config()
         return web.json_response(saved)
 
+    @routes.post("/c2c/autobatch/oom_reset")
+    async def _autobatch_oom_reset(request):  # noqa: ANN001
+        """L9.596: forget the learned OOM chunk(s) of this GPU - body {"label": "<label>"} or {} for all."""
+        _deny = _c2c_refuse_remote(request, "This action")
+        if _deny is not None:
+            return _deny
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:  # noqa: BLE001
+            body = {}
+        label = body.get("label") if isinstance(body, dict) else None
+        if label is not None and not isinstance(label, str):
+            return web.json_response({"ok": False, "error": '"label" must be a string'}, status=400)
+        loop = asyncio.get_running_loop()
+        gone = await loop.run_in_executor(None, reset_oom_chunks, label)
+        return web.json_response({"ok": True, "reset": gone, "oom_chunk": dict(_OOM_CHUNK)})
+
     _ROUTES_REGISTERED = True
     log.info(
         "[C2C autobatch] routes registered: "
-        "GET /c2c/autobatch/status, GET/POST /c2c/autobatch/config"
+        "GET /c2c/autobatch/status, GET/POST /c2c/autobatch/config, POST /c2c/autobatch/oom_reset"
     )
     return True
 

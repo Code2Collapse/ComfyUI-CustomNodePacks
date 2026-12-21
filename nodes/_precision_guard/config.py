@@ -1,0 +1,175 @@
+"""L9.605 S1 - Precision Guard configuration (design section 3.1, NEON_CONTRACT section 1-2).
+
+Resolution per key: environment (env-locked) -> value staged by ``POST /c2c/precision/config`` -> the user's saved
+setting (comfy.settings.json via ``nodes/_c2c_settings``) -> declared default. ``snapshot()`` is taken once per prompt
+(H1) and is immutable; a POST only changes what the NEXT prompt sees.
+
+Kill switch: ``C2C_PRECISION=0`` (or ``off``) -> nothing is installed (``killed()``).
+"""
+from __future__ import annotations
+
+import os
+import threading
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+PREFIX = "c2c.precision."
+KEYS = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor", "badges")
+POSTABLE = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor")
+DEFAULTS: Dict[str, Any] = {"mode": "off", "repairLevel": "balanced", "hdrRescue": True, "maxCostX": 6,
+                            "lanczosFloat": False, "ioAdvisor": True, "badges": "warnings"}
+KILL_ENV = "C2C_PRECISION"
+# S1 ships detection only: repair (S4, needs H5) and float lanczos (S5, owner decision D1) are not built.
+REPAIR_AVAILABLE = False
+REPAIR_REASON = "Repair is not built yet (L9.605 slice S4); this version only detects precision loss."
+LANCZOS_AVAILABLE = False
+# S3: GET /c2c/precision/registry + POST /c2c/precision/classes exist (routes.py)
+CLASSES_AVAILABLE = True
+REGISTRY_AVAILABLE = True
+
+_LOCK = threading.Lock()
+_STAGED: Dict[str, Any] = {}
+_EPOCH = [0]
+
+
+def killed() -> bool:
+    return os.environ.get(KILL_ENV, "").strip().lower() in ("0", "off")
+
+
+def _settings():
+    try:
+        from .. import _c2c_settings as S
+        return S
+    except Exception:  # noqa: BLE001 - outside the package (tests import by path)
+        try:
+            import importlib
+            return importlib.import_module("nodes._c2c_settings")
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def _decl(key: str):
+    S = _settings()
+    if S is None:
+        return None, None
+    try:
+        return S, S._REG.get(PREFIX + key)
+    except Exception:  # noqa: BLE001
+        return S, None
+
+
+def _env_valid(S, key: str) -> bool:
+    """An env value the settings layer would actually use (an invalid one is ignored there, so it must not lock the
+    setting read-only in the UI either)."""
+    decl = S._REG.get(PREFIX + key)
+    raw = os.environ.get(getattr(decl, "env", "") or "", "")
+    try:
+        S._coerce(decl, raw)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def env_locked() -> List[str]:
+    out = []
+    S = _settings()
+    for k in KEYS:
+        try:
+            if S is not None and S.is_env_locked(PREFIX + k) and _env_valid(S, k):
+                out.append(PREFIX + k)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _resolve(key: str) -> Any:
+    if key == "mode" and killed():
+        return "off"                       # kill switch: never parsed as a mode (no "invalid value" warning)
+    S, decl = _decl(key)
+    if decl is not None and decl.env:
+        raw = os.environ.get(decl.env, "")
+        if raw != "":
+            try:
+                return S._coerce(decl, raw)
+            except Exception:  # noqa: BLE001 - invalid env value: ignored (S.get warns once)
+                pass
+    with _LOCK:
+        if key in _STAGED:
+            return _STAGED[key]
+    if S is not None and decl is not None:
+        try:
+            return S.get(PREFIX + key)
+        except Exception:  # noqa: BLE001
+            pass
+    return DEFAULTS[key]
+
+
+def values() -> Dict[str, Any]:
+    return {k: _resolve(k) for k in KEYS}
+
+
+def epoch() -> int:
+    with _LOCK:
+        return _EPOCH[0]
+
+
+def snapshot() -> Mapping[str, Any]:
+    """Immutable per-prompt view. ``effective_mode`` is what S1 runs: ``repair`` degrades to ``detect``."""
+    v = values()
+    if killed():
+        v["mode"] = "off"
+    eff = v["mode"]
+    if eff == "repair" and not REPAIR_AVAILABLE:
+        eff = "detect"
+    v["effective_mode"] = eff
+    v["epoch"] = epoch()
+    return MappingProxyType(v)
+
+
+def stage(body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[int, Dict[str, Any]]]]:
+    """Validate + stage a POST body. Returns (changed, None) or (None, (status, error_body))."""
+    if not isinstance(body, dict):
+        return None, (400, {"error": "body must be a JSON object", "field": ""})
+    changed: Dict[str, Any] = {}
+    locked = set(env_locked())
+    for k, raw in body.items():
+        if k not in POSTABLE:
+            return None, (400, {"error": "unknown field", "field": k})
+        if PREFIX + k in locked:
+            return None, (409, {"error": "env_locked", "field": k})
+        S, decl = _decl(k)
+        try:
+            val = S._coerce(decl, raw) if (S is not None and decl is not None) else raw
+        except Exception as exc:  # noqa: BLE001
+            return None, (400, {"error": str(exc) or "invalid value", "field": k})
+        if k == "mode" and val == "repair" and not REPAIR_AVAILABLE:
+            return None, (400, {"error": "repair_unavailable: " + REPAIR_REASON, "field": k})
+        if k == "lanczosFloat" and val and not LANCZOS_AVAILABLE:
+            return None, (400, {"error": "lanczos_float_unavailable", "field": k})
+        changed[k] = val
+    if not changed:                       # an empty body changes nothing: no new epoch
+        return changed, None
+    with _LOCK:
+        _STAGED.update(changed)
+        _EPOCH[0] += 1
+    return changed, None
+
+
+def reset_staged() -> None:
+    with _LOCK:
+        _STAGED.clear()
+
+
+def config_body(hooks: Dict[str, bool], installed: bool) -> Dict[str, Any]:
+    v = values()
+    if killed():
+        v["mode"] = "off"
+    body = {"version": 1, "installed": bool(installed), "killed": killed(), "hooks": dict(hooks),
+            "repairAvailable": REPAIR_AVAILABLE, "repairReason": None if REPAIR_AVAILABLE else REPAIR_REASON,
+            "lanczosFloatAvailable": LANCZOS_AVAILABLE,
+            # S3 routes (POST /classes, GET /registry) are built: the UI shows "Ignore this node type"
+            "classesAvailable": CLASSES_AVAILABLE, "registryAvailable": REGISTRY_AVAILABLE}
+    body.update({k: v[k] for k in POSTABLE})
+    body["epoch"] = epoch()
+    body["env_locked"] = env_locked()
+    return body

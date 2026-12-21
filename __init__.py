@@ -1239,6 +1239,12 @@ try:
                          (_install_insight_hook, ())):
         if _hook is not None:                    # L9.196: a module that failed to import is skipped, not fatal
             _hook(*_args)
+    try:  # L9.605 S1 Precision Guard: detect-only executor hooks (C2C_PRECISION=0 = not installed) + its routes
+        from .nodes import _precision_guard as _c2c_precision
+        _c2c_precision.install()
+        _c2c_precision.register_routes(_ps)
+    except Exception as _pg:  # noqa: BLE001 - the pack keeps loading without it
+        print(f"[C2C] precision guard unavailable: {_pg}")
     try:
         from .nodes.mec_diagnostics_api import (
             register_routes as _register_mec_diag_routes,

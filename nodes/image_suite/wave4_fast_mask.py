@@ -118,7 +118,9 @@ class MaskByNameC2C:
             "required": {
                 "images": ("IMAGE",),
                 "prompt": ("STRING", {"default": "person", "tooltip": "Comma-separated object names to mask (e.g. 'person', 'jewelry, necklace')."}),
-                "threshold": ("FLOAT", {"default": 0.35, "min": 0.05, "max": 0.95, "step": 0.05}),
+                "threshold": ("FLOAT", {"default": 0.35, "min": 0.05, "max": 0.95, "step": 0.05,
+                                        "tooltip": "Detection score cut (SAM 3 match probability): lower finds more "
+                                                   "and weaker matches, higher only the confident ones."}),
                 "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1}),
                 "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5}),
                 "fill_holes": ("BOOLEAN", {"default": False}),
@@ -148,7 +150,7 @@ class MaskByNameC2C:
             check_interrupt()
             frame = images[i].detach().cpu().numpy().astype(np.float32)
             u8 = np.round(np.clip(frame[:, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
-            objs = core.detect(u8, text=prompt.strip(), pos=[], neg=[], boxes=[])
+            objs = core.detect(u8, text=prompt.strip(), pos=[], neg=[], boxes=[], threshold=float(threshold))  # L9.616
             kept = [o for o in (objs or []) if float(o.get("score", 1.0)) >= float(threshold)]
             total_found = max(total_found, len(kept))
             union = np.zeros((h, w), dtype=np.float32)
