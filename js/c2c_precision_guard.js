@@ -48,6 +48,8 @@ const REASON_TEXT = {
     envelope: "Repair was tried and failed its check; original output kept.",
     mode: "This node is set to detect only.",
     hdr_not_supported: "No HDR repair for this node.",
+    io_reader: "This loader reads the file as 8-bit, but the file holds more (10/12/16-bit or HDR).",
+    io_feed: "The file format is high-bit, but the data sent to the encoder is 8-bit, so the extra bits are empty.",
     io_format: "This file format stores 8-bit / clips HDR.",
     error: "Guard error; original output kept (see log).",
 };
@@ -241,13 +243,13 @@ function plainVerdictBadge(verdict, ev) {
         case "rescue_failed":
             return { text: "rescue failed", tone: "warn" };
         case "io_8bit_reader":
-            return { text: `reads 8-bit (src ${ev?.source?.bits ?? "?"}-bit)`, tone: "warn" };
+            return { text: ev?.source?.bits ? `8-bit reader (${ev.source.bits}b)` : "8-bit reader", tone: "warn" };
         case "io_8bit_writer":
-            return { text: "writes 8-bit", tone: ev?.severity === "warn" ? "warn" : "info" };
+            return { text: "8-bit save", tone: ev?.severity === "warn" ? "warn" : "info" };
         case "io_hdr_clamp":
             return { text: "HDR clipped on save", tone: "warn" };
         case "fake_highbit":
-            return { text: "fake 10-bit", tone: "warn" };
+            return { text: "fake 10-bit", tone: ev?.severity === "warn" ? "warn" : "info" };
         case "ok":
         case "undetermined":
         case "by_design":
@@ -350,16 +352,27 @@ async function runAction(action, ev, targetNode) {
     }
     if (action.kind === "set_widget") {
         const n = action.target_node_id ? findNodeById(action.target_node_id) : targetNode;
-        const w = n?.widgets?.find((x) => x?.name === action.widget);
+        const wName = String(action.widget || "");
+        // Resolve exact name first (V3 dynamic combos like "format.bit_depth"), then leaf fallback ("bit_depth")
+        let w = n?.widgets?.find((x) => x?.name === wName);
+        if (!w && wName.includes(".")) {
+            const leaf = wName.split(".").pop();
+            w = n?.widgets?.find((x) => x?.name === leaf);
+        }
         if (!w) {
-            toast("warn", "Precision Guard", `Widget '${action.widget}' not found on node.`);
+            toast("warn", "Precision Guard", `Widget '${wName}' not found on node.`);
             return;
         }
-        w.value = action.value;
-        try { w.callback?.(action.value, app.canvas, n); } catch (_e) { /* */ }
+        let val = action.value;
+        if (Array.isArray(w.options?.values) && !w.options.values.includes(val)) {
+            const match = w.options.values.find((v) => String(v) === String(val));
+            if (match !== undefined) val = match;
+        }
+        w.value = val;
+        try { w.callback?.(val, app.canvas, n); } catch (_e) { /* */ }
         n.setDirtyCanvas?.(true, true);
         app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
-        toast("success", "Precision Guard", `Set ${action.widget} = ${action.value}.`);
+        toast("success", "Precision Guard", `Set ${w.name} = ${val}.`);
         return;
     }
     if (action.kind === "replace_node" && action.verified) {
@@ -565,7 +578,10 @@ function openPopover(ev, node, clientX, clientY) {
                     });
                     if (r.ok) toast("info", "Precision Guard", `Ignored '${ev.class_type}' for future runs.`);
                     else if (r.status === 403) toast("warn", "Precision Guard", "Local browser required to change Precision Guard settings.");
-                    else toast("warn", "Precision Guard", `Could not ignore type (HTTP ${r.status}).`);
+                    else {
+                        const err = await r.json().catch(() => ({}));
+                        toast("warn", "Precision Guard", err.error || `Could not ignore type (HTTP ${r.status}).`);
+                    }
                 } catch (_e) { toast("warn", "Precision Guard", "Request failed."); }
                 closePopover();
             };
@@ -905,8 +921,10 @@ app.registerExtension({
 
         // Register API listeners BEFORE awaiting network calls so boot events are never dropped (#12)
         api.addEventListener("c2c.precision.node", (e) => {
-            const dispKey = recordEvent(e?.detail);
+            const ev = e?.detail;
+            const dispKey = recordEvent(ev);
             if (!dispKey) return;
+            if (ev?.late && _popover) closePopover();
             app.graph?.setDirtyCanvas?.(true, true);
             syncSingleNode20Badge(dispKey);
         });
