@@ -466,6 +466,16 @@ def preview_mode():
         _PREVIEW.active = prev
 
 
+class _NullBar:
+    """Progress bar stand-in for the live preview (L9.603 B1)."""
+
+    def update_absolute(self, *_a, **_k) -> None:
+        pass
+
+    def update(self, *_a, **_k) -> None:
+        pass
+
+
 def _check_interrupt():
     """ComfyUI's interrupt check, skipped for the live preview (preview_mode)."""
     if not getattr(_PREVIEW, "active", False):
@@ -1191,7 +1201,9 @@ class FacepointsLandmarksC2C:
             else:
                 _FP_SKIPPED.pop(str(_unique_id), None)
 
-        pbar = comfy.utils.ProgressBar(frames)
+        # L9.603 B1: the live-preview route runs outside any prompt - core's progress hook then reads a missing
+        # PromptServer.last_prompt_id (500 on a fresh server) or reports under the last prompt's id. No bar there.
+        pbar = _NullBar() if getattr(_PREVIEW, "active", False) else comfy.utils.ProgressBar(frames)
         pose, js_frames = [], []
         status = ""
         tracks: List = []

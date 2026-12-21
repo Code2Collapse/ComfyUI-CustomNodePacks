@@ -531,7 +531,13 @@ function openPopover(ev, node, clientX, clientY) {
         if (a.kind === "replace_node") b.textContent = `Replace with ${a.display || a.node}`;
         else if (a.kind === "set_widget") b.textContent = a.label || `Set ${a.widget} to ${a.value}`;
         else if (a.kind === "set_override") b.textContent = a.value === "repair" ? "Try repair on this node" : `Set node: ${a.value}`;
-        else if (a.kind === "set_setting") b.textContent = `Enable ${String(a.id || "").split(".").pop()}`;
+        else if (a.kind === "set_setting") {
+            const leaf = String(a.id || "").split(".").pop();
+            if (a.label) b.textContent = a.label;
+            else if (leaf === "maxCostX") b.textContent = `Allow cost up to ${a.value}x`;
+            else if (typeof a.value === "boolean") b.textContent = `${a.value ? "Enable" : "Disable"} ${leaf}`;
+            else b.textContent = `Set ${leaf} to ${a.value}`;
+        }
         else if (a.kind === "insert_after") b.textContent = `Add ${a.display || a.node} after`;
         else if (a.kind === "open_doc") b.textContent = "Learn more ↗";
         else continue;
