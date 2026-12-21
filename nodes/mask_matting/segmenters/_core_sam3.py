@@ -237,8 +237,9 @@ class CoreSAM3:
         words = self._encode(text) if text else None                 # the text encoder first: it is a separate model
         net, frame, image_hwc, device, dtype = self._prepare(frame_hwc)
         if words is not None:
-            thr = self.THRESHOLD if threshold is None else float(threshold)
-            return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype, thr)
+            if threshold is None:   # the old call shape: overrides of _detect_words without the threshold keep working
+                return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype)
+            return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype, threshold=float(threshold))
         return self._segment_prompts(net, frame, pos, neg, boxes, H, W, device, dtype)
 
     def _detect_words(self, net, frame, image_hwc, words, H, W, device, dtype,
