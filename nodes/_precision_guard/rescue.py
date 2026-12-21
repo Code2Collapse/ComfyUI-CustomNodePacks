@@ -3,7 +3,8 @@
 Repair runs inside H3 (hooks.py): pass 0 is always the plain call ``f(x)``; further passes re-call the ORIGINAL
 ``get_output_data`` with transformed IMAGE inputs and the IMAGE outputs are recombined. Node classes are never
 modified, the global RNG is never used, every repair is checked against pass 0 (verification envelope 2.2.4) and a
-failed check returns pass 0 unchanged and vetoes the class for the session.
+failed check returns pass 0 unchanged and vetoes that STRATEGY of the class for the session (r2 M-1: the other
+strategies of the class stay available).
 
 Strategies (2.2.3): R1 bit-plane split, R2 analytic bias, R3 subtractive dither (n = 4 / 16), R4 HDR slices, R7
 affine range-normalise. R5 (LUT probe) is slice S7 and not built. Allow-list (2.2.5): only entries with a measured
@@ -90,13 +91,16 @@ def _uncrop_no_resize(vals: Dict[str, Any]) -> bool:
         return False
 
 
-# Numbers are MEASURED (CPU, 1x64x1024x3, tests/_l9605_s4_driver.py on the real installed nodes; JSON per class in
-# docs/evidence/L9.605/S4_levels_<class>.json): ``ceiling`` = effective bits (ENOB from the RMSE against a float
-# reference of the same op), ``overhead_x`` = the largest measured cost of one extra pass relative to pass 0 (declared,
-# static), ``bias_lsb`` = the measured mean offset of pass 0 on an off-grid source (R2/R3 correction). Sources whose
-# image data sits ON the 8-bit grid are never repaired (r1 M1, ``input_8bit``): measured on a lossless 8-bit PNG
-# through ConstrainImageforVideo the shipped fast / balanced levels were WORSE than plain (0.544 / 0.252 vs 0.235 LSB
-# RMSE) and max gained 0.013 LSB. Experimental until the gpu96 A/B (D2).
+# Numbers are MEASURED on the real installed nodes (CPU). r2 M-2: ``ceiling`` = the MINIMUM effective bits (ENOB from
+# the RMSE against a float reference of the same op, floored to 0.1 bit) over a corpus of 16-bit inputs (ramp, noise
+# texture, radial gradient, soft-edged checker, noise + ramp, dark low contrast; down- and up-scales incl.
+# 384x256 -> 210x140; uncrops with and without blending, one with a resized crop) - tests/_l9605_s4_r2_corpus.py,
+# table docs/evidence/L9.605/S4_r2_ceilings.json. ``ceiling_8bit`` = the same minimum over WebP sources decoded by
+# core LoadImage (8-bit provenance, data off the 8-bit grid). ``bias_lsb`` = 0.5 LSB per truncating cast (content
+# independent: the mean error of floor(); the r1 value 0.58 fitted one ramp and lost up to 0.3 bit elsewhere; 0.5 gave
+# the higher corpus minimum for every level). ``overhead_x`` = the largest measured cost of one extra pass relative to
+# pass 0 (declared, static). Sources whose image data sits ON the 8-bit grid are never repaired (r1 M1,
+# ``input_8bit``). Experimental until the gpu96 A/B (D2).
 ALLOW: Dict[str, Entry] = {
     # core, float-internal, the only loss is the final clamp -> R7 (REVIEW e3, REV1 e6)
     "ImageSharpen": Entry(hdr=(Strat("R7"),), n_q=0, input_cast="float", bias_lsb=0.0,
@@ -105,21 +109,26 @@ ALLOW: Dict[str, Entry] = {
                         bias_lsb=0.0, ceiling={"R7": 20.9}, overhead_x=3.1, evidence=EVIDENCE.format("ImageBlend")),
     # custom-scripts (MIT): uint8 truncating cast -> PIL LANCZOS (8-bit) -> /255. No HDR recipe (negative lobes).
     # ConstrainImage|pysssss is OUTPUT_IS_LIST: no repair for lists in v1 (4.6), so only the video variant ships.
-    "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.58,
-                                            ceiling={"R2": 7.9, "R3n4": 9.8, "R3n16": 11.0}, overhead_x=1.15,
-                                            ceiling_8bit={"R2": 7.6, "R3n4": 8.3, "R3n16": 8.4},
+    "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
+                                            ceiling={"R2": 7.3, "R3n4": 8.1, "R3n16": 8.2},
+                                            overhead_x=1.15,
+                                            ceiling_8bit={"R2": 7.4, "R3n4": 8.1, "R3n16": 8.2},
                                             evidence=EVIDENCE.format("ConstrainImageforVideo")),
-    # KJNodes (GPL-3.0, only called): uint8 truncating tensor2pil -> paste / alpha_composite -> /255
+    # KJNodes (GPL-3.0, only called): uint8 truncating tensor2pil -> paste / alpha_composite -> /255.
+    # R4 only without border blending (r2 M-1): in the blend band the plain result blends CLIPPED values, the slices
+    # blend the true ones, so a correct R4 result differs from pass 0 by up to ~230 LSB there and the envelope cannot
+    # tell it from a wrong one (measured, S4_r2_ceilings.json "r4").
     "BatchUncrop": Entry(
         sdr=(Strat("R1", [("border_blending", "==", 0.0), ("crop_rescale", "==", 1.0)], _uncrop_no_resize),
              Strat("R3")),
-        hdr=(Strat("R4", [("crop_rescale", "==", 1.0)], _uncrop_no_resize),),
+        hdr=(Strat("R4", [("border_blending", "==", 0.0), ("crop_rescale", "==", 1.0)], _uncrop_no_resize),),
         n_q=1, input_cast="truncate", bias_lsb=0.5,
-        ceiling={"R1": 14.9, "R2": 7.9, "R3n4": 9.9, "R3n16": 11.9, "R4": 6.9}, overhead_x=1.6,
+        ceiling={"R1": 14.9, "R2": 7.6, "R3n4": 8.7, "R3n16": 8.8, "R4": 7.0},
+        overhead_x=1.6,
         evidence=EVIDENCE.format("BatchUncrop")),
 }
 
-_VETO: set = set()
+_VETO: set = set()                # {(class_type, strategy id)} - r2 M-1: per strategy, not per class
 _LOCK = threading.Lock()
 
 
@@ -128,14 +137,31 @@ def reset_session() -> None:
         _VETO.clear()
 
 
-def is_vetoed(class_type: str) -> bool:
-    with _LOCK:
-        return class_type in _VETO
+def class_strategy_ids(class_type: str) -> Tuple[str, ...]:
+    """Resolved strategy ids a class can run (an R3 row runs as R2 at ``fast``)."""
+    e = ALLOW.get(class_type)
+    if e is None:
+        return ()
+    ids = []
+    for s in e.sdr + e.hdr:
+        for sid in (("R2", "R3") if s.sid == "R3" else (s.sid,)):
+            if sid not in ids:
+                ids.append(sid)
+    return tuple(ids)
 
 
-def veto(class_type: str) -> None:
+def is_vetoed(class_type: str, sid: Optional[str] = None) -> bool:
+    """With ``sid``: that strategy failed its check earlier this session. Without: EVERY strategy of the class did."""
     with _LOCK:
-        _VETO.add(class_type)
+        if sid is not None:
+            return (class_type, sid) in _VETO
+        ids = class_strategy_ids(class_type)
+        return bool(ids) and all((class_type, i) in _VETO for i in ids)
+
+
+def veto(class_type: str, sid: str) -> None:
+    with _LOCK:
+        _VETO.add((class_type, sid))
 
 
 def entry_for(class_type: str) -> Optional[Entry]:
@@ -192,7 +218,7 @@ def resolve(sid: str, level: str) -> Tuple[str, int, str]:
 
 
 def calls_for(sid: str, n: int, entry: Entry, n_slices: int = 0) -> int:
-    """Node calls INCLUDING pass 0."""
+    """Node calls INCLUDING pass 0 (first try; R7 may add one headroom retry, see ``max_calls_for``)."""
     if sid == "R1":
         return 2 if entry.input_cast == "truncate" else 3
     if sid == "R2":
@@ -204,6 +230,11 @@ def calls_for(sid: str, n: int, entry: Entry, n_slices: int = 0) -> int:
     if sid == "R7":
         return 2
     return 1
+
+
+def max_calls_for(sid: str, n: int, entry: Entry, n_slices: int = 0) -> int:
+    """Worst-case node calls INCLUDING pass 0: R7 retries once with half the scale when the output touches 0/1."""
+    return calls_for(sid, n, entry, n_slices) + (1 if sid == "R7" else 0)
 
 
 # ── pre-gate (before pass 0; cheapest first, design 2.2.2) ───────────────────────────────────────────────────────
@@ -419,9 +450,10 @@ def _check_shape(o: Dict[int, torch.Tensor], p: Dict[int, torch.Tensor]) -> None
 
 
 async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Dict[int, torch.Tensor],
-              call: Call) -> Tuple[Dict[int, torch.Tensor], int]:
+              call: Call, max_calls: Optional[int] = None) -> Tuple[Dict[int, torch.Tensor], int]:
     """Repaired IMAGE outputs {slot: tensor} and the number of node calls INCLUDING pass 0. Works in float32 on the
-    tensors' own device; ``p`` is never modified in place."""
+    tensors' own device; ``p`` is never modified in place. ``max_calls`` (r2 L-2): the cost gate's budget; R7 skips
+    its headroom retry when the retry would exceed it (then ``headroom``)."""
     pf = {i: t.float() for i, t in p.items()}
     b = entry.bias_lsb * LSB
     if sid == "R2":
@@ -480,6 +512,8 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
         bb = 0.25 - lo * a
         calls = 1
         for attempt in range(2):
+            if attempt and max_calls is not None and calls + 1 > max_calls:
+                break                                      # r2 L-2: the retry is not within the cost limit
             o = await call({name: x.float() * a + bb for name, x in xs.items()})
             calls += 1
             _check_shape(o, p)
@@ -518,7 +552,9 @@ def env_bias(sid: str, entry: Entry) -> float:
 SKIP_MESSAGES = {
     "not_allowlisted": "Not repaired: this node has no safe repair recipe.",
     "condition": "Not repaired: the repair recipe does not cover this node's current settings or inputs.",
-    "input_8bit": "Not repaired: the source is 8-bit or generated, so there is little to recover.",
+    "input_8bit": "Not repaired: the source is 8-bit, so there is little to recover.",
+    "input_generated": "Not repaired: the image is generated in the graph (bit depth unknown); force repair on this "
+                       "node to try.",
     "source_unknown": "Not repaired: the source bit depth is unknown; force repair on this node to try.",
     "ram": "Not repaired: not enough free memory for the repair passes.",
     "vram": "Not repaired: not enough free GPU memory for the repair passes.",
@@ -541,6 +577,7 @@ def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float
 
 
 def rescued_message(sid: str, bits: Optional[float], cost_x: float) -> str:
+    """``cost_x`` = the static estimate for the calls that really ran (r2 L-2)."""
     b = f"~{bits:g}-bit" if bits else "finer"
     return f"Repaired (experimental, {sid}): {b} precision kept at {cost_x:.1f}x this node's time."
 
@@ -564,7 +601,9 @@ def allow_body() -> Dict[str, Any]:
     """``{class_type: {"strategies": [row...], "experimental": true}}``. An ``R3`` recipe is listed once per
     ``repairLevel`` (fast = R2, balanced = R3 n=4, max = R3 n=16) so every row has scalar ``cost_calls`` and
     ``ceiling_bits``. ``level`` is null for level-independent rows. ``runtime_check`` true = the recipe also needs a
-    condition on the real inputs (e.g. no resize inside the node) that the UI cannot see."""
+    condition on the real inputs (e.g. no resize inside the node) that the UI cannot see. ``cost_calls_max`` (r2 L-2)
+    = worst-case calls (R7: one headroom retry; it runs only if it fits maxCostX). R4 rows: both null (slices follow
+    the input range)."""
     out: Dict[str, Any] = {}
     for ct, e in ALLOW.items():
         rows = []
@@ -574,9 +613,12 @@ def allow_body() -> Dict[str, Any]:
                 levels = (("fast", "balanced", "max") if s.sid == "R3" else (None,))
                 for lv in levels:
                     sid, n, key = resolve(s.sid, lv or "balanced")
+                    r4 = sid == "R4"
                     row = {"id": sid, "applies": applies, "when": when, "level": lv,
-                           "ceiling_bits": e.ceiling.get(key), "cost_calls": calls_for(sid, n, e, 0) if sid != "R4"
-                           else None, "evidence": e.evidence, "runtime_check": s.check is not None}
+                           "ceiling_bits": e.ceiling.get(key),
+                           "cost_calls": None if r4 else calls_for(sid, n, e, 0),
+                           "cost_calls_max": None if r4 else max_calls_for(sid, n, e, 0),
+                           "evidence": e.evidence, "runtime_check": s.check is not None}
                     if sid == "R3":
                         row["n"] = n
                     rows.append(row)

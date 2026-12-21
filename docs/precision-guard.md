@@ -106,42 +106,63 @@ results, to recover what the node's 8-bit step or 0..1 clip removed. It only act
 
 - the mode is `repair` globally or on the node (right-click > Precision > Repair);
 - the node is on the repair list and its settings match the recipe: core Sharpen Image and Image Blend (`normal`
-  mode) for HDR inputs; Constrain Image for Video (custom-scripts); KJ Batch Uncrop;
+  mode) for HDR inputs; Constrain Image for Video (custom-scripts); KJ Batch Uncrop (HDR inputs only with
+  `border_blending` 0 and `crop_rescale` 1);
 - something was really lost in the plain run, and (for the global mode) the source is deeper than 8 bits or HDR;
 - the predicted run time is within "Precision guard: max run-time multiplier" (default 6x) and memory is enough.
 
 Every repair is checked against the plain result on 4096 sampled pixels. If the check fails, the plain result is
-kept and that node type is not repaired again until the server restarts. With `off` or `detect` no image is ever
-changed. Measured (CPU, 1x64x1024 16-bit ramp, error against a float reference):
+kept and that recipe is not used on that node type again until the server restarts; the node type's other recipes
+(for example its SDR recipe after a failed HDR one) still run. With `off` or `detect` no image is ever changed.
 
-| Node | Recipe | Plain | Repaired |
+The bits shown on the badge are the LOWEST value measured over a set of 16-bit test images (a ramp, a noise texture,
+a radial gradient, soft-edged checks, noise plus a ramp, a dark low-contrast image; down- and up-scales including
+384x256 to 210x140; uncrops with and without blending, one with a resized crop), rounded down to 0.1 bit. Many images
+do better; the badge does not promise more than the worst one. Measured on CPU, error against a float reference:
+
+| Node | Recipe | Plain (lowest) | Repaired (lowest = badge) |
 |---|---|---|---|
-| Constrain Image for Video | `fast` / `balanced` / `max` | 6.8 bits | 8.0 / 9.9 / 11.1 bits |
-| KJ Batch Uncrop, `border_blending` 0 | bit-plane split | 7.0 bits | 15.0 bits |
-| KJ Batch Uncrop, `border_blending` 0.25 | `fast` / `balanced` / `max` | 7.0 bits | 8.0 / 10.0 / 12.0 bits |
+| Constrain Image for Video | `fast` / `balanced` / `max` | 6.8 bits | 7.3 / 8.1 / 8.2 bits |
+| Constrain Image for Video, 8-bit WebP source (forced) | `fast` / `balanced` / `max` | 6.9 bits | 7.4 / 8.1 / 8.2 bits |
+| KJ Batch Uncrop, `border_blending` 0 | bit-plane split | 7.0 bits | 14.9 bits |
+| KJ Batch Uncrop, any blending | `fast` / `balanced` / `max` | 6.9 bits | 7.6 / 8.7 / 8.8 bits |
+| KJ Batch Uncrop, HDR input, `border_blending` 0 | HDR slices | clipped (180-300 LSB RMSE) | 7.0 bits, HDR kept |
 | Sharpen Image, HDR input (max 3.6) | affine range | 244 LSB RMSE (clipped) | 0.0004 LSB, HDR kept |
 | Image Blend `normal`, HDR input | affine range | 163 LSB RMSE (clipped) | 0.0 LSB, HDR kept |
-| KJ Batch Uncrop, HDR input | HDR slices | 244 LSB RMSE (clipped) | 0.58 LSB (8-bit precision), HDR kept |
 
-Cost on the same images: 1.4x (`fast`), about 4.5x (`balanced`), about 18x (`max`, so it is refused at the default
-6x limit), 2.6x (bit-plane split), 2.6-4x (affine range), 4.5x (HDR slices).
+Upscales gain least (Constrain Image for Video to 600x400: `max` 8.2 bits); a smooth 16-bit ramp gains most (9.6
+bits). Full table: `docs/evidence/L9.605/S4_r2_ceilings.json` in the workspace.
 
-The cost limit is checked against a fixed estimate per recipe (number of extra runs times a per-node cost measured
-once), never against a clock, so the same settings always give the same answer. The measured time is shown in the
-record only as information.
+KJ Batch Uncrop with blending is not repaired for HDR inputs: inside the blend band the plain node blends values that
+were already clipped to 1, so a correct HDR result differs from the plain one by up to about 230 LSB there and the
+check cannot tell it from a wrong one.
+
+**Cost.** The limit is checked against a fixed estimate per recipe: 1 + (extra runs x a per-node cost measured once),
+never against a clock, so the same settings always give the same answer. The measured time is shown in the record as
+information only. The estimates:
+
+| Node | `fast` | `balanced` | `max` | other |
+|---|---|---|---|---|
+| Constrain Image for Video | 1x (no extra run) | 4.45x | 18.25x (refused at 6x) | |
+| KJ Batch Uncrop | 1x (no extra run) | 5.8x | 25x (refused at 6x) | bit-plane split 2.6x; HDR slices 1 + 1.6x per extra unit of range (5.8x for max 3.6) |
+| Sharpen Image | | | | affine range 2.6x, 4.2x with its retry |
+| Image Blend | | | | affine range 4.1x, 7.2x with its retry |
+
+The affine recipe retries once with half the scale when the first try still touches 0 or 1. The retry runs only if
+its estimate fits the limit (Image Blend needs a limit of 8 or more for it); otherwise the result is `rescue_failed`
+`headroom`. The record's `cost_x` counts the runs that really happened.
 
 **8-bit sources.** An image whose values sit exactly on the 8-bit steps (for example a lossless 8-bit PNG) is never
-repaired, even when repair is forced on the node: there is nothing below one step to recover, and measured on Constrain
-Image for Video the `fast` and `balanced` recipes made the error larger (0.54 and 0.25 LSB RMSE against a float
-reference, plain 0.23). An 8-bit WebP is different: the loader converts it from YUV, so its values fall between the
-steps. Forced repair on it lowered the error from 0.61 to 0.21 LSB (`balanced`); the badge then shows the bits measured
-on such a source (about 8.3), not the 16-bit number.
+repaired, even when repair is forced on the node: there is nothing below one step to recover. Measured on Constrain
+Image for Video, `fast` doubled the error (0.47 against 0.23 LSB RMSE) and `balanced` changed it by 0.01 LSB. An
+8-bit WebP is different: the loader converts it from YUV, so its values fall between the steps; forced repair helps
+there (badge row above).
 
-**Flat areas.** `fast` and `balanced` add a fixed correction (+0.58 LSB on Constrain Image for Video) that was measured
-as the average error on smooth gradients. In a perfectly flat area the error depends on where the true value falls
-between two 8-bit steps, so the correction can overshoot there. Measured on flat 16-bit areas the mean error after
-repair was -0.37..+0.53 LSB for `fast` (plain: -0.05..-0.95), +0.005..+0.21 LSB for `balanced` and +0.05..+0.11 LSB
-for `max`. Every change stays within the 1.5 LSB check.
+**Correction.** `fast` and `balanced` add +0.5 LSB, the average error of the node's truncating 8-bit cast. It does not
+depend on the picture (the earlier +0.58 matched one ramp only). In a perfectly flat area the error depends on where
+the true value falls between two 8-bit steps, so the correction can overshoot there. Measured on flat 16-bit areas the
+mean error after repair was -0.45..+0.45 LSB for `fast` (plain: -0.05..-0.95), -0.08..+0.13 LSB for `balanced` and
+-0.03..+0.03 LSB for `max`. Every change stays within the 1.5 LSB check.
 
 **Half-precision outputs.** When a node returns float16, the repaired result is converted to float16 before the check,
 and the badge shows at most what float16 can hold (11 bits on 0..1, one bit less per doubling above 1). A bfloat16
@@ -149,25 +170,30 @@ output is reported as `carrier` and is not repaired.
 
 ## rescued
 
-The node was repaired; the badge shows about how many bits of precision the result keeps. Experimental.
+The node was repaired; the badge shows about how many bits of precision the result keeps (none when that was never
+measured for this kind of source). Experimental.
 
 ## rescue_skipped
 
 The node lost precision but was not repaired; the badge tooltip says why (the cost limit, memory, an 8-bit source,
 settings the recipe does not cover, or a node type that cannot be re-run safely) and offers the fix where there is
 one (raise the cost limit, switch HDR repair on, force repair on this node).
+`plain_verdict` is `quantised`, `clamped` or `quantised+clamped` (a plain result without a loss is never repaired).
 
-Reasons: `cost`, `ram`, `vram`, `input_8bit`, `source_unknown`, `condition` (the settings or the input do not fit the
-recipe, for example a flat image for the affine recipe), `hdr_rescue_off` ("keep HDR" is switched off),
-`hdr_not_supported`, `ui_output` (the node also shows a preview, so it is not run again), `carrier` (bfloat16 output),
-`async`, `list`, `impure`, `vetoed`, `not_allowlisted`, `error`.
+Reasons: `cost`, `ram`, `vram`, `input_8bit` (the source is 8-bit), `input_generated` (the image is made inside the
+graph, its bit depth is unknown), `source_unknown`, `condition` (the settings or the input do not fit the recipe, for
+example a flat image for the affine recipe, or blending on an HDR Batch Uncrop), `hdr_rescue_off` ("keep HDR" is
+switched off), `hdr_not_supported`, `ui_output` (the node also shows a preview, so it is not run again), `carrier`
+(bfloat16 output), `async`, `list`, `impure`, `vetoed` (this recipe failed its check earlier this session),
+`not_allowlisted`, `error`.
 
 ## rescue_failed
 
 A repair was tried and its result did not match the plain result closely enough, so the plain result was kept and
-this node type is not repaired again until the server restarts. Strong sharpening of noisy HDR content can cause this
-(the affine recipe needs headroom it cannot find). Use `detect` on that node, or save the HDR before it as EXR.
+this recipe is not used on this node type again until the server restarts. Strong sharpening of noisy HDR content can
+cause this (the affine recipe needs headroom it cannot find). Use `detect` on that node, or save the HDR before it as
+EXR.
 
 Reasons: `envelope` (the result differed from the plain result by more than 1.5 LSB), `headroom` (the affine recipe
-found no room below 0 and above 1), `shape` (a repair run returned another image size), `pending` (a repair run
-returned a pending task or a subgraph).
+found no room below 0 and above 1, or its retry did not fit the cost limit), `shape` (a repair run returned another
+image size), `pending` (a repair run returned a pending task or a subgraph), `error`.

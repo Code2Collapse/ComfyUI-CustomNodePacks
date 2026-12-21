@@ -163,7 +163,8 @@ def stage(body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Tupl
         except Exception as exc:  # noqa: BLE001
             return None, (400, {"error": str(exc) or "invalid value", "field": k})
         if k == "mode" and val == "repair" and not repair_available():
-            return None, (400, {"error": "repair_unavailable: " + REPAIR_REASON, "field": k})
+            # r2 L-1: the same text as GET /config repairReason (names the missing hook)
+            return None, (400, {"error": "repair_unavailable: " + (repair_reason() or REPAIR_REASON), "field": k})
         if k == "lanczosFloat" and val and not LANCZOS_AVAILABLE:
             return None, (400, {"error": "lanczos_float_unavailable", "field": k})
         changed[k] = val

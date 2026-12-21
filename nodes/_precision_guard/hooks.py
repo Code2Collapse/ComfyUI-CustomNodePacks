@@ -331,8 +331,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         return skip(rp.refuse)
     deep = (rp.src.get("bits") or 0) > 8 or rp.in_hdr
     if not rp.forced and not deep:                 # gate 3: a global repair never runs on 8-bit / generated sources
-        r = "source_unknown" if (rp.src.get("kind") or "unknown") == "unknown" else "input_8bit"
-        return skip(r, acts=[{"kind": "set_override", "value": "repair"}] if r == "source_unknown" else None)
+        r = _shallow_reason(rp.src)
+        return skip(r, acts=[{"kind": "set_override", "value": "repair"}] if r != "input_8bit" else None)
     if not rescue.unchanged(rp.xs, rp.fp):
         return skip("impure")                      # pass 0 changed its own input: a re-run would see other data
     snap = pctx.snap
@@ -343,6 +343,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
                                                  "value": True}])
         return skip(why)
     sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
+    if rescue.is_vetoed(ct, sid):                  # r2 M-1: only THIS strategy failed earlier; the others still run
+        return skip("vetoed")
     if sid in ("R1", "R2", "R3") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
         # r1 M1: the image data is ON the 8-bit grid (whatever the provenance or a per-node override says): measured,
         # no shipped level beats plain on such a source, so nothing is changed
@@ -357,6 +359,10 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     calls = rescue.calls_for(sid, n, rp.entry, n_slices)
     max_x = float(snap.get("maxCostX", 6) or 6)
     est = rescue.estimate_cost(ct, ckey, calls, rp.entry)       # r1 M3: static, never from a clock
+    # r2 L-2: the largest number of calls whose static estimate fits the limit (R7 retries only within it)
+    budget = max(calls, rescue.max_calls_for(sid, n, rp.entry, n_slices))
+    while budget > calls and rescue.estimate_cost(ct, ckey, budget, rp.entry) > max_x + 1e-9:
+        budget -= 1
     if est > max_x + 1e-9:
         acts = []
         need = int(math.ceil(est))
@@ -391,7 +397,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     t1 = time.perf_counter()
     failed = None
     try:
-        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call)
+        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
@@ -409,12 +415,14 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         ceiling = rp.entry.ceiling_8bit.get(ckey)
     else:
         ceiling = None                               # unknown / generated source: never measured
-    info = {"strategy": sid, "calls": int(ncalls), "cost_x": est, "ceiling_bits": ceiling,
+    # r2 L-2: cost_x is the static estimate for the calls that REALLY ran (an R7 headroom retry counts)
+    info = {"strategy": sid, "calls": int(ncalls), "cost_x": rescue.estimate_cost(ct, ckey, int(ncalls), rp.entry),
+            "ceiling_bits": ceiling,
             "envelope_violations": None, "ms": round(t_rep * 1000.0, 3)}
     if sid == "R3":
         info["n"] = n
     if failed is not None:                           # r1 L2: a non-envelope failure has its own reason
-        rescue.veto(ct)
+        rescue.veto(ct, sid)
         log.info("[precision] repair %s on %s failed (%s): %s", sid, ct, failed.reason, failed)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": failed.reason,
                      "message": rescue.failed_message(failed.reason), "actions": [_doc("rescue_failed")],
@@ -433,7 +441,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
             pass
     info["envelope_violations"] = viol
     if viol > 0:
-        rescue.veto(ct)
+        rescue.veto(ct, sid)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
                      "message": rescue.failed_message("envelope"), "actions": [_doc("rescue_failed")],
                      "rescue": info, "plain_verdict": v0}
@@ -445,18 +453,57 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         new_out[i] = [t]
     new_res = (new_out,) + tuple(res[1:])
     return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
-                     "message": rescue.rescued_message(sid, info["ceiling_bits"], est), "actions": [_doc("rescued")],
+                     "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x"]),
+                     "actions": [_doc("rescued")],
                      "rescue": info, "plain_verdict": v0}
 
 
-def _override_record(pctx: PromptCtx, nctx: NodeCtx, plan, override: Dict[str, Any]) -> None:
-    """Minimal rescued / rescue_skipped / rescue_failed record when ``_analyse`` raised after the repair decision."""
+def _shallow_reason(src: Dict[str, Any]) -> str:
+    """Why a GLOBAL repair does not run on a source that is not deeper than 8 bits (r2 L-6): ``input_8bit`` only for a
+    known 8-bit source, ``input_generated`` for an image made in the graph, else ``source_unknown``."""
+    kind = src.get("kind") or "unknown"
+    bits = src.get("bits")
+    if bits is not None and bits <= 8:
+        return "input_8bit"
+    if kind == "generated":
+        return "input_generated"
+    return "source_unknown"
+
+
+def _override_record(pctx: PromptCtx, nctx: NodeCtx, plan, override: Dict[str, Any], rp=None, output=None) -> None:
+    """Rescued / rescue_skipped / rescue_failed record when ``_analyse`` raised after the repair decision (r1 L5).
+    r2 L-3: it carries the real source (kind / bits / hdr), the output range / grid, stores provenance, and never shows
+    a ceiling for an unknown source."""
     try:
         in_stats = plan[3] if plan is not None and len(plan) > 3 else None
+        outs = plan[1] if plan is not None and len(plan) > 1 else ()
+        src = dict(rp.src, hdr=bool(rp.in_hdr)) if rp is not None and isinstance(getattr(rp, "src", None), dict) \
+            else dict(provenance.UNKNOWN)
+        out_stats = None
+        try:
+            items = []
+            for i in outs:
+                if isinstance(output, (list, tuple)) and i < len(output):
+                    for e in detect.pick_elements(output[i]):
+                        items.append(detect.stats(e, f"{nctx.class_type}|out:{i}"))
+            out_stats = detect.combine(items, "8bit")
+        except Exception as exc:  # noqa: BLE001
+            _log_once(f"H3-override-out:{nctx.class_type}", exc)
+        try:
+            provenance.put(nctx.uid, nctx.class_type,
+                           dict(src, hdr=bool(src.get("hdr")) or provenance.data_hdr((out_stats or {}).get("range"))))
+        except Exception as exc:  # noqa: BLE001
+            _log_once(f"H3-override-prov:{nctx.class_type}", exc)
+        info = dict(override["rescue"]) if override.get("rescue") else None
+        msg = override["message"]
+        if info is not None and (src.get("kind") or "unknown") == "unknown" and info.get("ceiling_bits") is not None:
+            info["ceiling_bits"] = None              # never measured for an unknown source: not claimed
+            if override["verdict"] == "rescued":
+                msg = rescue.rescued_message(info["strategy"], None, float(info.get("cost_x") or 0.0))
         rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, override["verdict"],
-                            override["severity"], override["reason"], in_stats, None, {"kind": "unknown"}, 0.0,
-                            pctx.snap["epoch"], message=override["message"], actions=override["actions"],
-                            rescue=override.get("rescue"), plain_verdict=override.get("plain_verdict"))
+                            override["severity"], override["reason"], in_stats, out_stats, src, 0.0,
+                            pctx.snap["epoch"], message=msg, actions=override["actions"],
+                            rescue=info, plain_verdict=override.get("plain_verdict"))
         records.add(rec)
         _send(pctx, "c2c.precision.node", rec)
     except Exception as exc:  # noqa: BLE001
@@ -688,7 +735,7 @@ def _make_h3(orig):
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3:{nctx.class_type}", exc)
             if override is not None:                 # r1 L5: never a repaired output without its record
-                _override_record(pctx, nctx, plan, override)
+                _override_record(pctx, nctx, plan, override, rplan, res[0] if isinstance(res, tuple) else None)
         return res
     setattr(get_output_data, MARK, True)
     return get_output_data
