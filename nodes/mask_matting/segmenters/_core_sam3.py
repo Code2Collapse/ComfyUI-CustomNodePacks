@@ -13,6 +13,16 @@ this pack Apache-2.0). Design and the measurements behind the choices: docs/desi
   reset_state), on top of track().
 - get() / release(): one checkpoint in memory at a time, shared by the viewer and the matte.
 
+Memory guard (L9.519 / L9.620): when core loads another model, _c2c_memguard empties the current handle unless it is at
+work. Code outside at_work() that still holds the handle (core.clip.encode(...) then SAM3_Detect.execute(core.model))
+gets the model loaded again on read (reload_on_read), not None. Cost of that, measured on CPU with a stub checkpoint
+(docs/evidence/L9.620/cost/): each guard fire between such reads is a full checkpoint reload from disk, 2 per call
+for that pattern, and while the caller keeps its old clip the reload briefly holds a second clip. So a handle
+reloaded on read inside a running prompt is pinned for the rest of THAT prompt (core's executing context, the
+prompt_id): the guard skips it, which makes it 1 reload per prompt. Outside a prompt (scripts, a viewer thread) or on
+a core without comfy_execution.utils.get_executing_context nothing is pinned and every fire still releases (2 reloads
+per such call). A handle that no holder re-read is never pinned: the guard's RAM release is unchanged for it.
+
 Kill switch: C2C_SAM_CORE=0 keeps Mask + Matting off this path (available(respect_kill=True)); the viewer's Detect
 does not read it (L7.114 asked for core SAM 3 there).
 """
@@ -179,6 +189,7 @@ class CoreSAM3:
     _busy = 0
     _model = _clip = None
     _released = False   # emptied by the memory guard (not by unload()): reading model / clip loads it again (L9.620)
+    _reload_scope: Optional[str] = None   # prompt_id in which a holder's read loaded it again (L9.620 pin)
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
@@ -197,6 +208,13 @@ class CoreSAM3:
         """Both models in memory. Never loads (the guard and the viewer ask this)."""
         return self._model is not None and self._clip is not None
 
+    @property
+    def pinned(self) -> bool:
+        """Loaded again on a holder's read in the prompt that is running now: the memory guard leaves it alone until
+        that prompt ends (a release would only force another disk reload for the same holder, L9.620)."""
+        scope = self._reload_scope
+        return scope is not None and scope == _prompt_scope()
+
     def _held(self, name: str):
         """model / clip for a holder of this handle. After the memory guard emptied it (core loaded another model:
         its text encoder, SAM3_Detect, a sampler) the read loads it again instead of handing out None (L9.620:
@@ -205,6 +223,7 @@ class CoreSAM3:
         if getattr(self, name) is None and self._released:
             with self.at_work():                                      # the guard cannot empty it between load and read
                 self._ensure()
+                self._reload_scope = _prompt_scope()                  # pinned for the rest of this prompt (if any)
                 return getattr(self, name)
         return getattr(self, name)
 
@@ -257,6 +276,7 @@ class CoreSAM3:
         if not self.loaded:
             self._load()
             self._released = False
+            self._reload_scope = None
 
     # ── helpers ──
     @_at_work
@@ -450,6 +470,7 @@ class CoreSAM3:
         again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
         self._model = self._clip = None
         self._released = bool(reload_on_read)
+        self._reload_scope = None
         self._words.clear()
         try:
             import comfy.model_management as mm
@@ -535,16 +556,27 @@ def release() -> None:
             pass
 
 
+def _prompt_scope() -> Optional[str]:
+    """The prompt core is executing on this thread: comfy_execution.utils.get_executing_context() (a ContextVar core
+    sets around each node's execute). None outside a prompt, or on a core without it."""
+    try:
+        from comfy_execution.utils import get_executing_context
+        ctx = get_executing_context()
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(ctx, "prompt_id", None) if ctx is not None else None
+
+
 def _guard_loaded() -> bool:
     h = _current.get("handle")
-    return h is not None and h.loaded and not h.busy
+    return h is not None and h.loaded and not h.busy and not h.pinned
 
 
 def _guard_release() -> None:
-    """For the memory guard: empty the handle unless it is at work. It stays the current one, so a user that loads it
-    again is seen by the guard again."""
+    """For the memory guard: empty the handle unless it is at work or pinned (loaded again on a holder's read in the
+    running prompt, L9.620). It stays the current one, so a user that loads it again is seen by the guard again."""
     h = _current.get("handle")
-    if h is not None and not h.busy:
+    if h is not None and not h.busy and not h.pinned:
         h.unload(reload_on_read=True)
 
 
