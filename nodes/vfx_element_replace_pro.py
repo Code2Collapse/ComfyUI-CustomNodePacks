@@ -778,6 +778,272 @@ class VFXElementReplacePrepC2C:
         )
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# L9.607 X11: feather_mode == "outward_classic" reproduces VFXElementCompositeProC2C exactly as it was before
+# feather_mode existed (file as of CNP 33a22ed = 9cdca2c^). 9cdca2c changed the ring construction (tight
+# dilate(mask) - mask ring + separate registration ring), the two registration helpers, the protect_mask order and
+# dropped the crop-edge fade. The code below is the 33a22ed code, copied verbatim (only the helper names are prefixed
+# with _legacy_), so saves made before feather_mode render bit-identically (tests/test_l9607_x11_outward_classic.py).
+# ---------------------------------------------------------------------------------------------------------------------
+LEGACY_FEATHER_MODE = "outward_classic"
+
+
+def _legacy_estimate_ring_shift_px(
+    plate_hwc: np.ndarray,
+    edit_hwc: np.ndarray,
+    ring_hw: np.ndarray,
+    max_shift: float = 8.0,
+) -> Tuple[float, float]:
+    """Sub-pixel translation (dx, dy) aligning edit_hwc onto plate_hwc using ONLY ring_hw pixels."""
+    if float(ring_hw.sum()) < 256 or max_shift <= 0.0:
+        return 0.0, 0.0
+    p_l = (0.299 * plate_hwc[..., 0] + 0.587 * plate_hwc[..., 1] + 0.114 * plate_hwc[..., 2]).astype(np.float32)
+    e_l = (0.299 * edit_hwc[..., 0] + 0.587 * edit_hwc[..., 1] + 0.114 * edit_hwc[..., 2]).astype(np.float32)
+    # Subtract ring mean so zeroed interior doesn't dominate FFT phase
+    w = ring_hw.astype(np.float32)
+    w_sum = float(w.sum()) + 1e-6
+    p_m = float((p_l * w).sum()) / w_sum
+    e_m = float((e_l * w).sum()) / w_sum
+    p_w = (p_l - p_m) * w
+    e_w = (e_l - e_m) * w
+    try:
+        (dx, dy), resp = cv2.phaseCorrelate(e_w, p_w)
+        if resp < 0.05 or math.hypot(dx, dy) > float(max_shift):
+            return 0.0, 0.0
+        return float(dx), float(dy)
+    except Exception:
+        return 0.0, 0.0
+
+
+def _legacy_estimate_ring_affine_ecc(
+    plate_hwc: np.ndarray,
+    edit_hwc: np.ndarray,
+    ring_hw: np.ndarray,
+    max_shift: float = 12.0,
+    max_scale_delta: float = 0.06,
+    max_rot_deg: float = 4.0,
+) -> Tuple[np.ndarray, float, float, float, float]:
+    """
+    Zero-offset sub-pixel 2x3 Affine registration (translation + scale + rotation) fitted strictly on ring_hw.
+    Returns (M_edit_to_plate [2x3], dx_px, dy_px, scale_est, rot_deg).
+    """
+    ident = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    if float(ring_hw.sum()) < 256 or max_shift <= 0.0:
+        return ident, 0.0, 0.0, 1.0, 0.0
+
+    # Step 1: fast translation seed via FFT phase correlation
+    dx0, dy0 = _legacy_estimate_ring_shift_px(plate_hwc, edit_hwc, ring_hw, max_shift=max_shift)
+    M_seed = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
+
+    h, w = plate_hwc.shape[:2]
+    p_l = (0.299 * plate_hwc[..., 0] + 0.587 * plate_hwc[..., 1] + 0.114 * plate_hwc[..., 2]).astype(np.float32)
+    e_l = (0.299 * edit_hwc[..., 0] + 0.587 * edit_hwc[..., 1] + 0.114 * edit_hwc[..., 2]).astype(np.float32)
+
+    # 2-level coarse-to-fine ECC Affine (256px -> 512px) strictly masked to ring_hw (in plate/template coords):
+    # OpenCV findTransformECC(template=plate, input=edit, warp) solves warp such that
+    # warpAffine(edit, warp, WARP_INVERSE_MAP) aligns edit -> plate; thus M_fwd = inv(warp)!
+    warp = np.array([[1.0, 0.0, -dx0], [0.0, 1.0, -dy0]], dtype=np.float32)
+    prev_s = 1.0
+    try:
+        for sz, iters in ((256, 80), (512, 60)):
+            sc = min(1.0, float(sz) / float(max(h, w)))
+            ww, wh = max(64, int(round(w * sc))), max(64, int(round(h * sc)))
+            warp[0, 2] *= (sc / prev_s)
+            warp[1, 2] *= (sc / prev_s)
+            prev_s = sc
+            ps = cv2.resize(p_l, (ww, wh), interpolation=cv2.INTER_AREA)
+            es = cv2.resize(e_l, (ww, wh), interpolation=cv2.INTER_AREA)
+            rs = (cv2.resize(ring_hw.astype(np.float32), (ww, wh), interpolation=cv2.INTER_AREA) > 0.35).astype(np.uint8) * 255
+            if int((rs > 0).sum()) < 64:
+                return M_seed, dx0, dy0, 1.0, 0.0
+            crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, iters, 1e-4)
+            _, warp = cv2.findTransformECC(ps, es, warp, cv2.MOTION_AFFINE, crit, rs, 5)
+        M_inv = np.vstack([warp, [0.0, 0.0, 1.0]]).astype(np.float64)
+        M_inv[0, 2] /= prev_s
+        M_inv[1, 2] /= prev_s
+        M_fwd = np.linalg.inv(M_inv)[:2, :].astype(np.float32)
+        sx = float(math.hypot(M_fwd[0, 0], M_fwd[1, 0]))
+        sy = float(math.hypot(M_fwd[0, 1], M_fwd[1, 1]))
+        rot = float(math.degrees(math.atan2(M_fwd[1, 0], M_fwd[0, 0])))
+        cx, cy = w * 0.5, h * 0.5
+        ncx = M_fwd[0, 0] * cx + M_fwd[0, 1] * cy + M_fwd[0, 2]
+        ncy = M_fwd[1, 0] * cx + M_fwd[1, 1] * cy + M_fwd[1, 2]
+        cdx, cdy = ncx - cx, ncy - cy
+        if (
+            abs(sx - 1.0) <= max_scale_delta
+            and abs(sy - 1.0) <= max_scale_delta
+            and abs(rot) <= max_rot_deg
+            and math.hypot(cdx, cdy) <= max_shift
+        ):
+            e_aff = cv2.warpAffine(e_l, M_fwd, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            e_tr = cv2.warpAffine(e_l, M_seed, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            rb = ring_hw > 0.5
+            if float(np.abs(e_aff[rb] - p_l[rb]).mean()) <= float(np.abs(e_tr[rb] - p_l[rb]).mean()) + 1e-4:
+                return M_fwd, float(cdx), float(cdy), float(0.5 * (sx + sy)), rot
+    except Exception:
+        pass
+    return M_seed, dx0, dy0, 1.0, 0.0
+
+
+def _composite_outward_classic_legacy(
+    original_plate: torch.Tensor,
+    edited_crop: torch.Tensor,
+    mask_crop: torch.Tensor,
+    stitch_data: str,
+    blend_mode: str,
+    pyramid_levels: int,
+    mask_grow_px: int,
+    feather_px: float,
+    color_match: str,
+    color_match_strength: float,
+    register_shift: bool,
+    max_shift_px: float,
+    grain_match: float,
+    micro_detail_boost: float,
+    protect_mask: Optional[torch.Tensor],
+    register_mode: str,
+    lighting_preserve: float,
+):
+    """VFXElementCompositeProC2C.execute as of 33a22ed (before feather_mode). Verbatim; do not "improve" it."""
+    meta = json.loads(stitch_data)
+    rects = meta["rects"]
+    b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
+    out = original_plate[..., :3].detach().clone().float()
+    full_alpha = torch.zeros((b, h, w), dtype=torch.float32)
+    shifts: List[List[float]] = []
+
+    for i in range(b):
+        x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
+        cw, ch = max(2, x1 - x0), max(2, y1 - y0)
+
+        ef = edited_crop[min(i, edited_crop.shape[0] - 1):min(i, edited_crop.shape[0] - 1) + 1, ..., :3].float().movedim(-1, 1)
+        ef_rs = _lanczos_resize_nchw(ef, cw, ch).movedim(1, -1)[0]  # [ch, cw, 3]
+
+        mc = mask_crop[min(i, mask_crop.shape[0] - 1)] if mask_crop.ndim == 3 else mask_crop
+        mc_rs = _lanczos_resize_nchw(mc.float().unsqueeze(0).unsqueeze(0), cw, ch)[0, 0].clamp(0.0, 1.0)
+
+        # Restrict to valid plate bounds
+        sx0, sy0 = max(0, x0), max(0, y0)
+        sx1, sy1 = min(w, x1), min(h, y1)
+        px0, py0 = sx0 - x0, sy0 - y0
+        px1, py1 = px0 + (sx1 - sx0), py0 + (sy1 - sy0)
+        if sx1 <= sx0 or sy1 <= sy0:
+            continue
+
+        plate_roi = out[i, sy0:sy1, sx0:sx1]
+        edit_roi = ef_rs[py0:py1, px0:px1]
+        m_roi = mc_rs[py0:py1, px0:px1]
+
+        if int(mask_grow_px) > 0:
+            m_roi = _dilate_mask_bhw(m_roi.unsqueeze(0), int(mask_grow_px))[0]
+        elif int(mask_grow_px) < 0:
+            m_roi = _erode_mask_bhw(m_roi.unsqueeze(0), -int(mask_grow_px))[0]
+
+        # Build untouched border ring around edit_mask (stays well inside crop border!)
+        ring_pad = max(8, int(round(max(float(feather_px), 16.0) * 0.8)))
+        dil_inner = _dilate_mask_bhw((m_roi > 0.25).float().unsqueeze(0), max(4, ring_pad // 2))[0]
+        dil_outer = _dilate_mask_bhw((m_roi > 0.25).float().unsqueeze(0), max(16, ring_pad * 3))[0]
+        ring = ((dil_outer - dil_inner) > 0.5).float()
+        # Fallback to whole complement of edit_mask if ring is sparse
+        if float(ring.sum().item()) < 256:
+            ring = (1.0 - dil_inner).clamp(0.0, 1.0)
+
+        # 1. Zero-offset sub-pixel registration on the untouched ring (ECC Affine cancels shift + scale + rotation!)
+        dx, dy, sc_est, rot_est = 0.0, 0.0, 1.0, 0.0
+        if bool(register_shift) and float(max_shift_px) > 0.0 and str(register_mode) != "off":
+            if str(register_mode).startswith("affine_ecc"):
+                M_fwd, dx, dy, sc_est, rot_est = _legacy_estimate_ring_affine_ecc(
+                    plate_roi.detach().cpu().numpy(),
+                    edit_roi.detach().cpu().numpy(),
+                    ring.detach().cpu().numpy(),
+                    max_shift=float(max_shift_px),
+                )
+                edit_roi = _warp_affine_hwc(edit_roi, M_fwd)
+            else:
+                dx, dy = _legacy_estimate_ring_shift_px(
+                    plate_roi.detach().cpu().numpy(),
+                    edit_roi.detach().cpu().numpy(),
+                    ring.detach().cpu().numpy(),
+                    max_shift=float(max_shift_px),
+                )
+                if abs(dx) > 1e-3 or abs(dy) > 1e-3:
+                    edit_roi = _warp_subpixel_hwc(edit_roi, dx, dy)
+        shifts.append([round(dx, 3), round(dy, 3), round(sc_est, 4), round(rot_est, 2)])
+
+        # 2. Ring-calibrated color & exposure match in 32-bit float
+        edit_roi = _match_color_on_ring(
+            plate_roi, edit_roi, ring, mode=str(color_match), strength=float(color_match_strength),
+        )
+        # 2.5. Spatial illumination & shadow lock from original_plate (preserves plate's lighting & shadow gradient!)
+        if float(lighting_preserve) > 1e-4:
+            edit_roi = _transfer_plate_lighting_shadows(
+                plate_roi, edit_roi, m_roi,
+                lighting_strength=float(lighting_preserve),
+                chroma_strength=float(lighting_preserve) * 0.5,
+                ring_hw=ring,
+            )
+
+        # 3. Subtle micro-detail recovery inside edited zone (counters VAE slight softness)
+        if float(micro_detail_boost) > 1e-4:
+            e_nchw = edit_roi.movedim(-1, 0).unsqueeze(0)
+            e_blur = _gaussian_blur_rgb(e_nchw, 1.2)
+            e_sharp = e_nchw + float(micro_detail_boost) * (e_nchw - e_blur)
+            edit_roi = e_sharp[0].movedim(0, -1).clamp(
+                min(0.0, float(plate_roi.min().item())), max(1.0, float(plate_roi.max().item()))
+            )
+
+        # 4. Build feathered composite alpha (inset crop edges so crop border never shows)
+        alpha = _gaussian_blur_2d(m_roi.unsqueeze(0), float(feather_px))[0] if float(feather_px) > 0.5 else m_roi
+        # Keep soft fade inside crop boundary if mask touches crop edge
+        edge_fade = max(4, min(16, (sy1 - sy0) // 16, (sx1 - sx0) // 16))
+        if edge_fade > 0:
+            ey = torch.ones((sy1 - sy0,), device=alpha.device)
+            ex = torch.ones((sx1 - sx0,), device=alpha.device)
+            ramp = torch.linspace(0.0, 1.0, edge_fade, device=alpha.device)
+            ey[:edge_fade] = ramp
+            ey[-edge_fade:] = ramp.flip(0)
+            ex[:edge_fade] = ramp
+            ex[-edge_fade:] = ramp.flip(0)
+            alpha = alpha * (ey[:, None] * ex[None, :])
+
+        if protect_mask is not None:
+            pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
+            if tuple(pm.shape[-2:]) != (h, w):
+                pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
+            alpha = alpha * (1.0 - pm[sy0:sy1, sx0:sx1].float().clamp(0.0, 1.0))
+
+        alpha = alpha.clamp(0.0, 1.0)
+
+        # 5. Synthesize real plate camera grain inside edit zone
+        edit_roi = _match_sensor_grain(
+            plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=1009 + i,
+        )
+
+        # 6. Multi-band Laplacian pyramid seamless blend OR classic alpha blend
+        if str(blend_mode).startswith("laplacian"):
+            blended = _laplacian_pyramid_blend(plate_roi, edit_roi, alpha, levels=int(pyramid_levels))
+            # Hard-preserve untouched pixels where alpha < 0.002 so pyramid rounding never touches plate
+            hard_keep = (alpha > 0.002).float().unsqueeze(-1)
+            final_roi = plate_roi * (1.0 - hard_keep) + blended * hard_keep
+        else:
+            a3 = alpha.unsqueeze(-1)
+            final_roi = plate_roi * (1.0 - a3) + edit_roi * a3
+
+        out[i, sy0:sy1, sx0:sx1] = final_roi
+        full_alpha[i, sy0:sy1, sx0:sx1] = alpha
+
+    report = json.dumps({
+        "node": "VFXElementCompositeProC2C",
+        "frames": b,
+        "plate": [w, h],
+        "blend_mode": blend_mode,
+        "color_match": color_match,
+        "grain_match": grain_match,
+        "shifts_px": shifts,
+    }, indent=2)
+    return (out, full_alpha, report)
+
+
 class VFXElementCompositeProC2C:
     """
     Production 32-bit float Multi-Band Seamless Element / Face Compositor.
@@ -871,6 +1137,13 @@ class VFXElementCompositeProC2C:
         lighting_preserve: float = 0.35,
         feather_mode: str = "inward_zero_bleed (Rust VFX)",
     ):
+        if str(feather_mode) == LEGACY_FEATHER_MODE:
+            # L9.607 X11: the pre-feather_mode composite, bit-identical (ring, registration, protect order, edge fade)
+            return _composite_outward_classic_legacy(
+                original_plate, edited_crop, mask_crop, stitch_data, blend_mode, pyramid_levels, mask_grow_px,
+                feather_px, color_match, color_match_strength, register_shift, max_shift_px, grain_match,
+                micro_detail_boost, protect_mask, register_mode, lighting_preserve,
+            )
         meta = json.loads(stitch_data)
         rects = meta["rects"]
         b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
