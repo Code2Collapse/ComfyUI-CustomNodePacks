@@ -14,7 +14,9 @@ Nodes:
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+import os
+import sys
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -73,6 +75,758 @@ def _gaussian_blur_bchw(x: torch.Tensor, radius: float) -> torch.Tensor:
     out = F.conv2d(F.pad(x, (pad, pad, 0, 0), mode="reflect"), kx, groups=c)
     out = F.conv2d(F.pad(out, (0, 0, pad, pad), mode="reflect"), ky, groups=c)
     return out
+
+
+# =====================================================================================================================
+# L9.627 shared machinery (ColorMatchC2C / KeepDetailC2C upgrade). Design: docs/design/L9.627/README.md (workspace).
+# Everything below is pure torch, device-agnostic and HDR-safe (no [0, 1] clamp unless the node's clamp option is on).
+# The legacy code paths above/below are untouched: new code runs only for new methods/modes or non-default new inputs.
+# =====================================================================================================================
+
+_LUMA_W = (0.2126, 0.7152, 0.0722)
+_CM_LEGACY_METHODS = ("mkl", "reinhard_lab", "hm", "linear_gain_offset")
+_CM_METHODS = _CM_LEGACY_METHODS + ("kept_edit_drift", "hm_oklab_hdr", "zones_smh", "guided_relight", "uv_correspondence")
+_KD_LEGACY_MODES = ("gaussian_highpass", "luma_highpass", "wavelet_2band")
+_KD_MODES = _KD_LEGACY_MODES + ("linear_ratio_luma", "linear_ratio_color", "skin_texture_match")
+
+
+def _srgb_to_linear_ext(x: torch.Tensor) -> torch.Tensor:
+    """IEC 61966-2-1 decode, sign-preserving below 0 and the power branch continued above 1 (no clamp)."""
+    a = x.abs()
+    lin = torch.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+    return torch.copysign(lin, x)
+
+
+def _linear_to_srgb_ext(x: torch.Tensor) -> torch.Tensor:
+    a = x.abs()
+    enc = torch.where(a <= 0.0031308, a * 12.92, 1.055 * a.clamp_min(1e-12) ** (1.0 / 2.4) - 0.055)
+    return torch.copysign(enc, x)
+
+
+# OKLab: Bjorn Ottosson 2020, "A perceptual color space for image processing" (bottosson.github.io/posts/oklab).
+# Signed cube root, so negative (out-of-gamut) and > 1 (HDR) values round-trip.
+_OK_M1 = torch.tensor([[0.4122214708, 0.5363325363, 0.0514459929],
+                       [0.2119034982, 0.6806995451, 0.1073969566],
+                       [0.0883024619, 0.2817188376, 0.6299787005]], dtype=torch.float64)
+_OK_M2 = torch.tensor([[0.2104542553, 0.7936177850, -0.0040720468],
+                       [1.9779984951, -2.4285922050, 0.4505937099],
+                       [0.0259040371, 0.7827717662, -0.8086757660]], dtype=torch.float64)
+_OK_M1_INV = torch.linalg.inv(_OK_M1)
+_OK_M2_INV = torch.linalg.inv(_OK_M2)
+# CIELAB (D65) for the reinhard_lab HDR residual and its torch port; same constants as sRGB/IEC + CIE 15.
+_XYZ_M = torch.tensor([[0.4124564, 0.3575761, 0.1804375],
+                       [0.2126729, 0.7151522, 0.0721750],
+                       [0.0193339, 0.1191920, 0.9503041]], dtype=torch.float64)
+_XYZ_M_INV = torch.linalg.inv(_XYZ_M)
+_D65_WHITE = (0.95047, 1.0, 1.08883)
+_LAB_DELTA = 6.0 / 29.0
+
+
+def _mat(m: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+    return m.to(device=like.device, dtype=like.dtype)
+
+
+def _apply3(x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    """x[..., 3] @ m.T as elementwise multiply-adds: exact float32 on every device (a CUDA matmul may run in TF32,
+    ~1e-3 relative error, which would break HDR round trips)."""
+    m = m.tolist()
+    x0, x1, x2 = x[..., 0], x[..., 1], x[..., 2]
+    return torch.stack([x0 * r[0] + x1 * r[1] + x2 * r[2] for r in m], dim=-1)
+
+
+def _cbrt(x: torch.Tensor) -> torch.Tensor:
+    return torch.copysign(x.abs().pow(1.0 / 3.0), x)
+
+
+def _lin_to_oklab(rgb: torch.Tensor) -> torch.Tensor:
+    return _apply3(_cbrt(_apply3(rgb, _OK_M1)), _OK_M2)
+
+
+def _oklab_to_lin(lab: torch.Tensor) -> torch.Tensor:
+    return _apply3(_apply3(lab, _OK_M2_INV) ** 3, _OK_M1_INV)
+
+
+def _ok(x_disp: torch.Tensor) -> torch.Tensor:
+    return _lin_to_oklab(_srgb_to_linear_ext(x_disp))
+
+
+def _from_ok(lab: torch.Tensor) -> torch.Tensor:
+    return _linear_to_srgb_ext(_oklab_to_lin(lab))
+
+
+def _lab_ext(x_disp: torch.Tensor) -> torch.Tensor:
+    """Display RGB -> CIELAB (L 0..100 at white) without any clip: extended sRGB curve, linear CIE branch below
+    delta^3 (also for negatives), signed cube root above."""
+    xyz = _apply3(_srgb_to_linear_ext(x_disp), _XYZ_M)
+    xyz = xyz / x_disp.new_tensor(_D65_WHITE)
+    f = torch.where(xyz > _LAB_DELTA ** 3, _cbrt(xyz), xyz / (3.0 * _LAB_DELTA ** 2) + 4.0 / 29.0)
+    fx, fy, fz = f.unbind(-1)
+    return torch.stack([116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)], dim=-1)
+
+
+def _lab_ext_inv(lab: torch.Tensor) -> torch.Tensor:
+    L, a, b = lab.unbind(-1)
+    fy = (L + 16.0) / 116.0
+    f = torch.stack([fy + a / 500.0, fy, fy - b / 200.0], dim=-1)
+    xyz = torch.where(f > _LAB_DELTA, f ** 3, 3.0 * _LAB_DELTA ** 2 * (f - 4.0 / 29.0)) * lab.new_tensor(_D65_WHITE)
+    return _linear_to_srgb_ext(_apply3(xyz, _XYZ_M_INV))
+
+
+def _reinhard_hdr_residual(matched: np.ndarray, t_rgb: np.ndarray, mu_t, sd_t, mu_r, sd_r) -> np.ndarray:
+    """L9.627 reinhard_lab HDR fix. Pixels with every channel in [0, 1] keep cv2's result unchanged (bit-identical to
+    the old node). A pixel with any channel outside [0, 1] gets cv2(clip p) + [T(p) - T(clip p)], where T is the same
+    Reinhard transform (same cv2 statistics) in an unclipped CIELAB: 0 at the [0, 1] boundary, so it is continuous."""
+    oor = ((t_rgb < 0.0) | (t_rgb > 1.0)).any(axis=2)
+    if not oor.any():
+        return matched
+    p = torch.from_numpy(t_rgb[oor].astype(np.float64))
+    scale = torch.from_numpy((np.asarray(sd_r, dtype=np.float64) / np.asarray(sd_t, dtype=np.float64)))
+    mt = torch.from_numpy(np.asarray(mu_t, dtype=np.float64))
+    mr = torch.from_numpy(np.asarray(mu_r, dtype=np.float64))
+
+    def _t(x):
+        return _lab_ext_inv((_lab_ext(x) - mt) * scale + mr)
+
+    resid = (_t(p) - _t(p.clamp(0.0, 1.0))).numpy()
+    out = matched.copy()
+    out[oor] = (matched[oor].astype(np.float64) + resid).astype(np.float32)
+    return out
+
+
+# PORTED FROM: https://github.com/ausboss/ComfyUI-AusBoss (MIT) — nodes/_detail_helpers.py `_box`, `_gaussian`,
+# `_box_radius`, `_guided` (self-guided filter after He, Sun, Tang, "Guided Image Filtering", ECCV 2010) and
+# EDGE_STEP. Generalised here to a separate guide I and input p (the HDR-capped guide, R9) and a fast subsampled
+# variant (He & Sun 2015, "Fast Guided Filter", arXiv:1505.00996).
+_EDGE_STEP = 0.15
+_LIGHT_FLOOR = 2e-3
+_HUE_KEEP = 1e-6
+_GUIDE_CAP = 5.91  # display-space value of linear 64 (R9): brighter edges behave like 64 in the edge-safe guide
+
+
+def _box(x: torch.Tensor, radius: int) -> torch.Tensor:
+    if radius <= 0:
+        return x
+    size = 2 * radius + 1
+    x = F.avg_pool2d(F.pad(x, (radius, radius, 0, 0), mode="replicate"), (1, size), stride=1)
+    return F.avg_pool2d(F.pad(x, (0, 0, radius, radius), mode="replicate"), (size, 1), stride=1)
+
+
+def _gauss_rep(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    sigma = max(float(sigma), 0.5)
+    radius = max(1, int(math.ceil(3.0 * sigma)))
+    radius = min(radius, max(1, min(x.shape[-2:]) - 1))
+    taps = torch.arange(-radius, radius + 1, dtype=x.dtype, device=x.device)
+    k = torch.exp(-(taps ** 2) / (2.0 * sigma * sigma))
+    k = k / k.sum()
+    c = int(x.shape[1])
+    x = F.conv2d(F.pad(x, (radius, radius, 0, 0), mode="replicate"), k.view(1, 1, 1, -1).repeat(c, 1, 1, 1), groups=c)
+    return F.conv2d(F.pad(x, (0, 0, radius, radius), mode="replicate"), k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)
+
+
+def _gauss_fast(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Gaussian; for sigma > 12 it runs on an area-downsampled copy (keeps 4K x large sigma tractable)."""
+    if sigma <= 12.0:
+        return _gauss_rep(x, sigma)
+    f = max(2, int(sigma // 6))
+    h, w = x.shape[-2:]
+    small = F.interpolate(x, size=(max(1, -(-h // f)), max(1, -(-w // f))), mode="area")
+    small = _gauss_rep(small, sigma / f)
+    return F.interpolate(small, size=(h, w), mode="bilinear", align_corners=False)
+
+
+def _box_radius(sigma: float) -> int:
+    return max(1, round(math.sqrt(3.0 * float(sigma) ** 2 + 0.25) - 0.5))
+
+
+def _guided(guide: torch.Tensor, p: torch.Tensor, radius: int, eps: float) -> torch.Tensor:
+    m_i = _box(guide, radius)
+    m_p = _box(p, radius)
+    cov = _box(guide * p, radius) - m_i * m_p
+    var = (_box(guide * guide, radius) - m_i * m_i).clamp_min(0.0)
+    a = cov / (var + eps)
+    b = m_p - a * m_i
+    return _box(a, radius) * guide + _box(b, radius)
+
+
+def _fast_guided(guide: torch.Tensor, p: torch.Tensor, radius: float, eps: float) -> torch.Tensor:
+    r = max(1, int(round(radius)))
+    s = max(1, r // 8)
+    if s <= 1:
+        return _guided(guide, p, r, eps)
+    h, w = guide.shape[-2:]
+    hs, ws = max(1, -(-h // s)), max(1, -(-w // s))
+    gs = F.interpolate(guide, size=(hs, ws), mode="area")
+    ps = F.interpolate(p, size=(hs, ws), mode="area")
+    rs = max(1, int(round(r / s)))
+    m_i, m_p = _box(gs, rs), _box(ps, rs)
+    cov = _box(gs * ps, rs) - m_i * m_p
+    var = (_box(gs * gs, rs) - m_i * m_i).clamp_min(0.0)
+    a = cov / (var + eps)
+    b = m_p - a * m_i
+    a_up = F.interpolate(_box(a, rs), size=(h, w), mode="bilinear", align_corners=False)
+    b_up = F.interpolate(_box(b, rs), size=(h, w), mode="bilinear", align_corners=False)
+    return a_up * guide + b_up
+
+
+def _edge_safe_smooth(curved: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Self-guided base on display-curved values (AusBoss base_light edge_safe), HDR guide capped (R9)."""
+    return _guided(curved.clamp(max=_GUIDE_CAP), curved, _box_radius(sigma), _EDGE_STEP ** 2)
+
+
+_Q_MAX = 1 << 20
+
+
+def _subsample(v: torch.Tensor, limit: int = _Q_MAX) -> torch.Tensor:
+    v = v.reshape(-1)
+    n = v.numel()
+    if n > limit:
+        v = v[:: -(-n // limit)]
+    return v
+
+
+def _quantiles(v: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    v = _subsample(v).float()
+    return torch.quantile(v, q.to(device=v.device, dtype=v.dtype))
+
+
+def _strictly_increasing(xp: torch.Tensor) -> torch.Tensor:
+    xp = torch.cummax(xp, dim=0).values
+    span = (xp[-1] - xp[0]).abs().clamp_min(1e-6)
+    return xp + torch.arange(xp.numel(), device=xp.device, dtype=xp.dtype) * (span * 1e-7)
+
+
+def _interp(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, slope_lo=None, slope_hi=None) -> torch.Tensor:
+    """np.interp in torch (clamping ends) or with linear tails when slopes are given."""
+    shape = x.shape
+    xf = x.reshape(-1).contiguous()
+    xp = xp.contiguous()
+    k = xp.numel()
+    idx = torch.searchsorted(xp, xf).clamp(1, k - 1)
+    x0, x1 = xp[idx - 1], xp[idx]
+    y0, y1 = fp[idx - 1], fp[idx]
+    t = ((xf - x0) / (x1 - x0).clamp_min(1e-12)).clamp(0.0, 1.0)
+    y = y0 + t * (y1 - y0)
+    if slope_lo is None:
+        y = torch.where(xf < xp[0], fp[0], y)
+        y = torch.where(xf > xp[-1], fp[-1], y)
+    else:
+        y = torch.where(xf < xp[0], fp[0] + (xf - xp[0]) * slope_lo, y)
+        y = torch.where(xf > xp[-1], fp[-1] + (xf - xp[-1]) * slope_hi, y)
+    return y.reshape(shape)
+
+
+def _tail_slope(dy: torch.Tensor, dx: torch.Tensor) -> torch.Tensor:
+    return torch.where(dx.abs() > 1e-9, dy / dx.abs().clamp_min(1e-9) * torch.sign(dx), torch.ones_like(dy)).clamp(0.25, 4.0)
+
+
+def _chunk_frames(h: int, w: int) -> int:
+    env = os.environ.get("C2C_IMAGE_CHUNK", "").strip()
+    if env:
+        try:
+            return max(1, int(env))
+        except ValueError:
+            pass
+    mp = (h * w) / 1e6
+    return 8 if mp <= 1.0 else (4 if mp <= 4.2 else 2)
+
+
+def _compute_device(t: torch.Tensor) -> torch.device:
+    """Input device if it is already a GPU; else ComfyUI's torch device when ComfyUI is running (GPU when present).
+    comfy.model_management is only consulted when ComfyUI already loaded it (never imported from here)."""
+    if t.device.type != "cpu":
+        return t.device
+    mm = sys.modules.get("comfy.model_management")
+    if mm is not None and hasattr(mm, "get_torch_device"):
+        try:
+            dev = mm.get_torch_device()
+            return dev if isinstance(dev, torch.device) else torch.device(dev)
+        except Exception:
+            return t.device
+    return t.device
+
+
+def _take(x: Optional[torch.Tensor], start: int, end: int, dev) -> Optional[torch.Tensor]:
+    """Frames start..end-1 by index; frame k uses min(k, B-1) (B=1 broadcasts, shorter batches repeat their last
+    frame — the same rule as _match_batch / _prep_mask). Never materialises the whole expanded batch."""
+    if x is None:
+        return None
+    idx = torch.arange(start, end).clamp_max(x.shape[0] - 1).to(x.device)
+    return x.index_select(0, idx).to(device=dev, dtype=torch.float32)
+
+
+def _resize_bhwc(x: torch.Tensor, h: int, w: int, mode: str = "bilinear") -> torch.Tensor:
+    if x.shape[1:3] == (h, w):
+        return x
+    kw = {} if mode == "area" else {"align_corners": False}
+    return F.interpolate(x.permute(0, 3, 1, 2), size=(h, w), mode=mode, **kw).permute(0, 2, 3, 1)
+
+
+def _mask_chunk(mask: Optional[torch.Tensor], start: int, end: int, h: int, w: int, dev) -> Optional[torch.Tensor]:
+    if mask is None:
+        return None
+    m = mask if mask.ndim == 3 else mask.unsqueeze(0)
+    m = _take(m, start, end, dev)
+    if m.shape[1:] != (h, w):
+        m = F.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False).squeeze(1)
+    return m.clamp(0.0, 1.0)
+
+
+def _ema(state: Dict[str, torch.Tensor], key: str, value: torch.Tensor, alpha: float) -> torch.Tensor:
+    """Bias-corrected EMA, carried across chunks in frame order: m_k = a*m_{k-1} + (1-a)*x_k (m_-1 = 0),
+    s_k = m_k / (1 - a^(k+1)). s_0 = x_0 as with a plain EMA, but early frames are averaged evenly instead of the
+    first frame dominating the start of a clip (Kingma & Ba 2015, Adam bias correction)."""
+    if alpha <= 0.0:
+        return value
+    prev = state.get(key)
+    k = state.get(key + "#k", 0)
+    m = (1.0 - alpha) * value if prev is None else alpha * prev + (1.0 - alpha) * value
+    state[key] = m
+    state[key + "#k"] = k + 1
+    return m / (1.0 - alpha ** (k + 1))
+
+
+def _sample(x: torch.Tensor, sel: Optional[torch.Tensor]) -> torch.Tensor:
+    return x[sel] if sel is not None else x.reshape(-1, x.shape[-1])
+
+
+def _sample_ref(r: torch.Tensor, sel: Optional[torch.Tensor]) -> torch.Tensor:
+    if sel is not None and r.shape[:2] == sel.shape:
+        return r[sel]
+    return r.reshape(-1, r.shape[-1])
+
+
+def _luma_disp(x: torch.Tensor) -> torch.Tensor:
+    return 0.2126 * x[..., 0] + 0.7152 * x[..., 1] + 0.0722 * x[..., 2]
+
+
+def _luminance(lin: torch.Tensor) -> torch.Tensor:
+    return (lin[..., :3] * lin.new_tensor(_LUMA_W)).sum(-1)
+
+
+# ------------------------------------------------------------------------------------------- ColorMatch method kernels
+# Each kernel gets one frame: t (H,W,3) display RGB, r (Hr,Wr,3) display RGB, sel (H,W) bool or None; returns the
+# fully matched frame (display RGB). `a` = temporal_smooth: the per-frame correction (both sides' statistics or the
+# fitted parameters) is EMA'd in frame order via `state`.
+
+def _gain_offset(ts, rs):
+    mu_t, sd_t = ts.mean(0), ts.std(0, unbiased=False) + 1e-5
+    mu_r, sd_r = rs.mean(0), rs.std(0, unbiased=False) + 1e-5
+    gain = sd_r / sd_t
+    return gain, mu_r - mu_t * gain
+
+
+def _cm_linear(t, r, sel, a, state):
+    gain, off = _gain_offset(_sample(t, sel), _sample_ref(r, sel))
+    # temporal_smooth EMAs the correction itself (gain, offset): a fixed pixel's output is linear in it
+    return t * _ema(state, "gain", gain, a) + _ema(state, "off", off, a)
+
+
+def _mkl_T(cov_s: torch.Tensor, cov_r: torch.Tensor) -> torch.Tensor:
+    es, vs = torch.linalg.eigh(cov_s)
+    es = es.clamp_min(1e-6)
+    sqrt_s = vs @ torch.diag(es.sqrt()) @ vs.T
+    inv_sqrt_s = vs @ torch.diag(1.0 / es.sqrt()) @ vs.T
+    em, vm = torch.linalg.eigh(sqrt_s @ cov_r @ sqrt_s)
+    sqrt_mid = vm @ torch.diag(em.clamp_min(1e-6).sqrt()) @ vm.T
+    return inv_sqrt_s @ sqrt_mid @ inv_sqrt_s
+
+
+def _cm_mkl(t, r, sel, a, state):
+    ts, rs = _sample(t, sel).double(), _sample_ref(r, sel).double()
+    eye = torch.eye(3, dtype=torch.float64, device=t.device) * 1e-5
+    T = _mkl_T(torch.cov(ts.T) + eye, torch.cov(rs.T) + eye)
+    off = rs.mean(0) - ts.mean(0) @ T
+    # temporal_smooth EMAs the affine correction (T, offset), not the statistics: no Jensen gap through the matrix
+    # square roots, so a fixed pixel's output is smoothed exactly like the EMA
+    T, off = _ema(state, "T", T, a), _ema(state, "off", off, a)
+    return (t.reshape(-1, 3).double() @ T + off).float().reshape(t.shape)
+
+
+def _cm_reinhard(t, r, sel, a, state):
+    lt, lr = _lab_ext(t), _lab_ext(r)
+    gain, off = _gain_offset(_sample(lt, sel), _sample_ref(lr, sel))
+    return _lab_ext_inv(lt * _ema(state, "gain", gain, a) + _ema(state, "off", off, a))
+
+
+_HM_Q = 1024
+
+
+def _binomial5(v: torch.Tensor) -> torch.Tensor:
+    k = v.new_tensor([1.0, 4.0, 6.0, 4.0, 1.0]) / 16.0
+    p = F.pad(v.view(1, 1, -1), (2, 2), mode="replicate")
+    return F.conv1d(p, k.view(1, 1, -1)).view(-1)
+
+
+def _cm_hm(t, r, sel, a, state):
+    """Torch port of legacy hm (per display-RGB channel, 1024 quantiles, ends clamped like np.interp)."""
+    ts, rs = _sample(t, sel), _sample_ref(r, sel)
+    q = torch.linspace(0.0, 1.0, _HM_Q, device=t.device)
+    out = []
+    for ch in range(3):
+        s_q = _ema(state, f"sq{ch}", _quantiles(ts[:, ch], q), a)
+        r_q = _ema(state, f"rq{ch}", _quantiles(rs[:, ch], q), a)
+        out.append(_interp(t[..., ch], torch.cummax(s_q, 0).values, r_q))
+    return torch.stack(out, dim=-1)
+
+
+def _cm_hm_oklab_hdr(t, r, sel, a, state):
+    """Smooth-CDF quantile match per OKLab channel, linear tails (no clamp at the reference's range)."""
+    T, R = _ok(t), _ok(r)
+    ts, rs = _sample(T, sel), _sample_ref(R, sel)
+    q = torch.linspace(0.0, 1.0, _HM_Q, device=t.device)
+    j = max(1, int(round(0.02 * (_HM_Q - 1))))
+    out = []
+    for ch in range(3):
+        s_q = _ema(state, f"sq{ch}", _quantiles(ts[:, ch], q), a)
+        r_q = _ema(state, f"rq{ch}", _quantiles(rs[:, ch], q), a)
+        s_q = _strictly_increasing(_binomial5(s_q))
+        r_q = _strictly_increasing(_binomial5(r_q))  # same tie-break ramp on both sides: identity stays exact
+        lo = _tail_slope(r_q[j] - r_q[0], s_q[j] - s_q[0])
+        hi = _tail_slope(r_q[-1] - r_q[-1 - j], s_q[-1] - s_q[-1 - j])
+        out.append(_interp(T[..., ch], s_q, r_q, lo, hi))
+    return _from_ok(torch.stack(out, dim=-1))
+
+
+def _zone_weights(L: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+    """Shadow / mid / highlight partition of unity: Hermite smoothstep transitions centred at p25 and p75,
+    width (p75 - p25) / 2 each."""
+    wd = ((p[2] - p[1]) * 0.5).clamp_min(1e-4)
+
+    def _ss(c):
+        u = ((L - (c - wd * 0.5)) / wd).clamp(0.0, 1.0)
+        return u * u * (3.0 - 2.0 * u)
+
+    s1, s2 = _ss(p[1]), _ss(p[2])
+    return torch.stack([1.0 - s1, (s1 - s2).clamp_min(0.0), s2], dim=-1)
+
+
+def _zone_stats(samples: torch.Tensor, p: torch.Tensor):
+    wz = _zone_weights(samples[:, 0], p)                       # N,3
+    ab = samples[:, 1:]
+    g_mean = ab.mean(0)
+    g_rad = (ab - g_mean).norm(dim=-1).mean().clamp_min(1e-6)
+    means, rads = [], []
+    for z in range(3):
+        w = wz[:, z]
+        ws = w.sum()
+        if float(ws) < 16.0:
+            means.append(g_mean)
+            rads.append(g_rad)
+            continue
+        m = (w[:, None] * ab).sum(0) / ws
+        means.append(m)
+        rads.append(((w * (ab - m).norm(dim=-1)).sum() / ws).clamp_min(1e-6))
+    return torch.stack(means), torch.stack(rads)
+
+
+def _cm_zones_smh(t, r, sel, a, state):
+    T, R = _ok(t), _ok(r)
+    ts, rs = _sample(T, sel), _sample_ref(R, sel)
+    qs = torch.tensor([0.02, 0.25, 0.75, 0.98], device=t.device)
+    pt = _ema(state, "pt", _quantiles(ts[:, 0], qs), a)
+    pr = _ema(state, "pr", _quantiles(rs[:, 0], qs), a)
+    mt, rt = _zone_stats(ts, pt)
+    mr, rr = _zone_stats(rs, pr)
+    mt, rt = _ema(state, "mt", mt, a), _ema(state, "rt", rt, a)
+    mr, rr = _ema(state, "mr", mr, a), _ema(state, "rr", rr, a)
+    pts = _strictly_increasing(pt)
+    prs = _strictly_increasing(pr)
+    lo = _tail_slope(prs[1] - prs[0], pts[1] - pts[0])
+    hi = _tail_slope(prs[3] - prs[2], pts[3] - pts[2])
+    L = T[..., 0]
+    L_new = _interp(L, pts, prs, lo, hi)
+    wz = _zone_weights(L, pts)                                  # H,W,3
+    gain = (rr / rt).clamp(0.5, 2.0)
+    ab = T[..., 1:]
+    ab_new = torch.zeros_like(ab)
+    for z in range(3):
+        ab_new = ab_new + wz[..., z:z + 1] * ((ab - mt[z]) * gain[z] + mr[z])
+    return _from_ok(torch.cat([L_new.unsqueeze(-1), ab_new], dim=-1))
+
+
+# PORTED FROM: https://github.com/ausboss/ComfyUI-AusBoss (MIT) — nodes/_color_helpers.py `_kept_fit`, `_kept_apply`,
+# `_kept_matched` (lightness gain/offset, one chroma gain about the source mean colour, a/b tint, 4 rounds, best 60 %
+# kept in round 1, gain limits, 200k strided samples). Ours: OKLab of extended linear light (HDR-safe, no clamp),
+# rounds 2-4 are a Tukey-biweight IRLS refit (Holland & Welsch 1977) in closed form, all torch (GPU), float64.
+_KEPT_GAIN_L = (0.7, 1.3)
+_KEPT_GAIN_C = (0.6, 1.3)
+_KEPT_SAMPLES = 200_000
+
+
+def _kept_wfit(s: torch.Tensor, t: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    ws = w / w.sum().clamp_min(1e-12)
+    sl, tl = s[:, 0], t[:, 0]
+    msl, mtl = (ws * sl).sum(), (ws * tl).sum()
+    var = (ws * (sl - msl) ** 2).sum()
+    one = torch.ones((), dtype=s.dtype, device=s.device)
+    gl = torch.where(var > 1e-12, (ws * (sl - msl) * (tl - mtl)).sum() / var.clamp_min(1e-12), one)
+    gl = gl.clamp(*_KEPT_GAIN_L)
+    ol = mtl - gl * msl
+    centre = (ws[:, None] * s[:, 1:]).sum(0)
+    tmean = (ws[:, None] * t[:, 1:]).sum(0)
+    sc, tc = s[:, 1:] - centre, t[:, 1:] - tmean
+    cvar = (ws[:, None] * sc * sc).sum()
+    gc = torch.where(cvar > 1e-12, (ws[:, None] * sc * tc).sum() / cvar.clamp_min(1e-12), one).clamp(*_KEPT_GAIN_C)
+    tint = tmean - centre
+    return torch.stack([gl, ol, gc, tint[0], tint[1], centre[0], centre[1]])
+
+
+def _kept_apply(lab: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+    p = p.to(lab.dtype)
+    L = lab[..., :1] * p[0] + p[1]
+    centre = p[5:7]
+    ab = (lab[..., 1:] - centre) * p[2] + centre + p[3:5]
+    return torch.cat([L, ab], dim=-1)
+
+
+def _kept_fit_irls(s: torch.Tensor, t: torch.Tensor, keep: float = 0.6, rounds: int = 4) -> torch.Tensor:
+    w = torch.ones(s.shape[0], dtype=s.dtype, device=s.device)
+    p = _kept_wfit(s, t, w)
+    res = (_kept_apply(s, p) - t).norm(dim=-1)
+    w = (res <= torch.quantile(_subsample(res, 1 << 22), keep)).to(s.dtype)       # round 1: AusBoss trimming
+    p = _kept_wfit(s, t, w)
+    for _ in range(rounds - 1):                                                     # rounds 2..: Tukey IRLS
+        res = (_kept_apply(s, p) - t).norm(dim=-1)
+        inl = res[w > 0]
+        scale = inl.median() if inl.numel() else res.median()
+        c = (4.685 * 1.4826 * scale).clamp_min(1e-4)
+        u = res / c
+        w = torch.where(u < 1.0, (1.0 - u * u) ** 2, torch.zeros_like(u))
+        if float(w.sum()) < 16.0:
+            break
+        p = _kept_wfit(s, t, w)
+    return p
+
+
+def _aligned_ref(r: torch.Tensor, h: int, w: int, method: str) -> torch.Tensor:
+    hr, wr = r.shape[:2]
+    if (hr, wr) == (h, w):
+        return r
+    if abs(hr / max(1, wr) - h / max(1, w)) > 0.01 * (h / max(1, w)):
+        raise ValueError(
+            f"Color Match {method} needs a pixel-aligned reference (the same picture before the edit): the target is "
+            f"{w}x{h}, the reference {wr}x{hr} (different aspect). Resize or crop the reference to the target first."
+        )
+    return _resize_bhwc(r.unsqueeze(0), h, w)[0]
+
+
+def _cm_kept(t, r, sel, a, state):
+    h, w = t.shape[:2]
+    r = _aligned_ref(r, h, w, "kept_edit_drift")
+    T, R = _ok(t), _ok(r)
+    s, g = _sample(T, sel), _sample(R, sel)
+    if s.shape[0] < 64:
+        return t
+    if s.shape[0] > _KEPT_SAMPLES:
+        step = s.shape[0] // _KEPT_SAMPLES + 1
+        s, g = s[::step], g[::step]
+    p = _ema(state, "kept", _kept_fit_irls(s.double(), g.double()), a)
+    return _from_ok(_kept_apply(T, p))
+
+
+def _cm_guided_relight(t, r, sel, a, state, radius, ls, cs):
+    """Low-frequency illumination-field transfer in linear light; reference field filtered with the TARGET as guide."""
+    h, w = t.shape[:2]
+    r = _resize_bhwc(r.unsqueeze(0), h, w)[0]
+    lt, lr = _srgb_to_linear_ext(t), _srgb_to_linear_ext(r)
+    g_t = torch.log(_luminance(lt).clamp_min(0.0) + 1e-3)[None, None]
+    g_r = torch.log(_luminance(lr).clamp_min(0.0) + 1e-3)[None, None]
+    eps = 0.01
+    if sel is not None:
+        # statistics region: outside it the reference field is the target's own (no transfer is learned there)
+        g_r = torch.where(sel[None, None], g_r, g_t)
+    d_l = _fast_guided(g_t, g_r, radius, eps) - _fast_guided(g_t, g_t, radius, eps)
+    ok_t, ok_r = _lin_to_oklab(lt), _lin_to_oklab(lr)
+    ab_t = ok_t[..., 1:].permute(2, 0, 1)[None]
+    ab_r = ok_r[..., 1:].permute(2, 0, 1)[None]
+    if sel is not None:
+        ab_r = torch.where(sel[None, None], ab_r, ab_t)
+    d_ab = _fast_guided(g_t, ab_r, radius, eps) - _fast_guided(g_t, ab_t, radius, eps)
+    d_l = _ema(state, "d_l", d_l, a)
+    d_ab = _ema(state, "d_ab", d_ab, a)
+    out_lin = lt * torch.exp(ls * d_l)[0, 0][..., None]
+    ok = _lin_to_oklab(out_lin)
+    ok = torch.cat([ok[..., :1], ok[..., 1:] + cs * d_ab[0].permute(1, 2, 0)], dim=-1)
+    return _from_ok(ok)
+
+
+def _cell_stats(x: torch.Tensor, wgt: torch.Tensor, cell: int):
+    """Per-cell weighted mean/var (cells of `cell` px) + count, and the global ones. x (H,W,3), wgt (H,W)."""
+    h, w = wgt.shape
+    ph, pw = (-h) % cell, (-w) % cell
+    xb = F.pad(x.permute(2, 0, 1)[None], (0, pw, 0, ph))
+    wb = F.pad(wgt[None, None], (0, pw, 0, ph))
+    area = float(cell * cell)
+    n = F.avg_pool2d(wb, cell, stride=cell) * area
+    s1 = F.avg_pool2d(xb * wb, cell, stride=cell) * area
+    s2 = F.avg_pool2d(xb * xb * wb, cell, stride=cell) * area
+    mean = s1 / n.clamp_min(1e-6)
+    var = (s2 / n.clamp_min(1e-6) - mean * mean).clamp_min(0.0)
+    nt = wgt.sum().clamp_min(1e-6)
+    gm = (x * wgt[..., None]).sum((0, 1)) / nt
+    gv = ((x * x * wgt[..., None]).sum((0, 1)) / nt - gm * gm).clamp_min(0.0)
+    k = (n / (area * 0.25)).clamp(max=1.0)                       # cells under 1/4 valid shrink to the global stats
+    mean = k * mean + (1.0 - k) * gm.view(1, 3, 1, 1)
+    var = k * var + (1.0 - k) * gv.view(1, 3, 1, 1)
+    return mean, var
+
+
+def _cm_uv(t, r, sel, a, state, radius, uv):
+    """Local per-cell statistics through a Nuke-style ST map (target pixel -> reference position, V up)."""
+    h, w = t.shape[:2]
+    r_lin = _srgb_to_linear_ext(r)
+    if uv is not None:
+        uvr = _resize_bhwc(uv.unsqueeze(0), h, w)[0]
+        gx = uvr[..., 0] * 2.0 - 1.0
+        gy = (1.0 - uvr[..., 1]) * 2.0 - 1.0
+        grid = torch.stack([gx, gy], dim=-1)[None]
+        warped = F.grid_sample(r_lin.permute(2, 0, 1)[None], grid, mode="bilinear", padding_mode="border",
+                               align_corners=True)[0].permute(1, 2, 0)
+        valid = (uvr[..., 2] > 0.5).float() if (uvr.shape[-1] >= 3 and float(uvr[..., 2].max()) > 1e-6) else torch.ones_like(gx)
+    else:
+        warped = _resize_bhwc(r_lin.unsqueeze(0), h, w)[0]
+        valid = torch.ones(h, w, device=t.device)
+    wgt = valid * (sel.float() if sel is not None else 1.0)
+    if float(wgt.sum()) < 16.0:
+        wgt = valid
+    T = _ok(t)
+    Rw = _lin_to_oklab(warped)
+    cell = max(2, int(round(radius)))
+    mt, vt = _cell_stats(T, wgt, cell)
+    mr, vr = _cell_stats(Rw, wgt, cell)
+    mt, vt = _ema(state, "mt", mt, a), _ema(state, "vt", vt, a)
+    mr, vr = _ema(state, "mr", mr, a), _ema(state, "vr", vr, a)
+    gain = ((vr + 1e-8) / (vt + 1e-8)).sqrt()
+    gain = torch.cat([gain[:, :1].clamp(0.25, 4.0), gain[:, 1:].clamp(0.5, 2.0)], dim=1)
+    gh, gw = mt.shape[-2:]
+
+    def _up(p):
+        return F.interpolate(p, size=(gh * cell, gw * cell), mode="bilinear", align_corners=False)[0, :, :h, :w].permute(1, 2, 0)
+
+    out = (T - _up(mt)) * _up(gain) + _up(mr)
+    return _from_ok(out)
+
+
+def _cm_luma_chroma(t: torch.Tensor, matched: torch.Tensor, ls: float, cs: float) -> torch.Tensor:
+    ok_t = _ok(t)
+    d = _ok(matched) - ok_t
+    return _from_ok(ok_t + d * t.new_tensor([ls, cs, cs]))
+
+
+# ------------------------------------------------------------------------------------------- KeepDetail mode kernels
+
+# PORTED FROM: https://github.com/ausboss/ComfyUI-AusBoss (MIT) — nodes/_detail_helpers.py `base_light`, `_light`,
+# `keep_detail` (multiplicative linear-light detail ratio, hue-keeping floor share). Ours: extended sRGB curve with no
+# [0,1] clamp (HDR), detail_threshold as a soft threshold on |log ratio|, chunked on the compute device.
+def _kd_base_light(light: torch.Tensor, radius: float, edge_safe: bool) -> torch.Tensor:
+    curved = _linear_to_srgb_ext(light)
+    smooth = _edge_safe_smooth(curved, radius) if edge_safe else _gauss_rep(curved, max(float(radius), 0.5))
+    return _srgb_to_linear_ext(smooth)
+
+
+def _kd_linear_ratio(e_rgb, s_rgb, radius, strength, thr, color, edge_safe):
+    """Returns the display-space change for the edited frames (n,H,W,3)."""
+    lin_e = _srgb_to_linear_ext(e_rgb)
+    lin_s = _srgb_to_linear_ext(s_rgb)
+    if color:
+        le, ls = lin_e.movedim(-1, 1), lin_s.movedim(-1, 1)
+    else:
+        le, ls = _luminance(lin_e)[:, None], _luminance(lin_s)[:, None]
+    le, ls = le.clamp_min(0.0), ls.clamp_min(0.0)
+    base_e = _kd_base_light(le, radius, edge_safe).clamp_min(0.0) + _LIGHT_FLOOR
+    base_s = _kd_base_light(ls, radius, edge_safe).clamp_min(0.0) + _LIGHT_FLOOR
+    d_s = (ls + _LIGHT_FLOOR) / base_s
+    if thr > 0.0:
+        ld = torch.log(d_s)
+        d_s = torch.exp(torch.sign(ld) * (ld.abs() - thr).clamp_min(0.0))
+    d_e = (le + _LIGHT_FLOOR) / base_e
+    own = max(0.0, 1.0 - strength)
+    target = base_e * d_s.pow(strength) * d_e.pow(own)
+    factor = (target / (le + _LIGHT_FLOOR)).movedim(1, -1)
+    lin_p = lin_e.clamp_min(0.0)
+    share = 1.0 if color else (lin_p + _HUE_KEEP) / ((lin_p * lin_p.new_tensor(_LUMA_W)).sum(-1, keepdim=True) + _HUE_KEEP)
+    lit = lin_e * factor + _LIGHT_FLOOR * (factor - 1.0) * share
+    return torch.nan_to_num(_linear_to_srgb_ext(lit) - _linear_to_srgb_ext(lin_e))
+
+
+def _kd_bands(l: torch.Tensor, radius: float, edge_safe: bool) -> List[torch.Tensor]:
+    """3 octave bands (difference of Gaussians at sigma r, 2r, 4r) of log luminance (n,1,H,W)."""
+    bands, prev = [], l
+    for k in range(3):
+        sig = float(radius) * (2 ** k)
+        low = _guided(l, l, _box_radius(sig), _EDGE_STEP ** 2) if edge_safe else _gauss_fast(l, sig)
+        bands.append(prev - low)
+        prev = low
+    return bands
+
+
+def _robust_sigma(band: torch.Tensor, region: Optional[torch.Tensor], thr: float) -> torch.Tensor:
+    v = band[region] if region is not None else band.reshape(-1)
+    if thr > 0.0:
+        big = v[v.abs() >= thr]
+        if big.numel() >= 16:
+            v = big
+    v = _subsample(v)
+    if v.numel() == 0:
+        return band.new_tensor(0.0)
+    med = v.median()
+    return 1.4826 * (v - med).abs().median()
+
+
+_SKIN_EMA = 0.8  # design said 0.7; measured 1.99x < 2x gain-jitter cut (M7); 0.8 = ~5-frame time constant
+
+
+_SKIN_ITERS = 3
+
+
+def _kd_skin_gains(le, ls, m, radius, strength, thr, edge_safe, state, temporal):
+    be, bs = _kd_bands(le, radius, edge_safe), _kd_bands(ls, radius, edge_safe)
+    gains = []
+    for j in range(le.shape[0]):
+        region = None
+        if m is not None:
+            rg = m[j] >= 0.5
+            if int(rg.sum()) >= 16:
+                region = rg
+        ss = torch.stack([_robust_sigma(bs[k][j, 0], region, thr) for k in range(3)])
+        cur = [be[k][j:j + 1] for k in range(3)]
+        g = torch.ones(3, dtype=le.dtype, device=le.device)
+        # DoG bands are not orthogonal (re-blurring a band leaks into its neighbours), so the per-band gain is refined
+        # by a short fixed-point loop on the re-decomposed result: g <- g * sigma_src / sigma_out.
+        for it in range(_SKIN_ITERS):
+            if it > 0:
+                l_out = le[j:j + 1] + sum((g[k] - 1.0) * be[k][j:j + 1] for k in range(3))
+                cur = _kd_bands(l_out, radius, edge_safe)
+            so = torch.stack([_robust_sigma(cur[k][0, 0], region, thr) for k in range(3)])
+            ratio = torch.where(so > 1e-6, ss / so.clamp_min(1e-6), torch.full_like(so, 4.0))
+            g = (g * ratio).clamp(0.25, 4.0)
+        g = g ** strength
+        if temporal:
+            g = _ema(state, "skin_gain", g, _SKIN_EMA)
+        gains.append(g)
+    return torch.stack(gains), be
+
+
+def _kd_skin(e_rgb, s_rgb, m, radius, strength, thr, edge_safe, state, temporal):
+    lin_e = _srgb_to_linear_ext(e_rgb)
+    lin_s = _srgb_to_linear_ext(s_rgb)
+    le = torch.log(_luminance(lin_e).clamp_min(0.0) + _LIGHT_FLOOR)[:, None]
+    ls = torch.log(_luminance(lin_s).clamp_min(0.0) + _LIGHT_FLOOR)[:, None]
+    gains, be = _kd_skin_gains(le, ls, m, radius, strength, thr, edge_safe, state, temporal)
+    dl = sum((gains[:, k] - 1.0).view(-1, 1, 1, 1) * be[k] for k in range(3))
+    out_lin = lin_e * torch.exp(dl).movedim(1, -1)
+    return torch.nan_to_num(_linear_to_srgb_ext(out_lin) - _linear_to_srgb_ext(lin_e))
+
+
+def _kd_skin_gains_for_test(edited, source, radius, strength, thr, mask, temporal):
+    """Per-frame band gains (B,3) as skin_texture_match uses them (test/evidence hook, no node behaviour)."""
+    e = edited.float()
+    s = _resize_bhwc(source.float(), e.shape[1], e.shape[2], "bicubic")
+    s = _take(s, 0, e.shape[0], e.device)
+    le = torch.log(_luminance(_srgb_to_linear_ext(e[..., :3])).clamp_min(0.0) + _LIGHT_FLOOR)[:, None]
+    ls = torch.log(_luminance(_srgb_to_linear_ext(s[..., :3])).clamp_min(0.0) + _LIGHT_FLOOR)[:, None]
+    m = _mask_chunk(mask, 0, e.shape[0], e.shape[1], e.shape[2], e.device)
+    return _kd_skin_gains(le, ls, m, radius, strength, thr, False, {}, temporal)[0]
 
 
 class RealignToSourceC2C:
@@ -253,7 +1007,17 @@ class KeepDetailC2C:
             "required": {
                 "edited": ("IMAGE", {"tooltip": "AI-edited image or video batch."}),
                 "source": ("IMAGE", {"tooltip": "Original plate providing high-frequency detail."}),
-                "mode": (["gaussian_highpass", "luma_highpass", "wavelet_2band"], {"default": "luma_highpass"}),
+                "mode": (list(_KD_MODES), {
+                    "default": "luma_highpass",
+                    "tooltip": (
+                        "gaussian_highpass / luma_highpass / wavelet_2band: additive high-pass transfer (legacy). "
+                        "linear_ratio_luma / linear_ratio_color: multiplicative detail ratio in linear light, so pores "
+                        "stay proportional on a relit face (luma keeps hue; color also carries freckle colour); HDR-safe. "
+                        "skin_texture_match (experimental): no pixel alignment needed - rescales the EDITED picture's own "
+                        "texture per octave band (sigma radius, 2x, 4x) to the source's strength inside the mask; never "
+                        "copies source pixels (no ghosting); per-frame gains are EMA-smoothed (0.8) on video batches."
+                    ),
+                }),
                 "radius": ("FLOAT", {"default": 4.0, "min": 0.5, "max": 64.0, "step": 0.5, "tooltip": "Spatial detail cutoff radius in pixels (2-5 px for skin pores/grain, 8-16 px for fabric)."}),
                 "strength": ("FLOAT", {"default": 0.65, "min": 0.0, "max": 2.0, "step": 0.05}),
                 "detail_threshold": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.25, "step": 0.005, "tooltip": "Soft-threshold tiny noise below this amplitude so flat skies stay clean."}),
@@ -262,6 +1026,13 @@ class KeepDetailC2C:
             },
             "optional": {
                 "mask": ("MASK", {"tooltip": "Optional mask restricting detail transfer (white = transfer detail)."}),
+                "edge_safe": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": (
+                        "Use a self-guided filter base instead of the Gaussian blur: steps stronger than ~0.15 stay in "
+                        "the base, so jawlines/hairlines get no light or dark halo. Off = the original behaviour."
+                    ),
+                }),
             },
         }
 
@@ -276,7 +1047,93 @@ class KeepDetailC2C:
         linear_light: bool = False,
         clamp: bool = False,
         mask: Optional[torch.Tensor] = None,
+        edge_safe: bool = False,
     ):
+        if mode not in _KD_MODES:
+            raise ValueError(f"Keep Detail mode must be one of {list(_KD_MODES)}, not '{mode}'.")
+        if mode in _KD_LEGACY_MODES and not edge_safe:
+            return self._keep_detail_legacy_chunked(edited, source, mode, radius, strength, detail_threshold,
+                                                    linear_light, clamp, mask)
+        return self._keep_detail_v2(edited, source, mode, radius, strength, detail_threshold, linear_light, clamp,
+                                    mask, edge_safe)
+
+    def _keep_detail_legacy_chunked(self, edited, source, mode, radius, strength, detail_threshold, linear_light,
+                                    clamp, mask):
+        """Legacy modes. On CPU, long batches run in chunks with a Stop check per chunk; every frame's arithmetic is
+        the old code's (tests prove chunked == whole batch with torch.equal, R3). Other devices: the old single pass."""
+        n = max(edited.shape[0], source.shape[0])
+        h, w = edited.shape[1], edited.shape[2]
+        step = _chunk_frames(h, w)
+        m_n = 0 if mask is None else (1 if mask.ndim == 2 else mask.shape[0])
+        if edited.device.type != "cpu" or n <= step or m_n > n:
+            return self._keep_detail_legacy(edited, source, mode, radius, strength, detail_threshold, linear_light,
+                                            clamp, mask)
+        out = None
+        m3 = None if mask is None else (mask if mask.ndim == 3 else mask.unsqueeze(0))
+        for s in range(0, n, step):
+            check_interrupt()
+            e = min(n, s + step)
+            m_c = None if m3 is None else _take(m3, s, e, m3.device)
+            res = self._keep_detail_legacy(_take(edited.float(), s, e, edited.device),
+                                           _take(source.float(), s, e, source.device), mode, radius, strength,
+                                           detail_threshold, linear_light, clamp, m_c)[0]
+            if out is None:
+                out = torch.empty((n,) + tuple(res.shape[1:]), dtype=res.dtype, device=res.device)
+            out[s:e] = res
+        return (out,)
+
+    def _keep_detail_v2(self, edited, source, mode, radius, strength, detail_threshold, linear_light, clamp, mask,
+                        edge_safe):
+        ed = edited.float()
+        src = source.float()
+        n = max(ed.shape[0], src.shape[0])
+        _, h, w, c = ed.shape
+        dev = _compute_device(ed)
+        out = torch.empty((n, h, w, c), dtype=torch.float32, device=edited.device)
+        step = _chunk_frames(h, w)
+        state: Dict[str, torch.Tensor] = {}
+        st = max(0.0, float(strength))
+        thr = float(detail_threshold)
+        for s in range(0, n, step):
+            check_interrupt()
+            e = min(n, s + step)
+            e_c = _take(ed, s, e, dev)
+            s_c = _take(src, s, e, dev)
+            if s_c.shape[1:3] != (h, w):
+                s_c = _resize_bhwc(s_c, h, w, "bicubic")
+            m_c = _mask_chunk(mask, s, e, h, w, dev)
+            if mode in _KD_LEGACY_MODES:
+                # old arithmetic, only the base changes to the edge-safe self-guided filter
+                def _es_blur(x, r, _lin=bool(linear_light)):
+                    curved = torch.sign(x) * (x.abs().clamp_min(1e-7) ** (1.0 / 2.2)) if _lin else x
+                    sm = _edge_safe_smooth(curved, r)
+                    return torch.sign(sm) * (sm.abs().clamp_min(1e-7) ** 2.2) if _lin else sm
+
+                res = self._keep_detail_legacy(e_c, s_c, mode, radius, strength, detail_threshold, linear_light,
+                                               clamp, m_c, blur=_es_blur)[0]
+                out[s:e] = res.to(out.device)
+                continue
+            rgb = e_c[..., :3]
+            if st == 0.0:
+                change = torch.zeros_like(rgb)
+            elif mode == "skin_texture_match":
+                change = _kd_skin(rgb, s_c[..., :3], m_c, float(radius), st, thr, edge_safe, state, n > 1)
+            else:
+                change = _kd_linear_ratio(rgb, s_c[..., :3], float(radius), st, thr,
+                                          mode == "linear_ratio_color", edge_safe)
+            if m_c is not None:
+                change = change * m_c.unsqueeze(-1)
+            res = rgb + change
+            if clamp:
+                res = res.clamp(0.0, 1.0)
+            if c > 3:
+                res = torch.cat([res, e_c[..., 3:]], dim=-1)
+            out[s:e] = res.to(out.device)
+        return (out,)
+
+    def _keep_detail_legacy(self, edited, source, mode, radius, strength, detail_threshold, linear_light, clamp,
+                            mask, blur=_gaussian_blur_bchw):
+        # Original b81ed10 body (lines 280-331); only the blur is a parameter (edge_safe passes a guided base).
         ed_b, src_b = _match_batch(edited.float(), source.float())
         b, h, w, c = ed_b.shape
         if src_b.shape[1:3] != (h, w):
@@ -291,14 +1148,14 @@ class KeepDetailC2C:
         else:
             ed_work, src_work = ed_x, src_x
 
-        src_low = _gaussian_blur_bchw(src_work, radius)
-        ed_low = _gaussian_blur_bchw(ed_work, radius)
+        src_low = blur(src_work, radius)
+        ed_low = blur(ed_work, radius)
         src_hi = src_work - src_low
         ed_hi = ed_work - ed_low
 
         if mode == "wavelet_2band":
-            src_mid = _gaussian_blur_bchw(src_low, radius * 2.0)
-            ed_mid = _gaussian_blur_bchw(ed_low, radius * 2.0)
+            src_mid = blur(src_low, radius * 2.0)
+            ed_mid = blur(ed_low, radius * 2.0)
             delta = (src_hi - ed_hi) + 0.5 * ((src_low - src_mid) - (ed_low - ed_mid))
         elif mode == "luma_highpass" and c >= 3:
             w_rgb = torch.tensor([0.2126, 0.7152, 0.0722], device=ed_x.device, dtype=torch.float32).view(1, 3, 1, 1)
@@ -378,9 +1235,20 @@ class ColorMatchC2C:
             "required": {
                 "target": ("IMAGE", {"tooltip": "Image/video to recolor."}),
                 "reference": ("IMAGE", {"tooltip": "Reference plate providing the target color grade."}),
-                "method": (["mkl", "reinhard_lab", "hm", "linear_gain_offset"], {
+                "method": (list(_CM_METHODS), {
                     "default": "mkl",
-                    "tooltip": "mkl: optimal 3x3 transport; reinhard_lab: LAB mean/std; hm: histogram match; linear_gain_offset: HDR >1.0 safe.",
+                    "tooltip": (
+                        "mkl: optimal 3x3 transport; reinhard_lab: LAB mean/std (values outside 0..1 now survive); "
+                        "hm: histogram match; linear_gain_offset: HDR >1.0 safe. "
+                        "kept_edit_drift: undo an edit's exposure/contrast/tint drift learned from the pixels the edit "
+                        "kept (reference = the same picture before the edit, pixel-aligned; mask_region picks the kept "
+                        "pixels). hm_oklab_hdr: smooth histogram match in OKLab, HDR tails extended, not clamped. "
+                        "zones_smh (experimental): shadow/mid/highlight grade transfer. guided_relight (experimental): "
+                        "transfer the reference's low-frequency light field (reference roughly aligned). "
+                        "uv_correspondence (experimental): local per-cell match through uv_map (ST map). "
+                        "Note: preserve_highlights (on by default) leaves pixels with luma >= 1.2 unchanged; switch it "
+                        "off to grade HDR highlights."
+                    ),
                 }),
                 "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "mask_region": (["all", "inside_mask", "outside_mask"], {
@@ -392,6 +1260,41 @@ class ColorMatchC2C:
             },
             "optional": {
                 "mask": ("MASK",),
+                "reference_mode": (["reference", "first_frame"], {
+                    "default": "reference",
+                    "tooltip": (
+                        "reference: match to the connected reference (B=1 broadcasts, B=N pairs frame k with k). "
+                        "first_frame: match every frame to the target batch's own first frame (video anti-drift); the "
+                        "wired reference is then ignored (it still has to be connected)."
+                    ),
+                }),
+                "apply_to_mask_only": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "With a mask connected: pixels where the mask is 0 pass through bit-identical (the "
+                               "correction is blended by the mask). Statistics still follow mask_region.",
+                }),
+                "luma_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05,
+                    "tooltip": "Weight of the lightness/exposure part of the match (OKLab L).",
+                }),
+                "chroma_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05,
+                    "tooltip": "Weight of the colour/hue/saturation part of the match (OKLab a/b).",
+                }),
+                "temporal_smooth": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 0.98, "step": 0.02,
+                    "tooltip": "Video: EMA of the per-frame correction (statistics / fitted parameters) in frame order, "
+                               "so content entering the shot does not make the grade flicker. 0 = per frame.",
+                }),
+                "spatial_radius_px": ("FLOAT", {
+                    "default": 48.0, "min": 8.0, "max": 256.0, "step": 4.0,
+                    "tooltip": "Scale of the light field (guided_relight) and the cell size (uv_correspondence).",
+                }),
+                "uv_map": ("IMAGE", {
+                    "tooltip": "uv_correspondence: ST map, per TARGET pixel R=U, G=V (0..1, V up as in Nuke) = where "
+                               "that pixel is in the REFERENCE; B = validity if not all 0. Unconnected = identity "
+                               "(reference resized to the target). B=1 or B=N.",
+                }),
             },
         }
 
@@ -405,7 +1308,107 @@ class ColorMatchC2C:
         preserve_highlights: bool = True,
         clamp: bool = False,
         mask: Optional[torch.Tensor] = None,
+        reference_mode: str = "reference",
+        apply_to_mask_only: bool = False,
+        luma_strength: float = 1.0,
+        chroma_strength: float = 1.0,
+        temporal_smooth: float = 0.0,
+        spatial_radius_px: float = 48.0,
+        uv_map: Optional[torch.Tensor] = None,
     ):
+        if method not in _CM_METHODS:
+            raise ValueError(f"Color Match method must be one of {list(_CM_METHODS)}, not '{method}'.")
+        legacy = (
+            method in _CM_LEGACY_METHODS
+            and reference_mode == "reference"
+            and not (apply_to_mask_only and mask is not None)
+            and float(luma_strength) == 1.0
+            and float(chroma_strength) == 1.0
+            and float(temporal_smooth) == 0.0
+        )
+        if legacy:
+            return self._match_color_legacy(target, reference, method, strength, mask_region, preserve_highlights,
+                                            clamp, mask)
+        return self._match_color_v2(target, reference, method, strength, mask_region, preserve_highlights, clamp,
+                                    mask, reference_mode, apply_to_mask_only, luma_strength, chroma_strength,
+                                    temporal_smooth, spatial_radius_px, uv_map)
+
+    def _match_color_v2(self, target, reference, method, strength, mask_region, preserve_highlights, clamp, mask,
+                        reference_mode, apply_to_mask_only, luma_strength, chroma_strength, temporal_smooth,
+                        spatial_radius_px, uv_map):
+        tgt = target.float()
+        if reference_mode == "first_frame":
+            ref = tgt[0:1]
+            n = tgt.shape[0]
+        else:
+            ref = reference.float()
+            n = max(tgt.shape[0], ref.shape[0])
+        _, h, w, c = tgt.shape
+        dev = _compute_device(tgt)
+        out = torch.empty((n, h, w, c), dtype=torch.float32, device=target.device)
+        step = _chunk_frames(h, w)
+        alpha = min(max(float(temporal_smooth), 0.0), 0.98)
+        ls, cs = float(luma_strength), float(chroma_strength)
+        radius = float(spatial_radius_px)
+        state: Dict[str, torch.Tensor] = {}
+        uv = None if uv_map is None else uv_map.float()
+        for s in range(0, n, step):
+            check_interrupt()
+            e = min(n, s + step)
+            t_c = _take(tgt, s, e, dev)
+            r_c = _take(ref, s, e, dev)
+            m_c = _mask_chunk(mask, s, e, h, w, dev)
+            uv_c = _take(uv, s, e, dev)
+            for j in range(e - s):
+                t_rgb = t_c[j][..., :3]
+                r_rgb = r_c[j][..., :3]
+                m = None if m_c is None else m_c[j]
+                sel = None
+                if m is not None and mask_region != "all":
+                    sel = (m >= 0.5) if mask_region == "inside_mask" else (m < 0.5)
+                    if int(sel.sum()) < 16:
+                        sel = None
+                if method == "linear_gain_offset":
+                    matched = _cm_linear(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "mkl":
+                    matched = _cm_mkl(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "reinhard_lab":
+                    matched = _cm_reinhard(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "hm":
+                    matched = _cm_hm(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "hm_oklab_hdr":
+                    matched = _cm_hm_oklab_hdr(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "zones_smh":
+                    matched = _cm_zones_smh(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "kept_edit_drift":
+                    matched = _cm_kept(t_rgb, r_rgb, sel, alpha, state)
+                elif method == "guided_relight":
+                    matched = _cm_guided_relight(t_rgb, r_rgb, sel, alpha, state, radius, ls, cs)
+                else:
+                    matched = _cm_uv(t_rgb, r_rgb, sel, alpha, state, radius,
+                                     None if uv_c is None else uv_c[j])
+                if method != "guided_relight" and (ls != 1.0 or cs != 1.0):
+                    matched = _cm_luma_chroma(t_rgb, matched, ls, cs)
+                matched = torch.nan_to_num(matched)
+                if preserve_highlights:
+                    hi_w = 1.0 - ((_luma_disp(t_rgb) - 0.85) / 0.35).clamp(0.0, 1.0)
+                    w_map = (float(strength) * hi_w)[..., None]
+                else:
+                    w_map = float(strength)
+                res = t_rgb * (1.0 - w_map) + matched * w_map
+                if clamp:
+                    res = res.clamp(0.0, 1.0)
+                if apply_to_mask_only and m is not None:
+                    m3 = m[..., None]
+                    res = torch.where(m3 > 0, t_rgb + m3 * (res - t_rgb), t_rgb)
+                if c > 3:
+                    res = torch.cat([res, t_c[j][..., 3:]], dim=-1)
+                out[s + j] = res.to(out.device)
+        return (out,)
+
+    def _match_color_legacy(self, target, reference, method, strength, mask_region, preserve_highlights, clamp,
+                            mask):
+        # Original b81ed10 body (lines 409-478) + the reinhard_lab HDR residual for out-of-range pixels only.
         tgt_b, ref_b = _match_batch(target.float(), reference.float())
         b, h, w, c = tgt_b.shape
         m_b = _prep_mask(mask, b, h, w, tgt_b.device)
@@ -448,6 +1451,7 @@ class ColorMatchC2C:
                 mu_r, sd_r = rs_lab.mean(axis=0), rs_lab.std(axis=0) + 1e-5
                 out_lab = (t_lab - mu_t) * (sd_r / sd_t) + mu_r
                 matched = cv2.cvtColor(out_lab.astype(np.float32), cv2.COLOR_LAB2RGB)
+                matched = _reinhard_hdr_residual(matched, t_rgb, mu_t, sd_t, mu_r, sd_r)  # L9.627: no-op in [0,1]
             elif method == "hm":
                 matched = np.stack([
                     _hm_channel(t_sample[:, ch], r_sample[:, ch], t_rgb[:, :, ch]) for ch in range(3)
