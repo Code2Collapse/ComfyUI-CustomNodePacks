@@ -1,5 +1,6 @@
 """L9.605 routes (NEON_CONTRACT section 2): GET/POST /c2c/precision/config, GET /c2c/precision/last (S1),
-GET /c2c/precision/registry, POST /c2c/precision/classes (S3).
+GET /c2c/precision/registry, POST /c2c/precision/classes (S3). L9.618: GET /last takes an optional
+``workflow_id`` (the root graph id, contract v1.3.1).
 
 POST /config, GET /last, GET /registry and POST /classes refuse non-local clients
 (``nodes/_local_ui_guard.refuse_remote``, fail closed). GET /config stays open as the contract says (it carries no
@@ -8,7 +9,7 @@ the one user deny file; they never walk the filesystem.
 """
 from __future__ import annotations
 
-from . import advisor, config, hooks, records, registry
+from . import advisor, config, hooks, records, registry, rescue
 
 
 def _refuse(request, what):
@@ -25,8 +26,8 @@ def config_body():
 
 
 def registry_body():
-    """Contract 2 ``GET /registry``. ``allow`` is empty until S4 ships allow-list entries with evidence."""
-    return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": {},
+    """Contract 2 ``GET /registry``. ``allow`` = the S4 repair recipes (rescue.allow_body)."""
+    return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": rescue.allow_body(),
             "deny": registry.effective_deny(), "by_design": sorted(registry.BY_DESIGN), "io": advisor.io_body()}
 
 
@@ -63,7 +64,10 @@ def register_routes(server) -> None:
         if denied is not None:
             return denied
         pid = request.query.get("prompt_id") or None
-        data = records.last(pid)
+        wid = request.query.get("workflow_id") or None          # L9.618 (contract v1.3.1); absent = unchanged
+        if wid is not None and len(wid) > records.MAX_WORKFLOW_ID:
+            return web.json_response({"error": "workflow_id too long", "field": "workflow_id"}, status=400)
+        data = records.last(pid, wid)
         if data is None:
             return web.json_response({"error": "unknown_prompt"}, status=404)
         return web.json_response(data)

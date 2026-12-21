@@ -19,21 +19,41 @@ POSTABLE = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioA
 DEFAULTS: Dict[str, Any] = {"mode": "off", "repairLevel": "balanced", "hdrRescue": True, "maxCostX": 6,
                             "lanczosFloat": False, "ioAdvisor": True, "badges": "warnings"}
 KILL_ENV = "C2C_PRECISION"
-# S1 ships detection only: repair (S4, needs H5) and float lanczos (S5, owner decision D1) are not built.
-REPAIR_AVAILABLE = False
-REPAIR_REASON = "Repair is not built yet (L9.605 slice S4); this version only detects precision loss."
+# S4 ships the repair recipes (rescue.py; EXPERIMENTAL, owner decision D2). Repair also needs the executor hooks H1 +
+# H3 + H5 (cache-key salt): without them it stays unavailable (design 2, 11) - see repair_available().
+REPAIR_AVAILABLE = True
+REPAIR_REASON = "Repair needs the executor hooks (prompt, node output, cache key); one is missing in this ComfyUI."
 LANCZOS_AVAILABLE = False
 # S3: GET /c2c/precision/registry + POST /c2c/precision/classes exist (routes.py)
 CLASSES_AVAILABLE = True
 REGISTRY_AVAILABLE = True
 
 _LOCK = threading.Lock()
+_REPAIR_HOOKS = [False]          # set by hooks.install(): H1 + H3 + H5 installed
+_REPAIR_MISSING: List[str] = []  # r1 L6: which of H1 / H3 / H5 is missing (named in repairReason)
 _STAGED: Dict[str, Any] = {}
 _EPOCH = [0]
 
 
 def killed() -> bool:
     return os.environ.get(KILL_ENV, "").strip().lower() in ("0", "off")
+
+
+def set_repair_hooks(ok: bool, missing=None) -> None:
+    _REPAIR_HOOKS[0] = bool(ok)
+    _REPAIR_MISSING[:] = [] if ok else [str(m) for m in (missing or [])]
+
+
+def repair_available() -> bool:
+    return bool(REPAIR_AVAILABLE and _REPAIR_HOOKS[0])
+
+
+def repair_reason() -> Optional[str]:
+    if repair_available():
+        return None
+    if REPAIR_AVAILABLE and _REPAIR_MISSING:
+        return REPAIR_REASON + " Missing: " + ", ".join(_REPAIR_MISSING) + "."
+    return REPAIR_REASON
 
 
 def _settings():
@@ -114,12 +134,12 @@ def epoch() -> int:
 
 
 def snapshot() -> Mapping[str, Any]:
-    """Immutable per-prompt view. ``effective_mode`` is what S1 runs: ``repair`` degrades to ``detect``."""
+    """Immutable per-prompt view. ``effective_mode``: ``repair`` degrades to ``detect`` when repair is unavailable."""
     v = values()
     if killed():
         v["mode"] = "off"
     eff = v["mode"]
-    if eff == "repair" and not REPAIR_AVAILABLE:
+    if eff == "repair" and not repair_available():
         eff = "detect"
     v["effective_mode"] = eff
     v["epoch"] = epoch()
@@ -142,8 +162,9 @@ def stage(body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Tupl
             val = S._coerce(decl, raw) if (S is not None and decl is not None) else raw
         except Exception as exc:  # noqa: BLE001
             return None, (400, {"error": str(exc) or "invalid value", "field": k})
-        if k == "mode" and val == "repair" and not REPAIR_AVAILABLE:
-            return None, (400, {"error": "repair_unavailable: " + REPAIR_REASON, "field": k})
+        if k == "mode" and val == "repair" and not repair_available():
+            # r2 L-1: the same text as GET /config repairReason (names the missing hook)
+            return None, (400, {"error": "repair_unavailable: " + (repair_reason() or REPAIR_REASON), "field": k})
         if k == "lanczosFloat" and val and not LANCZOS_AVAILABLE:
             return None, (400, {"error": "lanczos_float_unavailable", "field": k})
         changed[k] = val
@@ -165,7 +186,7 @@ def config_body(hooks: Dict[str, bool], installed: bool) -> Dict[str, Any]:
     if killed():
         v["mode"] = "off"
     body = {"version": 1, "installed": bool(installed), "killed": killed(), "hooks": dict(hooks),
-            "repairAvailable": REPAIR_AVAILABLE, "repairReason": None if REPAIR_AVAILABLE else REPAIR_REASON,
+            "repairAvailable": repair_available(), "repairReason": repair_reason(),
             "lanczosFloatAvailable": LANCZOS_AVAILABLE,
             # S3 routes (POST /classes, GET /registry) are built: the UI shows "Ignore this node type"
             "classesAvailable": CLASSES_AVAILABLE, "registryAvailable": REGISTRY_AVAILABLE}
