@@ -115,6 +115,9 @@ Every repair is checked against the plain result on 4096 sampled pixels, in thre
 more than 3 LSB away from the plain result (plus the expected correction) and at most 16 samples are more than 1.5 LSB
 away; the repaired result is used. A correct repair after a Lanczos upscale can sit up to about 2.3 LSB away on a few
 pixels (the filter's overshoot on the 8-bit rounding), measured at most 3 of 4096 samples over the test images below.
+So the passed tier **accepts up to 16 of 4096 samples (about 0.4 % of pixels) between 1.5 and 3 LSB**: a wrong repair
+that stays inside this tier can make at most about 0.4 % of pixels worse, by less than 3 LSB each; every other pixel is
+within 1.5 LSB of the plain result.
 **Clear failure**: any sample more than 3 LSB away, a value at 0 or 1 that moved, or more than 64 samples beyond 1.5
 LSB; the plain result is kept and that recipe is not used on that node type again until the server restarts. **Marginal
 failure** (17 to 64 samples beyond 1.5 LSB, none beyond 3 LSB): the plain result is kept; the recipe is switched off
