@@ -30,6 +30,7 @@ REGISTRY_AVAILABLE = True
 
 _LOCK = threading.Lock()
 _REPAIR_HOOKS = [False]          # set by hooks.install(): H1 + H3 + H5 installed
+_REPAIR_MISSING: List[str] = []  # r1 L6: which of H1 / H3 / H5 is missing (named in repairReason)
 _STAGED: Dict[str, Any] = {}
 _EPOCH = [0]
 
@@ -38,8 +39,9 @@ def killed() -> bool:
     return os.environ.get(KILL_ENV, "").strip().lower() in ("0", "off")
 
 
-def set_repair_hooks(ok: bool) -> None:
+def set_repair_hooks(ok: bool, missing=None) -> None:
     _REPAIR_HOOKS[0] = bool(ok)
+    _REPAIR_MISSING[:] = [] if ok else [str(m) for m in (missing or [])]
 
 
 def repair_available() -> bool:
@@ -47,7 +49,11 @@ def repair_available() -> bool:
 
 
 def repair_reason() -> Optional[str]:
-    return None if repair_available() else REPAIR_REASON
+    if repair_available():
+        return None
+    if REPAIR_AVAILABLE and _REPAIR_MISSING:
+        return REPAIR_REASON + " Missing: " + ", ".join(_REPAIR_MISSING) + "."
+    return REPAIR_REASON
 
 
 def _settings():

@@ -46,15 +46,22 @@ class Strat:
 
 
 class Entry:
-    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "overhead_x", "evidence")
+    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "ceiling_8bit", "overhead_x", "evidence")
 
     def __init__(self, sdr=(), hdr=(), n_q=1, input_cast="truncate", bias_lsb=None, ceiling=None, overhead_x=1.15,
-                 evidence=None):
+                 evidence=None, ceiling_8bit=None):
         self.sdr, self.hdr = tuple(sdr), tuple(hdr)
         self.n_q, self.input_cast = n_q, input_cast
         self.bias_lsb = (0.5 * n_q) if bias_lsb is None else float(bias_lsb)
-        self.ceiling = dict(ceiling or {})      # {"R1": bits, "R2": .., "R3n4": .., "R3n16": .., "R4": .., "R7": ..}
-        self.overhead_x = float(overhead_x)     # measured cost of ONE pass incl. transform, relative to pass 0
+        # Effective bits MEASURED on a deep (16-bit / HDR) source: {"R1": bits, "R2": .., "R3n4": .., "R3n16": ..}
+        self.ceiling = dict(ceiling or {})
+        # r1 (M1): effective bits MEASURED on an 8-bit-provenance source whose decoded data is off the 8-bit grid
+        # (core 0.46.3 LoadImage decodes WebP through PyAV YUV->RGB). A key that is absent was not measured, so the
+        # record says ceiling_bits null for such sources instead of borrowing the 16-bit number.
+        self.ceiling_8bit = dict(ceiling_8bit or {})
+        # DECLARED cost of ONE extra pass (incl. its transform) relative to pass 0, measured once on CPU and stored in
+        # the S4_levels evidence JSON. The cost gate uses only this static number (r1 M3: deterministic verdicts).
+        self.overhead_x = float(overhead_x)
         self.evidence = evidence
 
 
@@ -85,8 +92,11 @@ def _uncrop_no_resize(vals: Dict[str, Any]) -> bool:
 
 # Numbers are MEASURED (CPU, 1x64x1024x3, tests/_l9605_s4_driver.py on the real installed nodes; JSON per class in
 # docs/evidence/L9.605/S4_levels_<class>.json): ``ceiling`` = effective bits (ENOB from the RMSE against a float
-# reference of the same op), ``overhead_x`` = the largest measured cost of one extra pass relative to pass 0,
-# ``bias_lsb`` = the measured mean offset of pass 0 (R2/R3 correction). Experimental until the gpu96 A/B (D2).
+# reference of the same op), ``overhead_x`` = the largest measured cost of one extra pass relative to pass 0 (declared,
+# static), ``bias_lsb`` = the measured mean offset of pass 0 on an off-grid source (R2/R3 correction). Sources whose
+# image data sits ON the 8-bit grid are never repaired (r1 M1, ``input_8bit``): measured on a lossless 8-bit PNG
+# through ConstrainImageforVideo the shipped fast / balanced levels were WORSE than plain (0.544 / 0.252 vs 0.235 LSB
+# RMSE) and max gained 0.013 LSB. Experimental until the gpu96 A/B (D2).
 ALLOW: Dict[str, Entry] = {
     # core, float-internal, the only loss is the final clamp -> R7 (REVIEW e3, REV1 e6)
     "ImageSharpen": Entry(hdr=(Strat("R7"),), n_q=0, input_cast="float", bias_lsb=0.0,
@@ -97,6 +107,7 @@ ALLOW: Dict[str, Entry] = {
     # ConstrainImage|pysssss is OUTPUT_IS_LIST: no repair for lists in v1 (4.6), so only the video variant ships.
     "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.58,
                                             ceiling={"R2": 7.9, "R3n4": 9.8, "R3n16": 11.0}, overhead_x=1.15,
+                                            ceiling_8bit={"R2": 7.6, "R3n4": 8.3, "R3n16": 8.4},
                                             evidence=EVIDENCE.format("ConstrainImageforVideo")),
     # KJNodes (GPL-3.0, only called): uint8 truncating tensor2pil -> paste / alpha_composite -> /255
     "BatchUncrop": Entry(
@@ -109,14 +120,12 @@ ALLOW: Dict[str, Entry] = {
 }
 
 _VETO: set = set()
-_LEARNED: Dict[Tuple[str, str], float] = {}     # measured per-pass cost ratio per (class, strategy key)
 _LOCK = threading.Lock()
 
 
 def reset_session() -> None:
     with _LOCK:
         _VETO.clear()
-        _LEARNED.clear()
 
 
 def is_vetoed(class_type: str) -> bool:
@@ -276,7 +285,7 @@ def select(entry: Entry, values: Dict[str, Any], in_hdr: bool, hdr_rescue: bool)
         if not entry.hdr:
             return None, "hdr_not_supported"
         if not hdr_rescue:
-            return None, "hdr_off"
+            return None, "hdr_rescue_off"
         rows = entry.hdr
     else:
         if not entry.sdr:
@@ -300,19 +309,35 @@ def unchanged(xs: Dict[str, torch.Tensor], fp: Dict[str, torch.Tensor]) -> bool:
         return False
 
 
+# ── source / carrier checks (r1 M1, L1) ─────────────────────────────────────────────────────────────────────────
+def on_8bit_grid(xs: Dict[str, torch.Tensor]) -> bool:
+    """True when EVERY image input's sampled interior values sit on the 8-bit grid (k/255). Such a source carries
+    nothing below 1 LSB, so R1/R2/R3 cannot recover anything (measured, see ALLOW) - ``input_8bit`` even when forced."""
+    if not xs:
+        return False
+    try:
+        return all(detect.grid_of(detect.sample(t, f"rescue|grid|{k}")) == "8bit" for k, t in xs.items())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_MANTISSA = {torch.float16: 10, torch.bfloat16: 7, torch.float32: 23, torch.float64: 52}
+
+
+def carrier_bits(dtype: torch.dtype, vmax: float = 1.0) -> float:
+    """Bits the OUTPUT dtype can hold at full scale 1.0 for values up to ``vmax`` (spacing in the top octave): fp16 11,
+    bf16 8 for 0..1; one bit less per octave above 1 (HDR). float32 = 24 (never the limit here)."""
+    m = _MANTISSA.get(dtype, 23)
+    over = max(0, int(math.ceil(math.log2(vmax)))) if (math.isfinite(vmax) and vmax > 1.0) else 0
+    return float(m + 1 - over)
+
+
 # ── cost + memory gates (design 2.2.2 gates 4-5, 5.2) ────────────────────────────────────────────────────────────
 def estimate_cost(class_type: str, key: str, calls: int, entry: Entry) -> float:
-    """Predicted run time / plain run time. Pass 0 = 1; each extra pass = the measured per-pass ratio (learned in this
-    session from the last repair of the class, else the entry's measured ``overhead_x``)."""
-    with _LOCK:
-        per = _LEARNED.get((class_type, key), entry.overhead_x)
-    return 1.0 + max(0, calls - 1) * per
-
-
-def learn(class_type: str, key: str, calls: int, cost_x: float) -> None:
-    if calls > 1 and cost_x > 0:
-        with _LOCK:
-            _LEARNED[(class_type, key)] = max(0.0, (cost_x - 1.0) / (calls - 1))
+    """Predicted run time / plain run time, from STATIC numbers only (r1 M3): pass 0 = 1 and each extra pass = the
+    entry's declared ``overhead_x``. ``calls`` comes from the recipe (R4: slices from the input range), never from a
+    clock, so the same settings and inputs always give the same verdict. Measured ms are reported, never used."""
+    return round(1.0 + max(0, calls - 1) * entry.overhead_x, 2)
 
 
 def _work_factor(class_type: str) -> float:
@@ -354,7 +379,22 @@ def memory_gate(class_type: str, sid: str, xs: Dict[str, torch.Tensor], outs: Li
 
 # ── strategies (2.2.3) ───────────────────────────────────────────────────────────────────────────────────────────
 class RescueFailed(Exception):
-    """The repair cannot be completed safely (R7 headroom, a pass that changed shape...): pass 0 is returned."""
+    """The repair ran and cannot be completed safely: pass 0 is returned, the class is vetoed for the session.
+    ``reason`` (r1 L2): ``headroom`` (R7 output still touches 0/1), ``shape`` (a pass returned another shape),
+    ``pending`` (a pass returned a pending task or a subgraph), ``error`` (unknown strategy)."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(detail or reason)
+        self.reason = reason
+
+
+class RescueSkip(Exception):
+    """The input does not fit the recipe (r1 M2: a flat input for R7): pass 0 is returned, NO veto,
+    ``rescue_skipped`` with ``reason``."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(detail or reason)
+        self.reason = reason
 
 
 Call = Callable[[Dict[str, torch.Tensor]], Awaitable[Dict[int, torch.Tensor]]]
@@ -375,7 +415,7 @@ def _full_range(ts) -> Tuple[float, float]:
 def _check_shape(o: Dict[int, torch.Tensor], p: Dict[int, torch.Tensor]) -> None:
     for i, t in p.items():
         if i not in o or not isinstance(o[i], torch.Tensor) or tuple(o[i].shape) != tuple(t.shape):
-            raise RescueFailed("a repair pass returned a different shape")
+            raise RescueFailed("shape", "a repair pass returned a different shape")
 
 
 async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Dict[int, torch.Tensor],
@@ -435,7 +475,7 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
         lo, hi = _full_range(xs.values())
         span = hi - lo
         if not math.isfinite(span) or span <= 1e-6:
-            raise RescueFailed("flat input")
+            raise RescueSkip("condition", "flat input: R7 needs a value range")
         a = 0.5 / span
         bb = 0.25 - lo * a
         calls = 1
@@ -448,8 +488,8 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
                 return {i: (o[i].float() - bb) / a for i in p}, calls
             a = a / 2.0
             bb = 0.5 - a * (lo + hi) / 2.0
-        raise RescueFailed("R7 headroom: the normalised output still touches 0 or 1")
-    raise RescueFailed(f"unknown strategy {sid}")
+        raise RescueFailed("headroom", "R7 headroom: the normalised output still touches 0 or 1")
+    raise RescueFailed("error", f"unknown strategy {sid}")
 
 
 def envelope(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tuple[int, float]:
@@ -487,16 +527,16 @@ SKIP_MESSAGES = {
     "impure": "Not repaired: this node is an output, has a seed, or changed its own input.",
     "vetoed": "Not repaired: repair of this node type failed its check earlier this session.",
     "hdr_not_supported": "Not repaired: there is no HDR repair recipe for this node.",
+    "hdr_rescue_off": "Not repaired: HDR repair is switched off (Precision guard: keep HDR).",
+    "ui_output": "Not repaired: this node also returns a preview or UI output, so it is not re-run.",
+    "carrier": "Not repaired: the node outputs bfloat16, which cannot hold more than 8 bits.",
     "error": "Not repaired: guard error; the original output is kept (see log).",
 }
 
 
-def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None,
-                 hdr_off: bool = False) -> str:
+def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None) -> str:
     if reason == "cost" and est is not None:
         return f"Not repaired: repair would take ~{est:.1f}x this node's time; the limit is {max_x:g}x."
-    if hdr_off:
-        return "Not repaired: HDR repair is switched off (Precision guard: keep HDR)."
     return SKIP_MESSAGES.get(reason, "Not repaired.")
 
 
@@ -506,6 +546,17 @@ def rescued_message(sid: str, bits: Optional[float], cost_x: float) -> str:
 
 
 FAILED_MESSAGE = "Repair failed its check against the plain result; the original output is kept."
+FAILED_MESSAGES = {
+    "envelope": FAILED_MESSAGE,
+    "headroom": "Repair failed: the HDR recipe found no headroom on this input; the original output is kept.",
+    "shape": "Repair failed: a repair pass returned another image size; the original output is kept.",
+    "pending": "Repair failed: a repair pass returned a pending task or subgraph; the original output is kept.",
+    "error": "Repair failed with a guard error; the original output is kept (see log).",
+}
+
+
+def failed_message(reason: str) -> str:
+    return FAILED_MESSAGES.get(reason, FAILED_MESSAGE)
 
 
 # ── GET /c2c/precision/registry "allow" (contract 2) ─────────────────────────────────────────────────────────────

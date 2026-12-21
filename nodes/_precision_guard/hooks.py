@@ -325,6 +325,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
                      "message": msg or rescue.skip_message(reason), "actions": a, "rescue": None,
                      "plain_verdict": v0}
 
+    if len(res) > 1 and res[1]:
+        return skip("ui_output")                   # r1 L7: a node with a UI / preview output is never re-run
     if rp.refuse:
         return skip(rp.refuse)
     deep = (rp.src.get("bits") or 0) > 8 or rp.in_hdr
@@ -336,18 +338,25 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     snap = pctx.snap
     row, why = rescue.select(rp.entry, rp.values, rp.in_hdr, bool(snap.get("hdrRescue", True)))
     if row is None:
-        if why == "hdr_off":
-            return skip("hdr_not_supported", rescue.skip_message("hdr_not_supported", hdr_off=True),
-                        [{"kind": "set_setting", "id": "c2c.precision.hdrRescue", "value": True}])
+        if why == "hdr_rescue_off":                # r1 L3: its own reason code
+            return skip("hdr_rescue_off", acts=[{"kind": "set_setting", "id": "c2c.precision.hdrRescue",
+                                                 "value": True}])
         return skip(why)
     sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
+    if sid in ("R1", "R2", "R3") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
+        # r1 M1: the image data is ON the 8-bit grid (whatever the provenance or a per-node override says): measured,
+        # no shipped level beats plain on such a source, so nothing is changed
+        return skip("input_8bit")
+    out_dt = {p[i].dtype for i in p}
+    if sid in ("R1", "R2", "R3") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
+        return skip("carrier")                     # r1 L1: a bf16 output cannot hold the recovered bits
     n_slices = 0
     if sid == "R4":
         _lo, hi = rescue._full_range(rp.xs.values())
         n_slices = min(rescue.MAX_SLICES, int(math.ceil(hi))) if hi > 1.0 else 1
     calls = rescue.calls_for(sid, n, rp.entry, n_slices)
     max_x = float(snap.get("maxCostX", 6) or 6)
-    est = rescue.estimate_cost(ct, ckey, calls, rp.entry)
+    est = rescue.estimate_cost(ct, ckey, calls, rp.entry)       # r1 M3: static, never from a clock
     if est > max_x + 1e-9:
         acts = []
         need = int(math.ceil(est))
@@ -372,7 +381,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
             PASS_INDEX.reset(tok)
         out, ui, hs, pend = r
         if pend or hs:
-            raise rescue.RescueFailed("a repair pass returned a pending task or a subgraph")
+            raise rescue.RescueFailed("pending", "a repair pass returned a pending task or a subgraph")
         got = {}
         for i in p:
             v = out[i] if i < len(out) else None
@@ -380,46 +389,78 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         return got
 
     t1 = time.perf_counter()
-    failed_why = None
+    failed = None
     try:
         rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
+    except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
+        return skip(exc.reason)
     except rescue.RescueFailed as exc:
-        rep, ncalls, failed_why = None, k_pass[0] + 1, str(exc)
+        rep, ncalls, failed = None, k_pass[0] + 1, exc
     except Exception as exc:  # noqa: BLE001 - a pass raised: plain result kept
         _log_once(f"repair:{ct}", exc)
         return skip("error")
     t_rep = time.perf_counter() - t1
-    t0 = max(t0_s, 1e-4)
-    cost_x = round((t0 + t_rep) / t0, 2)
-    ceiling = rp.entry.ceiling.get(ckey)
-    info = {"strategy": sid, "calls": int(ncalls), "cost_x": cost_x, "ceiling_bits": ceiling,
-            "envelope_violations": 0, "ms": round(t_rep * 1000.0, 3)}
+    # ceiling (r1 M1): the number measured for THIS kind of source; null when that was never measured
+    if deep:
+        ceiling = rp.entry.ceiling.get(ckey)
+    elif (rp.src.get("bits") or 0) == 8:
+        ceiling = rp.entry.ceiling_8bit.get(ckey)
+    else:
+        ceiling = None                               # unknown / generated source: never measured
+    info = {"strategy": sid, "calls": int(ncalls), "cost_x": est, "ceiling_bits": ceiling,
+            "envelope_violations": None, "ms": round(t_rep * 1000.0, 3)}
     if sid == "R3":
         info["n"] = n
-    viol = 0
-    if rep is not None:
-        eb = rescue.env_bias(sid, rp.entry)
-        for i in p:
-            vi, _mx = rescue.envelope(p[i], rep[i], eb, f"{ct}|env:{i}")
-            viol += vi
-        info["envelope_violations"] = viol
-    if rep is None or viol > 0:
+    if failed is not None:                           # r1 L2: a non-envelope failure has its own reason
         rescue.veto(ct)
-        if failed_why:
-            log.info("[precision] repair %s on %s failed: %s", sid, ct, failed_why)
+        log.info("[precision] repair %s on %s failed (%s): %s", sid, ct, failed.reason, failed)
+        return res, {"verdict": "rescue_failed", "severity": "warn", "reason": failed.reason,
+                     "message": rescue.failed_message(failed.reason), "actions": [_doc("rescue_failed")],
+                     "rescue": info, "plain_verdict": v0}
+    # r1 L1: cast to the plain output dtype FIRST; the envelope and the ceiling are about what is really returned
+    cast = {i: rep[i].to(dtype=p[i].dtype) for i in p}
+    eb = rescue.env_bias(sid, rp.entry)
+    viol = 0
+    vmax = 1.0
+    for i in p:
+        vi, _mx = rescue.envelope(p[i], cast[i], eb, f"{ct}|env:{i}")
+        viol += vi
+        try:
+            vmax = max(vmax, float(cast[i].float().abs().max()))
+        except Exception:  # noqa: BLE001
+            pass
+    info["envelope_violations"] = viol
+    if viol > 0:
+        rescue.veto(ct)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
-                     "message": rescue.FAILED_MESSAGE, "actions": [_doc("rescue_failed")], "rescue": info,
-                     "plain_verdict": v0}
-    rescue.learn(ct, ckey, int(ncalls), cost_x)
+                     "message": rescue.failed_message("envelope"), "actions": [_doc("rescue_failed")],
+                     "rescue": info, "plain_verdict": v0}
+    if ceiling is not None:
+        reach = min(rescue.carrier_bits(dt, vmax) for dt in out_dt)
+        info["ceiling_bits"] = min(float(ceiling), reach)
     new_out = list(output)
-    for i, t in rep.items():
-        new_out[i] = [t.to(dtype=p[i].dtype)]
+    for i, t in cast.items():
+        new_out[i] = [t]
     new_res = (new_out,) + tuple(res[1:])
     return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
-                     "message": rescue.rescued_message(sid, ceiling, cost_x), "actions": [_doc("rescued")],
+                     "message": rescue.rescued_message(sid, info["ceiling_bits"], est), "actions": [_doc("rescued")],
                      "rescue": info, "plain_verdict": v0}
+
+
+def _override_record(pctx: PromptCtx, nctx: NodeCtx, plan, override: Dict[str, Any]) -> None:
+    """Minimal rescued / rescue_skipped / rescue_failed record when ``_analyse`` raised after the repair decision."""
+    try:
+        in_stats = plan[3] if plan is not None and len(plan) > 3 else None
+        rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, override["verdict"],
+                            override["severity"], override["reason"], in_stats, None, {"kind": "unknown"}, 0.0,
+                            pctx.snap["epoch"], message=override["message"], actions=override["actions"],
+                            rescue=override.get("rescue"), plain_verdict=override.get("plain_verdict"))
+        records.add(rec)
+        _send(pctx, "c2c.precision.node", rec)
+    except Exception as exc:  # noqa: BLE001
+        _log_once(f"H3-override:{nctx.class_type}", exc)
 
 
 def _late_update(pctx: PromptCtx, nctx: NodeCtx, cls, in_stats, out_stats, probed, srv, sid) -> None:
@@ -620,7 +661,7 @@ def _make_h3(orig):
             override = None
             if plan is not None and rplan is not None:
                 out_, ui_, hs_, pend_ = res
-                if not pend_ and not hs_ and not ui_:
+                if not pend_ and not hs_:
                     async def call_orig(ida):
                         return await orig(prompt_id, unique_id, obj, ida, *args, **kwargs)
                     try:
@@ -646,6 +687,8 @@ def _make_h3(orig):
                 _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, t_in, cls_, override=override)
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3:{nctx.class_type}", exc)
+            if override is not None:                 # r1 L5: never a repaired output without its record
+                _override_record(pctx, nctx, plan, override)
         return res
     setattr(get_output_data, MARK, True)
     return get_output_data
@@ -737,7 +780,8 @@ def _targets():
 
 
 def _sync_repair_flag() -> None:
-    config.set_repair_hooks(HOOKS["execute_async"] and HOOKS["get_output_data"] and HOOKS["cache_salt"])
+    need = ("execute_async", "get_output_data", "cache_salt")
+    config.set_repair_hooks(all(HOOKS[k] for k in need), missing=[k for k in need if not HOOKS[k]])
 
 
 def install() -> Dict[str, bool]:

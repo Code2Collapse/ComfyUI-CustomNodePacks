@@ -126,6 +126,27 @@ changed. Measured (CPU, 1x64x1024 16-bit ramp, error against a float reference):
 Cost on the same images: 1.4x (`fast`), about 4.5x (`balanced`), about 18x (`max`, so it is refused at the default
 6x limit), 2.6x (bit-plane split), 2.6-4x (affine range), 4.5x (HDR slices).
 
+The cost limit is checked against a fixed estimate per recipe (number of extra runs times a per-node cost measured
+once), never against a clock, so the same settings always give the same answer. The measured time is shown in the
+record only as information.
+
+**8-bit sources.** An image whose values sit exactly on the 8-bit steps (for example a lossless 8-bit PNG) is never
+repaired, even when repair is forced on the node: there is nothing below one step to recover, and measured on Constrain
+Image for Video the `fast` and `balanced` recipes made the error larger (0.54 and 0.25 LSB RMSE against a float
+reference, plain 0.23). An 8-bit WebP is different: the loader converts it from YUV, so its values fall between the
+steps. Forced repair on it lowered the error from 0.61 to 0.21 LSB (`balanced`); the badge then shows the bits measured
+on such a source (about 8.3), not the 16-bit number.
+
+**Flat areas.** `fast` and `balanced` add a fixed correction (+0.58 LSB on Constrain Image for Video) that was measured
+as the average error on smooth gradients. In a perfectly flat area the error depends on where the true value falls
+between two 8-bit steps, so the correction can overshoot there. Measured on flat 16-bit areas the mean error after
+repair was -0.37..+0.53 LSB for `fast` (plain: -0.05..-0.95), +0.005..+0.21 LSB for `balanced` and +0.05..+0.11 LSB
+for `max`. Every change stays within the 1.5 LSB check.
+
+**Half-precision outputs.** When a node returns float16, the repaired result is converted to float16 before the check,
+and the badge shows at most what float16 can hold (11 bits on 0..1, one bit less per doubling above 1). A bfloat16
+output is reported as `carrier` and is not repaired.
+
 ## rescued
 
 The node was repaired; the badge shows about how many bits of precision the result keeps. Experimental.
@@ -136,8 +157,17 @@ The node lost precision but was not repaired; the badge tooltip says why (the co
 settings the recipe does not cover, or a node type that cannot be re-run safely) and offers the fix where there is
 one (raise the cost limit, switch HDR repair on, force repair on this node).
 
+Reasons: `cost`, `ram`, `vram`, `input_8bit`, `source_unknown`, `condition` (the settings or the input do not fit the
+recipe, for example a flat image for the affine recipe), `hdr_rescue_off` ("keep HDR" is switched off),
+`hdr_not_supported`, `ui_output` (the node also shows a preview, so it is not run again), `carrier` (bfloat16 output),
+`async`, `list`, `impure`, `vetoed`, `not_allowlisted`, `error`.
+
 ## rescue_failed
 
 A repair was tried and its result did not match the plain result closely enough, so the plain result was kept and
 this node type is not repaired again until the server restarts. Strong sharpening of noisy HDR content can cause this
 (the affine recipe needs headroom it cannot find). Use `detect` on that node, or save the HDR before it as EXR.
+
+Reasons: `envelope` (the result differed from the plain result by more than 1.5 LSB), `headroom` (the affine recipe
+found no room below 0 and above 1), `shape` (a repair run returned another image size), `pending` (a repair run
+returned a pending task or a subgraph).
