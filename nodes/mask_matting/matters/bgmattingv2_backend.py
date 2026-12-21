@@ -18,14 +18,18 @@ BGMv2 is STRICTLY static-camera: it needs a clean *background plate* (the
 same scene without the subject) and a current frame, and computes a high-
 quality alpha by differencing. Without a plate the result is meaningless.
 
-Here we adopt a pragmatic fallback so the node never silently lies:
+Plate resolution (L9.625 round 2):
 
-  1. If ``trimap`` is provided AND it actually contains the gray ``128``
-     band → use the *unknown* region of the trimap to synthesise a pseudo
-     background plate by inpainting the foreground from a Gaussian-blurred
-     copy of the input.  This degrades gracefully (~ResNet matter quality).
-  2. Otherwise → raise a clear, actionable error telling the user to
-     supply a background plate via the matter node's optional input.
+  1. ``background`` given -> the user's plate. A plate of another size is resized to the frame (bilinear, as
+     the MaskOps node's ``_plate_like``); one plate serves every frame; any other plate count is refused.
+  2. Otherwise ``coarse_mask`` -> a plate is synthesised by inpainting the (slightly grown) mask from the
+     background pixels around it (push-pull fill). The mask's eroded core is kept as subject and the model
+     mattes the edge band, like a trimap matter. (Before, the plate was ``blur(image)`` under the mask: it still
+     held the subject, so the alpha was all zero at every size.)
+  3. Neither -> a clear, actionable error.
+
+Frames whose shorter side is under 80 px get a warning in ``info``: the real weights often return an empty
+alpha there (measured).
 
 The backend still respects ``BaseMatter.matte()`` and returns
 ``{alpha: (B,H,W), info: {...}}`` so it slots into the unified pipeline.
@@ -115,23 +119,77 @@ def _call_with_overrides(model, overrides: dict, *args):
                 logger.warning("[bgmattingv2] could not restore %s", k)
 
 
-def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.Tensor:
-    """Approximate background plate by Gaussian-blurring under the matte.
+def _inpaint_push_pull(img_bchw: torch.Tensor, known_b1hw: torch.Tensor) -> torch.Tensor:
+    """Fill the unknown pixels from the known ones only (push-pull: 2x box pyramid of colour*weight and weight,
+    then coarse-to-fine ``fine + (1 - weight) * upsampled coarse``). Known pixels (weight 1) keep their value."""
+    cs, ws = [img_bchw * known_b1hw], [known_b1hw]
+    while min(cs[-1].shape[-2:]) > 1:
+        cs.append(F.avg_pool2d(cs[-1], 2, ceil_mode=True))
+        ws.append(F.avg_pool2d(ws[-1], 2, ceil_mode=True))
+    fill = cs[-1] / ws[-1].clamp_min(1e-6)
+    if float(ws[-1].max()) <= 0:              # nothing known anywhere: a flat mid-grey plate
+        fill = torch.full_like(fill, 0.5)
+    for c, w in zip(reversed(cs[:-1]), reversed(ws[:-1])):
+        up = F.interpolate(fill, size=c.shape[-2:], mode="bilinear", align_corners=False)
+        fill = c + (1.0 - w) * up             # c = w * (mean known colour): exact where fully known
+    return fill.clamp(0, 1)
 
-    For ``alpha == 1`` pixels (definite foreground), pull colour from a
-    heavily-blurred copy of the image so the plate doesn't contain the
-    subject. For ``alpha == 0`` regions we keep the original pixels.
+
+def _band_radius(a_b1hw: torch.Tensor) -> int:
+    """Half-width of the edge band around a coarse mask: 1 % of the shorter side, at least 2 px."""
+    return max(2, int(round(0.01 * min(int(a_b1hw.shape[-2]), int(a_b1hw.shape[-1])))))
+
+
+def _mask_core(a_b1hw: torch.Tensor) -> torch.Tensor:
+    """(B,1,H,W) 0/1: the coarse mask (> 0.5) eroded by the band radius - the part that is surely subject."""
+    r = _band_radius(a_b1hw)
+    hard = (a_b1hw > 0.5).to(a_b1hw.dtype)
+    return 1.0 - F.max_pool2d(1.0 - hard, 2 * r + 1, stride=1, padding=r)
+
+
+def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.Tensor:
+    """Approximate clean plate: the subject (the coarse mask, grown a little) inpainted from background pixels.
+
+    L9.625: this used to be ``blur(image) * a + image * (1 - a)``. The blur kept the SUBJECT's own colours, so
+    inside the subject the plate matched the frame and BGMv2 (which mattes the frame-vs-plate difference) gave an
+    all-zero alpha at every size. Now only pixels outside the mask feed the fill.
     """
-    k = 31
-    sigma = 12.0
-    coords = torch.arange(k, device=img_bchw.device, dtype=img_bchw.dtype) - (k - 1) / 2.0
-    g1 = torch.exp(-(coords ** 2) / (2 * sigma * sigma))
-    g1 = g1 / g1.sum()
-    g2 = g1[:, None] * g1[None, :]
-    g2 = g2.unsqueeze(0).unsqueeze(0).expand(img_bchw.shape[1], 1, k, k)
-    blurred = F.conv2d(img_bchw, g2, padding=k // 2, groups=img_bchw.shape[1])
     a = alpha_b1hw.clamp(0, 1)
-    return blurred * a + img_bchw * (1 - a)
+    r = _band_radius(a)                               # cover a coarse mask that stops short of the real edge
+    grown = F.max_pool2d(a, 2 * r + 1, stride=1, padding=r)
+    known = (1.0 - grown).to(img_bchw.dtype)
+    return _inpaint_push_pull(img_bchw, known).to(img_bchw.dtype)
+
+
+def _short_cause(exc: BaseException) -> str:
+    """Last non-empty line of an error (TorchScript errors carry the model's source and two tracebacks)."""
+    lines = [ln.strip() for ln in str(exc).splitlines() if ln.strip()]
+    cause = lines[-1] if lines else type(exc).__name__
+    return cause if len(cause) <= 200 else cause[:197] + "..."
+
+
+def _resize_bchw(t: torch.Tensor, H: int, W: int) -> torch.Tensor:
+    """Bilinear resize, as the MaskOps node's ``_plate_like`` does for a plate of another size."""
+    return F.interpolate(t, size=(H, W), mode="bilinear", align_corners=False)
+
+
+#: Smallest side the real weights matte reliably (measured L9.625 round 2, mobilenetv2 fp32, synthetic scenes:
+#: min side 80..128 IoU >= 0.98 in every aspect; below 80 IoU drops to 0.0-0.77 and is often an all-zero alpha).
+_MIN_RELIABLE_SIDE = 80
+_warned_small = False
+
+
+def _small_frame_warning(H: int, W: int) -> Optional[str]:
+    global _warned_small
+    if min(H, W) >= _MIN_RELIABLE_SIDE:
+        return None
+    msg = (f"{W}x{H} is below what BackgroundMattingV2 mattes reliably (shorter side under "
+           f"{_MIN_RELIABLE_SIDE} px): the alpha may be empty. Upscale the frame and its plate, or pick another "
+           f"matter.")
+    if not _warned_small:
+        _warned_small = True
+        logger.warning("[bgmattingv2] %s", msg)
+    return msg
 
 
 @register
@@ -210,26 +268,53 @@ class BGMattingV2Matter(BaseMatter):
             x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
 
             # ---- Background plate resolution ----
+            extra_info = {}
+            core = None
             if background is not None:
-                bg = to_bhwc(background)
-                if bg.shape[0] == 1 and B > 1:
-                    bg = bg.expand(B, -1, -1, -1)
+                bg = to_bhwc(background)[..., :3]
+                if bg.shape[0] not in (1, B):
+                    raise ValueError(
+                        f"BackgroundMattingV2: the background plate has {int(bg.shape[0])} frames but the image has "
+                        f"{B}. Connect one plate (used for every frame) or one plate per frame.")
                 bgr = bg.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+                if tuple(bgr.shape[-2:]) != (H, W):
+                    extra_info["plate_resized"] = f"{int(bg.shape[2])}x{int(bg.shape[1])} -> {W}x{H}"
+                    logger.info("[bgmattingv2] plate resized %s", extra_info["plate_resized"])
+                    bgr = _resize_bchw(bgr, H, W)
+                if bgr.shape[0] == 1 and B > 1:
+                    bgr = bgr.expand(B, -1, -1, -1)
                 plate_source = "user_plate"
             elif coarse_mask is not None:
-                # Synthesise from blurred input gated by the coarse mask.
+                # Synthesise a plate: the masked subject inpainted from the background around it.
                 a = coarse_mask.to(self.device, dtype=self._dtype)
+                if a.ndim == 2:
+                    a = a.unsqueeze(0)
                 if a.ndim == 3:
                     a = a.unsqueeze(1)            # (B,1,H,W)
+                if a.shape[0] not in (1, B):
+                    raise ValueError(
+                        f"BackgroundMattingV2: the coarse mask has {int(a.shape[0])} frames but the image has {B}. "
+                        f"Connect one mask or one mask per frame.")
+                if tuple(a.shape[-2:]) != (H, W):
+                    a = _resize_bchw(a, H, W)
                 if a.shape[0] == 1 and B > 1:
                     a = a.expand(B, -1, -1, -1)
                 bgr = _synth_bgr_plate(x, a)
+                # BGMv2 mattes the frame-vs-plate difference; on flat, untextured subjects it leaves holes inside
+                # the subject even with the TRUE plate (measured: IoU 0.86 at 512x512). With a guessed plate the
+                # coarse mask's eroded core is kept as subject and the model decides the edge band, as a trimap
+                # matter would.
+                core = _mask_core(a).float().cpu()
+                extra_info["coarse_mask_core"] = "kept as subject; the model mattes the edge band"
                 plate_source = "synthesised_from_mask"
             else:
                 raise RuntimeError(
                     "BackgroundMattingV2 requires either a `background` plate "
                     "image OR a `coarse_mask`. Provide one of them."
                 )
+            warn = _small_frame_warning(H, W)
+            if warn:
+                extra_info["warning"] = warn
 
             outs = []
             with torch.no_grad():
@@ -241,10 +326,10 @@ class BGMattingV2Matter(BaseMatter):
                     try:
                         res = _call_with_overrides(self._model, overrides, src, bg)
                     except Exception as exc:
+                        logger.debug("[bgmattingv2] model error", exc_info=True)
                         raise RuntimeError(
-                            f"BackgroundMattingV2 could not matte a {W}x{H} frame (run as {Wp}x{Hp}): {exc}. "
-                            f"Very small or unusual frame sizes can fail inside the model; upscale the frame "
-                            f"(and its background plate) to at least 256x256, or pick another matter.") from exc
+                            f"BackgroundMattingV2 failed on frame {i + 1} of {B} ({W}x{H}, run as {Wp}x{Hp}): "
+                            f"{_short_cause(exc)}. Pick another matter, or check the image and plate.") from None
                     # Repo returns (pha, fgr, err, ref) at coarse, plus a
                     # refined pha. Pick whichever pha is present.
                     if isinstance(res, (list, tuple)):
@@ -258,12 +343,15 @@ class BGMattingV2Matter(BaseMatter):
                             pha = res[0]
                     else:
                         pha = res
-                    outs.append(pha[0, 0, :H, :W].float().cpu())
+                    a_i = pha[0, 0, :H, :W].float().cpu()
+                    if core is not None:
+                        a_i = torch.maximum(a_i, core[i if core.shape[0] > 1 else 0, 0])
+                    outs.append(a_i)
             alpha = torch.stack(outs, 0).clamp(0, 1)
             return {"alpha": alpha,
                     "info": {"backend": "bgmattingv2",
                              "plate_source": plate_source,
                              "weights": getattr(self, "_weights_name", None),
-                             "frames": int(B)}}
+                             "frames": int(B), **extra_info}}
         finally:
             free_vram(unload_models=False)

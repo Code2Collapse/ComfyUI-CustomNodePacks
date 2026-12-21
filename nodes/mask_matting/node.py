@@ -3934,6 +3934,11 @@ class MaskOpsMEC:
                                 **_vit_kw,
                             )
                         alpha_t = mat_out["alpha"].float().clamp(0, 1)
+                        if mat_key == "bgmattingv2" and isinstance(mat_out.get("info"), dict):
+                            # L9.625: a too-small frame (empty alpha) is said in info instead of silently.
+                            _w = mat_out["info"].get("warning")
+                            if _w:
+                                _plate_note = f"{_plate_note}; {_w}" if _plate_note else str(_w)
                     else:
                         alpha_t = mask_t
                     if _cache is not None:
