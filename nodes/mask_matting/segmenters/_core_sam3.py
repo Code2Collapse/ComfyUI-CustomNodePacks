@@ -245,13 +245,23 @@ class CoreSAM3:
         its text encoder, SAM3_Detect, a sampler) the read loads it again instead of handing out None (L9.620:
         'NoneType' object has no attribute 'model_patches_models' in code that holds the handle outside at_work).
         After unload() it stays None, as before."""
-        value = getattr(self, name)                                   # read ONCE: a release between two reads -> None
-        if value is not None or not self._released:
-            return value
-        with self.at_work():                                          # the guard cannot empty it between load and read
-            if self._ensure():                                        # this reader loaded it (others waited for it)
-                self._reload_scope = _prompt_scope()                  # pinned for the rest of this prompt (if any)
-            return getattr(self, name)
+        for _ in range(8):                                            # a release can land between ensure and read: retry
+            value = getattr(self, name)                               # read ONCE: a release between two reads -> None
+            if value is not None or not self._released:
+                return value
+            with self.at_work():                                      # the guard cannot empty it between load and read
+                if self._ensure():                                    # this reader loaded it (others waited for it)
+                    self._reload_scope = _prompt_scope()              # pinned for the rest of this prompt (if any)
+                lock = self._loading_lock()                           # the guard drops models only under this lock
+                got = lock.acquire(timeout=5.0)                       # bounded: never deadlock a read inside a load
+                try:
+                    value = getattr(self, name)
+                finally:
+                    if got:
+                        lock.release()
+                if value is not None:
+                    return value
+        return getattr(self, name)
 
     @property
     def model(self):
