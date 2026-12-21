@@ -988,17 +988,55 @@ def _clamps_hdr(spec: FormatSpec) -> bool:
 
 
 def _hdr_range(images) -> tuple[float, float] | None:
-    """(min, max) of an IMAGE tensor, 16 frames at a time (no full-size temporary); None for streamed input."""
+    """(min, max) of the finite values of an IMAGE tensor, 16 frames at a time (no full-size temporary); NaN is
+    ignored (it must not hide HDR), +-inf counts. None for streamed input or when nothing is finite or infinite."""
     if not torch.is_tensor(images) or images.numel() == 0 or not images.is_floating_point():
         return None
     lo, hi = float("inf"), float("-inf")
     for s in range(0, int(images.shape[0]), 16):
-        a, b = torch.aminmax(images[s:s + 16])
+        c = images[s:s + 16]
+        nan = torch.isnan(c)
+        if bool(nan.any()):
+            c = c[~nan]
+            if c.numel() == 0:
+                continue
+        a, b = torch.aminmax(c)
         lo, hi = min(lo, float(a)), max(hi, float(b))
+    if lo > hi:
+        return None
     return lo, hi
 
 
-_HDR_EPS = 1e-4
+# Design 2.6: data-HDR only above 1.5 or below -0.5 ("never max > 1 alone": bicubic/lanczos overshoot on SDR stays
+# below 1.36). The same thresholds as the Precision Guard (provenance.HDR_HI / HDR_LO), so both give one verdict.
+try:
+    from .._precision_guard.provenance import HDR_HI as _HDR_HI, HDR_LO as _HDR_LO
+except Exception:  # noqa: BLE001 - imported stand-alone
+    _HDR_HI, _HDR_LO = 1.5, -0.5
+
+
+def _data_hdr(rng: tuple[float, float] | None) -> bool:
+    return rng is not None and (rng[1] > _HDR_HI or rng[0] < _HDR_LO)
+
+
+def _guard_reports() -> bool:
+    """V2 reports only while the Precision Guard is on (mode detect/repair, ioAdvisor on, no C2C_PRECISION=0 kill
+    switch). Default mode ``off``: the save result is exactly what it was before L9.605 (design section 7)."""
+    try:
+        from .._precision_guard import config as _pg
+    except Exception:  # noqa: BLE001 - stand-alone: the guard is absent, so it is off
+        return False
+    try:
+        if _pg.killed():
+            return False
+        v = _pg.values()
+        return v.get("mode", "off") != "off" and bool(v.get("ioAdvisor", True))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _json_num(x: float) -> float | None:
+    return float(x) if x == x and abs(x) != float("inf") else None
 
 
 def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
@@ -1063,15 +1101,16 @@ def _encode_video(
                              f"Pick ProRes or FFV1 for smaller frames.")
 
     # L9.605 S6 (V2): an integer format clips HDR; say so (data unchanged). Streamed input is not scanned.
+    # Reported only while the Precision Guard is on; HDR per design 2.6 (max > 1.5 or min < -0.5).
     precision = None
-    if _clamps_hdr(spec):
+    if _clamps_hdr(spec) and _guard_reports():
         rng = _hdr_range(images)
-        if rng is not None and rng[1] > 1.0 + _HDR_EPS:
-            msg = (f"io_hdr_clamp: input max {rng[1]:.3f} is above 1 and {spec.label} is an integer format - values "
-                   f"above 1 (and below 0) are clipped. Save an EXR sequence (float) to keep them.")
+        if _data_hdr(rng):
+            msg = (f"io_hdr_clamp: input range {rng[0]:.3f}..{rng[1]:.3f} is HDR and {spec.label} is an integer "
+                   f"format - values above 1 and below 0 are clipped. Save an EXR sequence (float) to keep them.")
             logger.warning("[Save Video C2C] %s", msg)
             warnings.append(msg)
-            precision = {"verdict": "io_hdr_clamp", "range": [rng[0], rng[1]]}
+            precision = {"verdict": "io_hdr_clamp", "range": [_json_num(rng[0]), _json_num(rng[1])]}
 
     if spec.sequence:
         paths = _encode_sequence_oiio(

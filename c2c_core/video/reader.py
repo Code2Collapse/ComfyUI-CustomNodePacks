@@ -285,14 +285,26 @@ def _write(raw: np.ndarray, level: np.ndarray, fmt: OutputFmt, out: np.ndarray, 
 
 
 # L9.605 S6 (V1): planar float streams (EXR in MOV/MKV decodes as gbrpf32le; rawvideo may carry the half formats).
-# swscale's rgb48le route clamps them at 1.0, so a float frame read as float is taken from its planes directly
+# swscale's rgb48le route clamps them at 1.0, so a float frame read as float can be taken from its planes directly
 # (PyAV VideoPlane: buffer + line_size; plane order G, B, R, A). Values above 1 and below 0 survive; 1.0 is white,
 # so no white-level scaling applies. Integer reads of such frames keep the old (clamped) route.
+# OPT-IN (design section 7: only opt-in features change pixels; saved workflows keep their output): the direct path
+# runs only with env C2C_VIDEO_FLOAT_DECODE=1 and never under the Precision Guard kill switch C2C_PRECISION=0.
+# Non-finite samples are made finite like the old route did: NaN -> 0, +-inf and |x| > 65504 -> +-65504 (half max).
 _FLOAT_PIX = {"gbrpf32le": "<f4", "gbrapf32le": "<f4", "gbrpf16le": "<f2", "gbrapf16le": "<f2"}
+FLOAT_DECODE_ENV = "C2C_VIDEO_FLOAT_DECODE"
+_FLOAT_LIMIT = 65504.0
+
+
+def float_decode_enabled() -> bool:
+    """True when the opt-in float-plane decode is on (env ``C2C_VIDEO_FLOAT_DECODE``; off under ``C2C_PRECISION=0``)."""
+    if os.environ.get("C2C_PRECISION", "").strip().lower() in ("0", "off"):
+        return False
+    return os.environ.get(FLOAT_DECODE_ENV, "").strip().lower() in ("1", "on", "true", "yes")
 
 
 def _float_path(frame, fmt: OutputFmt) -> bool:
-    return fmt in ("float32", "float16") and frame.format.name in _FLOAT_PIX
+    return fmt in ("float32", "float16") and frame.format.name in _FLOAT_PIX and float_decode_enabled()
 
 
 def _float_planes(frame, channels: int) -> np.ndarray:
@@ -309,6 +321,9 @@ def _float_planes(frame, channels: int) -> np.ndarray:
         out[..., c] = order[c]
     if channels >= 4:
         out[..., 3] = planes[3] if len(planes) >= 4 else 1.0
+    if not np.isfinite(out).all() or np.abs(out).max(initial=0.0) > _FLOAT_LIMIT:
+        np.nan_to_num(out, copy=False, nan=0.0, posinf=_FLOAT_LIMIT, neginf=-_FLOAT_LIMIT)
+        np.clip(out, -_FLOAT_LIMIT, _FLOAT_LIMIT, out=out)
     return out
 
 
