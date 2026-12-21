@@ -1153,6 +1153,14 @@ class FacepointsLandmarksC2C:
         import comfy.model_management as mm
         import comfy.utils
 
+        # L9.613 (as L9.611 / L9.612): the head / hair refine (facepoints_controls.refine_head, cv2.grabCut) seeds its
+        # colour GMMs by k-means on OpenCV's shared theRNG(); reset it once per run so an identical re-run equals the
+        # first run. Inline, not mask_matting._classic.reset_cv_rng: this node does not import the MaskOps package.
+        try:
+            import cv2 as _cv2_rng
+            _cv2_rng.setRNGSeed(0)
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         from . import facepoints_controls as FC
         from ._download_policy import allow_downloads, model_status
         from .facepoints_engine import box_of_points, square_box

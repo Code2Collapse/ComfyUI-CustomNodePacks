@@ -300,6 +300,13 @@ def _validate_sam_meta(meta: dict) -> Tuple[str, str, int, int, int, str, list, 
 
 def handle_sam(meta_raw: Union[str, bytes, dict], image_png: Optional[bytes] = None):
     """Run SAM predict. Returns (status, body, headers)."""
+    # L9.613: with no SAM model the predictor is GrabCut (model-free), whose k-means draws from OpenCV's theRNG() of
+    # this executor thread; reset it per request so the same click on the same frame gives the same mask.
+    try:
+        from ..mask_matting._classic import reset_cv_rng
+        reset_cv_rng()
+    except Exception:                                     # no OpenCV: nothing draws from theRNG
+        pass
     _touch_activity()
     try:
         meta = _parse_meta_json(meta_raw)

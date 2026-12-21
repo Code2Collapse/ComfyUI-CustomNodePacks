@@ -77,6 +77,19 @@ def _cv2():
     return cv2
 
 
+def reset_cv_rng() -> None:
+    """L9.613: put OpenCV's thread-local theRNG() back to its initial state (RNG(0) == a fresh thread's 0xffffffff).
+    cv2.grabCut seeds its colour GMMs by k-means on theRNG(), which nothing else resets, so without this each run of a
+    node continued the previous run's random stream and identical inputs gave different masks. Call it ONCE at the
+    start of a node run (or route request), never per grabCut call: a multi-frame run keeps one continuous stream, so
+    the first run stays bit-identical to before. No OpenCV: nothing draws from theRNG, nothing to do."""
+    try:
+        import cv2
+        cv2.setRNGSeed(0)
+    except Exception:
+        pass
+
+
 def _disc(mask: np.ndarray, x: float, y: float, r: int, value: int) -> None:
     _cv2().circle(mask, (int(round(x)), int(round(y))), max(1, int(r)), int(value), -1)
 

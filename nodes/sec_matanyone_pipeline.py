@@ -219,6 +219,13 @@ class SeCMatAnyonePipelineMEC:
     ):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("SeCMatAnyonePipelineMEC expects IMAGE tensor [B,H,W,C]")
+        # L9.613 (as L9.611 / L9.612): the model-free GrabCut path seeds its colour GMMs by k-means on OpenCV's shared
+        # theRNG(); reset it once per run so an identical re-run equals the first run (fresh-thread state).
+        try:
+            from .mask_matting._classic import reset_cv_rng
+            reset_cv_rng()
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
 
         from ._download_policy import allow_downloads
         with torch.no_grad(), allow_downloads(allow_download):
