@@ -262,9 +262,10 @@ class AlphaDespillEdgeProC2C:
                 }),
                 "use_rust_voronoi_extend": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Use c2c_rust_core exact Voronoi EdgeExtend (single-pass crisp nearest-core color push, zero blur halo). "
-                               "Only acts when the optional native c2c_rust_core is installed; its despill + edge extend "
-                               "is a different algorithm, so the result differs from the Python path used without it.",
+                    "tooltip": "Run despill + edge extend in the optional native c2c_rust_core when it is installed. "
+                               "Since L9.607 the native kernel runs the same iterative edge extend as the Python path "
+                               "(same result within float rounding); older native builds are ignored and the Python "
+                               "path runs.",
                 }),
             },
         }
@@ -305,19 +306,26 @@ class AlphaDespillEdgeProC2C:
                 else:
                     a = (1.0 - F.max_pool2d(1.0 - a_4d, ck, stride=1, padding=cr)).movedim(1, -1)
 
-            # Fast 32-bit float Rust Voronoi Despill + EdgeExtend path (zero halo, single-pass!)
-            # X15: the native kernel indexes 3 channels and an alpha of the same B,H,W without checking (a Rust
-            # panic is a BaseException that no node error handler catches) - other shapes take the Python path.
-            if (bool(use_rust_voronoi_extend) and _HAS_C2C_RUST and x.ndim == 4 and int(x.shape[-1]) == 3
-                    and tuple(a.shape[:3]) == tuple(x.shape[:3])):
-                d_code = {"off": 0, "green_screen": 1, "blue_screen": 2, "red_spill": 3}.get(despill_mode, 0)
+            # Native despill + edge extend (L9.607 X10): edge_despill_extend_iter_batch_rs runs the Python algorithm
+            # below step for step (same despill arithmetic, same replicate-padded 3x3 push, same reached-only band),
+            # so the wheel no longer changes the render. The older single-pass Voronoi kernel
+            # (edge_despill_extend_batch_rs) gave a different fringe and is not used any more: a wheel without the
+            # iterative kernel takes the Python path.
+            # X15: the native kernel needs 3 channels and an alpha of the same B,H,W - other shapes take Python.
+            if (bool(use_rust_voronoi_extend) and _HAS_C2C_RUST
+                    and hasattr(_c2c_rs, "edge_despill_extend_iter_batch_rs")
+                    and x.ndim == 4 and int(x.shape[-1]) == 3 and tuple(a.shape[:3]) == tuple(x.shape[:3])):
+                if despill_mode != "off" and despill_strength > 1e-4:
+                    d_code = {"green_screen": 1, "blue_screen": 2}.get(despill_mode, 3)
+                else:
+                    d_code = 0
                 x_np = np.ascontiguousarray(x.cpu().numpy(), dtype=np.float32)
                 a_np = np.ascontiguousarray(a.squeeze(-1).cpu().numpy(), dtype=np.float32)
-                x_rs = _c2c_rs.edge_despill_extend_batch_rs(
-                    x_np, a_np, d_code, float(despill_strength), float(luma_preserve),
-                    max(0, int(edge_extend_px)), float(core_threshold),
+                x_rs = _c2c_rs.edge_despill_extend_iter_batch_rs(
+                    x_np, a_np, int(d_code), float(despill_strength), float(luma_preserve),
+                    bool(luma_preserve > 1e-4), max(0, int(edge_extend_px)), float(core_threshold),
                 )
-                x = torch.from_numpy(x_rs).to(dev)
+                x = torch.from_numpy(np.asarray(x_rs, dtype=np.float32)).to(dev)
             else:
                 # 1. Color Despill (luma-preserving)
                 if despill_mode != "off" and despill_strength > 1e-4:

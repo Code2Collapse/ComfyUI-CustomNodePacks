@@ -17,6 +17,13 @@ except Exception:
     _c2c_rs = None
     _HAS_C2C_RUST = False
 
+
+def _rs_parity() -> bool:
+    """L9.607 X12: the native primitives replace the Python ones only when the installed c2c_rust_core is a parity
+    build (PARITY_VERSION >= 2: same values as the Python reference). Older wheels clamp where Python does not, so
+    with them (and without any wheel) the Python path runs."""
+    return bool(_HAS_C2C_RUST) and int(getattr(_c2c_rs, "PARITY_VERSION", 0) or 0) >= 2
+
 import folder_paths
 
 logger = logging.getLogger("MEC.MaskMatting")
@@ -573,7 +580,8 @@ def _morph_pool(x: torch.Tensor, k: int, mode: str) -> torch.Tensor:
         return x
     pad = int(k)
     h, w = x.shape[-2], x.shape[-1]
-    if _HAS_C2C_RUST and x.device.type == "cpu" and x.ndim == 4 and x.shape[1] == 1 and pad < h and pad < w:
+    if (_rs_parity() and x.device.type == "cpu" and x.dtype == torch.float32 and x.ndim == 4 and x.shape[1] == 1
+            and pad < h and pad < w):
         arr = np.ascontiguousarray(x[:, 0].detach().float().numpy(), dtype=np.float32)
         res = _c2c_rs.morph_batch_rs(arr, pad, "max" if mode == "max" else "min")
         return torch.from_numpy(res).unsqueeze(1).to(dtype=x.dtype)

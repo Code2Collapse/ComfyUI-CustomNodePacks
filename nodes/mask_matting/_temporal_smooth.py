@@ -30,6 +30,42 @@ SMOOTH_MODES = ("off", "flow_ema", "flow_bidir_median")
 PHOTO_TOL = 0.08          # Cinema-grain tolerant 3x3-mean RGB abs error (0..1) for optical-flow trust
 
 
+_REMAP_VARIANT: Optional[int] = None    # L9.607 X9: which native remap reproduces this cv2.remap (-1 = none)
+
+
+def _native_remap_variant() -> int:
+    """L9.607 X9: OpenCV 4.x remaps float maps on a 1/32 px grid, 5.x with exact fractions and fused multiply-adds;
+    the native kernel has both. This probes the installed cv2.remap once against each and returns the one that is
+    bit-identical (0 or 1), or -1 (then the Python path runs)."""
+    global _REMAP_VARIANT
+    if _REMAP_VARIANT is not None:
+        return _REMAP_VARIANT
+    _REMAP_VARIANT = -1
+    try:
+        import cv2
+        fn = getattr(_c2c_rs, "remap_linear_replicate_rs", None)
+        if fn is None:
+            return _REMAP_VARIANT
+        rng = np.random.default_rng(1607)
+        h, w = 23, 31
+        src = (rng.random((h, w, 3), dtype=np.float32) * np.float32(1.7)).astype(np.float32)
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        mx = np.ascontiguousarray(gx + rng.normal(0.0, 2.5, (h, w)).astype(np.float32))
+        my = np.ascontiguousarray(gy + rng.normal(0.0, 2.5, (h, w)).astype(np.float32))
+        ref3 = cv2.remap(src, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        src1 = np.ascontiguousarray(src[..., 0])
+        ref1 = cv2.remap(src1, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        for variant in (0, 1):
+            out3 = np.asarray(fn(src, mx, my, variant))
+            out1 = np.asarray(fn(src1[..., None], mx, my, variant))[..., 0]
+            if np.array_equal(out3, ref3) and np.array_equal(out1, ref1):
+                _REMAP_VARIANT = variant
+                break
+    except Exception:  # noqa: BLE001 - any probe failure keeps the Python path
+        _REMAP_VARIANT = -1
+    return _REMAP_VARIANT
+
+
 def _interrupt_check() -> None:
     try:
         import comfy.model_management as mm
@@ -117,8 +153,13 @@ def smooth_alpha_bidir_median(
 
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
 
-    # Fast fused Rust zero-copy parallel path across all frames (no 4x full-res remap buffers!)
-    if _HAS_C2C_RUST:
+    # Native path (L9.607 X9): the v2 kernel runs this function's Python algorithm step for step (flow resize,
+    # remap, 3x3 error blur, disagree zone, min trust, median of the raw warps) and reproduces it bit for bit when the
+    # probe finds the installed OpenCV's remap variant. Older wheels (other algorithm) and unknown OpenCV builds take
+    # the Python path below, so installing the wheel no longer changes the output.
+    native_ok = _HAS_C2C_RUST and hasattr(_c2c_rs, "bidir_flow_median_fuse_v2_rs") and int(img.shape[-1]) == 3
+    variant = _native_remap_variant() if native_ok else -1
+    if variant >= 0:
         # L9.607 X8: DIS returns the flow at the GRAY size - grays are resized only when f_scale < 0.99 and fw/fh are
         # floored at 32, so (fh, fw) is not always that size (360x644, or a side < 32, failed to broadcast).
         gh, gw = int(grays[0].shape[0]), int(grays[0].shape[1])
@@ -132,7 +173,8 @@ def smooth_alpha_bidir_median(
             tri_np = np.ascontiguousarray(trimap_bhw.float().cpu().numpy(), dtype=np.float32)
         else:
             tri_np = np.ascontiguousarray(a, dtype=np.float32)
-        out_rs = _c2c_rs.bidir_flow_median_fuse_rs(
+        resize = f_scale < 0.99
+        out_rs, blended = _c2c_rs.bidir_flow_median_fuse_v2_rs(
             np.ascontiguousarray(img, dtype=np.float32),
             np.ascontiguousarray(a, dtype=np.float32),
             tri_np,
@@ -140,11 +182,12 @@ def smooth_alpha_bidir_median(
             fl_next,
             float(s),
             float(PHOTO_TOL),
+            bool(resize),
+            float(W / float(fw)) if resize else 1.0,
+            float(H / float(fh)) if resize else 1.0,
+            int(variant),
         )
-        # X9: count the frames the native pass really changed (it reported B-2 even when it changed none)
-        out_np = np.asarray(out_rs)
-        blended = int(sum(1 for i in range(1, B - 1) if not np.array_equal(out_np[i], a[i])))
-        return torch.from_numpy(out_rs), blended
+        return torch.from_numpy(np.asarray(out_rs, dtype=np.float32)), int(blended)
 
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
     out = a.copy()
