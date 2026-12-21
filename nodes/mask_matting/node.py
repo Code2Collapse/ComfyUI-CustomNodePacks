@@ -1233,6 +1233,14 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
             if L.get("background_plate") is not None and _native and not onyx and _bgm:
                 notes.append("auto_clean_plate not used: background_plate is wired, and a user plate always wins. "
                              "Unwire it to use the auto plate, or set auto_clean_plate = off.")
+            elif (_native and not onyx and not _bgm
+                  and _strip_badge(_normalize_legacy_choice("matter", L.get("matter"))) == "auto"):
+                # L9.577 round 2: matter = auto never resolves to bgmattingv2 (it picks matanyone for a clip,
+                # vitmatte for a still, none after a soft-alpha segmenter), so the auto plate is never used with it
+                notes.append("auto_clean_plate does nothing with matter = auto: auto picks matanyone (a clip), "
+                             "vitmatte (one image) or none (after a soft-alpha segmenter), never bgmattingv2, and "
+                             "only bgmattingv2 uses a clean plate. Set matter = bgmattingv2 to use the auto plate, "
+                             "or set auto_clean_plate = off.")
             elif not _native or onyx or not _bgm:
                 notes.append("auto_clean_plate does nothing here: v1 works with pipeline = cascade (legacy) and "
                              "matter = bgmattingv2 only (ONYX plate is the planned next step). Switch both, or set "

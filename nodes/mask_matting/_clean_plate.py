@@ -8,10 +8,12 @@ What ``estimate`` does on a locked-off shot (section 5.2), reading the clip only
   P0  per-frame coarse matte at the 1280 px gate proxy: area, edge motion (symmetric Hausdorff of consecutive
       mattes), validity (tracked range from the segmenter's own report, empty matte, matte dropout).
   R   consensus reference = masked median of up to 16 valid frames' gate proxies; band-passed block texture gate
-      (affine / translation / not measurable) with the noise floor max(sigma_n, 0.5/255) (review 3, R3-1); ECC
-      noise-floor self-check.
-  A   every frame: coarse phase correlation (320 px, init only) -> masked ECC (affine or translation) against the
-      reference; motion_t = largest corner displacement, skew_t = affine shear; scene change, misaligned and warned
+      (affine / translation / not measurable) with the noise floor max(sigma_n, 0.5/255) (review 3, R3-1); robust
+      (round 2, R3-2 a): the reference frames are registered to it and only the densest camera position is kept
+      (rebuild, up to 3 rounds); ECC noise-floor self-check.
+  A   every frame: coarse phase correlation (320 px, init only) -> masked ECC (affine or translation) -> Lanczos
+      Gauss-Newton refinement (round 2: removes the bilinear-warp bias of ECC) against the reference; motion_t =
+      largest corner displacement, skew_t = affine shear; scene change, misaligned and warned
       frames; skew is significant only with texture in the top and the bottom third AND above the clip's own
       spread (median + 4 MAD of unwarned frames) (review 3, R3-2 b).
   S   K evenly spaced eligible samples; auto margin from the edge motion.
@@ -54,6 +56,8 @@ GATE_PROXY = 1280             # gate proxy long side, px
 COARSE_PROXY = 320            # phase-correlation initialiser long side, px
 EXPO_PROXY = 320              # exposure proxy long side, px
 REF_N = 16
+REF_ITERS = 3                 # robust reference: register / reject / rebuild rounds (round 2, R3-2 (a))
+REF_INLIER_PX = 0.25          # robust reference: cluster radius at every corner, full-res px (gate tolerance)
 TEX_BLOCK = 32
 TEX_MIN_BLOCKS = 16
 TEX_T = 4.0
@@ -73,6 +77,7 @@ GAP_MAX = 8
 GAP_CAP = 0.60
 UNGATED_PARTIAL = 0.50
 MARGIN_CAP = 64
+LK_ITERS = 4                  # Lanczos Gauss-Newton refinement after ECC (round 2, R3-2 (a))
 ECC_CRIT = (3, 30, 1e-4)      # cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30 iterations, eps 1e-4
 TELEA_RADIUS = 5
 TELEA_MAX_SIDE = 1024
@@ -80,6 +85,7 @@ _MIB = 1 << 20
 BAND_BUDGET = 160 * _MIB
 TOTAL_BUDGET = 470 * _MIB
 CUDA_BAND_BUDGET = 96 * _MIB
+GATE_RESIDUE_BPP = 128         # round 2 (T11): resident RSS after the gate passes, bytes per gate-proxy pixel
 LIST_CAP = 64
 
 
@@ -261,8 +267,16 @@ class _Peak:
 # band planner (section 7)
 # ══════════════════════════════════════════════════════════════════════
 def fixed_bytes(H: int, W: int, K: int) -> int:
+    """Section 7 fixed buffers + (round 2, T11) the gate passes' resident share: RSS that stays after the reference
+    and pass A (heap kept by the allocator, cv2 buffers) and that pass C then sits on. MEASURED at 1080p x 64 (fresh
+    process, RSS sampler + OS peak): measured peak minus the rev 3 prediction = 63.5 / 69.2 MiB (K = 32 / 64,
+    verifier's lazy clip) and 84.3 / 88.1 MiB (K = 32 / 64, a blurred-noise clip), flat in K and tied to the gate
+    proxy (1280 x 720 at every input size), so it is budgeted as GATE_RESIDUE_BPP bytes per gate-proxy pixel
+    (112.5 MiB, the largest gap + 28 %). Not re-measured at 4K here."""
     eh, ew, _ = _proxy_dims(H, W, EXPO_PROXY)
-    return 12 * H * W + 2 * H * W + K * H * ((W + 7) // 8) + K * (6 * eh * ew) + K * (eh * ew)
+    gh, gw, _ = _proxy_dims(H, W, GATE_PROXY)
+    return (12 * H * W + 2 * H * W + K * H * ((W + 7) // 8) + K * (6 * eh * ew) + K * (eh * ew)
+            + GATE_RESIDUE_BPP * gh * gw)
 
 
 def row_bytes(W: int, K: int) -> int:
@@ -438,7 +452,12 @@ def _znorm(p: np.ndarray, v: np.ndarray) -> np.ndarray:
 
 
 class _Gate:
-    """Coarse phase correlation (init only) -> masked ECC, against one reference proxy."""
+    """Coarse phase correlation (init only) -> masked ECC -> Lanczos Gauss-Newton refinement, against one reference
+    proxy. Round 2 (review 3 R3-2 (a)): cv2.findTransformECC warps the frame with bilinear interpolation, whose blur
+    depends on the sub-pixel phase; on a smooth background seen on one side of a large subject the affine optimum
+    then trades a spurious zoom / shear for that blur (MEASURED: 0.2 px corner error on 0.4-0.9 px jitter, the same
+    clip's static frames 0.03 px). ``refine`` re-solves the same warp (plus gain and offset) with Lanczos-4 warps in
+    centred coordinates, which removes the bias (0.036 px on the same frames)."""
 
     def __init__(self, ref: np.ndarray, scale: float, model: str):
         cv2 = _cv2()
@@ -453,6 +472,81 @@ class _Gate:
         self.ref_c = _resize_area(ref, ch, cw)
         self.corners = np.array([[0, 0, 1], [self.PW - 1, 0, 1], [0, self.PH - 1, 1], [self.PW - 1, self.PH - 1, 1]],
                                 float)
+        self.Tb = cv2.GaussianBlur(ref, (5, 5), 0)
+        self.Tgx, self.Tgy = _grads(self.Tb)
+
+    def refine(self, p: np.ndarray, v: np.ndarray, w: np.ndarray) -> np.ndarray:
+        """Masked forward-additive Gauss-Newton (efficient second-order gradient: the mean of the reference's and
+        the warped frame's gradients) on the warp and a gain / offset, Lanczos-4 warps, coordinates centred on the
+        measured area, every 2nd row and column, float32 with a column-scaled 8 x 8 normal matrix (T11: no
+        double-precision arrays). Returns ``w`` unchanged when the system is singular or the result is not finite."""
+        cv2 = _cv2()
+        PH, PW = self.PH, self.PW
+        f32 = np.float32
+        vv = cv2.erode(v.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        vv[1::2] = False                                    # every 2nd row and column: a quarter of the cost
+        vv[:, 1::2] = False
+        ys, xs = np.nonzero(vv)
+        if xs.size < 64:
+            return w
+        xs = xs.astype(f32)
+        ys = ys.astype(f32)
+        xc, yc = float(xs.mean()), float(ys.mean())
+        xr = (xs - f32(xc)) / f32(PW)                       # centred and scaled: a well-conditioned system
+        yr = (ys - f32(yc)) / f32(PH)
+        t = self.Tb[vv]
+        tgx, tgy = self.Tgx[vv], self.Tgy[vv]
+        Ib = cv2.GaussianBlur(p, (5, 5), 0)
+        wk = np.array(w, dtype=f32)
+        flags = cv2.INTER_LANCZOS4 + cv2.WARP_INVERSE_MAP
+        for _ in range(LK_ITERS):
+            Iw_full = cv2.warpAffine(Ib, wk, (PW, PH), flags=flags, borderMode=cv2.BORDER_REPLICATE)
+            igx, igy = _grads(Iw_full)
+            X = wk[0, 0] * xs + wk[0, 1] * ys + wk[0, 2]
+            Y = wk[1, 0] * xs + wk[1, 1] * ys + wk[1, 2]
+            ins = (X >= 2) & (X <= PW - 3) & (Y >= 2) & (Y <= PH - 3)
+            if int(ins.sum()) < 64:
+                return w
+            Ii, ti = Iw_full[vv][ins], t[ins]
+            m_i, m_t = float(Ii.mean()), float(ti.mean())
+            di, dt = Ii - f32(m_i), ti - f32(m_t)
+            var_i = float(np.dot(di, di)) / di.size
+            if not var_i > 0:
+                return w
+            a = float(np.dot(di, dt)) / di.size / var_i
+            gx = f32(0.5 * a) * (tgx[ins] + igx[vv][ins])
+            gy = f32(0.5 * a) * (tgy[ins] + igy[vv][ins])
+            if self.affine:
+                xi, yi = xr[ins], yr[ins]
+                cols = [gx * xi, gx * yi, gx, gy * xi, gy * yi, gy]
+            else:
+                cols = [gx, gy]
+            J = np.stack(cols + [di, np.ones_like(di)], 1)
+            r = dt - f32(a) * di
+            nrm = np.sqrt((J * J).sum(0))
+            if not np.all(nrm > 0):
+                return w
+            Js = J / nrm
+            try:
+                dp = np.linalg.solve(Js.T @ Js, Js.T @ r) / nrm
+            except np.linalg.LinAlgError:
+                return w
+            if not np.all(np.isfinite(dp)):
+                return w
+            if self.affine:
+                d00, d01, dtx, d10, d11, dty = (float(dp[0]) / PW, float(dp[1]) / PH, float(dp[2]),
+                                                float(dp[3]) / PW, float(dp[4]) / PH, float(dp[5]))
+                wk[0] += (d00, d01, dtx - d00 * xc - d01 * yc)
+                wk[1] += (d10, d11, dty - d10 * xc - d11 * yc)
+                step = max(abs(dtx), abs(dty), abs(float(dp[0])), abs(float(dp[1])), abs(float(dp[3])),
+                           abs(float(dp[4])))
+            else:
+                wk[0, 2] += float(dp[0])
+                wk[1, 2] += float(dp[1])
+                step = max(abs(float(dp[0])), abs(float(dp[1])))
+            if step < 1e-3:                                 # proxy px
+                break
+        return wk if np.all(np.isfinite(wk)) else w
 
     def coarse(self, p: np.ndarray, v: np.ndarray) -> Tuple[float, float]:
         if self.hann is None:
@@ -472,7 +566,7 @@ class _Gate:
             cc, w = cv2.findTransformECC(self.ref, p, w, self.mode, ECC_CRIT, v.astype(np.uint8) * 255, 5)
         except cv2.error:
             return None
-        w = w.astype(float)
+        w = self.refine(p, v, w).astype(float)
         disp = ((w @ self.corners.T).T - self.corners[:, :2]) / self.s
         skew = abs(w[0, 1] + w[1, 0]) * self.PH / self.s if self.affine else 0.0
         return {"motion": float(np.linalg.norm(disp, axis=1).max()), "skew": float(skew), "cc": float(cc),
@@ -793,25 +887,79 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     def frame_excl(t: int) -> np.ndarray:
         return _dilate(_proxy_mask(_mask_np(matte_bhw, t), PH, PW), int(math.ceil(margin(t) * s)) + 1)
 
-    # ── R: consensus reference (step 2) ──
+    # ── R: consensus reference (step 2), robust (L9.577 round 2, R3-2 (a)) ──
+    # The masked median of the reference frames is biased where the subject leaves only a few of them uncovered
+    # and those few are jittered (review 3: a 45 % subject on a smooth background, static frames read 0.34 px).
+    # So: register every reference frame to the reference, find the densest camera position (the frame with the
+    # most others within REF_INLIER_PX at every corner), keep the frames within REF_INLIER_PX of that cluster's
+    # median position, rebuild the median from those frames only (their own pixels, no resampling), repeat until
+    # the set is stable (at most REF_ITERS times).
+    # A set that would lose its majority is not used (the plain consensus stays, reference_weak reports it).
     t0 = time.perf_counter()
     nv = len(valid)
     ref_idx = sorted({valid[int(i)] for i in np.round(np.linspace(0, nv - 1, min(REF_N, nv))).astype(int)})
-    stack = np.empty((len(ref_idx), PH, PW), np.float32)
-    ex_st = np.empty((len(ref_idx), PH, PW), bool)
+    nr = len(ref_idx)
+    stack0 = np.empty((nr, PH, PW), np.float32)
+    ex_st = np.empty((nr, PH, PW), bool)
     for i, t in enumerate(ref_idx):
         _ic_check()
-        stack[i] = proxy_luma(t)
+        stack0[i] = proxy_luma(t)
         ex_st[i] = frame_excl(t)
-    first_proxy = stack[0].copy()
+    first_proxy = stack0[0].copy()
     first_valid = ~ex_st[0]
-    ref, ref_n = _masked_median_stack(stack, ex_st)
-    del stack, ex_st
-    ref_valid = ref_n >= min(3, len(ref_idx))
-    ref = np.where(ref_valid, ref, float(ref[ref_valid].mean()) if ref_valid.any() else 0.0).astype(np.float32)
     sigma_n = block_sigma(first_proxy, first_valid)
+
+    def build_ref(sel: Sequence[int]) -> Tuple[np.ndarray, np.ndarray]:
+        st = stack0[list(sel)]                        # fancy index: a copy (the median sorts it in place)
+        r_, n_ = _masked_median_stack(st, ex_st[list(sel)])
+        del st
+        ok_ = n_ >= min(3, len(sel))
+        r_ = np.where(ok_, r_, float(r_[ok_].mean()) if ok_.any() else 0.0).astype(np.float32)
+        return r_, ok_
+
+    inl = list(range(nr))
+    ref, ref_valid = build_ref(inl)
     tg = texture_gate(ref, ref_valid, sigma_n)
     model = tg["model"]
+    ref_meas: Dict[int, Dict[str, float]] = {}       # ref frame -> its measurement against the final reference
+    ref_iters = 0
+    ref_rejected: List[int] = []
+    if model != "not measurable" and nr >= 3:
+        for _it in range(REF_ITERS):
+            _ic_check()
+            g_ = _Gate(ref, s, model)
+            meas = {}
+            for i, t in enumerate(ref_idx):
+                _ic_check()
+                meas[i] = g_.measure(stack0[i], ref_valid & ~ex_st[i])
+            ref_iters += 1
+            ok_i = [i for i in range(nr) if meas[i] is not None and meas[i]["cc"] >= CC_SCENE]
+            new_inl = list(inl)
+            if len(ok_i) >= 3:
+                D = np.stack([meas[i]["corners"] for i in ok_i])           # [n, 4, 2] full-res px
+                # the densest camera position (a plurality, not the median: with half the frames jittered the
+                # median falls between the clusters): the frame with the most others within REF_INLIER_PX
+                P = np.linalg.norm(D[:, None] - D[None, :], axis=3).max(axis=2)
+                cnt = (P <= REF_INLIER_PX).sum(1)
+                best = np.flatnonzero(cnt == cnt.max())
+                anchor = int(best[np.argmin(P[best].sum(1))])
+                med = np.median(D[P[anchor] <= REF_INLIER_PX], axis=0)
+                d = np.linalg.norm(D - med[None], axis=2).max(axis=1)
+                cand = [i for i, di in zip(ok_i, d) if di <= REF_INLIER_PX]
+                if len(cand) >= max(3, (nr + 1) // 2):
+                    new_inl = cand
+            if new_inl == inl:                       # stable: these measurements are against the final reference
+                ref_meas = {ref_idx[i]: meas[i] for i in range(nr)}
+                break
+            inl = new_inl
+            ref, ref_valid = build_ref(inl)
+        ref_rejected = [ref_idx[i] for i in range(nr) if i not in set(inl)]
+        if ref_rejected:
+            tg = texture_gate(ref, ref_valid, sigma_n)
+            if tg["model"] != model:                  # measured with the other motion model: measure again in A
+                ref_meas = {}
+            model = tg["model"]
+    del stack0, ex_st
     camera_motion = "measured"
     floor_px = None
     if model != "not measurable":
@@ -826,12 +974,14 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     if model == "not measurable" and camera_motion == "measured":
         camera_motion = "not measurable (the background is too flat)"
     gate_info: Dict[str, Any] = {
-        "method": f"consensus reference (masked median of {len(ref_idx)} frames) -> phase correlation "
+        "method": f"consensus reference (masked median of {len(ref_idx) - len(ref_rejected)} of {len(ref_idx)} "
+                  f"frames, off-position frames rejected) -> phase correlation "
                   f"{COARSE_PROXY} px (init) -> ECC {max(PH, PW)} px, gauss 5",
         "model": model,
         "rotation_zoom": ("measured" if model == "affine" else
                           "not measured (texture in < 4 quadrants)" if model == "translation" else "not measured"),
         "proxy_scale": round(s, 4), "reference_frames": _cap(ref_idx), "reference_weak": False,
+        "reference_rejected": _cap(ref_rejected), "reference_iterations": ref_iters,
         "texture_blocks": tg["texture_blocks"], "texture_share": tg["texture_share"],
         "texture_quadrants": tg["texture_quadrants"], "aperture_ratio": tg["aperture_ratio"],
         "sigma_n_255": tg["sigma_n_255"], "sigma_floor": tg["sigma_floor_255"],
@@ -893,7 +1043,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
                     den = float(np.sqrt((a_ * a_).sum() * (b_ * b_).sum()))
                     cons[t] = float((a_ * b_).sum() / den) if den > 0 else 1.0
             prev_p, prev_v = p_t, v
-            r = gate.measure(p_t, v)
+            r = ref_meas[t] if t in ref_meas else gate.measure(p_t, v)   # a ref frame: the same call, done in R
             if r is None or r["cc"] < CC_SCENE:
                 scene.append(t)
                 if r is not None:
@@ -930,7 +1080,8 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         frames_ungated=_cap(ungated))
     warnings: List[str] = []
     if model == "not measurable":
-        warnings.append(f"camera motion {camera_motion.replace('not measurable ', 'not measurable: ')}; the plate is "
+        _why_nm = camera_motion[len("not measurable"):].strip().strip("()")     # round 2: no "(...)" after ":"
+        warnings.append(f"camera motion not measurable: {_why_nm}; the plate is "
                         "used assuming a static camera, and a frame whose background does not fit it gets the "
                         "synthesis (O12, provisional)")
     if gate_info["reference_weak"]:
