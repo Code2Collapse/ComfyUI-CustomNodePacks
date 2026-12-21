@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Part of ComfyUI-CustomNodePacks (Code2Collapse); same licence as the repository (LICENSE).
 use numpy::{
     IntoPyArray, PyArray3, PyArray4, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4,
     PyUntypedArrayMethods,

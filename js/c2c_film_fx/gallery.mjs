@@ -36,11 +36,14 @@ export function openGallery(api) {
         for (const f of upInput.files) fd.append("file", f, f.name);
         try {
             const res = await fetch("/c2c/completion_fx/upload", { method: "POST", body: fd });
-            const j = await res.json();
-            if (j.ok && j.saved?.length) {
+            const j = await res.json().catch(() => ({}));
+            if (res.ok && j.ok && j.saved?.length) {
                 api.choose(j.saved[0].id);
                 if (api.refresh) { close(); api.refresh(); }
-            } else { say.textContent = "Upload failed."; }
+            } else {
+                const msg = j.message || j.error;
+                say.textContent = msg ? `Upload failed: ${msg}` : `Upload failed (HTTP ${res.status}).`;
+            }
         } catch (e) { say.textContent = "Upload error: " + e.message; }
     };
     const keySel = document.createElement("select");

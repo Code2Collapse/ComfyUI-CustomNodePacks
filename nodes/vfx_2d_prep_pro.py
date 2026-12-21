@@ -37,6 +37,21 @@ except Exception:
     _HAS_C2C_RUST = False
 
 
+def _interrupt_check() -> None:
+    """L9.607 X14: ComfyUI's cancel, checked once per frame (no-op outside ComfyUI)."""
+    try:
+        import comfy.model_management as mm
+    except Exception:  # noqa: BLE001 - outside ComfyUI (tests / tools)
+        return
+    mm.throw_exception_if_processing_interrupted()
+
+
+def _native_shapes_ok(im_np: np.ndarray, m_np: np.ndarray) -> bool:
+    """L9.607 X15: the native kernels index 3 channels and a mask of the image's H,W without checking; a Rust
+    panic is a BaseException no node error handler catches, so any other shape takes the OpenCV path."""
+    return im_np.ndim == 3 and int(im_np.shape[2]) == 3 and m_np.ndim == 2 and tuple(m_np.shape) == tuple(im_np.shape[:2])
+
+
 def _parse_click_points(points_json: str, w: int, h: int) -> List[Tuple[int, int]]:
     s = (points_json or "").strip()
     if not s:
@@ -262,6 +277,7 @@ class VFXCleanPlateProC2C:
             temporal_bg = torch.median(out, dim=0).values.cpu().numpy()
 
         for i in range(b):
+            _interrupt_check()
             im_np = np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
             m_np = np.zeros((h, w), dtype=np.float32)
             if mask is not None:
@@ -308,7 +324,7 @@ class VFXCleanPlateProC2C:
                 res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
             elif str(fill_mode).startswith("hybrid_telea"):
                 base_t = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
-                if _HAS_C2C_RUST:
+                if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
                     rs_np = _c2c_rs.clean_plate_fill_rs(
                         im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
                     )
@@ -317,7 +333,7 @@ class VFXCleanPlateProC2C:
                 else:
                     res_np = base_t
             else:
-                if _HAS_C2C_RUST:
+                if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
                     res_np = _c2c_rs.clean_plate_fill_rs(
                         im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
                     )
@@ -442,6 +458,7 @@ class VFXBeautySkinPrepC2C:
         hf_out = torch.full((b, h, w, 3), 0.5, dtype=torch.float32)
 
         for i in range(b):
+            _interrupt_check()
             im_np = np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
             if mask_source == "full_frame":
                 m_np = np.ones((h, w), dtype=np.float32)
@@ -477,7 +494,7 @@ class VFXBeautySkinPrepC2C:
             if float(m_np.max()) <= 0.5:
                 continue
 
-            if _HAS_C2C_RUST:
+            if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
                 res_np = _c2c_rs.beauty_skin_soften_rs(
                     im_np, m_np,
                     float(freq_separation_sigma), int(smooth_radius_px),

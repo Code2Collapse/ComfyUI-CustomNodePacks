@@ -209,13 +209,28 @@ app.registerExtension({
 
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (info) {
+            // L9.607 X11: pre-feather_mode saves of VFXElementCompositeProC2C (named map without
+            // feather_mode, or 10/12-element positional arrays) must restore feather_mode="outward_classic"
+            // instead of padding the new default "inward_zero_bleed (Rust VFX)".
+            const isVfxComp = nodeData.name === "VFXElementCompositeProC2C";
+            let x11Classic = false;
+
             // L9.410: a save that carries our map is authoritative - repair by name, align the positional array,
             // and skip the positional heuristics below. Saves without the map take the old path unchanged.
             let guarded = null;
             try {
                 const named = info?.[NAMED_KEY];
                 if (named && typeof named === "object" && !Array.isArray(named)) {
-                    guarded = repairByName(this, named, defaults);
+                    const effDefaults = (isVfxComp && !("feather_mode" in named))
+                        ? { ...defaults, feather_mode: "outward_classic" }
+                        : defaults;
+                    if (isVfxComp && !("feather_mode" in named)) x11Classic = true;
+                    guarded = repairByName(this, named, effDefaults);
+                    if (x11Classic) {
+                        const fw = this.widgets?.find((w) => w?.name === "feather_mode");
+                        if (fw) fw.value = "outward_classic";
+                        if (!guarded.some(([n]) => n === "feather_mode")) guarded.push(["feather_mode", "outward_classic"]);
+                    }
                     if (guarded.length) {
                         if (Array.isArray(info.widgets_values)) info.widgets_values = positionalValues(this);
                         console.log(`[C2C widget guard] ${nodeData.name} #${this.id}: restored by name: `
@@ -276,6 +291,26 @@ app.registerExtension({
                 }, 0);
             }
             try {
+                // L9.607 X11: VFXElementCompositeProC2C 10-value (16c1717..fb58878) or 12-value (pre-feather_mode)
+                // positional saves must migrate to feather_mode="outward_classic" (never touch 13-value saves).
+                if (isVfxComp && Array.isArray(info?.widgets_values)) {
+                    const serLen = serializedWidgets(this).length;
+                    const raw = info.widgets_values;
+                    const pyVals = raw.length > expected.length && serLen === expected.length
+                        ? raw.slice(0, expected.length)
+                        : raw;
+                    if (pyVals.length === 12) {
+                        info.widgets_values = pyVals.concat(["outward_classic"]);
+                        x11Classic = true;
+                    } else if (pyVals.length === 10) {
+                        info.widgets_values = pyVals.concat(["affine_ecc (zero-offset)", 0.35, "outward_classic"]);
+                        x11Classic = true;
+                    }
+                    if (x11Classic) {
+                        applyByName(this, expected, info.widgets_values);
+                        console.log(`[MEC migration] VFXElementCompositeProC2C: migrated ${pyVals.length} -> 13 (feather_mode='outward_classic')`);
+                    }
+                }
                 const wv = info?.widgets_values;
                 if (Array.isArray(wv) && wv.length < serializedWidgets(this).length) {
                     const ins = insertBeforeExtras(this, nodeData, expected, wv);
@@ -302,7 +337,16 @@ app.registerExtension({
             const r = onConfigure?.apply(this, arguments);
             // the front end writes the saved values into the widgets after this hook: check them on the next tick
             setTimeout(() => {
-                try { sanitize(this, nodeData, expected); } catch (e) { /* node may be gone */ }
+                try {
+                    if (x11Classic) {
+                        const fw = this.widgets?.find((w) => w?.name === "feather_mode");
+                        if (fw && fw.value !== "outward_classic") {
+                            fw.value = "outward_classic";
+                            this.setDirtyCanvas?.(true, true);
+                        }
+                    }
+                    sanitize(this, nodeData, expected);
+                } catch (e) { /* node may be gone */ }
             }, 0);
             return r;
         };

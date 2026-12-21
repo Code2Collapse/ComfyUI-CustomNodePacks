@@ -876,6 +876,18 @@ if (!globalThis.__c2cSaveVideoExt) {
                     node._c2cSave?.refreshFormat();
                     node._c2cSave?.schedulePath();
                     node._c2cSave?.refreshLink?.();
+                    setTimeout(() => {
+                        if (!node.graph) return;
+                        if (node.__c2cCard && !node.__c2cCard.disposed) {
+                            try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+                        }
+                        const sz = node.computeSize?.();
+                        if (sz && node.size?.[1] > sz[1] + 24) {
+                            node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+                            vueFitNodeHeight(node);
+                            node.setDirtyCanvas?.(true, true);
+                        }
+                    }, 120);
                 });
                 return r;
             };
