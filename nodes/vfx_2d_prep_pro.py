@@ -179,18 +179,60 @@ def _auto_protect_eyes_brows_lips(img_f32: np.ndarray) -> np.ndarray:
     return prot.clip(0.0, 1.0)
 
 
+def _known_ring(m8: np.ndarray, r: int) -> np.ndarray:
+    """L9.607 X13: the unmasked ring of radius r + 2 around the hole - the known pixels Telea (radius r) reads."""
+    k = 2 * (int(r) + 2) + 1
+    ring = cv2.dilate(m8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
+    return ring & ~(m8 > 0)
+
+
+def _native_clean_plate_hdr(im_np: np.ndarray, m_np: np.ndarray, smooth_iters: int, texture_strength: float,
+                            grain_strength: float, seed: int) -> np.ndarray:
+    """L9.607 X13 round 3 (preserve_hdr only): the native clean-plate kernel on a plate normalised per channel to
+    the known ring's [min, max] (the ring _python_clean_plate_fallback uses), mapped back and clamped to that range.
+    The kernel's texture / grain amplitudes and its 0.06 grain cap are absolute, so on the raw plate they overshoot
+    the known range (0.4 / 1.8 plate: 0.22 .. 1.97) and do not scale with the input; on the normalised plate they
+    are relative to the ring range (cap = 0.06 x range) and the fill is scale- and offset-equivariant. The Rust ABI
+    and the preserve_hdr=False path are unchanged."""
+    hole = m_np > 0.5
+    m8 = hole.astype(np.uint8) * 255
+    r = max(3, min(15, int(smooth_iters) // 3))
+    ring = _known_ring(m8, r)
+    nch = int(im_np.shape[-1])
+    lo = np.zeros(nch, np.float64)
+    hi = np.zeros(nch, np.float64)
+    for c in range(nch):
+        ch = im_np[..., c]
+        sel = ring & np.isfinite(ch)
+        if not sel.any():
+            sel = ~hole & np.isfinite(ch)
+        if not sel.any():
+            return im_np.copy()
+        vals = ch[sel].astype(np.float64)
+        lo[c], hi[c] = float(vals.min()), float(vals.max())
+    span = hi - lo
+    safe = np.where(span > 0.0, span, 1.0)
+    src = np.where(np.isfinite(im_np), im_np.astype(np.float64), lo)     # non-finite pixels read as the ring min
+    norm = np.ascontiguousarray((src - lo) / safe, dtype=np.float32)
+    rs = _c2c_rs.clean_plate_fill_rs(norm, m_np, int(smooth_iters), float(texture_strength), float(grain_strength),
+                                     int(seed), preserve_hdr=True)
+    back = np.clip(np.asarray(rs, dtype=np.float64) * safe + lo, lo, hi)
+    out = im_np.copy()
+    out[hole] = back[hole].astype(np.float32)
+    return out
+
+
 def _telea_hdr_channel(ch: np.ndarray, m8: np.ndarray, r: int) -> np.ndarray:
     """L9.607 X13 round 2: Telea fill of one float channel without the float32 Telea path (that one overshoots:
     plate 0.4 / 1.8 gave fills from -1.0 to 3.1 on OpenCV 4.11 and 5.1, and it is not proportional to scale).
     The channel is mapped affinely onto [0, 65535] by the min/max of the known pixels Telea can read (the unmasked
     ring of radius r + 2 around the mask), filled on 16-bit unsigned (supported for 1 channel), mapped back and
-    clamped to that ring's [min, max]. The map is affine, so the fill is scale- and offset-equivariant up to
-    1/65535 of the ring's range."""
+    clamped to that ring's [min, max]. The map is affine, so the fill is scale- and offset-equivariant up to two
+    16-bit codes (2/65535) of the ring's range plus float32 rounding: float32 rounding of a scaled plate can move a
+    known pixel to the neighbouring code, and Telea's gradient term extrapolates that into the hole (measured: one
+    input code -> two output codes on a 1 px line through a 0..50 gradient, smooth_iters 45, scale 0.01)."""
     hole = m8 > 0
-    k = 2 * (int(r) + 2) + 1
-    ring = cv2.dilate(m8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
-    ring &= ~hole
-    ring &= np.isfinite(ch)
+    ring = _known_ring(m8, r) & np.isfinite(ch)
     if not ring.any():
         ring = ~hole & np.isfinite(ch)
         if not ring.any():
@@ -317,7 +359,6 @@ class VFXCleanPlateProC2C:
     ):
         hdr = bool(preserve_hdr)
         native = _HAS_C2C_RUST and (not hdr or _native_hdr_ok())
-        hdr_kw = {"preserve_hdr": True} if hdr else {}
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         pts = _parse_click_points(click_points_json, w, h)
         out = image[..., :3].detach().clone().float()
@@ -379,19 +420,26 @@ class VFXCleanPlateProC2C:
             elif str(fill_mode).startswith("hybrid_telea"):
                 base_t = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)
                 if native and _native_shapes_ok(im_np, m_np):
-                    rs_np = _c2c_rs.clean_plate_fill_rs(
-                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
-                        **hdr_kw,
-                    )
-                    res_np = np.clip(base_t * 0.45 + rs_np * 0.55, 0.0, None if hdr else 1.0)
+                    if hdr:
+                        # both halves are clamped to the known ring's range per channel, so is their mix
+                        rs_np = _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
+                                                        float(grain_strength), 1009 + i)
+                        res_np = (base_t * 0.45 + rs_np * 0.55).astype(np.float32)
+                    else:
+                        rs_np = _c2c_rs.clean_plate_fill_rs(
+                            im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
+                        )
+                        res_np = np.clip(base_t * 0.45 + rs_np * 0.55, 0.0, 1.0)
                     res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
                 else:
                     res_np = base_t
             else:
-                if native and _native_shapes_ok(im_np, m_np):
+                if native and _native_shapes_ok(im_np, m_np) and hdr:
+                    res_np = _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
+                                                     float(grain_strength), 1009 + i)
+                elif native and _native_shapes_ok(im_np, m_np):
                     res_np = _c2c_rs.clean_plate_fill_rs(
                         im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
-                        **hdr_kw,
                     )
                 else:
                     res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)

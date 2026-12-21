@@ -101,5 +101,14 @@ numpy 2.5.4, torch 2.14.1). Test file: `tests/test_l9607_rust_parity.py` (local,
   `cv2.distanceTransform(DIST_L2, 5)`, an approximation, or a hard mask in the temporal_median_bg mode.
 - `preserve_hdr` (appended optional input on both nodes, default off, X13):
   - Off: output is bit-identical to before (outputs and report text).
-  - On: only the lower bound is clamped. The native kernels take `preserve_hdr=True` (`PARITY_VERSION` 2). The
-    OpenCV clean-plate fallback runs Telea per channel in float32 instead of 8 bit.
+  - On: the beauty node clamps only the lower bound; its native kernel takes `preserve_hdr=True` (`PARITY_VERSION` 2).
+  - On, clean plate: every fill (native, hybrid, fallback) stays inside the per-channel [min, max] of the known ring
+    (the unmasked pixels within radius r + 2 of the hole, r = clamp(smooth_iters // 3, 3, 15)).
+    - Fallback: Telea per channel on a 16-bit affine map of that range, mapped back and clamped. Scale/offset
+      equivariant up to 2 codes (2/65535) of the ring range plus float32 rounding (one input code flipped by float32
+      rounding of a scaled plate can become two output codes through Telea's gradient term; measured on a 1 px line
+      through a 0..50 gradient at smooth_iters 45, scale 0.01).
+    - Native: Python normalises the plate per channel to the ring range, calls `clean_plate_fill_rs(...,
+      preserve_hdr=True)`, maps back and clamps. Texture / grain amplitudes (grain cap 0.06) are therefore relative
+      to the ring range, and the fill scales with the input. The Rust ABI is unchanged (`PARITY_VERSION` stays 2).
+    - Hybrid: 0.45 x fallback + 0.55 x native, both clamped, so in range.
