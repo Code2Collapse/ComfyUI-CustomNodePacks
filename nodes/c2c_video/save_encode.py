@@ -9,6 +9,7 @@ except ImportError:  # imported stand-alone
         return None
 
 import json
+import logging
 from dataclasses import dataclass
 import os
 import wave
@@ -22,6 +23,8 @@ from . import media_roots as ROOTS
 from .budget import bytes_per_frame, frames_that_fit
 from .save_formats import FormatSpec, SaveVideoError
 from .save_ocio import transform_chunk
+
+logger = logging.getLogger("c2c_video.save")
 
 _BT709 = 1
 _RANGE_TV = 1
@@ -979,6 +982,25 @@ def _encode_sequence_oiio(
     return paths
 
 
+def _clamps_hdr(spec: FormatSpec) -> bool:
+    """True when ``spec`` writes integers (clips to 0..1); EXR and 32-bit float formats keep values above 1."""
+    return not (str(spec.codec).startswith("oiio_exr") or int(spec.bit_depth or 0) >= 32)
+
+
+def _hdr_range(images) -> tuple[float, float] | None:
+    """(min, max) of an IMAGE tensor, 16 frames at a time (no full-size temporary); None for streamed input."""
+    if not torch.is_tensor(images) or images.numel() == 0 or not images.is_floating_point():
+        return None
+    lo, hi = float("inf"), float("-inf")
+    for s in range(0, int(images.shape[0]), 16):
+        a, b = torch.aminmax(images[s:s + 16])
+        lo, hi = min(lo, float(a)), max(hi, float(b))
+    return lo, hi
+
+
+_HDR_EPS = 1e-4
+
+
 def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
                  **kwargs: Any) -> dict[str, Any]:
     """Encode; on any exception remove the name resolve_output_path reserved (L9.449), then re-raise."""
@@ -1040,6 +1062,17 @@ def _encode_video(
         raise SaveVideoError(f"DNxHR needs frames of at least {_DNXHR_MIN[0]}x{_DNXHR_MIN[1]}; these are {w}x{h}. "
                              f"Pick ProRes or FFV1 for smaller frames.")
 
+    # L9.605 S6 (V2): an integer format clips HDR; say so (data unchanged). Streamed input is not scanned.
+    precision = None
+    if _clamps_hdr(spec):
+        rng = _hdr_range(images)
+        if rng is not None and rng[1] > 1.0 + _HDR_EPS:
+            msg = (f"io_hdr_clamp: input max {rng[1]:.3f} is above 1 and {spec.label} is an integer format - values "
+                   f"above 1 (and below 0) are clipped. Save an EXR sequence (float) to keep them.")
+            logger.warning("[Save Video C2C] %s", msg)
+            warnings.append(msg)
+            precision = {"verdict": "io_hdr_clamp", "range": [rng[0], rng[1]]}
+
     if spec.sequence:
         paths = _encode_sequence_oiio(
             images, spec, full_path, filename, fps,
@@ -1087,7 +1120,7 @@ def _encode_video(
     else:
         preview = build_preview(images, fps, spec, saved_meta)
 
-    return {
+    result = {
         "paths": paths,
         "filename": saved_meta["filename"],
         "subfolder": ui_subfolder,
@@ -1103,3 +1136,6 @@ def _encode_video(
         "warnings": warnings,
         "preview": preview,
     }
+    if precision is not None:
+        result["precision"] = precision
+    return result
