@@ -209,8 +209,11 @@ def get_detector(tag: str, path: str):
     det = DETECTOR_FACTORY(tag, path)
     with _lock:
         for other in list(_loaded):                     # one detection model in memory at a time
+            old = _loaded.pop(other)
+            if old is det:                              # the shared core handle came back: keep it (L9.620)
+                continue
             try:
-                _loaded.pop(other).unload()
+                old.unload()
             except Exception:  # noqa: BLE001
                 pass
         _loaded[path] = det

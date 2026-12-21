@@ -245,12 +245,13 @@ class CoreSAM3:
         its text encoder, SAM3_Detect, a sampler) the read loads it again instead of handing out None (L9.620:
         'NoneType' object has no attribute 'model_patches_models' in code that holds the handle outside at_work).
         After unload() it stays None, as before."""
-        if getattr(self, name) is None and self._released:
-            with self.at_work():                                      # the guard cannot empty it between load and read
-                if self._ensure():                                    # this reader loaded it (others waited for it)
-                    self._reload_scope = _prompt_scope()              # pinned for the rest of this prompt (if any)
-                return getattr(self, name)
-        return getattr(self, name)
+        value = getattr(self, name)                                   # read ONCE: a release between two reads -> None
+        if value is not None or not self._released:
+            return value
+        with self.at_work():                                          # the guard cannot empty it between load and read
+            if self._ensure():                                        # this reader loaded it (others waited for it)
+                self._reload_scope = _prompt_scope()                  # pinned for the rest of this prompt (if any)
+            return getattr(self, name)
 
     @property
     def model(self):
@@ -500,9 +501,10 @@ class CoreSAM3:
         """Drop the models (core's model management holds weak refs only, so this frees them once no caller holds
         them). reload_on_read: the memory guard's release; the handle stays the current one, so model / clip load
         again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
-        self._model = self._clip = None
+        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
         self._released = bool(reload_on_read)
         self._reload_scope = None
+        self._model = self._clip = None
         self._words.clear()
         try:
             import comfy.model_management as mm
