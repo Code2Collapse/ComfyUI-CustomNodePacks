@@ -45,27 +45,69 @@ def _events_snapshot() -> List[Dict[str, Any]]:
         return list(diag._BUFFER)
 
 
-def _resolve_node_class(node_id: Any) -> str:
+def _graph_of(entry: Any) -> Optional[Dict[str, Any]]:
+    """The API prompt dict of a core queue item: (number, prompt_id, prompt, extra_data, outputs, ...). Core keeps it
+    as a TUPLE (history[pid]["prompt"] and currently_running values); the old check accepted a list only, so no
+    class was ever resolved (L9.595)."""
+    if isinstance(entry, (list, tuple)) and len(entry) >= 3 and isinstance(entry[2], dict):
+        return entry[2]
+    return None
+
+
+def _prompt_graph(prompt_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """L9.595: the API prompt of ``prompt_id`` - the running one first, then that history entry (one lookup, not a
+    copy of the whole history). Keys are execution ids: a subgraph node is '12:5' (nested '12:7:5')."""
+    if not prompt_id:
+        return None
+    try:
+        import server as _comfy_server  # type: ignore
+        ps = _comfy_server.PromptServer.instance
+        queue = getattr(ps, "prompt_queue", None) if ps is not None else None
+        if queue is None:
+            return None
+        for item in list((getattr(queue, "currently_running", None) or {}).values()):
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1] == prompt_id:
+                return _graph_of(item)
+        try:
+            hist = queue.get_history(prompt_id=prompt_id)
+        except TypeError:
+            hist = queue.get_history()
+        entry = (hist or {}).get(prompt_id)
+        return _graph_of(entry.get("prompt")) if isinstance(entry, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _class_in(graph: Optional[Dict[str, Any]], node_id: Any) -> Optional[str]:
+    node = graph.get(str(node_id)) if isinstance(graph, dict) else None
+    ct = node.get("class_type") if isinstance(node, dict) else None
+    return str(ct) if ct else None
+
+
+_UNSET: Any = object()
+
+
+def _resolve_node_class(node_id: Any, prompt_id: Optional[str] = None, graph: Any = _UNSET) -> str:
     """Look up the node's class name from ComfyUI's live PromptServer state.
 
-    Insight events only carry node_id; ComfyUI keeps the live prompt graph
-    on PromptServer.instance.prompt_queue. We do a best-effort lookup.
+    Insight events only carry node_id (an execution id: '12:5' inside a subgraph); ComfyUI keeps the prompt graph
+    on PromptServer.instance.prompt_queue. Best effort: the event's own prompt first (``graph`` when the caller
+    already has it), then the legacy last_prompt, then every history entry; the id itself when nothing knows it.
     """
     if node_id is None:
         return "unknown"
+    ct = _class_in(_prompt_graph(prompt_id) if graph is _UNSET else graph, node_id)
+    if ct:
+        return ct
     try:
         import server as _comfy_server  # type: ignore
         ps = _comfy_server.PromptServer.instance
         if ps is None:
             return str(node_id)
-        # Live executing prompt: PromptServer keeps the last_prompt_id and prompt dict
         last_prompt = getattr(ps, "last_prompt", None) or getattr(ps, "prompt", None)
-        if isinstance(last_prompt, dict):
-            node = last_prompt.get(str(node_id))
-            if isinstance(node, dict):
-                ct = node.get("class_type")
-                if ct:
-                    return str(ct)
+        ct = _class_in(last_prompt, node_id)
+        if ct:
+            return ct
         # Fallback: search queue items
         queue = getattr(ps, "prompt_queue", None)
         if queue is not None:
@@ -73,14 +115,9 @@ def _resolve_node_class(node_id: Any) -> str:
                 hist = queue.get_history()
                 for _pid, entry in (hist or {}).items():
                     prompt = entry.get("prompt") if isinstance(entry, dict) else None
-                    if isinstance(prompt, list) and len(prompt) >= 3:
-                        graph = prompt[2]
-                        if isinstance(graph, dict):
-                            node = graph.get(str(node_id))
-                            if isinstance(node, dict):
-                                ct = node.get("class_type")
-                                if ct:
-                                    return str(ct)
+                    ct = _class_in(_graph_of(prompt), node_id)
+                    if ct:
+                        return ct
             except Exception:
                 pass
     except Exception:
@@ -96,6 +133,7 @@ def build_flamegraph(prompt_id: Optional[str] = None,
     # Filter to node_done / node_error events with a non-zero elapsed_ms
     rows: List[Dict[str, Any]] = []
     last_prompt_id: Optional[str] = None
+    graphs: Dict[Any, Optional[Dict[str, Any]]] = {}
     for ev in events:
         etype = ev.get("type")
         if etype not in ("node_done", "node_error"):
@@ -106,9 +144,11 @@ def build_flamegraph(prompt_id: Optional[str] = None,
         if prompt_id and pid and pid != prompt_id:
             continue
         node_id = ev.get("node_id")
+        if pid not in graphs:                          # one prompt lookup per prompt, not per row
+            graphs[pid] = _prompt_graph(pid)
         rows.append({
             "node_id":       node_id,
-            "node_class":    _resolve_node_class(node_id),
+            "node_class":    _resolve_node_class(node_id, pid, graphs[pid]),
             "elapsed_ms":    float(ev.get("elapsed_ms") or 0.0),
             "cpu_ms":        float(ev.get("cpu_ms") or 0.0),
             "vram_delta_mb": float(ev.get("vram_delta_mb") or 0.0),

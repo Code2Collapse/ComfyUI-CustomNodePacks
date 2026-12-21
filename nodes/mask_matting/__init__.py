@@ -150,6 +150,14 @@ except Exception as _anc_exc:  # noqa: BLE001
     import logging as _lg
     _lg.getLogger("MEC.MaskMatting").warning("[MEC] track health route not registered: %s", _anc_exc)
 
+# L9.602: GET /c2c/maskops/colour_parts (the colour band matte's part chips; local UI only; guarded likewise)
+try:
+    from ._colour_band import register_routes as _reg_cparts
+    _reg_cparts()
+except Exception as _cp_exc:  # noqa: BLE001
+    import logging as _lg
+    _lg.getLogger("MEC.MaskMatting").warning("[MEC] colour parts route not registered: %s", _cp_exc)
+
 # 1-frame Sapiens2 visual part preview route: POST /c2c/mask_matting/sapiens_preview
 try:
     from ._parts_sapiens2 import register_routes as _reg_sap

@@ -169,7 +169,7 @@ const SEGMENTER_MODES = {
 
 /** L9.429: _visibility.TOGGLES switches outside the fixed trigger list below; changing one refreshes the model lists /
  *  status here like any other trigger (the folding itself is mask_visibility.js's, which watches them - L9.443). */
-const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam", "interface_band_px"];
+const TOGGLE_SWITCHES = ["sam_box_crop", "band_fusion", "refine_mode", "exclude_text", "finish_mode", "temporal_smooth", "pre_grade_mode", "fg_decontam", "interface_band_px", "colour_band_matte"];
 
 // Map the user-facing segmenter / matter name to its folder_paths key.
 // Mirrors *.MODELS_KEY on the Python side.
@@ -1571,10 +1571,141 @@ function openMaskOpsWindow(node, initialStep = null) {
         subjectPresetRow,
         mkToggle("Hard Edge Band (2px ONYX)", "hard_edge_band"),
         (() => {
+            const wrap = document.createElement("div");
+            wrap.style.cssText = "display:flex; flex-direction:column; gap:6px;";
             const row = mkToggle("Colour band (experimental)", "colour_band_matte");
             if (row) row.title = "ONYX only. Uses each part's mean colour inside the tracked edge band to recover motion-blur alpha: C = a·F + (1−a)·B. "
                 + "Synthetic motion blur: edge error −10…35 %. On shots where skin touches beads or similar-coloured parts it can speckle the edge, so it stays OFF by default. A/B it on your shot.";
-            return row;
+            if (row) wrap.appendChild(row);
+
+            // L9.602: Global band strength + per-part colour-cluster chips
+            const partsBox = document.createElement("div");
+            partsBox.style.cssText = "display:flex; flex-direction:column; gap:5px; padding:6px 8px; border-radius:6px; background:#0b0816; border:1px solid #2b1f4a;";
+            const strengthRow = mkSlider("Band Strength", "colour_band_strength", 0, 1, 0.05);
+            if (strengthRow) partsBox.appendChild(strengthRow);
+
+            const hdr = document.createElement("div");
+            hdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:6px; font:600 10px/1 system-ui,sans-serif; color:#9d90c4; text-transform:uppercase; letter-spacing:.08em;";
+            const titleEl = document.createElement("span");
+            titleEl.textContent = "Edge Colour Parts";
+            const btnGrp = document.createElement("div");
+            btnGrp.style.cssText = "display:flex; gap:4px;";
+            const mkSmallBtn = (txt, fn) => {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.textContent = txt;
+                b.style.cssText = "height:19px; padding:0 6px; border-radius:4px; border:1px solid #35255c; background:#150f29; color:#d8ccf5; font:600 9.5px/1 system-ui,sans-serif; cursor:pointer;";
+                b.onclick = fn;
+                return b;
+            };
+            const chipsHost = document.createElement("div");
+            chipsHost.style.cssText = "display:flex; flex-direction:column; gap:4px;";
+
+            let lastParts = [];
+            const writePartsWidget = () => {
+                const w = getW("colour_parts");
+                if (!w) return;
+                const payload = lastParts.length
+                    ? JSON.stringify({ parts: lastParts.map((p) => ({ id: p.id, enabled: Boolean(p.enabled), strength: Number(p.strength ?? 1) })) })
+                    : "";
+                w.value = payload;
+                try { w.callback?.(payload, app.canvas, node); } catch (_e) { /* ignore */ }
+                node.setDirtyCanvas?.(true, true);
+            };
+
+            const renderParts = (parts, note) => {
+                chipsHost.textContent = "";
+                if (!parts || !parts.length) {
+                    const empty = document.createElement("div");
+                    empty.style.cssText = "font:10.5px/1.35 system-ui,sans-serif; color:#887bb0;";
+                    empty.textContent = note || "Run once with Colour band ON to detect edge colour clusters (skin, hair, beads…).";
+                    chipsHost.appendChild(empty);
+                    return;
+                }
+                for (const p of parts) {
+                    const item = document.createElement("div");
+                    item.style.cssText = "display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:5px; background:#120d22; border:1px solid #2b2049;";
+                    const [r, g, b] = Array.isArray(p.mean_rgb) ? p.mean_rgb : [0.6, 0.4, 0.9];
+                    const rgb = `rgb(${Math.round(Math.max(0, Math.min(1, r)) * 255)},${Math.round(Math.max(0, Math.min(1, g)) * 255)},${Math.round(Math.max(0, Math.min(1, b)) * 255)})`;
+                    const tog = document.createElement("button");
+                    tog.type = "button";
+                    const paintTog = () => {
+                        tog.style.cssText = `display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 7px; border-radius:4px; cursor:pointer; font:600 10px/1 ui-monospace,monospace; `
+                            + (p.enabled
+                                ? "border:1px solid #a855f7; background:rgba(155,92,255,.26); color:#f4ecff;"
+                                : "border:1px solid #2c2146; background:#0c0916; color:#776a9c; opacity:.7;");
+                    };
+                    const sw = document.createElement("span");
+                    sw.style.cssText = `width:9px; height:9px; border-radius:50%; background:${rgb}; border:1px solid rgba(255,255,255,.35); flex:none;`;
+                    const lbl = document.createElement("span");
+                    const pct = Math.round((Number(p.area_frac) || 0) * 100);
+                    lbl.textContent = `${p.label || `part ${p.id}`} ${pct}%`;
+                    tog.append(sw, lbl);
+                    paintTog();
+                    tog.onclick = () => { p.enabled = !p.enabled; paintTog(); writePartsWidget(); };
+
+                    const rng = document.createElement("input");
+                    rng.type = "range"; rng.min = "0"; rng.max = "1"; rng.step = "0.05";
+                    rng.value = String(p.strength ?? 1);
+                    rng.style.cssText = "flex:1 1 60px; accent-color:#9b5cff; cursor:pointer;";
+                    const valEl = document.createElement("span");
+                    valEl.style.cssText = "min-width:28px; text-align:right; font:600 10px/1 ui-monospace,monospace; color:#c8bce8;";
+                    valEl.textContent = Number(p.strength ?? 1).toFixed(2);
+                    rng.oninput = () => {
+                        p.strength = Number(rng.value);
+                        valEl.textContent = p.strength.toFixed(2);
+                        writePartsWidget();
+                    };
+                    item.append(tog, rng, valEl);
+                    chipsHost.appendChild(item);
+                }
+            };
+
+            const loadParts = async () => {
+                if (node?.id == null) return;
+                try {
+                    const resp = await api.fetchApi(`/c2c/maskops/colour_parts?id=${encodeURIComponent(String(node.id))}`);
+                    if (!resp.ok) {
+                        lastParts = [];
+                        renderParts([], resp.status === 404 ? "Run once with Colour band ON to inspect edge colour parts." : `Unavailable (HTTP ${resp.status}).`);
+                        return;
+                    }
+                    const data = await resp.json();
+                    lastParts = Array.isArray(data?.parts) ? data.parts.map((x) => ({ ...x })) : [];
+                    renderParts(lastParts, data?.parts_note);
+                } catch (_e) { /* offline */ }
+            };
+
+            btnGrp.append(
+                mkSmallBtn("↻ Refresh", loadParts),
+                mkSmallBtn("Reset", () => {
+                    for (const p of lastParts) { p.enabled = true; p.strength = 1.0; }
+                    renderParts(lastParts);
+                    const w = getW("colour_parts");
+                    if (w) { w.value = ""; try { w.callback?.("", app.canvas, node); } catch (_e) { /* */ } }
+                    node.setDirtyCanvas?.(true, true);
+                }),
+            );
+            hdr.append(titleEl, btnGrp);
+            partsBox.append(hdr, chipsHost);
+            wrap.appendChild(partsBox);
+
+            const syncPartsVis = () => {
+                const on = Boolean(getW("colour_band_matte")?.value);
+                partsBox.hidden = !on;
+                if (on && !lastParts.length) loadParts();
+            };
+            row?.querySelector?.("input")?.addEventListener("change", syncPartsVis);
+            const onExec = (ev) => {
+                if (!wrap.isConnected) { api.removeEventListener?.("executed", onExec); return; }
+                const nid = ev?.detail?.display_node ?? ev?.detail?.node;
+                if (nid != null && String(nid) === String(node?.id) && Boolean(getW("colour_band_matte")?.value)) {
+                    loadParts();
+                }
+            };
+            api.addEventListener("executed", onExec);
+            syncPartsVis();
+            return wrap;
         })(),
         mkToggle("Temporal Stabilise", "temporal_stabilise"),
         mkToggle("Frame Diagnostics", "enable_diagnose"),

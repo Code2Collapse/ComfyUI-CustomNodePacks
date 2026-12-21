@@ -1884,6 +1884,7 @@ def run_onyx_pipeline(
     sapiens_pre_matte: Optional[Dict[str, Any]] = None,
     hard_edge_band: bool = False,
     colour_band_matte: bool = False,
+    colour_band_opts: Optional[Dict[str, Any]] = None,
 ) -> OnyxResult:
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
@@ -1918,7 +1919,9 @@ def run_onyx_pipeline(
             _sc.fingerprint(external_trimap), "mb" if motion_blur_band else "",
             f"injected:{id(matter_instance)}" if matter_instance is not None else "",
             *(["hard_edge_band"] if hard_edge_band else []),
-            *(["colour_band_matte"] if colour_band_matte else []))
+            *(["colour_band_matte"] if colour_band_matte else []),
+            *([f"colour_band_opts:{_colour_opts_key(colour_band_opts)}"]          # L9.602: only when not default
+              if colour_band_matte and _colour_opts_key(colour_band_opts) else []))
         cached_edge = stage_cache.get(edge_key)
         if cached_edge is not None:
             pipeline_info.update(cached_edge["info"])
@@ -1937,7 +1940,7 @@ def run_onyx_pipeline(
                 temporal_stabilise=temporal_stabilise, post_refine=post_refine, matter_instance=matter_instance,
                 external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
                 motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band,
-                colour_band_matte=colour_band_matte)
+                colour_band_matte=colour_band_matte, colour_band_opts=colour_band_opts)
             alpha_o, qc = seed_fidelity_gate(alpha_o, scene, cached_track.get("gate"), band_px(H, W, band_scale))
             if qc:
                 edge_info["qc"] = qc
@@ -2129,7 +2132,7 @@ def run_onyx_pipeline(
         post_refine=post_refine, matter_instance=matter_instance,
         external_trimap=external_trimap, refine_radius=refine_radius, refine_iterations=refine_iterations,
                 motion_blur_band=motion_blur_band, hard_edge_band=hard_edge_band,
-                colour_band_matte=colour_band_matte, progress=prog)
+                colour_band_matte=colour_band_matte, colour_band_opts=colour_band_opts, progress=prog)
     alpha_o, qc = seed_fidelity_gate(alpha_o, scene, gate_masks, band_px(H, W, band_scale))
     if qc:
         edge_info["qc"] = qc
@@ -2153,6 +2156,17 @@ def run_onyx_pipeline(
                         pipeline_info, object_order=object_order, cut_mask=cut_union)
 
 
+def _colour_opts_key(opts: Optional[Dict[str, Any]]) -> str:
+    """L9.602: the colour-band options as a stage-cache key part; "" at the defaults (keys unchanged)."""
+    if not opts:
+        return ""
+    parts = {int(k): float(v) for k, v in (opts.get("parts") or {}).items() if float(v) != 1.0}
+    st = float(opts.get("strength", 1.0))
+    if not parts and st == 1.0:
+        return ""
+    return f"s={st!r};" + ",".join(f"{k}:{v!r}" for k, v in sorted(parts.items()))
+
+
 def _scene_key(scene: SceneSpec) -> List[Any]:
     """Everything of a scene the tracker reads, as plain data (a stage-cache key part)."""
     return [
@@ -2167,7 +2181,8 @@ def _scene_key(scene: SceneSpec) -> List[Any]:
 def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, device, precision, attention, offload,
                auto_download, band_scale, matte_tile, temporal_stabilise, post_refine, matter_instance,
                external_trimap=None, refine_radius=8, refine_iterations=5, motion_blur_band=False,
-               hard_edge_band=False, colour_band_matte=False, progress: Optional[_Progress] = None):
+               hard_edge_band=False, colour_band_matte=False, progress: Optional[_Progress] = None,
+               colour_band_opts: Optional[Dict[str, Any]] = None):
     """The edge stage: per-object trimaps, the matter (tiled), temporal stabilising. Returns (alpha_o, trimaps,
     info); info carries the model-free matter note when the chosen matter is not installed. ``progress`` (L9.562):
     the node's progress bar, one step per stage and per matted object-frame; each stage logs its time."""
@@ -2238,8 +2253,11 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
     progress.step()
     if colour_band_matte:                             # L9.550 (experimental, opt-in): band alpha from local colours
         from ._colour_band import colour_band_matte as _cbm
+        _cbo = colour_band_opts or {}                 # L9.602: per-part gains + band strength (None = as before)
         alpha_o, info["colour_band_matte"] = _cbm(img_bhwc, alpha_o, trimaps, COLOUR_BAND_MAX_RADIUS,
-                                                    motion=frame_motion_px(img_bhwc) if B > 1 else None)
+                                                    motion=frame_motion_px(img_bhwc) if B > 1 else None,
+                                                    parts=_cbo.get("parts"),
+                                                    strength=float(_cbo.get("strength", 1.0)))
         t0 = _stage_done("colour band", t0, f"{O} objects x {int(B)} frames")
         progress.step()
 

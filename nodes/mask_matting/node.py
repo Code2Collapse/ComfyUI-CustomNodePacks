@@ -381,6 +381,56 @@ def _run_window(sel, frames):
     return _picks.frame_range(sel, int(frames))
 
 
+def _onyx_reads_same_seed(pipeline, backend, external_mask, image, frame_annotation, picks="", anchors="",
+                          scene_prompts=""):
+    """L9.547 S9 / L9.585: True when propagate_mode would track external_mask for nothing - ONYX (native backend,
+    legacy prompts: no picks / anchors / scene_prompts) seeds its tracker from external_mask[frame_annotation] only
+    (_onyx_pipeline.legacy_to_scene mask:"input"), and the propagate seed IS that frame. When the paint sits on
+    another frame the propagated mask is what puts a seed on frame_annotation, so it still runs."""
+    if str(pipeline).strip().lower() != "onyx" or str(backend) != _engines.NATIVE:
+        return False
+    if str(picks or "").strip() or str(anchors or "").strip() or str(scene_prompts or "").strip():
+        return False
+    if not isinstance(image, torch.Tensor) or image.ndim != 4:
+        return False
+    B = int(image.shape[0])
+    k, _why = _propagate.find_seed(external_mask, B, int(frame_annotation or 0))
+    return k is not None and int(k) == max(0, min(B - 1, int(frame_annotation or 0)))
+
+
+#: L9.586 exclude_text runaway guard (pass 2, subtract only): the owner's P0CUT thresholds (_onyx_pipeline CUT_GROW_MAX
+#: / CUT_FRAME_MAX, ported from FrameMaskEditor's runaway-area guard). A protect frame larger than K x its seed-frame
+#: area, or covering FRAME_MAX of the frame, is a tracker leak and is not subtracted; a seed frame that already covers
+#: FRAME_MAX of the frame skips the whole pass (the text grabbed the scene, not a hand).
+PROTECT_GUARD_K = 3.5
+PROTECT_GUARD_FRAME_MAX = 0.5
+
+
+def _protect_runaway_guard(excl, seed_frame):
+    """L9.586: (excl with runaway frames emptied, guard info, skip_pass). ``excl`` = the 0/1 protect mask (B, H, W)."""
+    B, H, W = int(excl.shape[0]), int(excl.shape[-2]), int(excl.shape[-1])
+    frame_px = float(H * W)
+    s = max(0, min(B - 1, int(seed_frame)))
+    areas = [float(v) for v in (excl >= 0.5).flatten(1).sum(1).tolist()]
+    seed_px = areas[s]
+    info = {"k": PROTECT_GUARD_K, "frame_max": PROTECT_GUARD_FRAME_MAX, "seed_frame": s, "seed_px": int(seed_px),
+            "rejected_frames": [], "skipped": False}
+    if seed_px >= PROTECT_GUARD_FRAME_MAX * frame_px:
+        info["skipped"] = True
+        info["reason"] = f"the seed frame's protect mask covers {seed_px / frame_px * 100:.0f}% of the frame"
+        return excl, info, True
+    out = excl
+    for t, a in enumerate(areas):
+        if t == s or a < 1.0:
+            continue
+        if (seed_px > 0 and a > PROTECT_GUARD_K * seed_px) or a >= PROTECT_GUARD_FRAME_MAX * frame_px:
+            if out is excl:
+                out = excl.clone()
+            out[t] = 0.0
+            info["rejected_frames"].append(t)
+    return out, info, False
+
+
 def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5):
     """Append binary_mask (alpha >= edge_threshold) and apply output_mode. "soft" / "both": the first 19 outputs
     are untouched; "hard": alpha becomes the binary mask as well."""
@@ -457,7 +507,16 @@ def _hard_rebinarise(out, four, edge_threshold=0.5):
     alpha pixels with 0.001 < a < 0.999 on a 5-frame clip). Re-threshold at edge_threshold, the rule pass 4 uses
     (_four_step.finish). Any other finish_mode, or both already strict 0 / 1 = ``out`` itself (bit-identical)."""
     if str(four.get("finish_mode") or "auto") != "hard_binary":
-        return out
+        if str(four.get("edge_mode") or "soft") != "hard":
+            return out
+        # L9.590: edge_mode = hard promises an alpha (1) with no partial values, but refine_mode / temporal_smooth /
+        # S3 / S2 / the part cut run after pass 1's edge treatment; re-cut alpha with the same rule (_vfx.edge_treatment)
+        t = out[1] if len(out) > 1 else None
+        if not (isinstance(t, torch.Tensor) and t.is_floating_point()) or bool(((t == 0) | (t == 1)).all()):
+            return out
+        new = list(out)
+        new[1] = _vfx.edge_treatment(t, "hard", threshold=float(edge_threshold))
+        return tuple(new)
     new = list(out)
     changed = False
     for i in (0, 1):
@@ -717,6 +776,19 @@ def _with_info_key(out, key, value):
     out = list(out)
     out[7] = json.dumps(info, default=str)
     return tuple(out)
+
+
+def _remember_colour_parts(unique_id, out) -> None:
+    """L9.602: keep info.onyx.colour_band_matte (the parts) of this run for GET /c2c/maskops/colour_parts."""
+    try:
+        if unique_id is None or len(out) < 8 or not isinstance(out[7], str):
+            return
+        rep = ((json.loads(out[7]) or {}).get("onyx") or {}).get("colour_band_matte")
+        if isinstance(rep, dict):
+            from . import _colour_band
+            _colour_band.remember(unique_id, rep)
+    except Exception as exc:  # noqa: BLE001 - the chips record never fails a run
+        logger.debug("[MaskOps] colour parts not recorded: %s", exc)
 
 
 def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None):
@@ -1145,6 +1217,12 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
             if mat:
                 notes.append(f"output 0 (mask) is the tracker's coarse mask; {', '.join(mat)} shape alpha (output 1) "
                              "and binary_mask, not mask. Wire alpha or binary_mask to see the matte.")
+        _cp_set = [n for n, v in (("colour_parts", str(L.get("colour_parts") or "").strip()),
+                                  ("colour_band_strength", float(1.0 if L.get("colour_band_strength") is None
+                                                                 else L.get("colour_band_strength")) != 1.0)) if v]
+        if _cp_set and not (onyx and bool(L.get("colour_band_matte"))):          # L9.602
+            notes.append(f"{', '.join(_cp_set)} not used: they shape the colour band matte, which runs with "
+                         "colour_band_matte on and pipeline = onyx.")
         sf = int(L.get("start_frame") or 0)
         if B > 1 and sf >= B:
             notes.append(f"start_frame {sf} is past the last frame ({B - 1}): it is clamped to frame {B - 1}, so a "
@@ -1240,6 +1318,9 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
+#: L9.602 (owner 2026-12-17): per-part colour-cluster control + band strength of the colour band matte (appended last)
+COLOUR_PARTS_NAMES = ("colour_parts", "colour_band_strength")
+
 APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
                       "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
                      "bidirectional_merge",                                                        # + L9.462
@@ -1249,7 +1330,9 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
                       + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
                       + ("hard_edge_band", "colour_band_matte") \
-                      + _parts_sapiens2.ALL_NAMES   # + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + _parts_sapiens2.ALL_NAMES \
+                      + ("sapiens_pipeline", "sapiens_op") \
+                      + COLOUR_PARTS_NAMES   # + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1796,6 +1879,22 @@ class MaskOpsMEC:
                 **_parts_sapiens2.geometry_inputs(),
                 # 2026-12-17: Sapiens2 + SAM 3.1 combined pipeline mode (appended last; post_filter = as before)
                 **_parts_sapiens2.pipeline_inputs(),
+                # L9.602 (2026-12-17): appended last; "" / 1.0 = exactly as before. Read only with colour_band_matte
+                # on (pipeline onyx); _visibility.py folds them otherwise.
+                "colour_parts": ("STRING", {
+                    "default": "",
+                    "tooltip": "Colour band matte, per part: JSON {\"parts\": [{\"id\": 0, \"enabled\": true, "
+                               "\"strength\": 1.0}, ...]} with the part ids a run reports (info.onyx."
+                               "colour_band_matte.parts: skin / part N with their mean colour). A disabled part "
+                               "(or strength 0) keeps the matter's alpha on its edges; unlisted parts stay at full "
+                               "strength. Empty = every part at full strength (as before).",
+                }),
+                "colour_band_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Colour band matte: how much of the colour solve replaces the matter's alpha in the "
+                               "band, everywhere (times each part's strength). 1 = as before, 0 = the matter's "
+                               "alpha (same as colour_band_matte off).",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1916,15 +2015,26 @@ class MaskOpsMEC:
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
                 cryptomatte_path="", geometry_layers="off", geometry_model="0.4b",
-                sapiens_pipeline="post_filter", sapiens_op="keep_only"):
+                sapiens_pipeline="post_filter", sapiens_op="keep_only",
+                colour_parts="", colour_band_strength=1.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
+        # L9.611: cv2.grabCut (model-free segmenter / tracker / matte fallbacks) seeds its colour GMMs by k-means on
+        # OpenCV's thread-local theRNG(), which no one reset: each run continued the previous run's random stream, so
+        # the same inputs gave a different mask / alpha on every run in one process. Reset it to OpenCV's own initial
+        # state (RNG(0) == the fresh-thread state 0xffffffff), so every run equals a first run in a fresh process.
+        try:
+            import cv2 as _cv2_rng
+            _cv2_rng.setRNGSeed(0)
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
-            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op")  # L9.560: read only by the finishing pass
+            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op") \
+            + COLOUR_PARTS_NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call
         _sap_pipe = str(sapiens_pipeline or "post_filter").strip().lower()
         if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
             _sap_pipe = "post_filter"
@@ -1951,11 +2061,28 @@ class MaskOpsMEC:
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         self._hard_edge = bool(hard_edge_band)                               # read by the ONYX call (L9.547 carry)
         self._colour_band = bool(colour_band_matte)                          # read by the ONYX call (L9.550)
+        # L9.602: per-part gains + band strength, parsed before the run (bad JSON fails here, naming the input);
+        # None = the defaults (the solve exactly as before)
+        self._colour_opts = None
+        if self._colour_band:
+            from ._colour_band import parse_parts as _cb_parse
+            _cb_parts = _cb_parse(colour_parts, "colour_parts")
+            _cb_str = float(1.0 if colour_band_strength is None else colour_band_strength)
+            if not 0.0 <= _cb_str <= 1.0:
+                raise ValueError(f"colour_band_strength must be from 0 to 1 (got {_cb_str}); 1 = as before.")
+            if _cb_parts is not None or _cb_str != 1.0:
+                self._colour_opts = {"parts": _cb_parts, "strength": _cb_str}
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
         _prop_info = None                             # L9.536: "off" never enters (bit-identical outputs)
-        if str(propagate_mode or "off") != "off" and external_mask is not None:
+        if (str(propagate_mode or "off") != "off" and external_mask is not None
+                and _onyx_reads_same_seed(pipeline, backend, external_mask, image, frame_annotation, picks, anchors,
+                                          scene_prompts)):
+            # L9.547 S9 / L9.585: ONYX seeds its own tracker from external_mask[frame_annotation] only (legacy prompt
+            # mask:"input") - the propagated frames were never read; skip the duplicate track and say so
+            _prop_info = {"mode": str(propagate_mode), "skipped": "onyx_tracks_from_seed"}
+        elif str(propagate_mode or "off") != "off" and external_mask is not None:
             _prop, _prop_info = _propagate.propagate(
                 image, external_mask, str(propagate_mode), int(frame_annotation or 0),
                 dict(segmenter=segmenter, model=model, precision=precision, attention=attention, offload=offload,
@@ -2105,13 +2232,23 @@ class MaskOpsMEC:
                     kw["segmenter"] = "none"
                     kw["picks"] = ""
                     kw["pipeline"] = "cascade (legacy)"
+        _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
+        image_run = image                                 # L9.547 S1 / L9.585: what every post-pass reads
+        self._run_rng = None
         try:
             out = self._execute_main(**kw)
+            if (_plate_run is not image and isinstance(out[1], torch.Tensor)
+                    and int(out[1].shape[0]) == int(_plate_run.shape[0])):
+                # a picks preview range rendered [start, stop): refine / smooth / protect / fg_decontam read those
+                # frames (they raised, or paired frame t with clip frame t, on the whole clip)
+                image_run = _plate_run
+                _rs = _run_window(_picks.parse(picks), int(image.shape[0]))
+                self._run_rng = (int(_rs[0]), int(_rs[1]))
             if str(refine_mode or "off") != "off":      # L9.530 a: "off" never enters (bit-identical outputs)
                 fac = _refine_matter_factory(precision=precision, attention=attention, offload=offload,
                                              auto_download=auto_download, matter_model=matter_model)
                 out = _temporal_refine.apply_to_outputs(
-                    out, image, str(refine_mode), int(trimap_band_px), fac,
+                    out, image_run, str(refine_mode), int(trimap_band_px), fac,
                     premultiply=bool(premultiply), split_masks=bool(split_masks),
                     edge_band_radius=int(edge_band_radius),
                     matte_kwargs=(_vitmatte_tile_kwargs(matte_tile, matte_overlap, matte_tile_batch,
@@ -2119,7 +2256,7 @@ class MaskOpsMEC:
                                   if str(refine_mode) == "trimap_vitmatte" else None))
             if str(temporal_smooth or "off") != "off":  # L9.530 b: "off" never enters (bit-identical outputs)
                 out = _temporal_smooth.apply_to_outputs(
-                    out, image, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
+                    out, image_run, str(temporal_smooth), float(smooth_strength), premultiply=bool(premultiply),
                     split_masks=bool(split_masks), edge_band_radius=int(edge_band_radius))
         except BaseException as exc:
             # L9.535 / L9.547: the graded copy never outlives a run that fails (pass 1, refine or smooth)
@@ -2133,12 +2270,18 @@ class MaskOpsMEC:
                                  "Mask + Matting window.") from exc
             raise
         self._protect_pair = None                                                # L9.536: (target alpha, protect)
+        self._run_image = image_run                       # L9.585: read by _protect_pass (S1 range, S6 rebuild)
+        self._run_rebuild = dict(premultiply=premultiply, despill=despill, despill_strength=despill_strength,
+                                 preserve_skin=preserve_skin, lightwrap_strength=lightwrap_strength,
+                                 lightwrap_radius=lightwrap_radius, split_masks=split_masks,
+                                 edge_band_radius=edge_band_radius)
         try:
             out = self._protect_pass(out, kw, four)                              # pass 2 (skipped at defaults)
         finally:
             self._pre_graded = None                                              # L9.535: never outlives the run
             self._pre_grade_sig = None
-        _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
+            self._run_rng = self._run_image = self._run_rebuild = None
+        four = dict(four, edge_mode=edge_mode)            # L9.590: read by _hard_rebinarise
         _parts = dict(part_layers=("off" if _sap_pipe != "post_filter" else part_layers),
                       part_select=part_select, part_apply=part_apply,     # L9.560
                       cryptomatte_path=cryptomatte_path, auto_download=auto_download,
@@ -2157,7 +2300,7 @@ class MaskOpsMEC:
         _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
         _start = _run_window(_sel, _clip_n)[0] if _sel is not None else 0
         out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n)
-        out, clean_fg = _fg_decontam.append_output(out, image, str(fg_decontam), float(fg_despill_strength))
+        out, clean_fg = _fg_decontam.append_output(out, image_run, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
             _pg_info["applies_to"] = []
@@ -2206,6 +2349,8 @@ class MaskOpsMEC:
             _cut_out = torch.zeros_like(_a[:1], dtype=torch.float32) if _a is not None else torch.zeros(1, 64, 64, dtype=torch.float32)
         if _sap_pipe_info is not None:
             out = _with_info_key(out, "sapiens_pipeline", _sap_pipe_info)
+        if self._colour_band:                         # L9.602: GET /c2c/maskops/colour_parts (Neon's chips)
+            _remember_colour_parts(unique_id, out)
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
                              part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float())
 
@@ -2242,10 +2387,26 @@ class MaskOpsMEC:
         if not isinstance(target_a, torch.Tensor):
             return tuple(raw)
         B, H, W = target_a.shape[0], target_a.shape[-2], target_a.shape[-1]
+        # L9.547 S1 / L9.585: a picks preview range rendered [s0, s1) of the clip: the protect run and a wired per-frame
+        # exclude_mask are cut to it (start_frame / end_frame / frame_annotation shifted by -s0)
+        Bf = int(kw["image"].shape[0]) if isinstance(kw.get("image"), torch.Tensor) else int(B)
+        rng = getattr(self, "_run_rng", None)
+        s0, s1 = rng if (rng is not None and Bf != int(B) and rng[1] - rng[0] == int(B)) else (0, Bf)
+        saved_pg = getattr(self, "_pre_graded", None)
+        seed_frame = 0
         if wired is not None:
-            src, how = wired, "exclude_mask (wired)"
+            src, how = _picks.slice_frames(wired, s0, s1, Bf), "exclude_mask (wired)"
         else:
             k2 = dict(kw)
+            if (s0, s1) != (0, Bf):
+                for name in ("image", "external_mask", "external_trimap", "holdout_mask", "core_mask"):
+                    k2[name] = _picks.slice_frames(k2.get(name), s0, s1, Bf)
+                k2["start_frame"] = max(0, int(k2.get("start_frame") or 0) - s0)
+                if int(k2.get("end_frame") if k2.get("end_frame") is not None else -1) >= 0:
+                    k2["end_frame"] = max(0, int(k2["end_frame"]) - s0)
+                k2["frame_annotation"] = min(max(0, int(k2.get("frame_annotation") or 0) - s0), s1 - s0 - 1)
+                self._pre_graded = _picks.slice_frames(saved_pg, s0, s1, Bf)
+            seed_frame = int(k2.get("frame_annotation") or 0)
             k2.update(text_prompt=text, sec_text_prompt=text, positive_coords="", negative_coords="",
                       pos_points="", neg_points="", pos_bbox=None, neg_bbox=None, normal_bbox=None,
                       external_mask=None, external_trimap=None, holdout_mask=None, core_mask=None, picks="",
@@ -2262,19 +2423,54 @@ class MaskOpsMEC:
                                    f"cannot start from text (it needs a point or a box).") from exc
             finally:
                 self._w2 = saved
+                self._pre_graded = saved_pg
             idx = _four_step.parse_indices(four.get("exclude_indices"))
             src = _four_step.select_objects(ex[17] if len(ex) > 17 else None, ex[0], B, idx)
             how = f"text {text!r}" + (f" objects {idx}" if idx else "")
+        soft = bool(isinstance(src, torch.Tensor) and ((src > 0) & (src < 1)).any())
         excl = _four_step.prepare_exclusion(src, (H, W), B, four.get("exclude_threshold", 0.5),
                                             four.get("exclude_expand", 0), bool(four.get("exclude_fill_holes", True)))
         mode = str(four.get("exclude_mode") or "subtract")
+        ex_info = {"threshold_effective": soft, "threshold": float(four.get("exclude_threshold", 0.5))}
+        if wired is None and mode == "subtract":
+            # L9.586: a text-prompted protect track that runs away (grows over the subject / the frame) is not
+            # subtracted on those frames; a seed that is already huge skips the pass. Wired masks are the artist's.
+            excl, guard, skip = _protect_runaway_guard(excl, seed_frame)
+            ex_info["guard"] = guard
+            if skip or guard["rejected_frames"]:
+                msg = (f"pass 2 protect: runaway guard skipped {text!r} ({guard['reason']})" if skip else
+                       f"pass 2 protect: runaway guard rejected {text!r} on frames {guard['rejected_frames']} "
+                       f"(area > {PROTECT_GUARD_K} x seed frame {guard['seed_frame']} = {guard['seed_px']} px, or >= "
+                       f"{int(PROTECT_GUARD_FRAME_MAX * 100)}% of the frame)")
+                logger.warning("[MaskOps] %s", msg)
+                self._w2.setdefault("notes", []).append(msg)
+            if skip:
+                if len(raw) > 7 and isinstance(raw[7], str):
+                    raw[7] = _with_info_key(tuple(raw), "exclude", ex_info)[7]
+                return tuple(raw)
         self._protect_pair = (target_a, excl)                    # L9.536: interface band (pre-protect target)
         if isinstance(target_m, torch.Tensor) and tuple(target_m.shape[-2:]) == (H, W):
             raw[0] = _four_step.combine(target_m, excl.to(target_m.device), mode)
         raw[1] = _four_step.combine(target_a, excl.to(target_a.device), mode)
+        # L9.547 S6 / L9.585: preview / foreground / despill / bbox / edge masks / object planes follow the new alpha
+        # (they kept the pass-1 matte); the same builders S2 / S3 use (_rebuild_alpha_derived)
+        rb = getattr(self, "_run_rebuild", None)
+        img_run = getattr(self, "_run_image", None)
+        if rb is None:
+            rb = {k: kw.get(k) for k in ("premultiply", "despill", "despill_strength", "preserve_skin",
+                                         "lightwrap_strength", "lightwrap_radius", "split_masks", "edge_band_radius")
+                  if kw.get(k) is not None}
+        if img_run is None:
+            img_run = kw.get("image")
+        if isinstance(img_run, torch.Tensor) and img_run.ndim == 4 and int(img_run.shape[0]) != int(B) \
+                and (s0, s1) != (0, Bf):
+            img_run = _picks.slice_frames(img_run, s0, s1, Bf)
+        raw = list(_rebuild_alpha_derived(tuple(raw), target_a, img_run, rb))
         self._w2.setdefault("notes", []).append(
-            f"pass 2 protect: {mode} {how}, {float(excl.mean()) * 100:.1f}% of the frame (mask + alpha; preview "
-            f"and foreground keep the pass-1 matte)")
+            f"pass 2 protect: {mode} {how}, {float(excl.mean()) * 100:.1f}% of the frame (mask, alpha, preview "
+            f"and foreground)")
+        if len(raw) > 7 and isinstance(raw[7], str):        # L9.547 S6: exclude_threshold only acts on a soft mask
+            raw[7] = _with_info_key(tuple(raw), "exclude", ex_info)[7]
         return tuple(raw)
 
     def _execute_main(self, image, segmenter, matter, model, matter_model,
@@ -3012,6 +3208,7 @@ class MaskOpsMEC:
                     sapiens_pre_matte=getattr(self, "_sapiens_pre_matte", None),
                     hard_edge_band=bool(getattr(self, "_hard_edge", False)),
                     colour_band_matte=bool(getattr(self, "_colour_band", False)),
+                    colour_band_opts=getattr(self, "_colour_opts", None),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),

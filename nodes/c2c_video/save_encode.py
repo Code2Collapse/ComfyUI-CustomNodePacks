@@ -499,7 +499,9 @@ def write_proxy(images, fps: float, tag: str) -> dict | None:
     _, h, w, _ = images.shape
     scale = min(1.0, PROXY_MAX_LONG / float(max(h, w)))
     nw, nh = max(2, int(round(w * scale / 2)) * 2), max(2, int(round(h * scale / 2)) * 2)
-    container = av.open(os.path.join(out_dir, name), mode="w", format="mp4", options={"movflags": "+faststart"})
+    path = os.path.join(out_dir, name)
+    container = av.open(path, mode="w", format="mp4", options={"movflags": "+faststart"})
+    done = False
     try:
         stream = container.add_stream("libx264", rate=Fraction(float(fps or 24.0)).limit_denominator(1_000_000))
         stream.width, stream.height, stream.pix_fmt = nw, nh, "yuv420p"
@@ -521,10 +523,27 @@ def write_proxy(images, fps: float, tag: str) -> dict | None:
                     container.mux(packet)
         for packet in stream.encode(None):
             container.mux(packet)
+        done = True
     finally:
-        container.close()
+        try:
+            container.close()
+        finally:
+            if not done:                                # L9.584: a refused / stopped read leaves no partial proxy,
+                try:                                    # and retires nothing (the node's 2 newest stay)
+                    os.remove(path)
+                except OSError:
+                    pass
     retire(out_dir, prefix)
     return {"filename": name, "subfolder": sub, "type": "temp", "frames": n, "width": nw, "height": nh}
+
+
+def frames_carry_alpha(images, channels: str) -> bool:
+    """Whether encode_video treats the frames as having alpha (before the format's own support is asked): RGB never;
+    RGBA when there are 4 channels; auto when the alpha's max is above 0.001 - a NaN anywhere in alpha makes that max
+    NaN, so auto drops such an alpha (L9.584: the sanity guard uses this same rule)."""
+    if str(channels or "auto") == "RGB" or int(images.shape[-1]) < 4:
+        return False
+    return str(channels) == "RGBA" or bool(images[..., 3].max() > 0.001)
 
 
 def build_preview_from_saved(paths: list[str], spec: FormatSpec) -> dict:
@@ -1001,9 +1020,7 @@ def _encode_video(
         elif torch.is_tensor(images):                        # an opaque alpha the file can carry
             images = torch.cat([images[..., :3], torch.ones_like(images[..., :1])], dim=-1)
             c = 4
-    has_alpha = c >= 4 and (x.channels == "RGBA" or images[..., 3].max() > 0.001)
-    if x.channels == "RGB":
-        has_alpha = False                                    # the alpha the frames have is not written
+    has_alpha = frames_carry_alpha(images, x.channels)      # L9.584: the one rule, shared with the sanity guard
     alpha_out = has_alpha and spec.supports_alpha
     if has_alpha and not spec.supports_alpha:
         warnings.append("Alpha channel dropped — this format does not support transparency.")
