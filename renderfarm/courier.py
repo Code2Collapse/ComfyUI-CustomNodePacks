@@ -12,7 +12,8 @@ Two rewrite modes (per-backend, `url_loader_map` in backends.json):
 
 Inbound: `download_results` pulls any http(s) media URL from a job's outputs
 back into the local ComfyUI input folder (input/c2c_farm_results/<job_id>/) so the
-next node in the local graph can consume it.
+next node in the local graph can consume it. Every landed file is scrubbed of presigned-URL
+signing values first (renderfarm/redact.py, L9.578 r2).
 """
 
 from __future__ import annotations
@@ -138,14 +139,16 @@ def results_dir(job_id: str) -> str:
 
 def download_results(urls: list[str], job_id: str, storage=None) -> list[str]:
     """Pull output media URLs back into input/c2c_farm_results/<job_id>/."""
+    from .redact import land
     from .storage.base_storage import _http_download
     out = []
     dest = results_dir(job_id)
     for i, url in enumerate(urls):
         name = os.path.basename(url.split("?", 1)[0]) or f"result_{i}"
         local = os.path.join(dest, name)
+        # L9.578 r2: fetched into a private folder and scrubbed of presigned-URL values before it reaches input/
         if storage is not None:
-            out.append(storage.download(url, local))
+            out.append(land(local, lambda tmp, u=url: storage.download(u, tmp)))
         else:
-            out.append(_http_download(url, local))
+            out.append(land(local, lambda tmp, u=url: _http_download(u, tmp)))
     return out

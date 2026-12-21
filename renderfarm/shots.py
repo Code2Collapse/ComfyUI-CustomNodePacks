@@ -14,11 +14,18 @@ and recorded in <state_root>/<shot_id>/manifest.json. The shot itself (prompt, s
 route serves (core /view serves input/output/temp; /userdata refuses "__" users). shot.json stores the prompt BEFORE
 the courier ran: the courier (media upload + presigned URLs) runs again on every spool, so no signed URL is written.
 
-Resume re-scans the DISK, not the manifest alone: a frame counts as rendered only if its file really decodes
-(verify_output: Pillow / OpenImageIO / PyAV, structure checks without them; unknown formats are "unverifiable", never
-valid by size). Only the missing / broken frames are spooled again, grouped into chunks of at most chunk_size. Frames
-covered by a live (queued / running / paused / still being collected) chunk of this shot are not spooled twice; scan,
-live check and spool run under one per-shot lock, so two quick resumes cannot both spool the same frames.
+Resume re-scans the DISK. A file the farm stored has its sha256 + size in manifest.json ("hashes", recorded at
+collection time, after the presigned-URL scrub): it counts as rendered only if both still match (JPEG / uncompressed
+EXR have no checksum, so a decode cannot prove them intact). Any other file must really decode (verify_output:
+Pillow / OpenImageIO / PyAV, a strict second decode for JPEG, structure checks without the libraries; unknown formats
+are "unverifiable", never valid by size) and is reported as "unverified". Only the missing / broken frames are spooled
+again, grouped into chunks of at most chunk_size. Frames covered by a live (queued / running / paused / still being
+collected) chunk of this shot are not spooled twice: the live set is taken BEFORE the disk scan, and live check, scan
+and spool run under one per-shot lock (create holds it before the shot is visible), so two quick resumes, or a resume
+racing create, cannot spool the same frames twice.
+
+Collected files are scrubbed of presigned-URL signing values (renderfarm/redact.py) before they are renamed into the
+served frames folder: core SaveImage writes the post-courier prompt into every PNG.
 
 Shots are never re-dispatched automatically after a restart (same rule as the spooler's _reconcile_interrupted: a
 remote render may still be running and billed). The operator resumes them deliberately (POST /c2c/farm/resume).
@@ -27,6 +34,7 @@ remote render may still be running and billed). The operator resumes them delibe
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -37,6 +45,8 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+
+from .redact import scrub_file
 
 log = logging.getLogger("C2C.Farm.shots")
 
@@ -125,16 +135,68 @@ VERIFIABLE_EXTS = tuple(sorted(set(_CHECKS) | set(_SIZED_CHECKS)))
 
 
 # deep checks: each returns None (decoded / structure intact) or a reason. ImportError -> the caller falls back.
+PIL_TRUNCATED_ON = "unverifiable: Pillow LOAD_TRUNCATED_IMAGES is on"
+
+
 def _deep_pil(path: str) -> str | None:
-    from PIL import Image
+    """Full Pillow decode. Core node_helpers.pillow() switches ImageFile.LOAD_TRUNCATED_IMAGES on for the whole
+    process while it retries a bad image; with it on, Pillow accepts truncated files. So the decode only counts when
+    the switch was off before AND after it (waits up to ~1 s, then reports "unverifiable", which is not cached)."""
+    from PIL import Image, ImageFile
+    for _ in range(40):
+        if ImageFile.LOAD_TRUNCATED_IMAGES:
+            time.sleep(0.025)
+            continue
+        try:
+            with Image.open(path) as im:
+                im.load()                              # full decode; a truncated / corrupt stream raises
+                if getattr(im, "n_frames", 1) > 1:     # animated GIF / WebP: the last frame must decode too
+                    im.seek(im.n_frames - 1)
+                    im.load()
+        except Exception as exc:  # noqa: BLE001 - any decoder error = not a usable frame
+            if ImageFile.LOAD_TRUNCATED_IMAGES:
+                continue
+            return f"does not decode ({exc.__class__.__name__}: {str(exc)[:120]})"
+        if not ImageFile.LOAD_TRUNCATED_IMAGES:
+            return None
+    return f"{PIL_TRUNCATED_ON} (another node is retrying a bad image); check again later"
+
+
+def _deep_jpeg_strict(path: str) -> str | None:
+    """Second JPEG decode that sees libjpeg WARNINGS, which Pillow ignores ("Corrupt JPEG data: premature end of
+    data segment" for a cut file with an end marker appended, bad entropy data). PyAV (FFmpeg mjpeg with
+    err_detect=explode) raises on them; OpenImageIO reports them as an error. Each installed one runs; none
+    installed: None (Pillow's result stands). Measured on 40 random 200-byte corruptions: Pillow caught 21,
+    OpenImageIO 22, PyAV 40; no false alarm on baseline / progressive / optimized / 4:4:4 / gray / CMYK / restart
+    marker JPEGs. JPEG has no checksum: zeroed entropy data can still decode cleanly, which is why frames the farm
+    stored are checked by their manifest sha256 first (ShotManager.scan)."""
     try:
-        with Image.open(path) as im:
-            im.load()                              # full decode; a truncated / corrupt stream raises
-            if getattr(im, "n_frames", 1) > 1:     # animated GIF / WebP: the last frame must decode too
-                im.seek(im.n_frames - 1)
-                im.load()
-    except Exception as exc:  # noqa: BLE001 - any decoder error = not a usable frame
-        return f"does not decode ({exc.__class__.__name__}: {str(exc)[:120]})"
+        import av
+    except ImportError:
+        av = None
+    if av is not None:
+        try:
+            with av.open(path) as c:
+                s = c.streams.video[0]
+                s.codec_context.options = {"err_detect": "explode"}
+                if not list(c.decode(s)):
+                    return "corrupt JPEG data (no frame decoded)"
+        except Exception as exc:  # noqa: BLE001
+            return f"corrupt JPEG data ({exc.__class__.__name__}: {str(exc)[:120]})"
+    try:
+        import OpenImageIO as oiio
+    except ImportError:
+        return None
+    inp = oiio.ImageInput.open(path)
+    if inp is None:
+        return f"does not open ({(oiio.geterror() or 'OpenImageIO refused it')[:160]})"
+    try:
+        spec = inp.spec()
+        px = inp.read_image(0, 0, 0, spec.nchannels, "uint8")
+        if px is None or inp.has_error:
+            return f"corrupt JPEG data ({(inp.geterror() or oiio.geterror() or 'read failed')[:160]})"
+    finally:
+        inp.close()
     return None
 
 
@@ -344,9 +406,11 @@ def _deep_check(path: str, ext: str, size: int) -> tuple[bool, str]:
     if ext in _PIL_EXTS:
         try:
             err = _deep_pil(path)
-            return (False, err) if err else (True, "ok (decoded)")
         except ImportError:
             return False, "unverifiable: Pillow not installed"
+        if not err and ext in (".jpg", ".jpeg"):
+            err = _deep_jpeg_strict(path)
+        return (False, err) if err else (True, "ok (decoded)")
     if ext in _VIDEO_EXTS:
         try:
             err = _deep_video(path)
@@ -392,11 +456,50 @@ def verify_output(path: str) -> tuple[bool, str]:
         return False, f"unreadable ({exc.__class__.__name__})"
     err = _CHECKS[ext](head, tail) if ext in _CHECKS else _SIZED_CHECKS[ext](head, tail, size)
     res = (False, err) if err else _deep_check(path, ext, size)
+    if res[1].startswith(PIL_TRUNCATED_ON):        # a transient process state, not a property of the file
+        return res
     with _verify_lock:
         if len(_verify_cache) >= _VERIFY_CACHE_MAX:
             _verify_cache.clear()
         _verify_cache[key] = (size, st.st_mtime_ns, res[0], res[1])
     return res
+
+
+_hash_cache: dict[str, tuple[int, int, str]] = {}
+
+
+def file_sha256(path: str) -> str:
+    """sha256 hex of a file, cached per (path, size, mtime_ns) like verify_output."""
+    st = os.stat(path)
+    key = os.path.abspath(path)
+    with _verify_lock:
+        hit = _hash_cache.get(key)
+    if hit and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
+        return hit[2]
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    digest = h.hexdigest()
+    with _verify_lock:
+        if len(_hash_cache) >= _VERIFY_CACHE_MAX:
+            _hash_cache.clear()
+        _hash_cache[key] = (st.st_size, st.st_mtime_ns, digest)
+    return digest
+
+
+def check_recorded(path: str, rec: dict) -> tuple[bool, str]:
+    """A file the farm stored itself: valid only if size AND sha256 match what was recorded at collection time.
+    JPEG / uncompressed EXR / TIFF have no checksum, so a decode cannot prove they are intact; the hash can."""
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        return False, "missing"
+    if size != rec.get("size"):
+        return False, f"changed since the farm stored it (size {size}, manifest {rec.get('size')}): re-render"
+    if file_sha256(path) != rec.get("sha256"):
+        return False, "changed since the farm stored it (sha256 differs from the manifest): re-render"
+    return True, "ok (sha256 matches the manifest)"
 
 
 # ── chunk planning / prompt injection ─────────────────────────────────────────────────────────────────────────────
@@ -562,6 +665,7 @@ class ShotManager:
             m = {}
         m.setdefault("frames", {})
         m.setdefault("segments", [])
+        m.setdefault("hashes", {})         # r2: {rel path: {sha256, size}} recorded when the farm stored the file
         return m
 
     # ── public API ────────────────────────────────────────────────────
@@ -580,10 +684,10 @@ class ShotManager:
                     frame_last=frame_last, chunk_size=chunk_size, start_input=start_input, count_input=count_input,
                     prefix_input=prefix_input or "", project_name=project_name, priority=int(priority),
                     compute_profile=compute_profile)
-        with self._lock:
-            self._shots[shot.shot_id] = shot
-            self._save(shot)
-        with self._spool_lock(shot.shot_id):
+        with self._spool_lock(shot.shot_id):   # r2: lock BEFORE the shot is visible: a resume waits for this spool
+            with self._lock:
+                self._shots[shot.shot_id] = shot
+                self._save(shot)
             self._spool(shot, shot.frames)
         return shot
 
@@ -599,7 +703,10 @@ class ShotManager:
         return [self.status(i) for i in ids]
 
     def scan(self, shot_id: str) -> dict:
-        """Which frames are on disk and decode. {valid: [...], invalid: {frame: reason}, missing: [...]}"""
+        """Which frames are on disk and intact. {valid: [...], invalid: {frame: reason}, missing: [...],
+        unverified: {frame: reason}}. A file the farm stored (hash in the manifest) is valid only if its size and
+        sha256 still match (no decode needed). Any other file (no manifest hash, e.g. a shot stored before r2 or a
+        frame dropped in by hand) must decode (verify_output) and is listed under "unverified"."""
         shot = self._need(shot_id)
         d = self._dir(shot_id)
         man = self._read_manifest(shot_id)
@@ -607,7 +714,7 @@ class ShotManager:
         for seg in man["segments"]:
             for f in range(int(seg["first"]), int(seg["last"]) + 1):
                 seg_cover[f] = seg["path"]
-        valid, invalid, missing = [], {}, []
+        valid, invalid, missing, unverified = [], {}, [], {}
         fdir = os.path.join(d, "frames")
         for f in shot.frames:
             cands = []
@@ -618,20 +725,23 @@ class ShotManager:
                 stem = f"frame_{f:06d}"
                 cands += [os.path.join(fdir, n) for n in sorted(os.listdir(fdir))
                           if os.path.splitext(n)[0] == stem and not n.endswith(".part")]
-            reason = "missing"
+            reason, unver = "missing", None
             for p in dict.fromkeys(cands):
-                ok, why = verify_output(p)
+                rec = man["hashes"].get(os.path.relpath(p, d).replace(os.sep, "/"))
+                ok, why = check_recorded(p, rec) if rec else verify_output(p)
                 if ok:
-                    reason = None
+                    reason, unver = None, (None if rec else f"no farm hash; {why}")
                     break
                 reason = why
             if reason is None:
                 valid.append(f)
+                if unver:
+                    unverified[f] = unver
             else:
                 missing.append(f)
                 if reason != "missing":
                     invalid[f] = reason
-        return {"valid": valid, "invalid": invalid, "missing": missing}
+        return {"valid": valid, "invalid": invalid, "missing": missing, "unverified": unverified}
 
     def status(self, shot_id: str) -> dict:
         shot = self._need(shot_id)
@@ -645,6 +755,7 @@ class ShotManager:
         scan = self.scan(shot_id)
         out.update(chunks=chunks, frames_total=len(shot.frames), frames_done=len(scan["valid"]),
                    frames_missing=scan["missing"], frames_invalid={str(k): v for k, v in scan["invalid"].items()},
+                   frames_unverified={str(k): v for k, v in scan["unverified"].items()},
                    folder=self._dir(shot_id))
         return out
 
@@ -659,8 +770,11 @@ class ShotManager:
                     if c.get("status") == "paused" and self._qm.resume(c["job_id"]):
                         c["status"] = "queued"
                         unpaused.append(c["job_id"])
-            scan = self.scan(shot_id)
+            # r2: live FIRST, then the disk. A chunk that is live now and collected during the scan is excluded
+            # here; one that finished before this line is already on disk. (scan-then-live re-spooled a chunk that
+            # finished in between: neither on disk at the scan nor live at the check.)
             live = self._live_frames(shot)
+            scan = self.scan(shot_id)
             todo = [f for f in scan["missing"] if f not in live]
             jobs = self._spool(shot, todo) if todo else []
             with self._lock:   # from the chunk states NOW: chunks spooled above may already have finished
@@ -671,7 +785,8 @@ class ShotManager:
                 self._save(shot)
         return {"ok": True, "shot_id": shot_id, "unpaused": unpaused, "spooled_jobs": jobs,
                 "frames_spooled": todo, "frames_skipped": len(scan["valid"]),
-                "frames_live": sorted(live), "frames_invalid": {str(k): v for k, v in scan["invalid"].items()}}
+                "frames_live": sorted(live), "frames_invalid": {str(k): v for k, v in scan["invalid"].items()},
+                "frames_unverified": {str(k): v for k, v in scan["unverified"].items()}}
 
     def pause(self, shot_id: str) -> dict:
         shot = self._need(shot_id)
@@ -816,6 +931,7 @@ class ShotManager:
         else:
             raise RuntimeError(f"the backend returned {len(paths)} file(s) for {n} frame(s); expected {n} (one per "
                                f"frame) or 1 (a segment). Check that the count input really limits the frames.")
+        hashes = {}
         for src, rel in pairs:
             ok, why = verify_output(src)
             if not ok:
@@ -826,9 +942,19 @@ class ShotManager:
                 shutil.copyfileobj(fi, fo, 1 << 20)
                 fo.flush()
                 os.fsync(fo.fileno())           # the bytes are on disk before the name says the frame exists
+            # r2: no presigned-URL value reaches the served frames folder (SaveImage metadata), whatever adapter /
+            # queue manager delivered the source; then the hash of EXACTLY the stored bytes goes to the manifest
+            scrub_file(dst + ".part")
+            digest = file_sha256(dst + ".part")
+            hashes[rel.replace(os.sep, "/")] = {"sha256": digest, "size": os.path.getsize(dst + ".part")}
             os.replace(dst + ".part", dst)
+            st = os.stat(dst)                   # a rename keeps size + mtime: seed the cache, no second read
+            with _verify_lock:
+                _hash_cache.pop(os.path.abspath(dst + ".part"), None)
+                _hash_cache[os.path.abspath(dst)] = (st.st_size, st.st_mtime_ns, digest)
         with self._lock:
             man = self._read_manifest(shot.shot_id)
+            man["hashes"].update(hashes)
             if seg is None:
                 for i, (_src, rel) in enumerate(pairs):
                     man["frames"][str(first + i)] = rel.replace(os.sep, "/")

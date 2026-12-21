@@ -111,6 +111,23 @@ Get `prompt_json` from ComfyUI's **Save (API Format)** export. A bare `{"node_id
   extension such as `.safetensors`, `.gguf`, `.onnx`), and `checked`. With `dependency_check` on and a reachable
   backend: `ok`, `missing_classes`, `missing_values`, `unknown_inputs`, `missing_required_inputs`, and a `note` when the
   backend could not report its nodes or the job was reused (not checked again).
+- Fetched outputs land in `input/c2c_farm_results/<job_id>/`. Before a file reaches that folder (core `/view` serves
+  it), the values of presigned-URL signing parameters (`X-Amz-Signature`, `X-Amz-Credential`, SAS `sig` / `se` / `sv`,
+  `token`, ...) are replaced by `REDACTED...` inside its metadata: the backend's SaveImage writes the prompt it ran,
+  URLs included, into every PNG. The rest of the metadata (the workflow) is kept. Code: `renderfarm/redact.py`.
+
+### Shots: chunked renders and resume (POST `/c2c/farm/shot`, `/c2c/farm/resume`)
+
+A shot splits a frame range into chunk jobs and stores each frame in `input/c2c_farm_shots/<shot_id>/frames/`. When it
+stores a frame, the farm records the file's sha256 and size in the shot's `manifest.json` (kept in
+`user/__c2c_farm/shots/`, which no HTTP route serves). On resume and in the shot status:
+
+- a frame the farm stored counts as rendered only if its size and sha256 still match; a changed file is re-rendered,
+  even if it still decodes (JPEG and uncompressed EXR / TIFF have no checksum, so a decode cannot prove them intact);
+- any other file for a frame (dropped in by hand, or stored before this check existed) must decode and is listed in
+  `frames_unverified` with the reason. JPEGs are decoded twice: Pillow, then FFmpeg / OpenImageIO, which report
+  libjpeg's "Corrupt JPEG data" warnings;
+- frames of chunks that are still queued, running or being collected are never spooled twice.
 
 ### Common mistakes
 

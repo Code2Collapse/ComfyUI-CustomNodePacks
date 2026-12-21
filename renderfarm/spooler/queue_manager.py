@@ -341,6 +341,9 @@ class QueueManager:
                 s = st.get("status")
                 if s == "complete":
                     job.result_paths = adapter.get_result(job.remote_id) or []
+                    # L9.578 r2: any adapter's landed outputs lose presigned-URL values (SaveImage metadata)
+                    from ..redact import scrub_files
+                    scrub_files(job.result_paths)
                     self._done(job, "complete", None)
                     return
                 if s == "error":

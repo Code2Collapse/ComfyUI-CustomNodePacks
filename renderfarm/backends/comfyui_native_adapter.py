@@ -232,13 +232,19 @@ class ComfyUINativeAdapter(BackendAdapter):
                   "type": item.get("type", "output")}
         local = os.path.join(dest_dir, item["filename"])
         os.makedirs(os.path.dirname(local), exist_ok=True)
-        with requests.get(self._url("/view"), params=params, headers=self.headers,
-                          stream=True, timeout=(10, 600)) as r:
-            r.raise_for_status()
-            with open(local, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    fh.write(chunk)
-        return local
+
+        def fetch(tmp):
+            with requests.get(self._url("/view"), params=params, headers=self.headers,
+                              stream=True, timeout=(10, 600)) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=1 << 20):
+                        fh.write(chunk)
+
+        # L9.578 r2: the backend's SaveImage wrote the post-courier prompt (presigned URLs) into the file. Download
+        # into a private folder, redact the signing values, THEN move into input/ (which core /view serves).
+        from ..redact import land
+        return land(local, fetch)
 
     def _ensure_ws_tap(self):
         """Start the live progress/preview websocket tap (optional dep)."""
