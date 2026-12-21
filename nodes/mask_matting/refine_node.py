@@ -632,15 +632,17 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     transform is available) and unstable_alpha (share of semi-transparent pixels, 0.05..0.95 in either frame, whose
     value changed by more than 0.1).
 
-    L9.581 MatteQC: the same loop also measures, opacity-normalised and motion-compensated, iou_prev, hole_frac (new
-    holes only), area_jump, motion, soft_unstable, soft_flicker / flip_frac (out and back against both neighbours),
-    opacity and border / fade explanations per frame (see _mq_pair and the MATTEQC_* comment for the limits and the
-    score formula) and adds a clip-level ``matte_qc`` score/grade plus ``matte_qc_summary``. "SeC IoU" stand-in:
-    this node has no SeC / seed reference mask, so the frame-to-frame IoU of the a >= 0.5 masks (iou_prev) stands in
-    for MaskOpsMEC's info.qc.seed_iou; no model is called. Frames failing the MatteQC limits are listed under NEW keys
-    (failing_frames_all, failing_reasons_all, rerun_frames_mask_all, suggested_anchor_all); since calibration round 2
-    the L9.380 failures are NOT merged into them (motion-uncompensated, they flag clean fast motion and the frame
-    after every pop; MatteQC's out-and-back checks judge pops). Every pre-L9.581 key keeps its value."""
+    L9.581 MatteQC: the same loop also measures, on a fixed-size PROXY of the clip (long side <= MATTEQC_PROXY_SIDE,
+    area-averaged, so the verdict does not depend on the resolution), opacity-normalised and motion-compensated,
+    iou_prev, hole_frac (new holes only), area_jump, motion, soft_unstable, soft_flicker / flip_frac (out and back
+    against both neighbours), opacity and border / fade explanations per frame (see _mq_pair and the MATTEQC_*
+    comment for the limits and the score formula) and adds a clip-level ``matte_qc`` score/grade plus
+    ``matte_qc_summary``. "SeC IoU" stand-in: this node has no SeC / seed reference mask, so the frame-to-frame IoU
+    of the a >= 0.5 masks (iou_prev) stands in for MaskOpsMEC's info.qc.seed_iou; no model is called. Frames
+    failing the MatteQC limits (frame 0 included) are listed under NEW keys (failing_frames_all,
+    failing_reasons_all, rerun_frames_mask_all, suggested_anchor_all); the L9.380 failures are NOT merged into them
+    (motion-uncompensated, they flag clean fast motion and the frame after every pop). Every pre-L9.581 key keeps
+    its value (the L9.380 numbers are measured on the raw full-resolution alpha, as before)."""
     a = alpha.detach().float().cpu().numpy()
     if a.ndim == 2:
         a = a[None]
@@ -648,21 +650,27 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     if B < 2:
         return {"frames": B, "note": "temporal QC needs a clip (2+ frames)"}
     rows, mq_rows = [], []
-    # L9.581: MatteQC works on the clip's region of interest (where any frame has alpha above MATTEQC_ROI_EPS, padded
-    # by MATTEQC_ROI_PAD px and clipped to the frame); outside it every frame is empty, so the numbers do not change
-    border_px = max(MATTEQC_JUMP_PX, MATTEQC_BORDER_FRAC * min(a.shape[1], a.shape[2]))
-    live = (a > MATTEQC_ROI_EPS).any(0)
+    # L9.581: NaN / inf never reach MatteQC (NaN -> 0, +inf -> 1, -inf -> 0); they are counted and their frames fail
+    finite = np.isfinite(a)
+    nonfinite = (~finite).reshape(B, -1).sum(1)
+    af = a if not nonfinite.any() else np.where(finite, a, np.nan_to_num(a, nan=0.0, posinf=1.0, neginf=0.0))
+    aq, scale = _mq_proxy(af)
+    analysis_size = [int(aq.shape[1]), int(aq.shape[2])]
+    # MatteQC works on the clip's region of interest (where any frame has alpha above MATTEQC_ROI_EPS, padded by
+    # MATTEQC_ROI_PAD proxy px and clipped to the frame); outside it every frame is empty, so no number changes
+    live = (aq > MATTEQC_ROI_EPS).any(0)
     if live.any():
         ry, rx = np.flatnonzero(live.any(1)), np.flatnonzero(live.any(0))
-        aq = a[:, max(0, ry[0] - MATTEQC_ROI_PAD):ry[-1] + 1 + MATTEQC_ROI_PAD,
-               max(0, rx[0] - MATTEQC_ROI_PAD):rx[-1] + 1 + MATTEQC_ROI_PAD]
-    else:
-        aq = a
+        aq = aq[:, max(0, ry[0] - MATTEQC_ROI_PAD):ry[-1] + 1 + MATTEQC_ROI_PAD,
+                max(0, rx[0] - MATTEQC_ROI_PAD):rx[-1] + 1 + MATTEQC_ROI_PAD]
     an_prev, o_prev = _mq_norm(aq[0])                    # each frame is normalised / measured once
     shape_prev = _mq_shape(an_prev >= 0.5, an_prev, o_prev)
-    frame0 = {"opacity": round(shape_prev["opacity"], 5), "area": shape_prev["area"]}
-    frame0["border_px"] = border_px
-    pend = None                                          # (row, normalised frame, its warped previous frame)
+    an0, shape0 = an_prev, shape_prev
+    clip = {"opacity": round(shape_prev["opacity"], 5), "area": shape_prev["area"], "size": aq.shape[1:],
+            "bboxes": [shape_prev["bbox"]], "dup": [False], "nonfinite": [int(n) for n in nonfinite],
+            "analysis_size": analysis_size, "analysis_scale": round(float(scale), 5), "rev0": None}
+    pend = None                      # (row, normalised frame, its warped previous frame, its contested mask)
+    tracks = None                    # (frame, [(mask, vy, vx)]) of the last per-component alignment
     last_full = (0, an_prev, shape_prev) if shape_prev["area"] else None   # (t, frame, shape) last non-empty
     for t in range(1, B):
         _ic_check()  # L9.547: Stop within one frame
@@ -670,22 +678,32 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
         an_cur, o_cur = _mq_norm(aq[t])
         shape_cur = _mq_shape(an_cur >= 0.5, an_cur, o_cur)
         prior = mq_rows[-1]["motion_px"] if mq_rows else None
-        mrow, al, wp = _mq_pair(an_prev, an_cur, shape_prev, shape_cur, prior, border_px)   # L9.581
+        pred = None
+        if tracks is not None and t - tracks[0] <= MATTEQC_TRACK_FRAMES:
+            pred = _mq_obj_align(tracks, t)                    # tracked objects at their predicted positions
+        mrow, al, wp, excl, objs = _mq_pair(an_prev, an_cur, shape_prev, shape_cur, prior, pred)   # L9.581
+        if objs is not None:
+            tracks = (t, objs)
+        if t == 1 and B > 2 and shape0["area"] and shape_cur["area"]:
+            # frame 0 judged backwards: frame 0 against frame 1 (new holes / IoU / area / soft edge of frame 0)
+            clip["rev0"] = _mq_pair(an_cur, an0, shape_cur, shape0)[0]
         if not shape_prev["area"] and shape_cur["area"] and last_full is not None:
             # reappearing after a gap: also compare with the last frame that had the subject (used by
             # matte_qc_score when the gap is a dropout, so the reappearing frame is judged against that frame)
-            ref = _mq_pair(last_full[1], an_cur, last_full[2], shape_cur, None, border_px)[0]
+            ref = _mq_pair(last_full[1], an_cur, last_full[2], shape_cur)[0]
             mrow["ref"] = {"frame": last_full[0], **{k: ref[k] for k in ("iou_prev", "iou_static", "hole_frac",
                                                                           "area_jump", "soft_unstable")}}
         mrow = {"frame": t, **mrow, "area": shape_cur["area"], "opacity": round(shape_cur["opacity"], 5),
                 "soft_flicker": None, "flip_frac": None, "nb_iou": None}
         mq_rows.append(mrow)
+        clip["bboxes"].append(shape_cur["bbox"])
+        clip["dup"].append(bool(shape_cur["area"]) and float(np.abs(aq[t] - aq[t - 1]).max()) <= MATTEQC_FREEZE_EPS)
         if pend is not None and al is not None:                                 # out and back for frame t - 1
             wn = _mq_warp(an_cur, al, inverse=True)
-            ob = _mq_out_and_back(pend[1], pend[2], wn) if wn is not None else None
+            ob = _mq_out_and_back(pend[1], pend[2], wn, pend[3]) if wn is not None else None
             if ob is not None:
                 pend[0]["soft_flicker"], pend[0]["flip_frac"], pend[0]["nb_iou"] = ob
-        pend = (mrow, an_cur, wp) if wp is not None else None
+        pend = (mrow, an_cur, wp, excl) if wp is not None else None
         if shape_cur["area"]:
             last_full = (t, an_cur, shape_cur)
         an_prev, shape_prev = an_cur, shape_cur
@@ -715,7 +733,7 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
         "unstable_alpha_mean": round(float(np.mean([r["unstable_alpha"] for r in rows])), 5),
         "worst_frames": [r["frame"] for r in worst],
         **verdict,
-        **matte_qc_score(mq_rows, verdict, B, frame0),       # L9.581: new keys only
+        **matte_qc_score(mq_rows, verdict, B, clip),         # L9.581: new keys only
     }
 
 
@@ -762,67 +780,101 @@ def _reanchor(failing: list, n: int):
     return before[-1] if before else (good[0] if good else None)
 
 
-#: L9.581 MatteQC limits (calibration rounds 1 + 2). Every comparison is MOTION-COMPENSATED and OPACITY-NORMALISED:
-#: each frame is first divided by its opacity o = min(1, max alpha) (a frame with o < MATTEQC_OPACITY_FLOOR is
-#: empty), so a uniform fade keeps its shape; the a >= 0.5 masks are aligned by the best integer shift (dy, dx) - the
-#: best IoU of the centroid / bbox-edge deltas and (0, 0) - refined to the alpha-weighted centroid delta when that is
-#: within MATTEQC_SUBPX_MAX px of it (bilinear, so sub-pixel motion is not read as flicker). When that IoU is below
-#: MATTEQC_COMP_IOU and both frames have the same number (2..MATTEQC_COMP_MAX) of connected components of at least
-#: MATTEQC_COMP_MIN_FRAC of the area, each component is aligned on its own (matched by nearest centroid, pixels
-#: assigned to the nearest component centroid) and the better IoU wins (subjects moving in opposite directions).
-#: Pixels rolled in from outside the frame are excluded. Frame t FAILS when
+#: L9.581 MatteQC limits (calibration rounds 1-3). RESOLUTION: the whole analysis runs on a PROXY of the clip whose
+#: long side is at most MATTEQC_PROXY_SIDE px (area-averaged, soft values kept; clips already that small are used as
+#: they are), so every px constant below is in PROXY px and the verdict does not depend on the clip resolution
+#: (matte_qc.analysis_size / analysis_scale report the proxy). NaN / inf alpha is replaced (NaN, -inf -> 0; +inf -> 1)
+#: before the analysis; such frames fail ("non-finite alpha") and matte_qc.nonfinite_pixels counts them.
+#: Every comparison is MOTION-COMPENSATED and OPACITY-NORMALISED: each frame is first divided by its opacity
+#: o = min(1, max alpha) (a frame with o < MATTEQC_OPACITY_FLOOR is empty; one whose alpha reaches the frame border is
+#: not divided: a subject partly outside shows only part of its soft edge), so a uniform fade keeps its shape; the
+#: a >= 0.5 masks are aligned by the best integer shift (dy, dx) - the best IoU of the centroid / bbox-edge deltas,
+#: the previous shift and (0, 0) - refined to the alpha-weighted centroid delta when that is within MATTEQC_SUBPX_MAX
+#: px of it (bilinear, so sub-pixel motion is not read as flicker). When both frames have the same number
+#: (2..MATTEQC_COMP_MAX) of connected components of at least MATTEQC_COMP_MIN_FRAC of the area, each component is
+#: also aligned on its own (matched by nearest centroid, pixels assigned to the nearest component centroid) and the
+#: better IoU wins (subjects moving in opposite directions). The components' centroids and velocities are TRACKED:
+#: when components merge or split (crossing / touching subjects) and the tracks are at most MATTEQC_TRACK_FRAMES
+#: frames old, the previous frame's pixels inside every tracked object's predicted region (its last own mask moved by
+#: its velocity, grown by MATTEQC_MERGE_BAND px) are moved by that object's velocity (the union of the per-object
+#: predictions) and the pixels where two objects' regions overlap (at t - 1, t or t + 1, moved into frame t, grown by
+#: MATTEQC_MERGE_BAND px) are CONTESTED: they are left out of the IoU, hole, soft-edge, flicker and flip checks of
+#: that frame (a full overlap leaves the whole merged blob unjudged for those frames). Pixels rolled
+#: in from outside the frame are excluded. The shift search prefers motion continuity: a candidate's IoU is reduced
+#: by MATTEQC_SHIFT_COST * |shift - previous shift| / bbox diagonal. Frame t FAILS when
 #:   - the motion-compensated IoU (iou_prev) is below MATTEQC_IOU_MIN,
 #:   - NEW holes (holes not present, within MATTEQC_HOLE_TOL_PX, in the aligned previous frame) exceed
 #:     MATTEQC_HOLE_MAX of its hole-filled region (a ring or an arm-torso gap is a stable hole and does not count),
-#:   - its area changes by more than MATTEQC_AREA_JUMP_MAX of the larger area (inside the known region),
-#:   - it is a POP judged locally (out and back): with s_k the shift into frame k, the forward residual
-#:     r_f = s_k - v_f (v_f = s_k-1, the velocity before) and the backward residual r_b = v_b - s_k+1 (v_b = s_k+2,
-#:     the velocity after; a missing side borrows the other, none = 0) point the same way (r_f . r_b > 0) and both
-#:     exceed max(MATTEQC_JUMP_PX, MATTEQC_JUMP_REL * (|v_f| + |v_b|) / 2) px. A pendulum reversal, an orbit or an
+#:   - its area changes by more than MATTEQC_AREA_JUMP_MAX of the larger area,
+#:   - it belongs to a MOTION EXCURSION of 1..MATTEQC_EXCURSION_MAX frames that comes back: with s_k the shift into
+#:     frame k and the excursion a..a+n-1, the forward residual r_f = s_a - v_f (v_f = s_a-1, the velocity before)
+#:     and the backward residual r_b = v_b - s_a+n (v_b = s_a+n+1, the velocity after; a missing side borrows the
+#:     other, none = 0) point the same way (r_f . r_b > 0) and both exceed max(MATTEQC_JUMP_PX, MATTEQC_JUMP_REL *
+#:     (|v_f| + |v_b|) / 2, MATTEQC_JUMP_JITTER * the clip's median frame-to-frame motion change); for n >= 2 the
+#:     shifts inside the excursion stay within that limit of (v_f + v_b) / 2 and |r_f - r_b| <= half the larger one
+#:     (out by J, back by J). EVERY frame of the excursion is listed. A pendulum reversal, an orbit or an
 #:     acceleration has one small residual; a teleport and back has two equal ones,
-#:   - MATTEQC_FLICKER_MAX of its soft pixels (0.05..0.95 in this or an aligned neighbour frame) go out and back
-#:     (the changes from the aligned previous frame and to the aligned next frame have opposite signs and both exceed
-#:     MATTEQC_SOFT_DELTA) - an ABSOLUTE limit, so a clip that flickers on every frame cannot raise it,
+#:   - MATTEQC_FLICKER_MAX of its soft pixels (0.05..0.95, not contested) go out and back: the changes from the
+#:     previous frame and to the next frame - both aligned, then LOCALLY motion-compensated (best integer shift
+#:     within +-MATTEQC_LOCAL_R px per MATTEQC_LOCAL_BLOCK px block, kept only when its summed |difference| is at most
+#:     MATTEQC_LOCAL_GAIN of the unshifted one, so bending hair strands are followed and noise is not) - have
+#:     opposite signs and both exceed MATTEQC_SOFT_DELTA; on a hard edge (both neighbours' 3x3 range at least
+#:     MATTEQC_STEEP: 1 px of raster / resample shift) the pixel must leave both neighbours' 3x3 range instead. An
+#:     ABSOLUTE limit, so a clip that flickers on every frame cannot raise it,
 #:   - MATTEQC_FLIP_MAX of its area flips out and back (a >= 0.5 differs from the aligned previous AND next frames,
 #:     which agree with each other on the pixel's whole 3x3 neighbourhood: a bite, a one-frame hole, a shaky edge),
-#:   - its two-frame soft-edge instability (share of soft pixels whose aligned value changed by more than
-#:     MATTEQC_SOFT_DELTA) exceeds min(MATTEQC_SOFT_UNSTABLE_CEIL, max(MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR
-#:     * clip median)) - the ceiling keeps a clip-wide flicker from hiding behind its own median,
+#:   - its two-frame soft-edge instability (share of soft pixels whose value leaves the 3x3 range of the aligned,
+#:     locally compensated previous frame by more than MATTEQC_SOFT_DELTA) exceeds min(MATTEQC_SOFT_UNSTABLE_CEIL,
+#:     max(MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR * clip median)),
 #:   - its opacity goes out and back by more than MATTEQC_OPACITY_POP (a one-frame dim; a monotonic fade does not),
 #:   - it is EMPTY inside a dropout: the subject exists before and after a run of empty frames and the run is not
-#:     explained (every frame of the run fails, not only its first),
-#:   (the L9.380 verdict is NOT merged: its "pop:" and "soft edge unstable" are motion-uncompensated and fire on
-#:   clean fast or soft motion; the checks above replace them inside MatteQC only, the L9.380 keys are unchanged).
-#: The frame right after a one-frame out-and-back failure only differs from the failed frame: when that frame's
-#: aligned neighbours agree (nb_iou >= MATTEQC_IOU_CHECK) and it has no out-and-back failure itself, its two-frame
-#: failures (IoU, holes, area, two-frame soft instability) are not listed. A frame reappearing after a dropout is
-#: judged against the last frame before the gap. The shift search prefers motion continuity: a candidate's IoU is
-#: reduced by MATTEQC_SHIFT_COST * |shift - previous shift| / bbox diagonal (one subject of two vanishing must not
-#: align the other one onto it). Two-frame soft instability counts a pixel only when it leaves the 3x3 range of the
-#: aligned previous frame by more than MATTEQC_SOFT_DELTA (1 px tolerance for scale / rotation). Border exits / entries
-#: are also explained up to MATTEQC_BORDER_SPEED * the subject's speed deep, and the motion-pop limit is raised to
-#: MATTEQC_JUMP_JITTER * the clip's median frame-to-frame motion change (a shaking camera). Cost: MatteQC runs on the
-#: clip's region of interest (alpha > MATTEQC_ROI_EPS in any frame, padded by MATTEQC_ROI_PAD px); per frame at most
-#: 25 candidate shifts, two bilinear warps, one 3x3 min/max and two 3x3 erosions, all O(H*W).
-#: A subject entering / leaving through the frame border (one frame empty, the other touching the border no deeper
-#: than max(MATTEQC_JUMP_PX, MATTEQC_BORDER_FRAC * min(H, W)) px) is border_explained, and one leaving / arriving at
-#: an opacity <= MATTEQC_FADE_EXIT is fade_explained: iou_prev 1, area_jump 0. The last frame has no next frame, so
-#: the out-and-back checks (pop, flicker, flip, opacity) cannot judge it; the two-frame checks still do.
+#:     explained (every frame of the run fails); a run of at most MATTEQC_EDGE_RUN empty frames at the START or END
+#:     of the clip that is not explained fails too (an empty frame 0 is listed as 0, not as the frame after it),
+#:   - FRAME 0 is judged backwards: against frame 1 (IoU, new holes, area, soft edge) and by its motion (a jump
+#:     s_1 - s_2 above the limit while s_2 - s_3 stays within half of it; not when frames 1-2 are aligned part by
+#:     part); the LAST frame gets the same motion test (s_B-1 - s_B-2), its two-frame checks as every frame; the frame
+#:     after a failed frame 0 is not re-listed when frames 1 and 2 agree,
+#:   - FREEZE (info level: listed, the score is not lowered): it duplicates the previous frame (max |difference|
+#:     <= MATTEQC_FREEZE_EPS) while the subject moves by at least MATTEQC_FREEZE_MOTION px on both sides of it,
+#:   - FRAME ORDER: swapping it with the next frame makes the motion smooth (the summed |acceleration| of the
+#:     positions around them drops by more than max(MATTEQC_SWAP_MIN_PX, 4 * the clip's median motion change) to
+#:     at most MATTEQC_SWAP_RATIO of its value); both frames are listed,
+#:   - it holds non-finite alpha.
+#: A subject entering / leaving through the frame border is border_explained only when it really crosses it: the
+#: frame next to the empty one touches the border no deeper than MATTEQC_SLIVER_PX (a sliver), or it moves outward
+#: (inward for an entry) across that border at speed u > 0, its visible area shrinks (grows) and its depth is at most
+#: MATTEQC_BORDER_SPEED * u + MATTEQC_SLIVER_PX. A static subject touching the border that vanishes for a frame is a
+#: dropout. KNOWN AMBIGUITY: a thin opaque occluder sweeping through the matte is, from alpha alone, the same as a
+#: moving tear; its frames are listed (grade "check", never "bad" for a thin bar). One leaving / arriving at an
+#: opacity <= MATTEQC_FADE_EXIT is fade_explained. Explained frames: iou_prev
+#: 1, area_jump 0. The frame right after a one-frame out-and-back failure only differs from the failed frame: when
+#: that frame's aligned neighbours agree (nb_iou >= MATTEQC_IOU_CHECK) and it has no out-and-back failure itself, its
+#: two-frame failures are not listed. A frame reappearing after a dropout is judged against the last frame before the
+#: gap. The L9.380 verdict is NOT merged: its "pop:" and "soft edge unstable" are motion-uncompensated and fire on
+#: clean fast or soft motion. Cost: one area resize of the clip, then MatteQC on the proxy's region of interest
+#: (alpha > MATTEQC_ROI_EPS in any frame, padded by MATTEQC_ROI_PAD proxy px); per frame at most 25 candidate shifts,
+#: a few bilinear warps, 3 * (2 * MATTEQC_LOCAL_R + 1)^2 block shifts and 3x3 min / max / erosions, all O(proxy px).
+MATTEQC_PROXY_SIDE = 384
 MATTEQC_IOU_MIN, MATTEQC_HOLE_MAX, MATTEQC_AREA_JUMP_MAX = 0.5, 0.05, 0.5
-MATTEQC_JUMP_PX, MATTEQC_JUMP_REL, MATTEQC_JUMP_JITTER = 6.0, 0.75, 2.0
+MATTEQC_JUMP_PX, MATTEQC_JUMP_REL, MATTEQC_JUMP_JITTER, MATTEQC_EXCURSION_MAX = 6.0, 0.75, 2.0, 3
 MATTEQC_SOFT_DELTA, MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR, MATTEQC_SOFT_UNSTABLE_CEIL = 0.1, 0.20, 3.0, 0.45
 MATTEQC_FLICKER_MAX, MATTEQC_FLIP_MAX, MATTEQC_MIN_SOFT_PX = 0.15, 0.04, 16
+MATTEQC_LOCAL_R, MATTEQC_LOCAL_BLOCK, MATTEQC_LOCAL_GAIN, MATTEQC_STEEP = 2, 8, 0.7, 0.8
 MATTEQC_OPACITY_FLOOR, MATTEQC_FADE_EXIT, MATTEQC_OPACITY_POP = 0.05, 0.25, 0.15
-MATTEQC_SUBPX_MAX, MATTEQC_COMP_IOU, MATTEQC_COMP_MAX, MATTEQC_COMP_MIN_FRAC = 1.0, 0.9, 8, 0.02
+MATTEQC_SUBPX_MAX, MATTEQC_COMP_MAX, MATTEQC_COMP_MIN_FRAC = 1.0, 8, 0.02
+MATTEQC_TRACK_FRAMES, MATTEQC_MERGE_BAND = 12, 2
 MATTEQC_SHIFT_COST, MATTEQC_ROI_EPS, MATTEQC_ROI_PAD = 0.25, 0.0025, 32
-MATTEQC_HOLE_TOL_PX, MATTEQC_BORDER_FRAC, MATTEQC_BORDER_SPEED = 1, 0.1, 1.5
+MATTEQC_HOLE_TOL_PX, MATTEQC_SLIVER_PX, MATTEQC_BORDER_SPEED, MATTEQC_EDGE_RUN = 1, 2, 1.5, 3
+MATTEQC_FREEZE_EPS, MATTEQC_FREEZE_MOTION = 0.002, 0.25
+MATTEQC_SWAP_MIN_PX, MATTEQC_SWAP_RATIO = 2.0, 0.25
 #: L9.581 MatteQC score (0..100) = 100 * (W_IOU * s_iou + W_HOLE * s_hole + W_AREA * s_area + W_POP * s_pop) with
-#:   s_iou  = (temporal_iou_mean + temporal_iou_min) / 2   (motion-compensated IoU iou_prev; on a pop frame the
-#:            unaligned IoU iou_static, because a teleport is not plausible motion; 0 on a dropout frame)
+#:   s_iou  = (temporal_iou_mean + temporal_iou_min) / 2   (motion-compensated IoU iou_prev, frame 0's backward IoU
+#:            included; on a motion-excursion frame the unaligned IoU iou_static, because a teleport is not
+#:            plausible motion; 0 on a dropout frame)
 #:   s_hole = 1 - min(1, hole_frac_max / (2 * MATTEQC_HOLE_MAX))        (NEW holes; 0 at twice the hole limit)
 #:   s_area = 1 - min(1, area_jump_max / (2 * MATTEQC_AREA_JUMP_MAX))   (0 at twice the area-jump limit)
-#:   s_pop  = 1 - pop_frames / (frames - 1)    (frames that are a motion pop, a soft flicker, a shape flip, an
-#:            opacity pop or a two-frame soft instability)
+#:   s_pop  = 1 - pop_frames / (frames - 1)    (frames that are a motion excursion, a soft flicker, a shape flip, an
+#:            opacity pop, a frame-order swap or a two-frame soft instability)
 #: grade: "good" when score >= MATTEQC_GOOD and no frame fails any limit; "bad" when score < MATTEQC_BAD;
 #: else "check". A score below MATTEQC_GOOD always lists frames: when no limit fails, the frames with iou_prev below
 #: MATTEQC_IOU_CHECK or area_jump above MATTEQC_AREA_CHECK (else the lowest-IoU frame) are listed as the cause.
@@ -831,12 +883,29 @@ MATTEQC_GOOD, MATTEQC_BAD = 85.0, 60.0
 MATTEQC_IOU_CHECK, MATTEQC_AREA_CHECK = 0.8, 0.25
 
 
+def _mq_proxy(a: np.ndarray):
+    """(proxy clip, scale): a BxHxW float32 clip area-averaged so its long side is at most MATTEQC_PROXY_SIDE px
+    (soft values kept); returned unchanged (scale 1) when it is already that small."""
+    _B, H, W = a.shape
+    s = MATTEQC_PROXY_SIDE / float(max(H, W))
+    if s >= 1.0:
+        return a, 1.0
+    h, w = max(1, int(round(H * s))), max(1, int(round(W * s)))
+    t = torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32)).unsqueeze(1)
+    return F.interpolate(t, size=(h, w), mode="area").squeeze(1).numpy(), h / float(H)
+
+
 def _mq_norm(a: np.ndarray):
-    """(opacity-normalised alpha, opacity): alpha / min(1, max alpha); all zero when max alpha < the floor."""
+    """(opacity-normalised alpha, opacity): alpha / min(1, max alpha); all zero when max alpha < the floor. A frame
+    whose alpha reaches the frame border (at least the floor there) is NOT normalised: a subject partly outside the
+    frame shows only part of its soft edge, which is not a fade."""
     o = float(a.max()) if a.size else 0.0
     if o < MATTEQC_OPACITY_FLOOR:
         return np.zeros(a.shape, np.float32), o
     if o >= 1.0:
+        return a, o
+    if max(float(a[0].max()), float(a[-1].max()), float(a[:, 0].max()), float(a[:, -1].max())) \
+            >= MATTEQC_OPACITY_FLOOR:
         return a, o
     return a / np.float32(o), o
 
@@ -929,6 +998,52 @@ def _mq_erode1(m: np.ndarray) -> np.ndarray:
     return ~_mq_dilate(~m, 1)
 
 
+def _mq_local(ref: np.ndarray, cur: np.ndarray, where: np.ndarray = None) -> np.ndarray:
+    """``ref`` locally motion-compensated onto ``cur`` (same shape): per MATTEQC_LOCAL_BLOCK px block the integer
+    shift within +-MATTEQC_LOCAL_R px with the smallest sum of |difference| (ties prefer the smaller shift). With
+    ``where`` (bool), only the bbox of its pixels (grown by a block) is compensated; the rest is ``ref``."""
+    r, blk = MATTEQC_LOCAL_R, MATTEQC_LOCAL_BLOCK
+    if where is not None:
+        if not where.any():
+            return ref
+        ry, rx = np.flatnonzero(where.any(1)), np.flatnonzero(where.any(0))
+        y0, y1 = max(0, ry[0] - blk), min(where.shape[0], ry[-1] + 1 + blk)
+        x0, x1 = max(0, rx[0] - blk), min(where.shape[1], rx[-1] + 1 + blk)
+        if (y1 - y0) * (x1 - x0) < where.size:
+            out = np.array(ref, dtype=np.float32, copy=True)
+            out[y0:y1, x0:x1] = _mq_local(ref[y0:y1, x0:x1], cur[y0:y1, x0:x1])
+            return out
+    H, W = cur.shape
+    if r <= 0 or H == 0 or W == 0:
+        return ref
+    hb, wb = -(-H // blk), -(-W // blk)
+    pad = np.pad(ref, r, mode="edge")
+    d = np.zeros((hb * blk, wb * blk), np.float32)
+    cands, best, cost = [], None, None
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            d[:H, :W] = np.abs(pad[r + dy:r + dy + H, r + dx:r + dx + W] - cur)
+            c = d.reshape(hb, blk, wb, blk).sum((1, 3)) + 1e-4 * (dy * dy + dx * dx)
+            cands.append((dy, dx))
+            if cost is None:
+                cost, best = c, np.zeros((hb, wb), np.int32)
+                continue
+            if dy == 0 and dx == 0:
+                cost0, i0 = c, len(cands) - 1
+            better = c < cost
+            cost = np.where(better, c, cost)
+            best = np.where(better, len(cands) - 1, best)
+    # a shift must explain the block clearly better than no shift (noise is not motion)
+    best = np.where(cost <= MATTEQC_LOCAL_GAIN * cost0, best, i0)
+    idx = np.repeat(np.repeat(best, blk, 0), blk, 1)[:H, :W]
+    out = np.empty((H, W), np.float32)
+    for i, (dy, dx) in enumerate(cands):
+        sel = idx == i
+        if sel.any():
+            out[sel] = pad[r + dy:r + dy + H, r + dx:r + dx + W][sel]
+    return out
+
+
 def _mq_shift(x: np.ndarray, sy: float, sx: float):
     """x moved by a (sub-pixel, bilinear) shift: (crop, (y0, y1, x0, x1)) with crop = moved[y0:y1, x0:x1], the
     region where every tap lies inside the frame; None when nothing overlaps."""
@@ -959,7 +1074,8 @@ def _mq_shift(x: np.ndarray, sy: float, sx: float):
 def _mq_warp(x: np.ndarray, al: list, inverse: bool = False):
     """Warp frame x by an alignment (list of (src_weight_prev, src_weight_cur, sy, sx); weights None = whole frame):
     forward = previous frame into the current frame's coordinates, inverse = current into the previous. Several
-    parts (per-component alignment) are combined with max. Returns (crop, rect) as _mq_shift, or None."""
+    parts (per-component / per-object alignment) are combined with max. Returns (crop, rect) as _mq_shift, or
+    None."""
     parts, rect = [], [0, x.shape[0], 0, x.shape[1]]
     for wp, wc, sy, sx in al:
         wgt = wc if inverse else wp
@@ -982,44 +1098,69 @@ def _mq_warp(x: np.ndarray, al: list, inverse: bool = False):
 
 
 def _mq_components(b: np.ndarray):
-    """[(area, cy, cx)] of the connected components (8-connected) holding at least MATTEQC_COMP_MIN_FRAC of the
-    area, when there are 2..MATTEQC_COMP_MAX of them; else None (also without cv2 / scipy)."""
+    """([(area, cy, cx, label, bbox)], label image) of the connected components (8-connected) holding at least
+    MATTEQC_COMP_MIN_FRAC of the area, when there are 2..MATTEQC_COMP_MAX of them; else None (also without cv2 /
+    scipy)."""
     total = int(b.sum())
     if total == 0:
         return None
     if _CV2:
-        n, _lab, stats, cents = cv2.connectedComponentsWithStats(b.astype(np.uint8), connectivity=8)
-        comps = [(int(stats[i, cv2.CC_STAT_AREA]), float(cents[i][1]), float(cents[i][0])) for i in range(1, n)]
+        n, lab, stats, cents = cv2.connectedComponentsWithStats(b.astype(np.uint8), connectivity=8)
+        comps = [(int(stats[i, cv2.CC_STAT_AREA]), float(cents[i][1]), float(cents[i][0]), i,
+                  (int(stats[i, cv2.CC_STAT_TOP]), int(stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT] - 1),
+                   int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH] - 1)))
+                 for i in range(1, n)]
     elif _HAS_SCIPY:
         lab, n = _ndi.label(b, structure=np.ones((3, 3), bool))
         if n < 2 or n > 64 * MATTEQC_COMP_MAX:
             return None
         areas = np.bincount(lab.ravel(), minlength=n + 1)
         cents = _ndi.center_of_mass(b, lab, range(1, n + 1))
-        comps = [(int(areas[i + 1]), float(cents[i][0]), float(cents[i][1])) for i in range(n)]
+        boxes = _ndi.find_objects(lab)
+        comps = [(int(areas[i + 1]), float(cents[i][0]), float(cents[i][1]), i + 1,
+                  (boxes[i][0].start, boxes[i][0].stop - 1, boxes[i][1].start, boxes[i][1].stop - 1))
+                 for i in range(n)]
     else:
         return None
     comps = [c for c in comps if c[0] >= MATTEQC_COMP_MIN_FRAC * total]
-    return comps if 2 <= len(comps) <= MATTEQC_COMP_MAX else None
+    return (comps, lab) if 2 <= len(comps) <= MATTEQC_COMP_MAX else None
 
 
-def _mq_voronoi(comps: list, H: int, W: int) -> list:
-    """One float32 0/1 weight map per component: the pixels nearest to its centroid."""
+def _mq_voronoi(cents: list, H: int, W: int) -> list:
+    """One float32 0/1 weight map per centre (cy, cx): the pixels nearest to it."""
     yy = np.arange(H, dtype=np.float32)[:, None]
     xx = np.arange(W, dtype=np.float32)[None, :]
-    lab = np.argmin(np.stack([(yy - cy) ** 2 + (xx - cx) ** 2 for _a, cy, cx in comps]), axis=0)
-    return [(lab == i).astype(np.float32) for i in range(len(comps))]
+    lab = np.argmin(np.stack([(yy - cy) ** 2 + (xx - cx) ** 2 for cy, cx in cents]), axis=0)
+    return [(lab == i).astype(np.float32) for i in range(len(cents))]
 
 
-def _mq_comp_align(bp: np.ndarray, bc: np.ndarray):
+def _mq_cell_centroids(a: np.ndarray, cells: list, fallback: list) -> list:
+    """Alpha-weighted centroid (cy, cx) of ``a`` inside every weight map of ``cells`` (``fallback`` when empty)."""
+    ys, xs = np.arange(a.shape[0], dtype=np.float64), np.arange(a.shape[1], dtype=np.float64)
+    out = []
+    for w, fb in zip(cells, fallback):
+        m = a * w
+        mass = float(m.sum(dtype=np.float64))
+        out.append((float(m.sum(1, dtype=np.float64) @ ys) / mass, float(m.sum(0, dtype=np.float64) @ xs) / mass)
+                   if mass > 0 else fb)
+    return out
+
+
+def _mq_comp_align(bp: np.ndarray, bc: np.ndarray, p: np.ndarray = None, c: np.ndarray = None):
     """Per-component alignment (see the MATTEQC_* comment) or None: components matched greedily by nearest centroid
-    (areas within a factor 2), each moved by its centroid delta."""
+    (areas within a factor 2 unless the frame border clips one), each moved by its alpha-weighted centroid delta
+    (inside its nearest-centroid cell; the mask centroid without soft frames p / c; for a component the frame border
+    clips, the best-IoU bbox-edge delta when it differs). Returns (alignment, objects) with objects =
+    [(a >= 0.5 mask, vy, vx)] of the current frame's components (the tracks)."""
     cp, cc = _mq_components(bp), _mq_components(bc)
-    if cp is None or cc is None or len(cp) != len(cc):
+    if cp is None or cc is None or len(cp[0]) != len(cc[0]):
         return None
+    (cp, _labp), (cc, labc) = cp, cc
+    H, W = bp.shape
     pairs = sorted(((cp[i][1] - cc[j][1]) ** 2 + (cp[i][2] - cc[j][2]) ** 2, i, j)
                    for i in range(len(cp)) for j in range(len(cc))
-                   if 0.5 <= cp[i][0] / float(cc[j][0]) <= 2.0)
+                   if 0.5 <= cp[i][0] / float(cc[j][0]) <= 2.0      # a border-clipped component may shrink / grow
+                   or _mq_touches(cp[i][4], H, W) or _mq_touches(cc[j][4], H, W))
     used_p, used_c, match = set(), set(), []
     for _d, i, j in pairs:
         if i not in used_p and j not in used_c:
@@ -1028,41 +1169,158 @@ def _mq_comp_align(bp: np.ndarray, bc: np.ndarray):
             match.append((i, j))
     if len(match) != len(cp):
         return None
-    H, W = bp.shape
-    wp, wc = _mq_voronoi(cp, H, W), _mq_voronoi(cc, H, W)
-    return [(wp[i], wc[j], cc[j][1] - cp[i][1], cc[j][2] - cp[i][2]) for i, j in match]
+    wp, wc = _mq_voronoi([q[1:3] for q in cp], H, W), _mq_voronoi([q[1:3] for q in cc], H, W)
+    gp, gc = [q[1:3] for q in cp], [q[1:3] for q in cc]
+    if p is not None and c is not None:
+        gp, gc = _mq_cell_centroids(p, wp, gp), _mq_cell_centroids(c, wc, gc)
+    shifts = []
+    for i, j in match:
+        sh = (gc[j][0] - gp[i][0], gc[j][1] - gp[i][1])
+        bpi, bcj = cp[i][4], cc[j][4]
+        if _mq_touches(bpi, H, W) or _mq_touches(bcj, H, W):
+            # a component clipped by the frame border: its centroid moves slower than it does; also try the deltas
+            # of the bbox edges away from the border (as the whole-frame search) and keep the best IoU
+            mp, mc = _labp == cp[i][3], labc == cc[j][3]
+            dys = {int(round(sh[0])), bcj[0] - bpi[0], bcj[1] - bpi[1]}
+            dxs = {int(round(sh[1])), bcj[2] - bpi[2], bcj[3] - bpi[3]}
+            best = None
+            for dy in dys:
+                for dx in dxs:
+                    sl = _mq_slices(H, W, dy, dx)
+                    if sl is None:
+                        continue
+                    a_, b_ = mp[sl[0]], mc[sl[1]]
+                    u = int((a_ | b_).sum())
+                    iou = float((a_ & b_).sum()) / u if u else 0.0
+                    if best is None or iou > best[0] + 1e-9:
+                        best = (iou, dy, dx)
+            if best is not None and (abs(best[1] - sh[0]) > MATTEQC_SUBPX_MAX
+                                     or abs(best[2] - sh[1]) > MATTEQC_SUBPX_MAX):
+                sh = (float(best[1]), float(best[2]))
+        shifts.append(sh)
+    al = [(wp[i], wc[j], sh[0], sh[1]) for (i, j), sh in zip(match, shifts)]
+    objs = [(labc == cc[j][3], sh[0], sh[1]) for (i, j), sh in zip(match, shifts)]
+    return al, objs
 
 
-def _mq_pair(p: np.ndarray, c: np.ndarray, sp: dict, sc: dict, prior=None, border_px: float = None):
-    """L9.581 two-frame MatteQC numbers for frame c against the previous frame p (both opacity-normalised; sp / sc
-    their _mq_shape; ``prior`` = the previous frame's integer shift [dy, dx] or None). Returns (row, alignment or
-    None, p warped into c's coordinates or None)."""
+def _mq_roll(m: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """Bool mask moved by an integer shift (zero fill)."""
+    out = np.zeros_like(m)
+    sl = _mq_slices(m.shape[0], m.shape[1], int(dy), int(dx))
+    if sl is not None:
+        out[sl[1]] = m[sl[0]]
+    return out
+
+
+def _mq_obj_align(tracks, t: int):
+    """Per-object alignment through a merge / split (see the MATTEQC_* comment) from ``tracks`` = (frame f,
+    [(a >= 0.5 mask at f, vy, vx)]): every object's region (its mask moved by its velocity, grown by
+    MATTEQC_MERGE_BAND px) at t - 1 is moved by its own velocity, the parts combined with max. Returns (alignment,
+    contested mask of frame t or None): the pixels of frame t where two objects' regions overlap at t - 1, t or
+    t + 1, moved into frame t by either object's velocity, grown by MATTEQC_MERGE_BAND px."""
+    f, objs = tracks
+
+    def region(m, vy, vx, tau):
+        return _mq_dilate(_mq_roll(m, round(vy * (tau - f)), round(vx * (tau - f))), MATTEQC_MERGE_BAND)
+    regs = {tau: [region(m, vy, vx, tau) for m, vy, vx in objs] for tau in (t - 1, t, t + 1)}
+    al = [(regs[t - 1][i].astype(np.float32), regs[t][i].astype(np.float32), vy, vx)
+          for i, (_m, vy, vx) in enumerate(objs)]
+    excl = None
+    for i in range(len(objs)):
+        for j in range(i + 1, len(objs)):
+            for tau in (t - 1, t, t + 1):
+                both = regs[tau][i] & regs[tau][j]
+                if not both.any():
+                    continue
+                for _m, vy, vx in (objs[i], objs[j]):
+                    moved = _mq_roll(both, round(vy * (t - tau)), round(vx * (t - tau)))
+                    excl = moved if excl is None else (excl | moved)
+    if excl is not None:
+        excl = _mq_dilate(excl, MATTEQC_MERGE_BAND)
+    return al, excl
+
+
+def _mq_al_iou(bp: np.ndarray, bc: np.ndarray, al: list, excl=None):
+    """(IoU, area prev, area cur, rect) of the a >= 0.5 masks after warping bp by ``al`` (contested pixels left
+    out); None when nothing overlaps. Several parts are compared part by part (each part's previous pixels moved by
+    its own shift against the current pixels of its own region, inside that shift's valid rect, so a component at one
+    border is not cut by another component's shift); pixels outside every part's region count as unmatched."""
+    H, W = bc.shape
+    wh = _mq_warp(bp.astype(np.float32), al)
+    rect = wh[1] if wh is not None else (0, H, 0, W)
+    keep = ~excl if excl is not None else None
+    inter = apk = ack = 0
+    cov_p, cov_c = np.zeros((H, W), bool), np.zeros((H, W), bool)
+    for wp, wc, sy, sx in al:
+        src = bp.astype(np.float32) if wp is None else bp * wp
+        r = _mq_shift(src, sy, sx)
+        if r is None:
+            continue
+        crop, (y0, y1, x0, x1) = r
+        hp = crop >= 0.5
+        hc = bc[y0:y1, x0:x1] if wc is None else (bc[y0:y1, x0:x1] & (wc[y0:y1, x0:x1] > 0.5))
+        if keep is not None:
+            hp, hc = hp & keep[y0:y1, x0:x1], hc & keep[y0:y1, x0:x1]
+        inter += int((hp & hc).sum())
+        apk += int(hp.sum())
+        ack += int(hc.sum())
+        cov_p |= True if wp is None else wp > 0.5
+        if wc is None:
+            cov_c[:] = True
+        else:
+            cov_c |= wc > 0.5
+    extra_c = bc & ~cov_c
+    if keep is not None:
+        extra_c &= keep
+    ack += int(extra_c.sum())
+    apk += int((bp & ~cov_p).sum())
+    union = apk + ack - inter
+    if not union:                                    # everything contested (or rolled in): nothing left to judge
+        return (1.0 if (excl is not None or len(al) > 1) else 0.0), apk, ack, rect
+    return float(inter) / float(union), apk, ack, rect
+
+
+def _mq_border_depth(bbox, H: int, W: int):
+    """[(depth px, outward unit (dy, dx))] of every frame border a bbox touches."""
+    if bbox is None:
+        return []
+    y0, y1, x0, x1 = bbox
+    out = []
+    if x0 == 0:
+        out.append((x1 + 1, (0.0, -1.0)))
+    if x1 == W - 1:
+        out.append((W - x0, (0.0, 1.0)))
+    if y0 == 0:
+        out.append((y1 + 1, (-1.0, 0.0)))
+    if y1 == H - 1:
+        out.append((H - y0, (1.0, 0.0)))
+    return out
+
+
+def _mq_pair(p: np.ndarray, c: np.ndarray, sp: dict, sc: dict, prior=None, tracks=None):
+    """L9.581 two-frame MatteQC numbers for frame c against the previous frame p (both opacity-normalised proxy
+    frames; sp / sc their _mq_shape; ``prior`` = the previous frame's integer shift [dy, dx] or None; ``tracks`` =
+    the tracked objects' (alignment, contested mask) from _mq_obj_align or None). Returns (row, alignment or None,
+    p warped into c's coordinates or None, contested mask or None, new tracks or None)."""
     H, W = c.shape
-    if border_px is None:
-        border_px = max(MATTEQC_JUMP_PX, MATTEQC_BORDER_FRAC * min(H, W))
     bp, bc = p >= 0.5, c >= 0.5
     ap, ac = sp["area"], sc["area"]
     row = {"iou_prev": 1.0, "iou_static": 1.0, "hole_frac": 0.0, "area_jump": 0.0, "motion_px": None,
            "motion": None, "soft_unstable": 0.0, "border_explained": False, "fade_explained": False,
-           "border_depth": None, "components": None}
+           "border_depth": None, "components": None, "contested_px": 0}
     if sc["filled"] is None and ac:
         row["hole_frac"] = None
     if ap == 0 and ac == 0:
-        return row, None, None
+        return row, None, None, None, None
     if ap == 0 or ac == 0:                                           # appear / vanish
         full = sc if ac else sp
-        y0, y1, x0, x1 = full["bbox"]
-        depth = min(d for d in (x1 + 1 if x0 == 0 else None, W - x0 if x1 == W - 1 else None,
-                                y1 + 1 if y0 == 0 else None, H - y0 if y1 == H - 1 else None, 1 << 30)
-                    if d is not None)
-        row["border_depth"] = None if depth == 1 << 30 else int(depth)
-        if depth <= border_px:
-            row["border_explained"] = True
-        elif full["opacity"] <= MATTEQC_FADE_EXIT:
+        depths = _mq_border_depth(full["bbox"], H, W)
+        row["border_depth"] = int(min(d for d, _n in depths)) if depths else None
+        if full["opacity"] <= MATTEQC_FADE_EXIT:
             row["fade_explained"] = True
-        else:
+        else:                                                        # border crossings: see matte_qc_score
             row["iou_prev"], row["iou_static"], row["area_jump"] = 0.0, 0.0, 1.0
-        return row, None, None
+        return row, None, None, None, None
     (py0, py1, px0, px1), (cy0, cy1, cx0, cx1) = sp["bbox"], sc["bbox"]
     pry, prx = (int(prior[0]), int(prior[1])) if prior is not None else (0, 0)
     dys = {0, pry, int(round(sc["cen"][0] - sp["cen"][0])), cy0 - py0, cy1 - py1}
@@ -1087,7 +1345,7 @@ def _mq_pair(p: np.ndarray, c: np.ndarray, sp: dict, sc: dict, prior=None, borde
                 best = (key, dy, dx, src, dst, iou, apk, ack)
     if best is None:                                                 # cannot happen for non-empty masks
         row["iou_prev"], row["iou_static"], row["area_jump"] = 0.0, 0.0, 1.0
-        return row, None, None
+        return row, None, None, None, None
     _, dy, dx, src, dst, iou, apk, ack = best
     row["iou_prev"] = round(iou, 5)
     row["area_jump"] = round(abs(ack - apk) / float(max(ack, apk, 1)), 5)
@@ -1099,64 +1357,64 @@ def _mq_pair(p: np.ndarray, c: np.ndarray, sp: dict, sc: dict, prior=None, borde
         ey, ex = sc["scen"][0] - sp["scen"][0], sc["scen"][1] - sp["scen"][1]
         if abs(ey - dy) <= MATTEQC_SUBPX_MAX and abs(ex - dx) <= MATTEQC_SUBPX_MAX:
             sy, sx = ey, ex
-    al, motion = [(None, None, sy, sx)], (sy, sx)
+    al, motion, excl = [(None, None, sy, sx)], (sy, sx), None
     if sc["filled"] is not None and sc["holes"].any():
         new = sc["holes"][dst]
         if sp["holes"] is not None and sp["holes"].any():
             new = new & ~_mq_dilate(sp["holes"][src], MATTEQC_HOLE_TOL_PX)
         row["hole_frac"] = round(float(new.sum()) / float(max(int(sc["filled"].sum()), 1)), 5)
-    if iou < MATTEQC_COMP_IOU:                                       # several subjects moving differently
-        comp = _mq_comp_align(bp, bc)
-        wh = _mq_warp(bp.astype(np.float32), comp) if comp is not None else None
-        if wh is not None:
-            crop, (y0, y1, x0, x1) = wh
-            hp, hc = crop >= 0.5, bc[y0:y1, x0:x1]
-            inter = int((hp & hc).sum())
-            apk, ack = int(hp.sum()), int(hc.sum())
-            union = apk + ack - inter
-            iou2 = float(inter) / float(union) if union else 0.0
-            if iou2 > iou:
-                al = comp
-                row["iou_prev"] = round(iou2, 5)
-                row["area_jump"] = round(abs(ack - apk) / float(max(ack, apk, 1)), 5)
-                row["components"] = len(comp)
-                if sp["scen"] is not None and sc["scen"] is not None:
-                    motion = (sc["scen"][0] - sp["scen"][0], sc["scen"][1] - sp["scen"][1])
-                if sc["filled"] is not None and sc["holes"].any():
-                    new = sc["holes"][y0:y1, x0:x1]
-                    if sp["holes"] is not None and sp["holes"].any():
-                        wh2 = _mq_warp(sp["holes"].astype(np.float32), comp)
-                        if wh2 is not None:
-                            new = new & ~_mq_dilate(wh2[0] >= 0.5, MATTEQC_HOLE_TOL_PX)
-                    row["hole_frac"] = round(float(new.sum()) / float(max(int(sc["filled"].sum()), 1)), 5)
-                elif sc["filled"] is not None:
-                    row["hole_frac"] = 0.0
+    comp = _mq_comp_align(bp, bc, p, c)              # several subjects moving differently / merging
+    new_tracks = comp[1] if comp is not None else None
+    cand = None
+    if comp is not None:
+        r = _mq_al_iou(bp, bc, comp[0])
+        if r is not None and r[0] > iou + 1e-6:
+            cand = (comp[0], None, r)
+    elif tracks:
+        oal, oex = tracks
+        r = _mq_al_iou(bp, bc, oal, oex)
+        if r is not None and r[0] > iou + 1e-6:
+            cand = (oal, oex, r)
+    if cand is not None:
+        al, excl, (iou2, apk, ack, (y0, y1, x0, x1)) = cand
+        row["iou_prev"] = round(iou2, 5)
+        row["area_jump"] = round(abs(ack - apk) / float(max(ack, apk, 1)), 5)
+        row["components"] = len(al)
+        row["contested_px"] = int(excl.sum()) if excl is not None else 0
+        # the clip motion of a multi-part alignment: the parts' shifts weighted by their current area
+        wts = [float((bc & (wc > 0.5)).sum()) if wc is not None else float(ac) for _wp, wc, _sy, _sx in al]
+        if sum(wts) > 0:
+            motion = (sum(w * a_[2] for w, a_ in zip(wts, al)) / sum(wts),
+                      sum(w * a_[3] for w, a_ in zip(wts, al)) / sum(wts))
+        if sc["filled"] is not None and sc["holes"].any():
+            new = sc["holes"][y0:y1, x0:x1]
+            if sp["holes"] is not None and sp["holes"].any():
+                wh2 = _mq_warp(sp["holes"].astype(np.float32), al)
+                if wh2 is not None:
+                    new = new & ~_mq_dilate(wh2[0] >= 0.5, MATTEQC_HOLE_TOL_PX)
+            if excl is not None:
+                new = new & ~excl[y0:y1, x0:x1]
+            row["hole_frac"] = round(float(new.sum()) / float(max(int(sc["filled"].sum()), 1)), 5)
+        elif sc["filled"] is not None:
+            row["hole_frac"] = 0.0
     row["motion"] = [round(float(motion[0]), 3), round(float(motion[1]), 3)]
     wp = _mq_warp(p, al)
     if wp is not None:
         pa, (y0, y1, x0, x1) = wp
         ca = c[y0:y1, x0:x1]
         semi = ((pa > 0.05) & (pa < 0.95)) | ((ca > 0.05) & (ca < 0.95))
+        if excl is not None:
+            semi &= ~excl[y0:y1, x0:x1]
         if semi.any():
-            lo, hi = _mq_minmax3(pa)
+            lo, hi = _mq_minmax3(_mq_local(pa, ca, semi))
             off = (ca < lo - MATTEQC_SOFT_DELTA) | (ca > hi + MATTEQC_SOFT_DELTA)
             row["soft_unstable"] = round(float(off[semi].mean()), 5)
-    return row, al, wp
+    return row, al, wp, excl, new_tracks
 
 
-def _matte_frame_stats(p: np.ndarray, c: np.ndarray, sp: dict = None, sc: dict = None) -> dict:
-    """L9.581 per-frame two-frame MatteQC numbers for frame c against the previous frame p (raw alpha; opacity-
-    normalised here; ``sp`` / ``sc`` = cached _mq_shape of the normalised frames, computed when None). O(H*W) per
-    candidate shift, at most 16 candidates (+ one per-component pass when the IoU is low), no model calls."""
-    (pn, po), (cn, co) = _mq_norm(p), _mq_norm(c)
-    sp = _mq_shape(pn >= 0.5, pn, po) if sp is None else sp
-    sc = _mq_shape(cn >= 0.5, cn, co) if sc is None else sc
-    return _mq_pair(pn, cn, sp, sc)[0]
-
-
-def _mq_out_and_back(c: np.ndarray, wp, wn):
-    """(soft_flicker, flip_frac, nb_iou) of frame c against its aligned previous (wp) and next (wn) frames (see the
-    MATTEQC_* comment); None when the aligned frames do not overlap."""
+def _mq_out_and_back(c: np.ndarray, wp, wn, excl=None):
+    """(soft_flicker, flip_frac, nb_iou) of frame c against its aligned previous (wp) and next (wn) frames, contested
+    pixels (``excl``, c's coordinates) left out (see the MATTEQC_* comment); None when the frames do not overlap."""
     (P, rp), (N, rq) = wp, wn
     y0, y1, x0, x1 = max(rp[0], rq[0]), min(rp[1], rq[1]), max(rp[2], rq[2]), min(rp[3], rq[3])
     if y1 <= y0 or x1 <= x0:
@@ -1164,52 +1422,140 @@ def _mq_out_and_back(c: np.ndarray, wp, wn):
     P = P[y0 - rp[0]:y1 - rp[0], x0 - rp[2]:x1 - rp[2]]
     N = N[y0 - rq[0]:y1 - rq[0], x0 - rq[2]:x1 - rq[2]]
     C = c[y0:y1, x0:x1]
+    keep = ~excl[y0:y1, x0:x1] if excl is not None else None
     semi = (C > 0.05) & (C < 0.95)         # soft in THIS frame (interpolated neighbours err at the ramp ends)
+    if keep is not None:
+        semi &= keep
     ns = int(semi.sum())
     flick = 0.0
     if ns >= MATTEQC_MIN_SOFT_PX:
-        d1, d2 = C - P, N - C
-        out = semi & ((d1 * d2) < 0) & (np.minimum(np.abs(d1), np.abs(d2)) > MATTEQC_SOFT_DELTA)
+        Pl, Nl = _mq_local(P, C, semi), _mq_local(N, C, semi)
+        d1, d2 = C - Pl, Nl - C
+        out = (d1 * d2 < 0) & (np.minimum(np.abs(d1), np.abs(d2)) > MATTEQC_SOFT_DELTA)
+        (lp, hp_), (ln, hn_) = _mq_minmax3(Pl), _mq_minmax3(Nl)
+        steep = np.minimum(hp_ - lp, hn_ - ln) >= MATTEQC_STEEP     # a hard edge: 1 px of raster / resample
+        rng = (C > np.maximum(hp_, hn_) + MATTEQC_SOFT_DELTA) | (C < np.minimum(lp, ln) - MATTEQC_SOFT_DELTA)
+        out = semi & np.where(steep, rng, out)
         flick = float(out.sum()) / ns
     hp, hn, hc = P >= 0.5, N >= 0.5, C >= 0.5
     flip = (_mq_erode1(hp & hn) & ~hc) | (_mq_erode1(~hp & ~hn) & hc)
+    if keep is not None:
+        flip &= keep
+        hp, hn, hc = hp & keep, hn & keep, hc & keep
     denom = max(int(hc.sum()), int(hp.sum()), int(hn.sum()), 1)
     union = int((hp | hn).sum())
     nb_iou = float((hp & hn).sum()) / union if union else 1.0
     return round(flick, 5), round(float(flip.sum()) / denom, 5), round(nb_iou, 5)
 
 
-def _mq_pops(mq_rows: list, frames: int) -> dict:
-    """{frame: (deviation px, limit px)} of the local out-and-back motion pops (see the MATTEQC_* comment)."""
-    S = {r["frame"]: (np.asarray(r["motion"], np.float64) if r.get("motion") is not None else None) for r in mq_rows}
-    acc = [float(np.hypot(*(S[k] - S[k - 1]))) for k in range(2, frames)
-           if S.get(k) is not None and S.get(k - 1) is not None]
-    jitter = MATTEQC_JUMP_JITTER * float(np.median(acc)) if acc else 0.0
+def _mq_motion_limit(vf, vb, jitter: float) -> float:
+    """The motion-excursion limit px for the velocities before / after (see the MATTEQC_* comment)."""
+    return max(MATTEQC_JUMP_PX, MATTEQC_JUMP_REL * 0.5 * (float(np.hypot(*vf)) + float(np.hypot(*vb))), jitter)
+
+
+def _mq_pops(S: dict, frames: int, jitter: float, multi: set = frozenset()) -> dict:
+    """{frame: (deviation px, limit px, excursion length)} of the motion excursions of 1..MATTEQC_EXCURSION_MAX
+    frames that come back, plus frame 0 / the last frame judged by their motion jump (see the MATTEQC_* comment).
+    ``S`` = {frame: shift into that frame (np 2-vector) or None}; ``multi`` = frames aligned part by part (several
+    subjects: their mean shift is no steady motion, so the frame-0 / last-frame jump test skips them)."""
     out = {}
-    for k in range(1, frames - 1):
-        sk, sk1 = S.get(k), S.get(k + 1)
-        if sk is None or sk1 is None:
+    z = np.zeros(2)
+    for n in range(MATTEQC_EXCURSION_MAX, 0, -1):         # longest first: the middle of a 3-frame excursion
+        # alone looks like a one-frame pop
+        for a in range(1, frames - n):
+            if any(k in out for k in range(a, a + n)):
+                continue
+            sa, sr = S.get(a), S.get(a + n)
+            inner = [S.get(k) for k in range(a + 1, a + n)]
+            if sa is None or sr is None or any(x is None for x in inner):
+                continue
+            before, after = S.get(a - 1), S.get(a + n + 1)
+            vf = before if before is not None else after
+            vb = after if after is not None else before
+            vf = z if vf is None else vf
+            vb = z if vb is None else vb
+            rf, rb = sa - vf, vb - sr
+            nf, nb = float(np.hypot(*rf)), float(np.hypot(*rb))
+            lim = _mq_motion_limit(vf, vb, jitter)
+            if float(rf @ rb) <= 0 or min(nf, nb) <= lim:
+                continue
+            if n > 1:
+                vm = 0.5 * (vf + vb)
+                if (any(float(np.hypot(*(x - vm))) > lim for x in inner)
+                        or float(np.hypot(*(rf - rb))) > 0.5 * max(nf, nb)):
+                    continue
+            for k in range(a, a + n):
+                out[k] = (min(nf, nb), lim, n)
+    # frame 0 (no motion before it) and the last frame (none after it): a jump against the steady motion next to it
+    for f, (s0, s1, s2) in ((0, (S.get(1), S.get(2), S.get(3))),
+                            (frames - 1, (S.get(frames - 1), S.get(frames - 2), S.get(frames - 3)))):
+        if f in out or frames < 4 or s0 is None or s1 is None or {1, 2, frames - 1, frames - 2} & multi:
             continue
-        before, after = S.get(k - 1), S.get(k + 2)
-        vf = before if before is not None else after
-        vb = after if after is not None else before
-        vf = np.zeros(2) if vf is None else vf
-        vb = np.zeros(2) if vb is None else vb
-        rf, rb = sk - vf, vb - sk1
-        dev = min(float(np.hypot(*rf)), float(np.hypot(*rb)))
-        limit = max(MATTEQC_JUMP_PX, MATTEQC_JUMP_REL * 0.5 * (float(np.hypot(*vf)) + float(np.hypot(*vb))), jitter)
-        if float(rf @ rb) > 0 and dev > limit:
-            out[k] = (dev, limit)
+        r = s0 - s1
+        lim = _mq_motion_limit(s1, s1, jitter)
+        steady = s2 is None or float(np.hypot(*(s1 - s2))) <= 0.5 * lim
+        if steady and float(np.hypot(*r)) > lim and (f == 0 or f - 1 not in out):
+            out[f] = (float(np.hypot(*r)), lim, 1)
     return out
 
 
-def matte_qc_score(mq_rows: list, verdict: dict, frames: int, frame0: dict = None) -> dict:
+def _mq_swaps(S: dict, frames: int, jitter: float) -> list:
+    """Frames t where swapping t and t + 1 makes the motion smooth (see the MATTEQC_* comment)."""
+    pos, p = {0: np.zeros(2)}, np.zeros(2)
+    for k in range(1, frames):
+        if S.get(k) is None:
+            break
+        p = p + S[k]
+        pos[k] = p
+
+    def cost(q, lo, hi):
+        return sum(float(np.hypot(*(q[i + 1] - 2 * q[i] + q[i - 1]))) for i in range(lo, hi + 1)
+                   if i - 1 in q and i + 1 in q)
+    out = []
+    for t in range(1, frames - 1):
+        if t + 1 not in pos or (out and out[-1] >= t - 1):
+            continue
+        lo, hi = max(1, t - 1), min(frames - 2, t + 2)
+        c0 = cost(pos, lo, hi)
+        q = dict(pos)
+        q[t], q[t + 1] = pos[t + 1], pos[t]
+        c1 = cost(q, lo, hi)
+        if c0 - c1 > max(MATTEQC_SWAP_MIN_PX, 4.0 * jitter / MATTEQC_JUMP_JITTER) and c1 <= MATTEQC_SWAP_RATIO * c0:
+            out.append(t)
+    return out
+
+
+def _mq_border_ok(t: int, area: dict, S: dict, bboxes: list, size, frames: int) -> bool:
+    """True when the vanish (area[t] == 0) / appearance at frame t is a real border crossing (see the MATTEQC_*
+    comment)."""
+    H, W = size
+    vanish = area.get(t, 1) == 0
+    k = t - 1 if vanish else t                           # the frame that still / already shows the subject
+    if k < 0 or k >= len(bboxes) or bboxes[k] is None:
+        return False
+    if vanish:
+        v = S.get(k) if S.get(k) is not None else S.get(k - 1)
+        trend = k - 1 < 0 or area.get(k - 1, 0) > area.get(k, 0)
+    else:
+        v = S.get(t + 1) if S.get(t + 1) is not None else S.get(t + 2)
+        trend = t + 1 >= frames or area.get(t + 1, 0) > area.get(t, 0)
+    for depth, n in _mq_border_depth(bboxes[k], H, W):
+        if depth <= MATTEQC_SLIVER_PX:
+            return True
+        u = 0.0 if v is None else float(v[0] * n[0] + v[1] * n[1]) * (1.0 if vanish else -1.0)
+        if u > 0 and trend and depth <= MATTEQC_BORDER_SPEED * u + MATTEQC_SLIVER_PX:
+            return True
+    return False
+
+
+def matte_qc_score(mq_rows: list, verdict: dict, frames: int, clip: dict = None) -> dict:
     """L9.581: combine the per-frame MatteQC numbers into one 0..100 score, a grade, a one-sentence summary and the
     re-run list. Returns NEW keys only; ``verdict`` (L9.380) is accepted for compatibility and not touched.
-    ``frame0`` = {"opacity", "area"} of frame 0 (it has no row). Formula and limits: see the MATTEQC_* comment."""
+    ``clip`` = clip-level facts from temporal_matte_qc (frame 0's opacity / area / backward row, per-frame bboxes,
+    duplicate flags and non-finite counts, the proxy size). Formula and limits: see the MATTEQC_* comment."""
     if not mq_rows:
         return {}
-    frame0 = frame0 or {}
+    clip = clip or {}
     by_frame = {r["frame"]: r for r in mq_rows}
     reasons_all, temporal_bad, jumped, new_fail = {}, set(), set(), []
 
@@ -1219,69 +1565,93 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int, frame0: dict = Non
         if temporal:
             temporal_bad.add(t)
 
-    # border entries / exits deeper than the static limit are still explained when the subject moves that fast
+    area = {0: clip.get("area", 1)}
+    area.update({r["frame"]: r.get("area", 1) for r in mq_rows})
+    S = {r["frame"]: (np.asarray(r["motion"], np.float64) if r.get("motion") is not None else None) for r in mq_rows}
+    bboxes, size = clip.get("bboxes") or [], clip.get("size") or (0, 0)
+
+    # border entries / exits: explained only when the subject really crosses the border (moving out / in)
     for r in mq_rows:
-        if r.get("border_depth") is None or r["border_explained"] or r["fade_explained"]:
+        if r.get("border_depth") is None or r["fade_explained"]:
             continue
-        nb = by_frame.get(r["frame"] - 1 if r.get("area", 1) == 0 else r["frame"] + 1, {})
-        speed = float(np.hypot(*nb["motion"])) if nb.get("motion") is not None else 0.0
-        if r["border_depth"] <= max(frame0.get("border_px", MATTEQC_JUMP_PX), MATTEQC_BORDER_SPEED * speed):
+        if _mq_border_ok(r["frame"], area, S, bboxes, size, frames):
             r["border_explained"] = True
             r["iou_prev"], r["iou_static"], r["area_jump"] = 1.0, 1.0, 0.0
 
-    # dropouts: every empty frame of an unexplained gap fails, not only the first
-    area = {0: frame0.get("area", 1)}
-    area.update({r["frame"]: r.get("area", 1) for r in mq_rows})
-    t = 1
+    def explained(r):
+        return bool(r) and bool(r.get("border_explained") or r.get("fade_explained"))
+
+    edge_skip = set()                                  # frames whose two-frame failures belong to an empty start
+    t = 0
     while t < frames:
-        if area.get(t, 1) == 0:
-            j = t
-            while j + 1 < frames and area.get(j + 1, 1) == 0:
-                j += 1
-            before = any(area.get(k, 0) > 0 for k in range(t))
-            after = j + 1 < frames
-            enter, leave = by_frame.get(t, {}), by_frame.get(j + 1, {})
-            explained = ((enter.get("border_explained") or enter.get("fade_explained"))
-                         and (leave.get("border_explained") or leave.get("fade_explained")))
-            if before and after and not explained:
-                ref = leave.pop("ref", None)          # judge the reappearing frame against the frame before the gap
-                if ref is not None:
-                    leave.update({k: v for k, v in ref.items() if k != "frame"})
-                    leave["ref_frame"], leave["motion"], leave["motion_px"] = ref["frame"], None, None
-                for k in range(t, j + 1):
-                    r = by_frame[k]
-                    r["dropout"] = True
-                    r["iou_prev"], r["iou_static"], r["area_jump"] = 0.0, 0.0, 1.0
-                    fail(k, (f"subject missing (dropout frames {t}-{j}" if j > t else
-                             "subject missing for one frame (") + "present before and after: IoU 0.00, area jump 100%)")
-            t = j + 1
-        else:
+        if area.get(t, 1) != 0:
             t += 1
+            continue
+        j = t
+        while j + 1 < frames and area.get(j + 1, 1) == 0:
+            j += 1
+        before, after = t > 0, j + 1 < frames
+        enter, leave = by_frame.get(t, {}), by_frame.get(j + 1, {})
+        if before and after and not (explained(enter) and explained(leave)):
+            ref = leave.pop("ref", None)              # judge the reappearing frame against the frame before the gap
+            if ref is not None:
+                leave.update({k: v for k, v in ref.items() if k != "frame"})
+                leave["ref_frame"], leave["motion"], leave["motion_px"] = ref["frame"], None, None
+                S[j + 1] = None
+            for k in range(t, j + 1):
+                r = by_frame[k]
+                r["dropout"] = True
+                r["iou_prev"], r["iou_static"], r["area_jump"] = 0.0, 0.0, 1.0
+                fail(k, (f"subject missing (dropout frames {t}-{j}" if j > t else
+                         "subject missing for one frame (") + "present before and after: IoU 0.00, area jump 100%)")
+        elif not before and after and j + 1 <= MATTEQC_EDGE_RUN and not explained(leave):
+            edge_skip.add(j + 1)                      # an empty start: list the empty frames, not the first full one
+            S[j + 1] = None
+            for k in range(0, j + 1):
+                fail(k, f"subject missing at the start (frames 0-{j} empty, present from frame {j + 1})")
+        elif before and not after and frames - t <= MATTEQC_EDGE_RUN and not explained(enter):
+            for k in range(t, j + 1):
+                by_frame[k]["dropout"] = True
+                by_frame[k]["iou_prev"], by_frame[k]["iou_static"], by_frame[k]["area_jump"] = 0.0, 0.0, 1.0
+                fail(k, f"subject missing at the end (frames {t}-{j} empty)")
+        t = j + 1
 
     for r in mq_rows:
         r.pop("ref", None)
+    rev0 = clip.get("rev0")
     soft_med = float(np.median([r["soft_unstable"] for r in mq_rows]))
     soft_limit = min(MATTEQC_SOFT_UNSTABLE_CEIL, max(MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR * soft_med))
-    pops = _mq_pops(mq_rows, frames)
-    opac = {0: frame0.get("opacity", 1.0)}
+    acc = [float(np.hypot(*(S[k] - S[k - 1]))) for k in range(2, frames)
+           if S.get(k) is not None and S.get(k - 1) is not None]
+    jitter = MATTEQC_JUMP_JITTER * float(np.median(acc)) if acc else 0.0
+    pops = _mq_pops(S, frames, jitter, {r["frame"] for r in mq_rows if r.get("components")})
+    dup = clip.get("dup") or []
+    swaps = [t for t in _mq_swaps(S, frames, jitter)
+             if not any(k < len(dup) and dup[k] for k in (t, t + 1))]
+    opac = {0: clip.get("opacity", 1.0)}
     opac.update({r["frame"]: r.get("opacity", 1.0) for r in mq_rows})
     area_of = lambda t: area.get(t, 1)                                    # noqa: E731
-    two, oab = {}, {}                  # per frame: two-frame reasons [(why, temporal)], out-and-back reasons
-    for r in mq_rows:
+    two, oab = {0: []}, {0: []}        # per frame: two-frame reasons [(why, temporal)], out-and-back reasons
+    rows0 = [{"frame": 0, **rev0}] if rev0 is not None and area_of(0) and area_of(1) else []
+    for r in rows0 + mq_rows:
         f = r["frame"]
         tw, ob = two.setdefault(f, []), oab.setdefault(f, [])
+        back = " (frame 0 judged against frame 1)" if f == 0 else ""
         if r["iou_prev"] < MATTEQC_IOU_MIN and not r.get("dropout"):
-            tw.append((f"overlap with previous frame IoU {r['iou_prev']:.2f} < {MATTEQC_IOU_MIN:.2f} "
-                       f"(motion-compensated)", False))
+            tw.append((f"overlap with {'next' if f == 0 else 'previous'} frame IoU {r['iou_prev']:.2f} < "
+                       f"{MATTEQC_IOU_MIN:.2f} (motion-compensated)", False))
         if r["hole_frac"] is not None and r["hole_frac"] > MATTEQC_HOLE_MAX:
-            tw.append((f"new holes {r['hole_frac']:.1%} of the matte > {MATTEQC_HOLE_MAX:.0%}", False))
+            tw.append((f"new holes {r['hole_frac']:.1%} of the matte > {MATTEQC_HOLE_MAX:.0%}{back}", False))
         if r["area_jump"] > MATTEQC_AREA_JUMP_MAX and not r.get("dropout"):
-            tw.append((f"area jump {r['area_jump']:.0%} > {MATTEQC_AREA_JUMP_MAX:.0%}", False))
+            tw.append((f"area jump {r['area_jump']:.0%} > {MATTEQC_AREA_JUMP_MAX:.0%}{back}", False))
         if r["soft_unstable"] > soft_limit:
-            tw.append((f"soft edge unstable {r['soft_unstable']:.2f} > {soft_limit:.2f} (motion-compensated)", True))
+            tw.append((f"soft edge unstable {r['soft_unstable']:.2f} > {soft_limit:.2f} (motion-compensated)"
+                       f"{back}", True))
         if f in pops:
-            dev, lim = pops[f]
-            ob.append(f"motion pop: {dev:.0f} px off both neighbours' motion > {lim:.0f} px "
+            dev, lim, n = pops[f]
+            where = ("frame 0's motion jump" if f == 0 else "last frame's motion jump" if f == frames - 1 else
+                     (f"{n}-frame motion excursion" if n > 1 else "motion pop"))
+            ob.append(f"{where}: {dev:.0f} px off the neighbours' motion > {lim:.0f} px "
                       f"(unaligned IoU {r['iou_static']:.2f})")
             jumped.add(f)
         if r.get("soft_flicker") is not None and r["soft_flicker"] > MATTEQC_FLICKER_MAX:
@@ -1293,28 +1663,50 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int, frame0: dict = Non
             d1, d2 = opac[f] - opac[f - 1], opac[f + 1] - opac[f]
             if d1 * d2 < 0 and min(abs(d1), abs(d2)) > MATTEQC_OPACITY_POP:
                 ob.append(f"opacity pop {opac[f - 1]:.2f} -> {opac[f]:.2f} -> {opac[f + 1]:.2f}")
-    for r in mq_rows:
-        f = r["frame"]
+    for t in swaps:
+        for f in (t, t + 1):
+            oab.setdefault(f, []).append(f"frame order: frames {t} and {t + 1} look swapped (the motion reverses "
+                                         f"twice; swapped, it is smooth)")
+    for f in [0] + [r["frame"] for r in mq_rows]:
         prev = by_frame.get(f - 1)
-        # the frame right after a one-frame pop only differs from the pop itself: when the pop's neighbours agree
-        # (nb_iou) and this frame has no out-and-back failure of its own, its two-frame failures are not re-runs
-        returning = (prev is not None and oab.get(f - 1) and not oab[f]
-                     and (prev.get("nb_iou") or 0.0) >= MATTEQC_IOU_CHECK)
-        if not returning:
-            for why, temporal in two[f]:
+        if f == 0:
+            returning = False
+        elif f == 1:
+            # the frame after a failed frame 0 only differs from it: not re-listed when frames 1 and 2 agree
+            r2 = by_frame.get(2)
+            returning = (bool(two.get(0) or oab.get(0)) and not oab[1] and r2 is not None
+                         and r2["iou_prev"] >= MATTEQC_IOU_CHECK and r2["area_jump"] <= MATTEQC_AREA_CHECK)
+        else:
+            # the frame right after a one-frame pop only differs from the pop itself: when the pop's neighbours
+            # agree (nb_iou) and this frame has no out-and-back failure of its own, its two-frame failures go
+            returning = (prev is not None and oab.get(f - 1) and not oab[f]
+                         and (prev.get("nb_iou") or 0.0) >= MATTEQC_IOU_CHECK)
+        if not returning and f not in edge_skip:
+            for why, temporal in two.get(f, []):
                 fail(f, why, temporal)
-        for why in oab[f]:
+        for why in oab.get(f, []):
             fail(f, why, True)
+    for f, n in enumerate(clip.get("nonfinite") or []):
+        if n:
+            fail(f, f"non-finite alpha: {n} NaN / inf pixel{'s' if n > 1 else ''} (treated as 0 / 1)")
+    for f in range(1, min(frames - 1, len(dup))):
+        if not dup[f] or f in new_fail:
+            continue
+        sb = S.get(f - 1) if f > 1 else S.get(f + 2)
+        sa = S.get(f + 1)
+        if (sb is not None and sa is not None and float(np.hypot(*sb)) >= MATTEQC_FREEZE_MOTION
+                and float(np.hypot(*sa)) >= MATTEQC_FREEZE_MOTION):
+            fail(f, "freeze: duplicates the previous frame while the subject moves (info)")
 
     def components():
-        holes = [r["hole_frac"] for r in mq_rows if r["hole_frac"] is not None]
-        # a motion pop is not plausible motion: its IoU component uses the unaligned IoU (iou_static)
-        ious = [r["iou_static"] if r["frame"] in jumped else r["iou_prev"] for r in mq_rows]
+        holes = [r["hole_frac"] for r in rows0 + mq_rows if r["hole_frac"] is not None]
+        # a motion excursion is not plausible motion: its IoU component uses the unaligned IoU (iou_static)
+        ious = [r["iou_static"] if r["frame"] in jumped else r["iou_prev"] for r in rows0 + mq_rows]
         comp = {
             "temporal_iou_mean": round(float(np.mean(ious)), 5),
             "temporal_iou_min": round(float(np.min(ious)), 5),
             "hole_frac_max": round(float(np.max(holes)), 5) if holes else None,
-            "area_jump_max": round(float(np.max([r["area_jump"] for r in mq_rows])), 5),
+            "area_jump_max": round(float(np.max([r["area_jump"] for r in rows0 + mq_rows])), 5),
             "pop_frames": len(temporal_bad),
         }
         s_iou = 0.5 * (comp["temporal_iou_mean"] + comp["temporal_iou_min"])
@@ -1342,8 +1734,10 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int, frame0: dict = Non
     anchor_all = _reanchor(failing_all, frames)
 
     if failing_all:
+        r0 = rows0[0] if rows0 else {"iou_prev": 1.0, "hole_frac": 0.0, "area_jump": 0.0}
+
         def badness(t):
-            r = by_frame[t]
+            r = by_frame.get(t, r0)
             return ((1.0 - r["iou_prev"]) + (r["hole_frac"] or 0.0) + r["area_jump"]
                     + (1.0 if t in temporal_bad else 0.0))
         worst = max(failing_all, key=badness)
@@ -1369,21 +1763,29 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int, frame0: dict = Non
                            "motion_pop_rel": MATTEQC_JUMP_REL, "soft_flicker_max": MATTEQC_FLICKER_MAX,
                            "shape_flip_max": MATTEQC_FLIP_MAX, "opacity_pop": MATTEQC_OPACITY_POP,
                            "soft_unstable_max": round(soft_limit, 5)},
+            "analysis_size": clip.get("analysis_size"),
+            "analysis_scale": clip.get("analysis_scale", 1.0),
+            "nonfinite_pixels": int(sum(clip.get("nonfinite") or [])),
+            "frame0": ({k: rows0[0][k] for k in ("iou_prev", "hole_frac", "area_jump", "soft_unstable")}
+                       if rows0 else None),
             "per_frame": mq_rows,
             "notes": ("SeC IoU stand-in: MaskRefineMEC has no SeC / seed reference mask, so temporal_iou "
                       "(frame-to-frame IoU of the a >= 0.5 masks) replaces MaskOpsMEC info.qc.seed_iou. "
+                      f"Analysed on a proxy (analysis_size, long side <= {MATTEQC_PROXY_SIDE} px, area-averaged), "
+                      "so px values are proxy px. "
                       "Every comparison is opacity-normalised (alpha / min(1, max alpha), so a uniform fade is not a "
                       "vanish) and motion-compensated: the previous mask is moved by motion [dy, dx] (best IoU of "
                       "the centroid / bbox-edge integer shifts motion_px, refined sub-pixel; per connected component "
-                      "when components move apart) and pixels moved in from outside the frame are ignored. "
-                      "hole_frac = NEW holes / hole-filled area (None only when neither scipy nor the c2c Rust core "
-                      "is available); area_jump = |area_t - area_t-1| / max(area_t, area_t-1, 1); soft_flicker / "
+                      "when components move apart; per tracked object through merges / splits, contested_px left "
+                      "out) and pixels moved in from outside the frame are ignored. "
+                      "hole_frac = NEW holes / hole-filled area (None only when neither cv2, scipy nor the c2c Rust "
+                      "core is available); area_jump = |area_t - area_t-1| / max(area_t, area_t-1, 1); soft_flicker / "
                       "flip_frac = share of soft pixels / of the matte that go out and back against BOTH neighbours "
                       "(None on the last frame); border_explained / fade_explained = the subject entered or left "
-                      "through the frame border / at low opacity; dropout = empty inside an unexplained gap. "
-                      "pop_frames = motion pops + soft flicker + shape flips + opacity pops + two-frame soft "
-                      "instability (the L9.380 verdict is reported unchanged but not merged). Frame 0 has no "
-                      "row."),
+                      "through the frame border (moving across it) / at low opacity; dropout = empty inside an "
+                      "unexplained gap. pop_frames = motion excursions + soft flicker + shape flips + opacity pops + "
+                      "frame-order swaps + two-frame soft instability (the L9.380 verdict is reported unchanged but "
+                      "not merged). Frame 0 has no per_frame row: it is judged backwards (frame0)."),
         },
         "matte_qc_summary": summary,
         "failing_frames_all": failing_all,
