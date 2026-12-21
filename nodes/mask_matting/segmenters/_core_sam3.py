@@ -57,6 +57,26 @@ def available(respect_kill: bool = True) -> bool:
         return False
 
 
+_warned_range = False
+
+
+def _unit_rgb(frame_hwc: np.ndarray) -> np.ndarray:
+    """HxWx3 float32 in 0..1, the range core's SAM3 nodes feed the model (a ComfyUI IMAGE). L9.615: integer frames
+    (uint8 0..255 from the image_suite nodes / routes) are divided by their dtype max, as core's LoadImage does;
+    float frames pass unchanged (bit-identical). A float frame above 1.5 is not rescaled (HDR / linear frames are
+    legitimately > 1, and guessing /255 would corrupt them); it is logged once instead."""
+    global _warned_range
+    rgb = np.asarray(frame_hwc)[..., :3]
+    if np.issubdtype(rgb.dtype, np.integer):
+        return np.ascontiguousarray(rgb.astype(np.float32) / float(np.iinfo(rgb.dtype).max))
+    out = np.ascontiguousarray(rgb, dtype=np.float32)
+    if not _warned_range and out.size and float(out.max()) > 1.5:
+        _warned_range = True
+        logger.warning("SAM 3 got a float frame with values up to %.1f; it expects 0..1 (an IMAGE). "
+                       "Pass uint8 or divide by 255.", float(out.max()))
+    return out
+
+
 def _hint() -> str:
     return f"Use the Comfy-Org file {RECOMMENDED} ({RECOMMENDED_URL})."
 
@@ -215,7 +235,7 @@ class CoreSAM3:
     def _prepare(self, frame_hwc: np.ndarray):
         import comfy.model_management as mm
         import comfy.utils as comfy_utils
-        img = torch.from_numpy(np.ascontiguousarray(frame_hwc[..., :3], dtype=np.float32))[None]   # [1, H, W, 3]
+        img = torch.from_numpy(_unit_rgb(frame_hwc))[None]           # [1, H, W, 3], 0..1 like a core IMAGE
         self._ensure()
         model = self.model                                           # held here: unload() only clears the handle
         mm.load_model_gpu(model)
