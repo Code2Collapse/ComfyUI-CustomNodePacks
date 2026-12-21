@@ -632,11 +632,13 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     transform is available) and unstable_alpha (share of semi-transparent pixels, 0.05..0.95 in either frame, whose
     value changed by more than 0.1).
 
-    L9.581 MatteQC: the same loop also measures iou_prev, hole_frac and area_jump per frame (see _matte_frame_stats)
-    and adds a clip-level ``matte_qc`` score/grade plus ``matte_qc_summary``. "SeC IoU" stand-in: this node has no
+    L9.581 MatteQC: the same loop also measures, motion-compensated, iou_prev, hole_frac (new holes only),
+    area_jump, motion_px, soft_unstable and border_explained per frame (see _matte_frame_stats and the MATTEQC_*
+    comment for the limits and the score formula) and adds a clip-level ``matte_qc`` score/grade plus
+    ``matte_qc_summary``. "SeC IoU" stand-in: this node has no
     SeC / seed reference mask, so the frame-to-frame IoU of the a >= 0.5 masks (iou_prev) stands in for MaskOpsMEC's
-    info.qc.seed_iou; no model is called. Frames failing the MatteQC limits are merged with the L9.380 failures
-    under NEW keys (failing_frames_all, failing_reasons_all, rerun_frames_mask_all, suggested_anchor_all); every
+    info.qc.seed_iou; no model is called. Frames failing the MatteQC limits are merged with the L9.380 "pop:"
+    failures (not its soft-edge-only failures, which MatteQC re-judges motion-compensated) under NEW keys (failing_frames_all, failing_reasons_all, rerun_frames_mask_all, suggested_anchor_all); every
     pre-L9.581 key keeps its value."""
     a = alpha.detach().float().cpu().numpy()
     if a.ndim == 2:
@@ -645,10 +647,13 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     if B < 2:
         return {"frames": B, "note": "temporal QC needs a clip (2+ frames)"}
     rows, mq_rows = [], []
+    shape_prev = _mq_shape(a[0] >= 0.5)                  # L9.581: each frame's shape is measured once
     for t in range(1, B):
         _ic_check()  # L9.547: Stop within one frame
         p, c = a[t - 1], a[t]
-        mq_rows.append({"frame": t, **_matte_frame_stats(p, c)})  # L9.581
+        shape_cur = _mq_shape(c >= 0.5)
+        mq_rows.append({"frame": t, **_matte_frame_stats(p, c, shape_prev, shape_cur)})  # L9.581
+        shape_prev = shape_cur
         diff = np.abs(c - p)
         live = np.maximum(c, p) > 0.01
         change = float(diff[live].mean()) if live.any() else 0.0
@@ -722,62 +727,202 @@ def _reanchor(failing: list, n: int):
     return before[-1] if before else (good[0] if good else None)
 
 
-#: L9.581 MatteQC limits: a frame FAILS when its a >= 0.5 mask overlaps the previous frame's by less than
-#: MATTEQC_IOU_MIN (IoU), when more than MATTEQC_HOLE_MAX of its hole-filled region is holes, or when its area
-#: changes by more than MATTEQC_AREA_JUMP_MAX of the larger of the two areas.
+#: L9.581 MatteQC limits (L9.581 calibration round: every comparison is MOTION-COMPENSATED). For frame t the
+#: previous frame's a >= 0.5 mask is first rolled by an integer shift (dy, dx) - the best of the centroid / bbox-edge
+#: deltas and (0, 0), judged by IoU - and every number below is measured only where the rolled previous frame is
+#: known (pixels rolled in from outside the frame are excluded). A frame FAILS when
+#:   - the motion-compensated IoU (iou_prev) is below MATTEQC_IOU_MIN,
+#:   - NEW holes (holes not present, within MATTEQC_HOLE_TOL_PX, in the rolled previous frame) exceed
+#:     MATTEQC_HOLE_MAX of its hole-filled region (a ring or an arm-torso gap is a stable hole and does not count),
+#:   - its area changes by more than MATTEQC_AREA_JUMP_MAX of the larger area (inside the known region),
+#:   - its shift deviates from the clip's median shift by more than
+#:     max(MATTEQC_JUMP_PX, MATTEQC_JUMP_FACTOR * |median shift|) px (a teleport / pop that alignment hides),
+#:   - its motion-compensated soft-edge instability (share of semi-transparent pixels, 0.05..0.95 in either
+#:     frame, whose aligned value changed by more than MATTEQC_SOFT_DELTA) exceeds
+#:     max(MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR * clip median) (flicker, not motion),
+#:   - or L9.380 flagged it as a "pop:" (L9.380 "soft edge unstable" alone is NOT counted: it fires on every frame
+#:     of any moving soft matte; the motion-compensated check above replaces it inside MatteQC only).
+#: A subject entering / leaving through the frame border (one frame empty, the other touching the border no deeper
+#: than max(MATTEQC_JUMP_PX, MATTEQC_BORDER_FRAC * min(H, W)) px) is explained: iou_prev 1, area_jump 0.
 MATTEQC_IOU_MIN, MATTEQC_HOLE_MAX, MATTEQC_AREA_JUMP_MAX = 0.5, 0.05, 0.5
+MATTEQC_JUMP_PX, MATTEQC_JUMP_FACTOR = 8.0, 3.0
+MATTEQC_SOFT_DELTA, MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR = 0.1, 0.20, 3.0
+MATTEQC_HOLE_TOL_PX, MATTEQC_BORDER_FRAC = 1, 0.1
 #: L9.581 MatteQC score (0..100) = 100 * (W_IOU * s_iou + W_HOLE * s_hole + W_AREA * s_area + W_POP * s_pop) with
-#:   s_iou  = (temporal_iou_mean + temporal_iou_min) / 2
-#:   s_hole = 1 - min(1, hole_frac_max / (2 * MATTEQC_HOLE_MAX))        (0 at twice the hole limit)
+#:   s_iou  = (temporal_iou_mean + temporal_iou_min) / 2   (motion-compensated IoU iou_prev; on a motion-jump frame
+#:            the unaligned IoU iou_static, because a teleport is not plausible motion)
+#:   s_hole = 1 - min(1, hole_frac_max / (2 * MATTEQC_HOLE_MAX))        (NEW holes; 0 at twice the hole limit)
 #:   s_area = 1 - min(1, area_jump_max / (2 * MATTEQC_AREA_JUMP_MAX))   (0 at twice the area-jump limit)
-#:   s_pop  = 1 - pop_frames / (frames - 1)                             (L9.380 failing frames)
+#:   s_pop  = 1 - pop_frames / (frames - 1)    (frames that are an L9.380 "pop:", a motion jump or a soft flicker)
 #: grade: "good" when score >= MATTEQC_GOOD and no frame fails any limit; "bad" when score < MATTEQC_BAD;
 #: else "check".
 MATTEQC_W_IOU, MATTEQC_W_HOLE, MATTEQC_W_AREA, MATTEQC_W_POP = 0.4, 0.2, 0.2, 0.2
 MATTEQC_GOOD, MATTEQC_BAD = 85.0, 60.0
 
 
-def _hole_frac(m: np.ndarray):
-    """Share of the hole-filled ``m`` region that is holes (0 when empty; None without scipy or the Rust core)."""
-    filled_n = None
-    n = int(m.sum())
-    if n == 0:
-        return 0.0
+def _mq_shape(b: np.ndarray) -> dict:
+    """Area, bbox, centroid, hole-filled mask and holes of a bool HxW mask (filled/holes None without a filler)."""
+    area = int(b.sum())
+    out = {"area": area, "filled": None, "holes": None, "bbox": None, "cen": None}
+    if area == 0:
+        return out
+    rows, cols = b.any(1), b.any(0)
+    ry, rx = np.flatnonzero(rows), np.flatnonzero(cols)
+    out["bbox"] = (int(ry[0]), int(ry[-1]), int(rx[0]), int(rx[-1]))
+    out["cen"] = (float((b.sum(1) * np.arange(b.shape[0])).sum()) / area,
+                  float((b.sum(0) * np.arange(b.shape[1])).sum()) / area)
+    filled = None
     if _HAS_SCIPY:
-        filled_n = int(_ndi.binary_fill_holes(m).sum())
+        filled = _ndi.binary_fill_holes(b)
     elif _HAS_C2C_RUST:
-        filled_n = int((_hole_fill(m.astype(np.float32), 0.5) > 0.5).sum())
-    if filled_n is None:
+        filled = (_hole_fill(b.astype(np.float32), 0.5) > 0.5) | b
+    if filled is not None:
+        out["filled"], out["holes"] = filled, filled & ~b
+    return out
+
+
+def _mq_slices(H: int, W: int, dy: int, dx: int):
+    """(src, dst) slices so that rolled_prev[dst] = prev[src] for an integer shift; None when nothing overlaps."""
+    if abs(dy) >= H or abs(dx) >= W:
         return None
-    return float(filled_n - n) / float(max(filled_n, 1))
+    sy, dy_ = (slice(0, H - dy), slice(dy, H)) if dy >= 0 else (slice(-dy, H), slice(0, H + dy))
+    sx, dx_ = (slice(0, W - dx), slice(dx, W)) if dx >= 0 else (slice(-dx, W), slice(0, W + dx))
+    return (sy, sx), (dy_, dx_)
 
 
-def _matte_frame_stats(p: np.ndarray, c: np.ndarray) -> dict:
-    """L9.581 per-frame MatteQC numbers for frame c against the previous frame p (O(H*W), no model calls)."""
+def _mq_dilate(m: np.ndarray, r: int) -> np.ndarray:
+    """Binary dilation by a (2r+1)^2 square (cv2, else numpy shifts)."""
+    if r <= 0 or not m.any():
+        return m
+    if _CV2:
+        return cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+    H, W = m.shape
+    p = np.pad(m, r)
+    out = np.zeros_like(m)
+    for oy in range(2 * r + 1):
+        for ox in range(2 * r + 1):
+            out |= p[oy:oy + H, ox:ox + W]
+    return out
+
+
+def _matte_frame_stats(p: np.ndarray, c: np.ndarray, sp: dict = None, sc: dict = None) -> dict:
+    """L9.581 per-frame MatteQC numbers for frame c against the previous frame p, motion-compensated (see the
+    MATTEQC_* comment). ``sp`` / ``sc`` are the cached _mq_shape of p / c (computed when None). O(H*W) per
+    candidate shift, at most 16 candidates, no model calls."""
+    H, W = c.shape
     bp, bc = p >= 0.5, c >= 0.5
-    ap, ac = int(bp.sum()), int(bc.sum())
-    union = int((bp | bc).sum())
-    iou = 1.0 if union == 0 else float((bp & bc).sum()) / float(union)
-    hole = _hole_frac(bc)
-    return {"iou_prev": round(iou, 5), "hole_frac": None if hole is None else round(hole, 5),
-            "area_jump": round(abs(ac - ap) / float(max(ac, ap, 1)), 5)}
+    sp = _mq_shape(bp) if sp is None else sp
+    sc = _mq_shape(bc) if sc is None else sc
+    ap, ac = sp["area"], sc["area"]
+    row = {"iou_prev": 1.0, "iou_static": 1.0, "hole_frac": 0.0, "area_jump": 0.0, "motion_px": None, "soft_unstable": 0.0,
+           "border_explained": False}
+    if sc["filled"] is None and ac:
+        row["hole_frac"] = None
+    if ap == 0 and ac == 0:
+        return row
+    if ap == 0 or ac == 0:                                           # appear / vanish
+        y0, y1, x0, x1 = (sc if ac else sp)["bbox"]
+        depth = min(d for d in (x1 + 1 if x0 == 0 else None, W - x0 if x1 == W - 1 else None,
+                                y1 + 1 if y0 == 0 else None, H - y0 if y1 == H - 1 else None, 1 << 30)
+                    if d is not None)
+        if depth <= max(MATTEQC_JUMP_PX, MATTEQC_BORDER_FRAC * min(H, W)):
+            row["border_explained"] = True
+        else:
+            row["iou_prev"], row["iou_static"], row["area_jump"] = 0.0, 0.0, 1.0
+        return row
+    (py0, py1, px0, px1), (cy0, cy1, cx0, cx1) = sp["bbox"], sc["bbox"]
+    dys = {0, int(round(sc["cen"][0] - sp["cen"][0])), cy0 - py0, cy1 - py1}
+    dxs = {0, int(round(sc["cen"][1] - sp["cen"][1])), cx0 - px0, cx1 - px1}
+    best, iou_static = None, 0.0
+    for dy in sorted(dys, key=abs):
+        for dx in sorted(dxs, key=abs):
+            sl = _mq_slices(H, W, dy, dx)
+            if sl is None:
+                continue
+            src, dst = sl
+            ps, cs = bp[src], bc[dst]
+            inter = int((ps & cs).sum())
+            apk, ack = int(ps.sum()), int(cs.sum())
+            union = apk + ack - inter
+            iou = float(inter) / float(union) if union else 0.0
+            if dy == 0 and dx == 0:
+                iou_static = iou
+            key = (iou, -(dy * dy + dx * dx))
+            if best is None or key > best[0]:
+                best = (key, dy, dx, src, dst, iou, apk, ack)
+    if best is None:                                                 # cannot happen for non-empty masks
+        row["iou_prev"], row["iou_static"], row["area_jump"] = 0.0, 0.0, 1.0
+        return row
+    _, dy, dx, src, dst, iou, apk, ack = best
+    row["iou_prev"] = round(iou, 5)
+    row["area_jump"] = round(abs(ack - apk) / float(max(ack, apk, 1)), 5)
+    row["motion_px"] = [int(dy), int(dx)]
+    row["iou_static"] = round(iou_static, 5)
+    pa, ca = p[src], c[dst]
+    semi = ((pa > 0.05) & (pa < 0.95)) | ((ca > 0.05) & (ca < 0.95))
+    if semi.any():
+        row["soft_unstable"] = round(float((np.abs(ca - pa)[semi] > MATTEQC_SOFT_DELTA).mean()), 5)
+    if sc["filled"] is not None and sc["holes"].any():
+        new = sc["holes"][dst]
+        if sp["holes"] is not None and sp["holes"].any():
+            new = new & ~_mq_dilate(sp["holes"][src], MATTEQC_HOLE_TOL_PX)
+        row["hole_frac"] = round(float(new.sum()) / float(max(int(sc["filled"].sum()), 1)), 5)
+    return row
 
 
 def matte_qc_score(mq_rows: list, verdict: dict, frames: int) -> dict:
     """L9.581: combine the per-frame MatteQC numbers and the L9.380 verdict into one 0..100 score, a grade, a
-    one-sentence summary and the merged re-run list. Returns NEW keys only; the L9.380 keys are not touched."""
+    one-sentence summary and the merged re-run list. Returns NEW keys only; the L9.380 keys are not touched.
+    Formula and limits: see the MATTEQC_* comment above."""
     if not mq_rows:
         return {}
-    ious = [r["iou_prev"] for r in mq_rows]
     holes = [r["hole_frac"] for r in mq_rows if r["hole_frac"] is not None]
     jumps = [r["area_jump"] for r in mq_rows]
-    pop_failing = list(verdict.get("failing_frames") or [])
+    l9380_reasons = verdict.get("failing_reasons") or {}
+    real_pops = {}                                                    # L9.380 "pop:" only
+    for k, v in l9380_reasons.items():
+        pops = [s for s in v.split("; ") if s.startswith("pop:")]
+        if pops:
+            real_pops[int(k)] = "; ".join(pops)
+    moved = [r["motion_px"] for r in mq_rows if r["motion_px"] is not None]
+    med = (float(np.median([m[0] for m in moved])), float(np.median([m[1] for m in moved]))) if moved else (0.0, 0.0)
+    jump_limit = max(MATTEQC_JUMP_PX, MATTEQC_JUMP_FACTOR * float(np.hypot(*med)))
+    soft_med = float(np.median([r["soft_unstable"] for r in mq_rows]))
+    soft_limit = max(MATTEQC_SOFT_UNSTABLE_MAX, MATTEQC_SOFT_FACTOR * soft_med)
+
+    reasons_all = {str(t): [why] for t, why in real_pops.items()}
+    temporal_bad, jumped, new_fail = set(real_pops), set(), []
+    for r in mq_rows:
+        why = []
+        if r["iou_prev"] < MATTEQC_IOU_MIN:
+            why.append(f"overlap with previous frame IoU {r['iou_prev']:.2f} < {MATTEQC_IOU_MIN:.2f} "
+                       f"(motion-compensated)")
+        if r["hole_frac"] is not None and r["hole_frac"] > MATTEQC_HOLE_MAX:
+            why.append(f"new holes {r['hole_frac']:.1%} of the matte > {MATTEQC_HOLE_MAX:.0%}")
+        if r["area_jump"] > MATTEQC_AREA_JUMP_MAX:
+            why.append(f"area jump {r['area_jump']:.0%} > {MATTEQC_AREA_JUMP_MAX:.0%}")
+        if r["motion_px"] is not None:
+            dev = float(np.hypot(r["motion_px"][0] - med[0], r["motion_px"][1] - med[1]))
+            if dev > jump_limit:
+                why.append(f"motion jump {dev:.0f} px from the clip's typical motion > {jump_limit:.0f} px "
+                           f"(unaligned IoU {r['iou_static']:.2f})")
+                temporal_bad.add(r["frame"])
+                jumped.add(r["frame"])
+        if r["soft_unstable"] > soft_limit:
+            why.append(f"soft edge flicker {r['soft_unstable']:.2f} > {soft_limit:.2f} (motion-compensated)")
+            temporal_bad.add(r["frame"])
+        if why:
+            new_fail.append(r["frame"])
+            reasons_all.setdefault(str(r["frame"]), []).extend(why)
+
+    # a motion jump is not plausible motion: its IoU component uses the unaligned IoU (iou_static)
+    ious = [r["iou_static"] if r["frame"] in jumped else r["iou_prev"] for r in mq_rows]
     comp = {
         "temporal_iou_mean": round(float(np.mean(ious)), 5),
         "temporal_iou_min": round(float(np.min(ious)), 5),
         "hole_frac_max": round(float(np.max(holes)), 5) if holes else None,
         "area_jump_max": round(float(np.max(jumps)), 5),
-        "pop_frames": len(pop_failing),
+        "pop_frames": len(temporal_bad),
     }
     s_iou = 0.5 * (comp["temporal_iou_mean"] + comp["temporal_iou_min"])
     s_hole = 1.0 - min(1.0, (comp["hole_frac_max"] or 0.0) / (2.0 * MATTEQC_HOLE_MAX))
@@ -787,20 +932,7 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int) -> dict:
                      + MATTEQC_W_POP * s_pop)
     score = round(max(0.0, min(100.0, score)), 1)
 
-    reasons_all = {k: [v] for k, v in (verdict.get("failing_reasons") or {}).items()}
-    new_fail = []
-    for r in mq_rows:
-        why = []
-        if r["iou_prev"] < MATTEQC_IOU_MIN:
-            why.append(f"overlap with previous frame IoU {r['iou_prev']:.2f} < {MATTEQC_IOU_MIN:.2f}")
-        if r["hole_frac"] is not None and r["hole_frac"] > MATTEQC_HOLE_MAX:
-            why.append(f"holes {r['hole_frac']:.1%} of the matte > {MATTEQC_HOLE_MAX:.0%}")
-        if r["area_jump"] > MATTEQC_AREA_JUMP_MAX:
-            why.append(f"area jump {r['area_jump']:.0%} > {MATTEQC_AREA_JUMP_MAX:.0%}")
-        if why:
-            new_fail.append(r["frame"])
-            reasons_all.setdefault(str(r["frame"]), []).extend(why)
-    failing_all = sorted(set(pop_failing) | set(new_fail))
+    failing_all = sorted(set(real_pops) | set(new_fail))
     if score >= MATTEQC_GOOD and not failing_all:
         grade = "good"
     elif score < MATTEQC_BAD:
@@ -815,15 +947,16 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int) -> dict:
         def badness(t):
             r = by_frame[t]
             return ((1.0 - r["iou_prev"]) + (r["hole_frac"] or 0.0) + r["area_jump"]
-                    + (1.0 if t in pop_failing else 0.0))
+                    + (1.0 if t in temporal_bad else 0.0))
         worst = max(failing_all, key=badness)
         summary = (f"MatteQC {score:.0f}/100 ({grade}): worst frame {worst} - {'; '.join(reasons_all[str(worst)])}; "
                    f"re-run frame{'s' if len(failing_all) > 1 else ''} "
                    f"{', '.join(str(t) for t in failing_all)}"
                    + (f" from anchor frame {anchor_all}." if anchor_all is not None else "."))
     else:
-        summary = (f"MatteQC {score:.0f}/100 ({grade}): all {frames} frames stable - mean frame-to-frame IoU "
-                   f"{comp['temporal_iou_mean']:.2f}, no holes, area jumps or pops above the limits.")
+        summary = (f"MatteQC {score:.0f}/100 ({grade}): all {frames} frames stable - mean motion-compensated "
+                   f"frame-to-frame IoU {comp['temporal_iou_mean']:.2f}, no new holes, area jumps, pops or soft-edge "
+                   f"flicker above the limits.")
 
     return {
         "matte_qc": {
@@ -834,12 +967,18 @@ def matte_qc_score(mq_rows: list, verdict: dict, frames: int) -> dict:
                         "area_jump": MATTEQC_W_AREA, "pop_frames": MATTEQC_W_POP},
             "thresholds": {"iou_prev_min": MATTEQC_IOU_MIN, "hole_frac_max": MATTEQC_HOLE_MAX,
                            "area_jump_max": MATTEQC_AREA_JUMP_MAX, "grade_good_min": MATTEQC_GOOD,
-                           "grade_bad_below": MATTEQC_BAD},
+                           "grade_bad_below": MATTEQC_BAD, "motion_jump_px": round(jump_limit, 3),
+                           "soft_flicker_max": round(soft_limit, 5)},
             "per_frame": mq_rows,
             "notes": ("SeC IoU stand-in: MaskRefineMEC has no SeC / seed reference mask, so temporal_iou "
                       "(frame-to-frame IoU of the a >= 0.5 masks) replaces MaskOpsMEC info.qc.seed_iou. "
-                      "Masks use a >= 0.5; hole_frac = holes / hole-filled area (None without scipy); "
-                      "area_jump = |area_t - area_t-1| / max(area_t, area_t-1, 1). Frame 0 has no row."),
+                      "Every comparison is motion-compensated: the previous mask is rolled by motion_px [dy, dx] "
+                      "(best IoU of the centroid / bbox-edge shifts) and pixels rolled in from outside the frame "
+                      "are ignored. hole_frac = NEW holes (not in the rolled previous frame) / hole-filled area "
+                      "(None only when neither scipy nor the c2c Rust core is available); area_jump = "
+                      "|area_t - area_t-1| / max(area_t, area_t-1, 1); border_explained = the subject entered or "
+                      "left through the frame border. pop_frames = L9.380 'pop:' frames + motion jumps + soft-edge "
+                      "flicker (L9.380 'soft edge unstable' alone is not counted). Frame 0 has no row."),
         },
         "matte_qc_summary": summary,
         "failing_frames_all": failing_all,
