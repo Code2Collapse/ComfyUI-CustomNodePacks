@@ -47,6 +47,8 @@
 
 ## Overview
 
+- **2026-12-21 Precision Guard repair (L9.605 part 4, experimental, off by default):** a third mode, `repair`, re-runs a few listed nodes (core Sharpen Image and Image Blend for HDR inputs, Constrain Image for Video, KJ Batch Uncrop) on transformed copies of their input to keep more than 8 bits, or HDR values above 1, where the node itself would drop them. Every repair is checked against the plain result and is thrown away if it differs too much. The bits shown are a statistic over test images, not a guarantee. Defaults are unchanged (`off`); details and measurements: [docs/precision-guard.md](docs/precision-guard.md).
+
 - **2026-12-21 Precision Guard (L9.605) subgraph fix:** a warning from a node inside a subgraph now shows on the subgraph node itself, and turning the check off on a subgraph node also turns it off for the nodes inside it.
 
 - **2026-12-21 Precision Guard I/O advisor (L9.605, off by default):** when the guard is on, it now also checks loaders and savers. It warns when a loader reads a 10/16-bit or HDR file as 8-bit, when a save format keeps only 8 bits or clips HDR, and when a 10-bit format is fed 8-bit data. It offers a one-click fix where a safe one exists. **MaskOps (L9.611):** running the same MaskOps settings twice now gives the same matte; before, the classic tracker drew from a shared random generator and the second run could differ.
