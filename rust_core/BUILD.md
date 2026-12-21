@@ -105,9 +105,10 @@ numpy 2.5.4, torch 2.14.1). Test file: `tests/test_l9607_rust_parity.py` (local,
   - On, clean plate: every fill (native, hybrid, fallback) stays inside the per-channel [min, max] of the known ring
     (the unmasked pixels within radius r + 2 of the hole, r = clamp(smooth_iters // 3, 3, 15)).
     - Fallback: Telea per channel on a 16-bit affine map of that range, mapped back and clamped. Scale/offset
-      equivariant up to 2 codes (2/65535) of the ring range plus float32 rounding (one input code flipped by float32
-      rounding of a scaled plate can become two output codes through Telea's gradient term; measured on a 1 px line
-      through a 0..50 gradient at smooth_iters 45, scale 0.01).
+      equivariance is approximate: float32 rounding of a scaled plate can move a ring pixel by one 16-bit code, and
+      Telea's gradient term spreads that over the hole. Observed (not a proven bound): up to 3 codes (3/65535 of the
+      ring range, < 5e-5) over a 720-case sweep (4 plate types x 4 masks x r 3/9/15 x 15 scales; worst 3.03 codes),
+      2 codes on a 1 px line through a 0..50 gradient at smooth_iters 45, scale 0.01.
     - Native: Python normalises the plate per channel to the ring range, calls `clean_plate_fill_rs(...,
       preserve_hdr=True)`, maps back and clamps. Texture / grain amplitudes (grain cap 0.06) are therefore relative
       to the ring range, and the fill scales with the input. The Rust ABI is unchanged (`PARITY_VERSION` stays 2).

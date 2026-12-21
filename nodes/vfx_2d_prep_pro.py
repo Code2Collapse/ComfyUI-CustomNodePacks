@@ -227,10 +227,10 @@ def _telea_hdr_channel(ch: np.ndarray, m8: np.ndarray, r: int) -> np.ndarray:
     plate 0.4 / 1.8 gave fills from -1.0 to 3.1 on OpenCV 4.11 and 5.1, and it is not proportional to scale).
     The channel is mapped affinely onto [0, 65535] by the min/max of the known pixels Telea can read (the unmasked
     ring of radius r + 2 around the mask), filled on 16-bit unsigned (supported for 1 channel), mapped back and
-    clamped to that ring's [min, max]. The map is affine, so the fill is scale- and offset-equivariant up to two
-    16-bit codes (2/65535) of the ring's range plus float32 rounding: float32 rounding of a scaled plate can move a
-    known pixel to the neighbouring code, and Telea's gradient term extrapolates that into the hole (measured: one
-    input code -> two output codes on a 1 px line through a 0..50 gradient, smooth_iters 45, scale 0.01)."""
+    clamped to that ring's [min, max]. The map is affine, so the fill is approximately scale- and offset-equivariant: float32
+    rounding of a scaled plate can move a known pixel to the neighbouring 16-bit code, and Telea's gradient term
+    extrapolates that into the hole. Observed, not a proven bound: up to 3 codes (3/65535 of the ring's range) over a
+    720-case sweep (worst 3.03), 2 codes on a 1 px line through a 0..50 gradient, smooth_iters 45, scale 0.01."""
     hole = m8 > 0
     ring = _known_ring(m8, r) & np.isfinite(ch)
     if not ring.any():
