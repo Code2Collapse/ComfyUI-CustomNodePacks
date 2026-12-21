@@ -1259,37 +1259,31 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         syncAllManagedHide();
         refreshSoon();
     };
-    const ensureConnHook = () => {
-        if (state.disposed) return;
-        if (node.onConnectionsChange && node.onConnectionsChange.__c2cCardConn === state) return;
-        const wrapped = function (...a) {
-            const r = prev?.apply(this, a);
-            onConn();
-            return r;
-        };
-        const prev = node.onConnectionsChange;
-        wrapped.__c2cCardConn = state;
-        node.onConnectionsChange = wrapped;
-        undo.push(() => { if (node.onConnectionsChange === wrapped) node.onConnectionsChange = prev; });
+    // L9.603 D1 (fe 1.61+): Convert to Subgraph overwrites node.onConnectionsChange with its own
+    // multiplexer AFTER mount and does not fire graph.onNodeConnectionChange. Using a configurable
+    // accessor property on the node guarantees our onConn() runs even if fe reassigns the handler.
+    let curConn = node.onConnectionsChange;
+    const wrappedConn = function (...a) {
+        const r = typeof curConn === "function" ? curConn.apply(this, a) : undefined;
+        onConn();
+        return r;
     };
-    ensureConnHook();
-    // L9.603 D1: Convert to Subgraph replaces node.onConnectionsChange on the cloned node AFTER mount.
-    // Re-attach on onAdded / microtask AND listen on node.graph.onNodeConnectionChange so wiring always locks/unlocks.
-    queueMicrotask(ensureConnHook);
-    undo.push(chain(node, "onAdded", (g) => {
-        ensureConnHook();
-        if (g && !state._graphConnHooked) {
-            state._graphConnHooked = true;
-            undo.push(chain(g, "onNodeConnectionChange", (changedNode) => {
-                if (!changedNode || changedNode === node) onConn();
-            }));
-        }
-    }));
-    if (node.graph && !state._graphConnHooked) {
-        state._graphConnHooked = true;
-        undo.push(chain(node.graph, "onNodeConnectionChange", (changedNode) => {
-            if (!changedNode || changedNode === node) onConn();
-        }));
+    try {
+        Object.defineProperty(node, "onConnectionsChange", {
+            configurable: true,
+            enumerable: true,
+            get() { return wrappedConn; },
+            set(fn) {
+                if (fn === wrappedConn) return;
+                curConn = fn;
+            },
+        });
+        undo.push(() => {
+            delete node.onConnectionsChange;
+            if (curConn !== undefined) node.onConnectionsChange = curConn;
+        });
+    } catch (_e) {
+        undo.push(chain(node, "onConnectionsChange", onConn));
     }
     if (typeof node.disconnectInput === "function") {
         undo.push(chain(node, "disconnectInput", onConn));
