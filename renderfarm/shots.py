@@ -749,8 +749,10 @@ class ShotManager:
             chunks = [dict(c) for c in shot.chunks]
             for c in chunks:
                 j = self._qm.get(c["job_id"]) if c.get("status") in _LIVE else None
-                if j is not None:
+                if j is not None and (j.status in _LIVE or j.done.is_set()):
                     c["status"], c["progress"] = j.status, j.progress
+                elif j is not None:      # r3: terminal on the backend, frames still being collected: still live
+                    c["progress"] = j.progress
             out = {k: v for k, v in asdict(shot).items() if k != "prompt"}
         scan = self.scan(shot_id)
         out.update(chunks=chunks, frames_total=len(shot.frames), frames_done=len(scan["valid"]),

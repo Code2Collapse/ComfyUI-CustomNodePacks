@@ -226,6 +226,7 @@ class QueueManager:
             for j in list(self._pending):
                 if j.job_id == job_id:
                     self._pending.remove(j)
+                    self._retire(j, "cancelled", "cancelled while queued locally")
                     self._finish(j, "cancelled", "cancelled while queued locally")
                     return True
             j = self._active.get(job_id)
@@ -239,6 +240,7 @@ class QueueManager:
                     ok = False
             with self._lock:
                 self._active.pop(job_id, None)
+                self._retire(j, "cancelled", "cancelled by user")
             self._finish(j, "cancelled", "cancelled by user")
             return ok
         return False
@@ -361,14 +363,22 @@ class QueueManager:
     def _done(self, job: Job, status: str, error: str | None):
         with self._lock:
             self._active.pop(job.job_id, None)
+            self._retire(job, status, error)
         self._finish(job, status, error)
 
-    def _finish(self, job: Job, status: str, error: str | None):
+    def _retire(self, job: Job, status: str, error: str | None):
+        """Terminal status + _history, called in the SAME locked step that takes the job out of _active / _pending.
+        L9.578 r3: _history used to be filled later under a second lock; in between get() returned None and a shot
+        resume spooled the chunk again (its frames were not on disk yet). Caller holds self._lock."""
         job.status = status
         job.error = error
-        with self._lock:
+        if not any(h is job for h in self._history):
             self._history.insert(0, job)
             del self._history[200:]
+
+    def _finish(self, job: Job, status: str, error: str | None):
+        with self._lock:
+            self._retire(job, status, error)      # no-op when the caller already retired it
         if self._audit:
             self._audit.mark_completed(job.job_id, status, error)
         if callable(job.on_done):

@@ -43,11 +43,19 @@ URL_KEYS = LONG_KEYS + ("sig", "signature", "sv", "se", "sp", "st", "sr", "skoid
 
 _KEYS_RE = "|".join(re.escape(k) for k in sorted(URL_KEYS, key=len, reverse=True))
 _LONG_RE = "|".join(re.escape(k) for k in sorted(LONG_KEYS, key=len, reverse=True))
-# a URL run: printable ASCII without space / quotes / angle brackets / backslash / backtick (no (?i) here: case
-# folding would let Unicode look-alikes of i / k / s into a negated class)
-_URL_S = re.compile(r"[hH][tT][tT][pP][sS]?://[\x21\x23-\x26\x28-\x3b\x3d\x3f-\x5b\x5d-\x5f\x61-\x7e]{1,16384}")
-_PARAM_S = re.compile(r"(?i)([?&](?:" + _KEYS_RE + r")=)([^&#\x00-\x20\"'<>\\]+)")
-_LONG_S = re.compile(r"(?i)\b((?:" + _LONG_RE + r")(?:=|%3D))([^&#\x00-\x20\"'<>\\]+)")
+# a URL run: printable ASCII without space / quotes / angle brackets / backtick (no (?i) here: case folding would let
+# Unicode look-alikes of i / k / s into a negated class). L9.578 r3: the scheme may be JSON-escaped (https:\/\/,
+# also escaped twice) or percent-encoded (https%3A%2F%2F, also twice), and the run keeps backslashes, so a URL inside
+# a JSON string (\/ and \u0026) stays one run.
+_SCHEME = r"[hH][tT][tT][pP][sS]?(?::(?:\\{0,3}/){2}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])"
+_URL_S = re.compile(_SCHEME + r"[\x21\x23-\x26\x28-\x3b\x3d\x3f-\x5f\x61-\x7e]{1,16384}")
+# parameter separators / '=' in plain, percent-encoded (once or twice) and JSON-escaped (\u0026, \u003d) form; the value
+# ends at the next separator in any of those forms (a nested URL's '%26' ends its value, not the outer one's '&')
+_SEP = r"(?:[?&]|%3f|%26|%253f|%2526|\\{1,3}u0026|\\{1,3}u003f)"
+_EQ = r"(?:=|%3d|%253d|\\{1,3}u003d)"
+_VAL = r"((?:\\{1,3}/|(?!%26|%2526|%23|%2523|\\+u0026)[^&#\x00-\x20\"'<>\\])+)"
+_PARAM_S = re.compile(r"(?i)(" + _SEP + r"(?:" + _KEYS_RE + r")" + _EQ + r")" + _VAL)
+_LONG_S = re.compile(r"(?i)\b((?:" + _LONG_RE + r")" + _EQ + r")" + _VAL)
 _URL_B = re.compile(_URL_S.pattern.encode())
 _PARAM_B = re.compile(_PARAM_S.pattern.encode())
 _LONG_B = re.compile(_LONG_S.pattern.encode())
@@ -80,7 +88,10 @@ def redact_text(s: str) -> tuple[str, int]:
     return s, n
 
 
-_URL_HINT = b"://"
+# where a URL scheme ends: plain "://", JSON-escaped ":\/" or ":\\\/" (both start ":\"), %-encoded "%2F%2F" (any
+# case) and twice-encoded "%252F%252F"
+_URL_HINTS = (b"://", b":\\", b"%2F%2F", b"%2f%2f", b"%2F%2f", b"%2f%2F", b"%252F%252F", b"%252f%252f")
+_SCHEME_B = re.compile(_SCHEME.encode())
 _LONG_HINTS = (b"mz-", b"MZ-", b"oog-", b"OOG-", b"air-", b"AIR-")   # x-AMZ-, x-GOOG-, key-PAIR-id in any case
 
 
@@ -102,12 +113,19 @@ def _patches(buf) -> list[tuple[int, bytes]]:
         if not _is_fill(v.decode("latin-1")):
             out[base + m.start(2)] = _fill(len(v)).encode()
 
+    starts = set()
+    for hint in _URL_HINTS:
+        for i in _finds(buf, hint):
+            starts.add(i)
     done_to = -1
-    for i in _finds(buf, _URL_HINT):
+    for i in sorted(starts):
         if i < done_to:
             continue
-        u = _URL_B.search(buf, max(0, i - 5), min(size, i + 16400))
-        if u is None or u.start() > i:
+        sch = _SCHEME_B.search(buf, max(0, done_to, i - 16), min(size, i + 16))   # a scheme ending at this hint
+        if sch is None or sch.start() > i:
+            continue
+        u = _URL_B.match(buf, sch.start(), min(size, sch.start() + 16400))
+        if u is None:
             continue
         done_to = u.end()
         for m in _PARAM_B.finditer(u.group(0)):
