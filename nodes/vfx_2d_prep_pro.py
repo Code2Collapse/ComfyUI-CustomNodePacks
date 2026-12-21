@@ -179,15 +179,46 @@ def _auto_protect_eyes_brows_lips(img_f32: np.ndarray) -> np.ndarray:
     return prot.clip(0.0, 1.0)
 
 
+def _telea_hdr_channel(ch: np.ndarray, m8: np.ndarray, r: int) -> np.ndarray:
+    """L9.607 X13 round 2: Telea fill of one float channel without the float32 Telea path (that one overshoots:
+    plate 0.4 / 1.8 gave fills from -1.0 to 3.1 on OpenCV 4.11 and 5.1, and it is not proportional to scale).
+    The channel is mapped affinely onto [0, 65535] by the min/max of the known pixels Telea can read (the unmasked
+    ring of radius r + 2 around the mask), filled on 16-bit unsigned (supported for 1 channel), mapped back and
+    clamped to that ring's [min, max]. The map is affine, so the fill is scale- and offset-equivariant up to
+    1/65535 of the ring's range."""
+    hole = m8 > 0
+    k = 2 * (int(r) + 2) + 1
+    ring = cv2.dilate(m8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
+    ring &= ~hole
+    ring &= np.isfinite(ch)
+    if not ring.any():
+        ring = ~hole & np.isfinite(ch)
+        if not ring.any():
+            return ch.astype(np.float32, copy=True)
+    vals = ch[ring].astype(np.float64)
+    lo, hi = float(vals.min()), float(vals.max())
+    span = hi - lo
+    out = ch.astype(np.float32, copy=True)
+    if not span > 0.0:
+        out[hole] = np.float32(lo)
+        return out
+    norm = np.clip((np.nan_to_num(ch.astype(np.float64), nan=lo, posinf=hi, neginf=lo) - lo) / span, 0.0, 1.0)
+    u16 = np.round(norm * 65535.0).astype(np.uint16)
+    filled = cv2.inpaint(u16, m8, int(r), cv2.INPAINT_TELEA).astype(np.float64) / 65535.0
+    out[hole] = np.clip(filled[hole] * span + lo, lo, hi).astype(np.float32)
+    return out
+
+
 def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smooth_iters: int,
                                  preserve_hdr: bool = False) -> np.ndarray:
     """OpenCV Telea fill inside the mask. Default: the 8-bit fill it always was (values quantised to 1/255 and
-    clipped to [0, 1] inside the mask). preserve_hdr (L9.607 X13): the same Telea fill run per channel on the float
-    plate (cv2.inpaint takes 1-channel float32), so HDR values above 1.0 and sub-1/255 detail survive."""
+    clipped to [0, 1] inside the mask). preserve_hdr (L9.607 X13): Telea per channel on a 16-bit affine map of the
+    float plate (_telea_hdr_channel), so HDR values above 1.0, values below 0 and sub-1/255 detail survive and the
+    fill stays inside the range of the surrounding known pixels."""
     m8 = (mask_f32 > 0.5).astype(np.uint8) * 255
     r = max(3, min(15, int(smooth_iters // 3)))
     if preserve_hdr:
-        inp = np.stack([cv2.inpaint(np.ascontiguousarray(img_f32[..., c], dtype=np.float32), m8, r, cv2.INPAINT_TELEA)
+        inp = np.stack([_telea_hdr_channel(np.ascontiguousarray(img_f32[..., c], dtype=np.float32), m8, r)
                         for c in range(img_f32.shape[-1])], axis=-1).astype(np.float32)
     else:
         u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)

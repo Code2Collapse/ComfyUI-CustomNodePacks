@@ -696,7 +696,7 @@ def mask_to_trimap(mask: torch.Tensor, dilate: int = 8, erode: int = 8) -> torch
     correctly even when the subject touches the image edge.
     """
     m = to_mask(mask)
-    if _HAS_C2C_RUST and m.device.type == "cpu" and max(int(erode), int(dilate)) < min(int(m.shape[-2]), int(m.shape[-1])):
+    if _rs_parity() and m.device.type == "cpu" and max(int(erode), int(dilate)) < min(int(m.shape[-2]), int(m.shape[-1])):
         arr = np.ascontiguousarray(m.detach().float().numpy(), dtype=np.float32)
         tri = _c2c_rs.trimap_batch_rs(arr, max(0, int(erode)), max(0, int(dilate)))
         return torch.from_numpy(tri).to(dtype=m.dtype)
