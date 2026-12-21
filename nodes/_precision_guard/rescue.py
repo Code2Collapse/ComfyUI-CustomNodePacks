@@ -561,7 +561,7 @@ SKIP_MESSAGES = {
     "async": "Not repaired: async nodes cannot be re-run safely.",
     "list": "Not repaired: list inputs or outputs cannot be repaired in this version.",
     "impure": "Not repaired: this node is an output, has a seed, or changed its own input.",
-    "vetoed": "Not repaired: repair of this node type failed its check earlier this session.",
+    "vetoed": "Not repaired: this repair recipe failed its check on this node type earlier this session.",
     "hdr_not_supported": "Not repaired: there is no HDR repair recipe for this node.",
     "hdr_rescue_off": "Not repaired: HDR repair is switched off (Precision guard: keep HDR).",
     "ui_output": "Not repaired: this node also returns a preview or UI output, so it is not re-run.",
