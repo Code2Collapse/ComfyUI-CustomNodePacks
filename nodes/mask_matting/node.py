@@ -2021,6 +2021,15 @@ class MaskOpsMEC:
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
         licence / fusion notes added to info."""
+        # L9.611: cv2.grabCut (model-free segmenter / tracker / matte fallbacks) seeds its colour GMMs by k-means on
+        # OpenCV's thread-local theRNG(), which no one reset: each run continued the previous run's random stream, so
+        # the same inputs gave a different mask / alpha on every run in one process. Reset it to OpenCV's own initial
+        # state (RNG(0) == the fresh-thread state 0xffffffff), so every run equals a first run in a fresh process.
+        try:
+            import cv2 as _cv2_rng
+            _cv2_rng.setRNGSeed(0)
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
