@@ -23,6 +23,9 @@ KILL_ENV = "C2C_PRECISION"
 REPAIR_AVAILABLE = False
 REPAIR_REASON = "Repair is not built yet (L9.605 slice S4); this version only detects precision loss."
 LANCZOS_AVAILABLE = False
+# S3: GET /c2c/precision/registry + POST /c2c/precision/classes exist (routes.py)
+CLASSES_AVAILABLE = True
+REGISTRY_AVAILABLE = True
 
 _LOCK = threading.Lock()
 _STAGED: Dict[str, Any] = {}
@@ -164,8 +167,8 @@ def config_body(hooks: Dict[str, bool], installed: bool) -> Dict[str, Any]:
     body = {"version": 1, "installed": bool(installed), "killed": killed(), "hooks": dict(hooks),
             "repairAvailable": REPAIR_AVAILABLE, "repairReason": None if REPAIR_AVAILABLE else REPAIR_REASON,
             "lanczosFloatAvailable": LANCZOS_AVAILABLE,
-            # S3 routes (POST /classes, GET /registry): the UI hides "Ignore this node type" while false
-            "classesAvailable": False, "registryAvailable": False}
+            # S3 routes (POST /classes, GET /registry) are built: the UI shows "Ignore this node type"
+            "classesAvailable": CLASSES_AVAILABLE, "registryAvailable": REGISTRY_AVAILABLE}
     body.update({k: v[k] for k in POSTABLE})
     body["epoch"] = epoch()
     body["env_locked"] = env_locked()

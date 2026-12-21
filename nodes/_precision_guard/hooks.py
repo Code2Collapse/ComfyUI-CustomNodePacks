@@ -8,6 +8,7 @@ untouched (same objects). No class attribute of any node is ever replaced.
 | H3 | ``execution.get_output_data`` | detect (inputs sampled BEFORE the call: nodes may mutate inputs) |
 | H4 | ``execution.get_output_from_returns`` | detect for async nodes that finish later (pending branch) |
 
+S3 adds the L3 I/O advisor inside H3 (``advisor.py``: reader probes, writer checks, verified actions).
 H5 (cache-key salt) and H6 (lanczos) belong to S4 / S5 and are not installed here.
 Each hook is installed only if ``inspect.signature`` of the current target (following ``__wrapped__``) starts with the
 parameter names the guard uses; otherwise it is skipped and ``hooks`` reports it. Every guard exception is caught,
@@ -19,10 +20,11 @@ import contextvars
 import functools
 import inspect
 import logging
+import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import config, detect, provenance, records, registry
+from . import advisor, config, detect, provenance, records, registry
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
@@ -141,7 +143,28 @@ def _input_side(class_type: str, img_in, vid_in, input_data_all) -> Tuple[Option
     return detect.combine(items, "fine"), vids
 
 
-def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, output, t_spent: float) -> None:
+def _send_to(srv, sid, event: str, data: Dict[str, Any]) -> None:
+    if srv is None or sid is None:
+        return
+    try:
+        srv.send_sync(event, data, sid)
+    except Exception as exc:  # noqa: BLE001
+        _log_once("send", exc)
+
+
+def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, src, in_hdr):
+    """S3 L3 advisor verdict (reader / writer), or None. Honours ``ioAdvisor``."""
+    if not pctx.snap.get("ioAdvisor", True):
+        return None
+    if advisor.is_reader(nctx.class_type):
+        return advisor.reader_verdict(nctx.class_type, src, nctx.uid)
+    if advisor.is_writer(nctx.class_type):
+        return advisor.writer_verdict(nctx.class_type, cls, prompt_inputs, in_stats, src, in_hdr, nctx.uid)
+    return None
+
+
+def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, output, t_spent: float,
+             cls=None) -> None:
     t0 = time.perf_counter()
     items = []
     for i in outs:
@@ -149,24 +172,84 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
             for e in detect.pick_elements(output[i]):
                 items.append(detect.stats(e, f"{nctx.class_type}|out:{i}"))
     out_stats = detect.combine(items, "8bit")
-    if out_stats is None:
+    writer = advisor.is_writer(nctx.class_type)
+    if out_stats is None and not writer:
         return
     prompt_inputs = {}
     try:
         prompt_inputs = nctx.dynprompt.get_node(nctx.uid).get("inputs") or {} if nctx.dynprompt is not None else {}
     except Exception:  # noqa: BLE001
         prompt_inputs = {}
-    src = provenance.for_node(nctx.class_type, prompt_inputs, img_in, vids)
-    in_hdr = bool(src.get("hdr")) or provenance.data_hdr((in_stats or {}).get("range"))
-    v, sev, reason = records.verdict(in_stats, out_stats, src, in_hdr)
+    late = False
+    late_state = None
+    if advisor.is_reader(nctx.class_type):
+        # S3: probe the reader's source (<= PROBE_BUDGET_S, else reported late); an 8-bit reader OUTPUTS 8-bit
+        late_state = {"added": False, "pending": None, "lock": threading.Lock()}
+        srv = pctx.server
+        sid = getattr(srv, "client_id", None)
+
+        def on_late(probed, _st=late_state):
+            with _st["lock"]:
+                if not _st["added"]:
+                    _st["pending"] = (probed,)
+                    return
+            _late_update(pctx, nctx, cls, in_stats, out_stats, probed, srv, sid)
+        target = advisor.reader_target(nctx.class_type, prompt_inputs, cls)
+        probed, _pms, late = advisor.probe_timed(target, on_late)
+        src, out_prov = advisor.reader_provenance(nctx.class_type, probed)
+        in_hdr = bool(src.get("hdr"))
+    else:
+        src = provenance.for_node(nctx.class_type, prompt_inputs, img_in, vids)
+        in_hdr = bool(src.get("hdr")) or provenance.data_hdr((in_stats or {}).get("range"))
+        out_prov = dict(src, hdr=in_hdr or provenance.data_hdr((out_stats or {}).get("range")))
+    if out_stats is not None:
+        v, sev, reason = records.verdict(in_stats, out_stats, src, in_hdr)
+    else:
+        v, sev, reason = "ok", "none", None
+    msg = acts = None
+    io = _io_verdict(pctx, nctx, cls, prompt_inputs, in_stats, src, in_hdr)
+    if io is None and out_stats is None:
+        return                                    # a writer whose format / widgets cannot be read: no record
+    if io is not None and (io[0] != "ok" or out_stats is None):
+        v, sev, reason, msg, acts = io
     source = dict(src, hdr=in_hdr)
-    out_prov = dict(src, hdr=in_hdr or provenance.data_hdr(out_stats.get("range")))
     provenance.put(nctx.uid, nctx.class_type, out_prov)
     ms = t_spent + (time.perf_counter() - t0) * 1000.0
     rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, v, sev, reason, in_stats,
-                        out_stats, source, ms, pctx.snap["epoch"])
+                        out_stats, source, ms, pctx.snap["epoch"], message=msg, actions=acts)
     records.add(rec)
     _send(pctx, "c2c.precision.node", rec)
+    if late_state is not None and late:
+        with late_state["lock"]:
+            late_state["added"] = True
+            pend = late_state["pending"]
+        if pend is not None:
+            _late_update(pctx, nctx, cls, in_stats, out_stats, pend[0], pctx.server,
+                         getattr(pctx.server, "client_id", None))
+
+
+def _late_update(pctx: PromptCtx, nctx: NodeCtx, cls, in_stats, out_stats, probed, srv, sid) -> None:
+    """A reader's probe finished after the 20 ms budget: update provenance and the stored record, re-send the node
+    event with ``late:true`` (probe thread; the records store and the LRU are lock-protected)."""
+    try:
+        src, out_prov = advisor.reader_provenance(nctx.class_type, probed)
+        provenance.put(nctx.uid, nctx.class_type, out_prov)
+        in_hdr = bool(src.get("hdr"))
+        if out_stats is not None:
+            v, sev, reason = records.verdict(in_stats, out_stats, src, in_hdr)
+        else:
+            v, sev, reason = "ok", "none", None
+        msg = acts = None
+        io = _io_verdict(pctx, nctx, cls, {}, in_stats, src, in_hdr)
+        if io is not None and io[0] != "ok":
+            v, sev, reason, msg, acts = io
+        rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, v, sev, reason, in_stats,
+                            out_stats, dict(src, hdr=in_hdr), 0.0, pctx.snap["epoch"], message=msg, actions=acts)
+        rec["late"] = True
+        records.replace(rec)
+        _send_to(srv, sid, "c2c.precision.node", rec)
+    except Exception as exc:  # noqa: BLE001
+        _log_once(f"late:{nctx.class_type}", exc)
 
 
 def _by_design(pctx: PromptCtx, nctx: NodeCtx) -> None:
@@ -320,13 +403,15 @@ def _make_h3(orig):
             t0 = time.perf_counter()
             cls = _cls_of(obj)
             outs, img_in, vid_in = detect.slots(cls)
-            if outs:
+            # S3: a writer on the I/O table is checked even without an IMAGE output (SaveImage, VHS Video Combine)
+            io_writer = advisor.is_writer(nctx.class_type) and bool(pctx.snap.get("ioAdvisor", True))
+            if outs or io_writer:
                 kind = registry.classify(nctx.class_type, cls)
                 if kind is not None:
                     plan = ("by_design",)
                 else:
                     in_stats, vids = _input_side(nctx.class_type, img_in, vid_in, input_data_all)
-                    plan = ("detect", outs, img_in, in_stats, vids)
+                    plan = ("detect", outs, img_in, in_stats, vids, cls)
             t_in = (time.perf_counter() - t0) * 1000.0
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3-in:{nctx.class_type}", exc)
@@ -346,8 +431,8 @@ def _make_h3(orig):
             if pending:
                 _STASH[(pctx.prompt_id, nctx.uid)] = {"plan": plan, "t": t_in}
             elif not has_subgraph:
-                _, outs, img_in, in_stats, vids = plan
-                _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, t_in)
+                _, outs, img_in, in_stats, vids, cls_ = plan
+                _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, t_in, cls_)
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H3:{nctx.class_type}", exc)
         return res
@@ -371,8 +456,8 @@ def _make_h4(orig):
             if st is not None:
                 output, _ui, has_subgraph = res
                 if not has_subgraph:
-                    _, outs, img_in, in_stats, vids = st["plan"]
-                    _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, st["t"])
+                    _, outs, img_in, in_stats, vids, cls_ = st["plan"]
+                    _analyse(pctx, nctx, outs, img_in, in_stats, vids, output, st["t"], cls_)
         except Exception as exc:  # noqa: BLE001
             _log_once(f"H4:{nctx.class_type}", exc)
         return res
