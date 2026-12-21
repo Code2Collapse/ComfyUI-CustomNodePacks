@@ -1,13 +1,14 @@
-"""L9.605 S1 routes (NEON_CONTRACT section 2): GET/POST /c2c/precision/config, GET /c2c/precision/last.
+"""L9.605 routes (NEON_CONTRACT section 2): GET/POST /c2c/precision/config, GET /c2c/precision/last (S1),
+GET /c2c/precision/registry, POST /c2c/precision/classes (S3).
 
-POST /config and GET /last refuse non-local clients (``nodes/_local_ui_guard.refuse_remote``, fail closed).
-GET /config stays open as the contract says (it carries no node data; the same body is broadcast on change).
-/registry and /classes come with the S3 advisor. Routes only read copies made under a lock or stage config; they
-never walk the filesystem.
+POST /config, GET /last, GET /registry and POST /classes refuse non-local clients
+(``nodes/_local_ui_guard.refuse_remote``, fail closed). GET /config stays open as the contract says (it carries no
+node data; the same body is broadcast on change). Routes only read copies made under a lock, stage config, or write
+the one user deny file; they never walk the filesystem.
 """
 from __future__ import annotations
 
-from . import config, hooks, records
+from . import advisor, config, hooks, records, registry
 
 
 def _refuse(request, what):
@@ -21,6 +22,12 @@ def _refuse(request, what):
 
 def config_body():
     return config.config_body(hooks.HOOKS, any(v for k, v in hooks.HOOKS.items()))
+
+
+def registry_body():
+    """Contract 2 ``GET /registry``. ``allow`` is empty until S4 ships allow-list entries with evidence."""
+    return {"version": 1, "registry_version": registry.REGISTRY_VERSION, "allow": {},
+            "deny": registry.effective_deny(), "by_design": sorted(registry.BY_DESIGN), "io": advisor.io_body()}
 
 
 def register_routes(server) -> None:
@@ -60,3 +67,30 @@ def register_routes(server) -> None:
         if data is None:
             return web.json_response({"error": "unknown_prompt"}, status=404)
         return web.json_response(data)
+
+    @routes.get("/c2c/precision/registry")
+    async def _get_registry(request):  # noqa: ANN001
+        denied = _refuse(request, "Precision Guard registry")
+        if denied is not None:
+            return denied
+        return web.json_response(registry_body())
+
+    @routes.post("/c2c/precision/classes")
+    async def _post_classes(request):  # noqa: ANN001
+        denied = _refuse(request, "Precision Guard class lists")
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "invalid JSON", "field": ""}, status=400)
+        parsed, err = registry.validate_classes_body(body)
+        if err is not None:
+            return web.json_response(err, status=400)
+        try:
+            registry.update_user_deny(*parsed)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc), "field": "deny_add"}, status=400)
+        except OSError as exc:
+            return web.json_response({"error": f"could not write the class list: {exc}", "field": ""}, status=500)
+        return web.json_response(registry_body())

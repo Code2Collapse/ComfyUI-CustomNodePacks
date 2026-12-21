@@ -54,10 +54,47 @@ The image has too few distinct values to measure (a flat colour, a binary mask, 
 The guard could not read the source bit depth (the loader is not one it knows, or the result came from a cache
 after a restart). An 8-bit output may or may not be a real loss.
 
+## io_8bit_reader
+
+This loader reads only 8 bits per channel, but the file holds more (10/12/16-bit video, 16-bit PNG/TIFF frames) or
+HDR float values. The detail is gone from the first frame on; later nodes cannot get it back. The VHS "Load Video
+(Upload/Path)" nodes read through OpenCV (8-bit); VHS "Load Images" reads frames as 8-bit RGB. For a folder, the guard
+checks the first file the loader would read.
+
+What to do: use the "Replace with" button. Load Video (C2C) and VHS "Load Video FFmpeg" keep 16-bit; Load Images Path
+(C2C) keeps float (EXR).
+
+## io_8bit_writer
+
+This node writes or encodes 8 bits per channel while its input is deeper. The saved file has 256 levels per channel.
+
+What to do: Save Image (Advanced) with `bit_depth` 16-bit (PNG) or EXR, Save EXR, Save Video (C2C) with a 10/16-bit
+format, or Create Video with `bit_depth` 10.
+
+## io_hdr_clamp
+
+The input holds HDR values (above 1.0 or below 0.0) and this saver writes an integer format, which clips them.
+
+What to do: save EXR (Save EXR, Save Image (Advanced) format `exr`, Save Video (C2C) "EXR sequence (float)").
+
+## fake_highbit
+
+The file is 10-bit (or more) but the encoder was fed 8-bit data, so it holds only 256 real levels padded into a
+10-bit stream. VHS Video Combine sends 16-bit data only when the format's `input_color_depth` is `16bit` (in VHS
+1.7.9 only `av1-webm` has this choice; `ffv1-mkv` and `16bit-png` always send 16-bit). Core Save WEBM with `av1` writes
+10-bit from 8-bit data.
+
+What to do: set `input_color_depth` to `16bit` where the format offers it, switch to `ffv1-mkv`, or use Save Video
+(C2C).
+
+The guard reads the file header only (one container open, no decoding); if that takes longer than 20 ms the badge
+appears a moment later.
+
 ## limits
 
 - Detection samples about 4096 pixels per image plus a strided min/max; it costs about 1-2.5 ms per node output at
   1080p (measured on CPU).
-- Only outputs declared as `IMAGE` are checked.
+- Only outputs declared as `IMAGE` are checked, plus the loaders and savers the guard knows ("Precision guard: check
+  loaders and savers" turns that part off).
 - Repair (re-running a node to recover bits) and a float lanczos resize are planned, opt-in and experimental; they
   are not in this version.

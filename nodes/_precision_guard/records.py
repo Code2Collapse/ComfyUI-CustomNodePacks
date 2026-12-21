@@ -1,4 +1,4 @@
-"""L9.605 S1 - verdicts, severity tiers, node records and events (design 2.1.4, NEON_CONTRACT section 3).
+"""L9.605 S1/S3 - verdicts, severity tiers, node records and events (design 2.1.4, NEON_CONTRACT section 3).
 
 The backend always records (``GET /c2c/precision/last``); events go only to the client that queued the prompt.
 One lock protects the prompt store and the last-record-per-node map.
@@ -84,7 +84,9 @@ def actions_for(v: str, severity: str) -> List[Dict[str, Any]]:
 
 def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, severity: str, reason: Optional[str],
           in_stats: Optional[Dict[str, Any]], out_stats: Optional[Dict[str, Any]], source: Dict[str, Any],
-          ms: float, epoch: int) -> Dict[str, Any]:
+          ms: float, epoch: int, message: Optional[str] = None,
+          actions: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """``message`` / ``actions`` override the L1 defaults (S3 advisor verdicts carry their own)."""
     def _rng(s):
         r = (s or {}).get("range")
         return [round(r[0], 6), round(r[1], 6)] if r else None
@@ -93,7 +95,8 @@ def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, sever
             "in_grid": (in_stats or {}).get("grid", "none"), "out_grid": (out_stats or {}).get("grid", "none"),
             "in_range": _rng(in_stats), "out_range": _rng(out_stats),
             "source": provenance.public(source), "rescue": None, "reason": reason,
-            "message": message_for(v, severity, reason), "actions": actions_for(v, severity),
+            "message": message if message is not None else message_for(v, severity, reason),
+            "actions": list(actions) if actions is not None else actions_for(v, severity),
             "ms": round(float(ms), 3), "cached": False, "epoch": int(epoch)}
 
 
@@ -133,6 +136,34 @@ def cached_copy(prompt_id: str, uid: str, display: str, class_type: str, epoch: 
         return None
     rec = dict(last, prompt_id=prompt_id, display_node_id=str(display), cached=True, ms=0.0, epoch=int(epoch))
     return rec
+
+
+def replace(rec: Dict[str, Any]) -> None:
+    """S3 late probe: replace this node's record in its prompt (and the last-record map); a stored summary is
+    recomputed (it is not re-sent)."""
+    with _LOCK:
+        p = _PROMPTS.get(rec["prompt_id"])
+        if p is not None:
+            for i, r in enumerate(p["records"]):
+                if r["node_id"] == rec["node_id"] and not r.get("cached"):
+                    p["records"][i] = rec
+                    break
+            else:
+                p["records"].append(rec)
+            if p["summary"] is not None:
+                p["summary"] = _summary(prompt_id=rec["prompt_id"], recs=list(p["records"]),
+                                        epoch=p["summary"].get("epoch", rec.get("epoch", 0)))
+        key = (rec["node_id"], rec["class_type"])
+        _LAST_BY_NODE[key] = rec
+        _LAST_BY_NODE.move_to_end(key)
+
+
+def _summary(prompt_id: str, recs: List[Dict[str, Any]], epoch: int) -> Dict[str, Any]:
+    return {"v": 1, "prompt_id": prompt_id, "checked": len(recs),
+            "by_verdict": dict(Counter(r["verdict"] for r in recs)),
+            "by_severity": dict(Counter(r["severity"] for r in recs if r["severity"] != "none")),
+            "guard_ms": round(sum(float(r.get("ms") or 0) for r in recs), 3), "rescue_ms": 0.0,
+            "epoch": int(epoch)}
 
 
 def finish(prompt_id: str, epoch: int) -> Optional[Dict[str, Any]]:
