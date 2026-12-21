@@ -111,27 +111,38 @@ results, to recover what the node's 8-bit step or 0..1 clip removed. It only act
 - something was really lost in the plain run, and (for the global mode) the source is deeper than 8 bits or HDR;
 - the predicted run time is within "Precision guard: max run-time multiplier" (default 6x) and memory is enough.
 
-Every repair is checked against the plain result on 4096 sampled pixels. If the check fails, the plain result is
-kept and that recipe is not used on that node type again until the server restarts; the node type's other recipes
-(for example its SDR recipe after a failed HDR one) still run. With `off` or `detect` no image is ever changed.
+Every repair is checked against the plain result on 4096 sampled pixels, in three tiers. **Passed**: no sample is
+more than 3 LSB away from the plain result (plus the expected correction) and at most 16 samples are more than 1.5 LSB
+away; the repaired result is used. A correct repair after a Lanczos upscale can sit up to about 2.3 LSB away on a few
+pixels (the filter's overshoot on the 8-bit rounding), measured at most 3 of 4096 samples over the test images below.
+**Clear failure**: any sample more than 3 LSB away, a value at 0 or 1 that moved, or more than 64 samples beyond 1.5
+LSB; the plain result is kept and that recipe is not used on that node type again until the server restarts. **Marginal
+failure** (17 to 64 samples beyond 1.5 LSB, none beyond 3 LSB): the plain result is kept; the recipe is switched off
+only when this happens a second time. The node type's other recipes (for example its SDR recipe after a failed HDR
+one) still run. With `off` or `detect` no image is ever changed.
 
-The bits shown on the badge are the LOWEST value measured over a set of 16-bit test images (a ramp, a noise texture,
-a radial gradient, soft-edged checks, noise plus a ramp, a dark low-contrast image; down- and up-scales including
-384x256 to 210x140; uncrops with and without blending, one with a resized crop), rounded down to 0.1 bit. Many images
-do better; the badge does not promise more than the worst one. Measured on CPU, error against a float reference:
+The bits shown on the badge are a **statistic over a set of test images, not a guarantee**: the lowest value
+measured, minus a 0.1-bit safety margin, rounded down to 0.1 bit. Other pictures can measure lower. The test set
+(about 400 measured results): natural-looking 16-bit images (1/f noise, soft-edged objects, sensor grain; normal,
+dark, bright, low-contrast and grainy versions) at odd sizes, with at least 20 cases for each kind of resize
+(upscales 1.15x to 3.2x, mild downscales 0.6x to 0.97x, strong downscales 0.2x to 0.6x), the same as 8-bit WebP files,
+the earlier synthetic images (ramp, noise, gradients, soft checks), at least 20 Batch Uncrop cases without and with
+blending (some with a resized crop) and 20 HDR Batch Uncrop cases. Upscales are the worst case. Measured on CPU, error
+against a float reference:
 
-| Node | Recipe | Plain (lowest) | Repaired (lowest = badge) |
-|---|---|---|---|
-| Constrain Image for Video | `fast` / `balanced` / `max` | 6.8 bits | 7.3 / 8.1 / 8.2 bits |
-| Constrain Image for Video, 8-bit WebP source (forced) | `fast` / `balanced` / `max` | 6.9 bits | 7.4 / 8.1 / 8.2 bits |
-| KJ Batch Uncrop, `border_blending` 0 | bit-plane split | 7.0 bits | 14.9 bits |
-| KJ Batch Uncrop, any blending | `fast` / `balanced` / `max` | 6.9 bits | 7.6 / 8.7 / 8.8 bits |
-| KJ Batch Uncrop, HDR input, `border_blending` 0 | HDR slices | clipped (180-300 LSB RMSE) | 7.0 bits, HDR kept |
-| Sharpen Image, HDR input (max 3.6) | affine range | 244 LSB RMSE (clipped) | 0.0004 LSB, HDR kept |
-| Image Blend `normal`, HDR input | affine range | 163 LSB RMSE (clipped) | 0.0 LSB, HDR kept |
+| Node | Recipe | Plain (lowest) | Repaired: lowest measured | Badge |
+|---|---|---|---|---|
+| Constrain Image for Video | `fast` / `balanced` / `max` | 6.73 bits | 7.25 / 7.84 / 7.91 bits | 7.1 / 7.7 / 7.8 |
+| Constrain Image for Video, 8-bit WebP source (forced) | `fast` / `balanced` / `max` | 6.74 bits | 7.27 / 7.88 / 7.95 bits | 7.1 / 7.7 / 7.8 |
+| KJ Batch Uncrop, `border_blending` 0 | bit-plane split | 6.91 bits | 14.99 bits | 14.8 |
+| KJ Batch Uncrop, any blending | `fast` / `balanced` / `max` | 6.91 bits | 7.70 / 8.45 / 8.54 bits | 7.5 / 8.3 / 8.4 |
+| KJ Batch Uncrop, HDR input, `border_blending` 0 | HDR slices | clipped | 6.995 bits, HDR kept | 6.8 |
+| Sharpen Image, HDR input (max 3.6) | affine range | 244 LSB RMSE (clipped) | 0.0004 LSB, HDR kept | 17.4 |
+| Image Blend `normal`, HDR input | affine range | 163 LSB RMSE (clipped) | 0.0 LSB, HDR kept | 20.9 |
 
-Upscales gain least (Constrain Image for Video to 600x400: `max` 8.2 bits); a smooth 16-bit ramp gains most (9.6
-bits). Full table: `docs/evidence/L9.605/S4_r2_ceilings.json` in the workspace.
+Typical results are higher (median for Constrain Image for Video `max`: 8.1 bits on upscales, 8.3 on mild and 8.8 on
+strong downscales). Full table and generator: `docs/evidence/L9.605/S4_r3_ceilings.json` in the workspace
+(`tests/_l9605_s4_r3_corpus.py`, local).
 
 KJ Batch Uncrop with blending is not repaired for HDR inputs: inside the blend band the plain node blends values that
 were already clipped to 1, so a correct HDR result differs from the plain one by up to about 230 LSB there and the
@@ -149,8 +160,9 @@ information only. The estimates:
 | Image Blend | | | | affine range 4.1x, 7.2x with its retry |
 
 The affine recipe retries once with half the scale when the first try still touches 0 or 1. The retry runs only if
-its estimate fits the limit (Image Blend needs a limit of 8 or more for it); otherwise the result is `rescue_failed`
-`headroom`. The record's `cost_x` counts the runs that really happened.
+its estimate fits the limit (Image Blend needs a limit of 8 or more for it); otherwise the result is `rescue_skipped`
+`cost` (the recipe stays available; the tooltip offers the limit the retry needs). The record's `cost_x` counts the
+runs that really happened.
 
 **8-bit sources.** An image whose values sit exactly on the 8-bit steps (for example a lossless 8-bit PNG) is never
 repaired, even when repair is forced on the node: there is nothing below one step to recover. Measured on Constrain
@@ -162,7 +174,7 @@ there (badge row above).
 depend on the picture (the earlier +0.58 matched one ramp only). In a perfectly flat area the error depends on where
 the true value falls between two 8-bit steps, so the correction can overshoot there. Measured on flat 16-bit areas the
 mean error after repair was -0.45..+0.45 LSB for `fast` (plain: -0.05..-0.95), -0.08..+0.13 LSB for `balanced` and
--0.03..+0.03 LSB for `max`. Every change stays within the 1.5 LSB check.
+-0.03..+0.03 LSB for `max`.
 
 **Half-precision outputs.** When a node returns float16, the repaired result is converted to float16 before the check,
 and the badge shows at most what float16 can hold (11 bits on 0..1, one bit less per doubling above 1). A bfloat16
@@ -190,10 +202,12 @@ switched off), `hdr_not_supported`, `ui_output` (the node also shows a preview, 
 ## rescue_failed
 
 A repair was tried and its result did not match the plain result closely enough, so the plain result was kept and
-this recipe is not used on this node type again until the server restarts. Strong sharpening of noisy HDR content can
+this recipe is not used on this node type again until the server restarts (a marginal `envelope` failure: only after
+it happens twice). Strong sharpening of noisy HDR content can
 cause this (the affine recipe needs headroom it cannot find). Use `detect` on that node, or save the HDR before it as
 EXR.
 
-Reasons: `envelope` (the result differed from the plain result by more than 1.5 LSB), `headroom` (the affine recipe
-found no room below 0 and above 1, or its retry did not fit the cost limit), `shape` (a repair run returned another
+Reasons: `envelope` (the result differed from the plain result too much, see the three tiers above; the record's
+`envelope_check` says `clear` or `marginal`), `headroom` (the affine recipe found no room below 0 and above 1 even
+after its retry), `shape` (a repair run returned another
 image size), `pending` (a repair run returned a pending task or a subgraph), `error`.

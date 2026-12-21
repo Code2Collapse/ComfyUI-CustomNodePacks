@@ -2,9 +2,10 @@
 
 Repair runs inside H3 (hooks.py): pass 0 is always the plain call ``f(x)``; further passes re-call the ORIGINAL
 ``get_output_data`` with transformed IMAGE inputs and the IMAGE outputs are recombined. Node classes are never
-modified, the global RNG is never used, every repair is checked against pass 0 (verification envelope 2.2.4) and a
-failed check returns pass 0 unchanged and vetoes that STRATEGY of the class for the session (r2 M-1: the other
-strategies of the class stay available).
+modified, the global RNG is never used, every repair is checked against pass 0 (verification envelope 2.2.4, r3:
+three tiers, ``envelope_check``) and a failed check returns pass 0 unchanged; a CLEAR failure vetoes that STRATEGY of
+the class for the session at once, a MARGINAL one only when it repeats (r2 M-1: the other strategies of the class
+stay available).
 
 Strategies (2.2.3): R1 bit-plane split, R2 analytic bias, R3 subtractive dither (n = 4 / 16), R4 HDR slices, R7
 affine range-normalise. R5 (LUT probe) is slice S7 and not built. Allow-list (2.2.5): only entries with a measured
@@ -26,7 +27,14 @@ from . import detect
 log = logging.getLogger("C2C.PrecisionGuard")
 
 LSB = 1.0 / 255.0
-ENV_TOL_LSB = 1.5                 # 2.2.4
+ENV_TOL_LSB = 1.5                 # 2.2.4: strict tolerance; a sample beyond it is an "outlier"
+# r3 (verifier r2 finding 2), MEASURED (docs/evidence/L9.605/S4_r3_ceilings.json "envelope"): a CORRECT dithered
+# repair after a Lanczos upscale sits up to ~2.2 LSB from pass 0 + bias on a few pixels (the kernel's overshoot on the
+# input's truncation error, plus pass 0's own rounding), at most 0.03 % of the pixels. So the check has three tiers:
+ENV_HARD_LSB = 3.0                # any sample beyond this (or a moved 0/1 boundary value) = a clear failure
+ENV_OUTLIERS_OK = 16              # <= 16 of 4096 samples in (1.5, 3.0] LSB: accepted (0.4 %; measured max 3)
+ENV_OUTLIERS_CLEAR = 64           # > 64 of 4096 outliers = a clear failure; 17..64 = marginal
+ENV_MARGINAL_VETO = 2             # marginal failures of one (class, strategy) before that strategy is vetoed
 TOUCH_EPS = 1e-6                  # R7 headroom guard
 MAX_SLICES = 32                   # R4: at most 32 HDR slices (cost gate usually refuses far earlier)
 MEM_HEADROOM = 0.75               # use at most 75 % of the free RAM / VRAM for the repair passes
@@ -91,16 +99,18 @@ def _uncrop_no_resize(vals: Dict[str, Any]) -> bool:
         return False
 
 
-# Numbers are MEASURED on the real installed nodes (CPU). r2 M-2: ``ceiling`` = the MINIMUM effective bits (ENOB from
-# the RMSE against a float reference of the same op, floored to 0.1 bit) over a corpus of 16-bit inputs (ramp, noise
-# texture, radial gradient, soft-edged checker, noise + ramp, dark low contrast; down- and up-scales incl.
-# 384x256 -> 210x140; uncrops with and without blending, one with a resized crop) - tests/_l9605_s4_r2_corpus.py,
-# table docs/evidence/L9.605/S4_r2_ceilings.json. ``ceiling_8bit`` = the same minimum over WebP sources decoded by
-# core LoadImage (8-bit provenance, data off the 8-bit grid). ``bias_lsb`` = 0.5 LSB per truncating cast (content
-# independent: the mean error of floor(); the r1 value 0.58 fitted one ramp and lost up to 0.3 bit elsewhere; 0.5 gave
-# the higher corpus minimum for every level). ``overhead_x`` = the largest measured cost of one extra pass relative to
-# pass 0 (declared, static). Sources whose image data sits ON the 8-bit grid are never repaired (r1 M1,
-# ``input_8bit``). Experimental until the gpu96 A/B (D2).
+# Numbers are MEASURED on the real installed nodes (CPU). r3 (verifier r2 finding 1): ``ceiling`` = a CORPUS STATISTIC,
+# not a guarantee: the corpus MINIMUM of the effective bits (ENOB from the RMSE against a float reference of the same
+# op; interior mask, 8 px border for resizes; ENOB unrounded) MINUS a 0.1-bit safety margin, floored to 0.1 bit. The r3
+# corpus (tests/_l9605_s4_r3_corpus.py, table docs/evidence/L9.605/S4_r3_ceilings.json): natural-like content (1/f
+# pink noise, soft-edged objects, sensor grain; normal / dark / bright / low-contrast / strong-grain), odd sizes,
+# >= 20 cases per class - Constrain Image for Video upscales (1.15-3.2x), mild (0.6-0.97x) and strong (0.2-0.6x)
+# downscales, plus the r2 synthetic images; Batch Uncrop >= 20 without and >= 20 with border blending (some resized
+# crops), >= 20 HDR cases for R4. Upscales are the worst class. ``ceiling_8bit`` = the same rule over WebP sources
+# decoded by core LoadImage (8-bit provenance, data off the 8-bit grid). Content outside the corpus CAN measure lower.
+# ``bias_lsb`` = 0.5 LSB per truncating cast (content independent: the mean error of floor()). ``overhead_x`` = the
+# largest measured cost of one extra pass relative to pass 0 (declared, static). Sources whose image data sits ON the
+# 8-bit grid are never repaired (r1 M1, ``input_8bit``). Experimental until the gpu96 A/B (D2).
 ALLOW: Dict[str, Entry] = {
     # core, float-internal, the only loss is the final clamp -> R7 (REVIEW e3, REV1 e6)
     "ImageSharpen": Entry(hdr=(Strat("R7"),), n_q=0, input_cast="float", bias_lsb=0.0,
@@ -110,9 +120,9 @@ ALLOW: Dict[str, Entry] = {
     # custom-scripts (MIT): uint8 truncating cast -> PIL LANCZOS (8-bit) -> /255. No HDR recipe (negative lobes).
     # ConstrainImage|pysssss is OUTPUT_IS_LIST: no repair for lists in v1 (4.6), so only the video variant ships.
     "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
-                                            ceiling={"R2": 7.3, "R3n4": 8.1, "R3n16": 8.2},
+                                            ceiling={"R2": 7.1, "R3n4": 7.7, "R3n16": 7.8},
                                             overhead_x=1.15,
-                                            ceiling_8bit={"R2": 7.4, "R3n4": 8.1, "R3n16": 8.2},
+                                            ceiling_8bit={"R2": 7.1, "R3n4": 7.7, "R3n16": 7.8},
                                             evidence=EVIDENCE.format("ConstrainImageforVideo")),
     # KJNodes (GPL-3.0, only called): uint8 truncating tensor2pil -> paste / alpha_composite -> /255.
     # R4 only without border blending (r2 M-1): in the blend band the plain result blends CLIPPED values, the slices
@@ -123,18 +133,31 @@ ALLOW: Dict[str, Entry] = {
              Strat("R3")),
         hdr=(Strat("R4", [("border_blending", "==", 0.0), ("crop_rescale", "==", 1.0)], _uncrop_no_resize),),
         n_q=1, input_cast="truncate", bias_lsb=0.5,
-        ceiling={"R1": 14.9, "R2": 7.6, "R3n4": 8.7, "R3n16": 8.8, "R4": 7.0},
+        ceiling={"R1": 14.8, "R2": 7.5, "R3n4": 8.3, "R3n16": 8.4, "R4": 6.8},
         overhead_x=1.6,
         evidence=EVIDENCE.format("BatchUncrop")),
 }
 
 _VETO: set = set()                # {(class_type, strategy id)} - r2 M-1: per strategy, not per class
+_MARGINAL: Dict[Tuple[str, str], int] = {}    # r3: marginal envelope failures per (class_type, strategy id)
 _LOCK = threading.Lock()
 
 
 def reset_session() -> None:
     with _LOCK:
         _VETO.clear()
+        _MARGINAL.clear()
+
+
+def note_marginal(class_type: str, sid: str) -> bool:
+    """r3: count a MARGINAL envelope failure; True (and vetoed) once it happened ``ENV_MARGINAL_VETO`` times."""
+    with _LOCK:
+        k = (class_type, sid)
+        _MARGINAL[k] = _MARGINAL.get(k, 0) + 1
+        if _MARGINAL[k] >= ENV_MARGINAL_VETO:
+            _VETO.add(k)
+            return True
+        return False
 
 
 def class_strategy_ids(class_type: str) -> Tuple[str, ...]:
@@ -453,7 +476,7 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
               call: Call, max_calls: Optional[int] = None) -> Tuple[Dict[int, torch.Tensor], int]:
     """Repaired IMAGE outputs {slot: tensor} and the number of node calls INCLUDING pass 0. Works in float32 on the
     tensors' own device; ``p`` is never modified in place. ``max_calls`` (r2 L-2): the cost gate's budget; R7 skips
-    its headroom retry when the retry would exceed it (then ``headroom``)."""
+    its headroom retry when the retry would exceed it (r3: then ``RescueSkip("cost")``, no veto)."""
     pf = {i: t.float() for i, t in p.items()}
     b = entry.bias_lsb * LSB
     if sid == "R2":
@@ -513,7 +536,8 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
         calls = 1
         for attempt in range(2):
             if attempt and max_calls is not None and calls + 1 > max_calls:
-                break                                      # r2 L-2: the retry is not within the cost limit
+                # r3 (r2 verifier nit 5): the retry is not within the cost limit -> a cost SKIP, never a veto
+                raise RescueSkip("cost", "R7 headroom retry exceeds maxCostX")
             o = await call({name: x.float() * a + bb for name, x in xs.items()})
             calls += 1
             _check_shape(o, p)
@@ -536,6 +560,30 @@ def envelope(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tup
     v = (inside & (dev > tol)) | ((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol))
     mx = float(dev[inside].max()) / LSB if bool(inside.any()) else 0.0
     return int(v.sum()), round(mx, 3)
+
+
+def envelope_check(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tuple[str, int, int, float]:
+    """r3 three-tier verification (2.2.4) on the same 4096 samples: (tier, outliers > 1.5 LSB, hard > 3 LSB, max LSB).
+    tier ``ok`` = no hard violation and at most ``ENV_OUTLIERS_OK`` outliers (the result is used); ``marginal`` =
+    no hard violation and ``ENV_OUTLIERS_OK`` < outliers <= ``ENV_OUTLIERS_CLEAR`` (plain kept, vetoed only when it
+    repeats); ``clear`` = any hard violation, a moved 0/1 boundary value, or more outliers (plain kept, vetoed)."""
+    ps = detect.sample(p, key).float()
+    rs = detect.sample(r, key).float()
+    tol = ENV_TOL_LSB * LSB + 1e-6
+    hard_tol = ENV_HARD_LSB * LSB + 1e-6
+    inside = _interior(ps)
+    dev = (rs - (ps + bias_lsb * LSB)).abs()
+    outl = int((inside & (dev > tol)).sum())
+    hard = int((inside & (dev > hard_tol)).sum())
+    bound = int((((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol))).sum())
+    mx = round(float(dev[inside].max()) / LSB, 3) if bool(inside.any()) else 0.0
+    if hard or bound or outl > ENV_OUTLIERS_CLEAR:
+        tier = "clear"
+    elif outl > ENV_OUTLIERS_OK:
+        tier = "marginal"
+    else:
+        tier = "ok"
+    return tier, outl + bound, hard + bound, mx
 
 
 def env_bias(sid: str, entry: Entry) -> float:

@@ -228,6 +228,9 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
         hint = _repair_hint(pctx, nctx, prompt_inputs, in_hdr)
         if hint:                                  # detect mode on an allow-listed node: offer "Try repair"
             reason, acts = "mode", [{"kind": "set_override", "value": "repair"}] + records.actions_for(v, sev)
+        elif reason == "not_allowlisted" and rescue.entry_for(nctx.class_type) is not None:
+            # r3 (r2 verifier nit 6): the class HAS recipes, none covers these settings / inputs (or it was vetoed)
+            reason = "vetoed" if rescue.is_vetoed(nctx.class_type) else "condition"
     source = dict(src, hdr=in_hdr)
     provenance.put(nctx.uid, nctx.class_type, out_prov)
     ms = t_spent + (time.perf_counter() - t0) * 1000.0
@@ -401,6 +404,11 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
+        if exc.reason == "cost":                     # r3: the R7 retry does not fit maxCostX -> cost skip, no veto
+            est_max = rescue.estimate_cost(ct, ckey, rescue.max_calls_for(sid, n, rp.entry, n_slices), rp.entry)
+            need = int(math.ceil(est_max))
+            acts = [{"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need}] if need <= 32 else []
+            return skip("cost", rescue.skip_message("cost", est_max, max_x), acts)
         return skip(exc.reason)
     except rescue.RescueFailed as exc:
         rep, ncalls, failed = None, k_pass[0] + 1, exc
@@ -418,7 +426,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     # r2 L-2: cost_x is the static estimate for the calls that REALLY ran (an R7 headroom retry counts)
     info = {"strategy": sid, "calls": int(ncalls), "cost_x": rescue.estimate_cost(ct, ckey, int(ncalls), rp.entry),
             "ceiling_bits": ceiling,
-            "envelope_violations": None, "ms": round(t_rep * 1000.0, 3)}
+            "envelope_violations": None, "envelope_check": None, "ms": round(t_rep * 1000.0, 3)}
     if sid == "R3":
         info["n"] = n
     if failed is not None:                           # r1 L2: a non-envelope failure has its own reason
@@ -432,16 +440,24 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     eb = rescue.env_bias(sid, rp.entry)
     viol = 0
     vmax = 1.0
+    tiers = []
     for i in p:
-        vi, _mx = rescue.envelope(p[i], cast[i], eb, f"{ct}|env:{i}")
+        tier, vi, _hard, _mx = rescue.envelope_check(p[i], cast[i], eb, f"{ct}|env:{i}")
+        tiers.append(tier)
         viol += vi
         try:
             vmax = max(vmax, float(cast[i].float().abs().max()))
         except Exception:  # noqa: BLE001
             pass
     info["envelope_violations"] = viol
-    if viol > 0:
-        rescue.veto(ct, sid)
+    # r3 (verifier r2 finding 2): ok / marginal / clear. A clear failure vetoes the strategy at once; a marginal one
+    # keeps pass 0 and vetoes only when it repeats (rescue.ENV_MARGINAL_VETO); a few outliers are accepted
+    info["envelope_check"] = "clear" if "clear" in tiers else ("marginal" if "marginal" in tiers else "ok")
+    if info["envelope_check"] != "ok":
+        if info["envelope_check"] == "clear":
+            rescue.veto(ct, sid)
+        else:
+            rescue.note_marginal(ct, sid)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
                      "message": rescue.failed_message("envelope"), "actions": [_doc("rescue_failed")],
                      "rescue": info, "plain_verdict": v0}
