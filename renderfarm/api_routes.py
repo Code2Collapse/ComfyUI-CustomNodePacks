@@ -62,7 +62,10 @@ def farm_action(body: dict, action: str, qm, sm, can_control) -> tuple[dict, int
     if not can_control(shot.user):
         return {"ok": False, "error": "permission denied — only admins can control "
                                       "other users' shots (see config/users.json)"}, 403
-    return getattr(sm, action)(shot_id), 200
+    try:
+        return getattr(sm, action)(shot_id), 200
+    except (RuntimeError, ValueError) as exc:          # e.g. the courier upload failed on resume
+        return {"ok": False, "shot_id": shot_id, "error": str(exc)[:500]}, 400
 
 
 def register_routes():

@@ -5,16 +5,20 @@ most `chunk_size` frames. Each chunk is the same workflow with the chunk's first
 two inputs the user names ("<node_id>.<input>", e.g. "12.skip_first_frames" / "12.frame_load_cap"). An optional
 prefix input ("20.filename_prefix") gets "_f<first>" so chunk outputs never collide on the backend.
 
-When a chunk job completes, its outputs are copied (atomically: .part then rename) into the shot folder:
+When a chunk job completes, its outputs are copied (atomically: .part, fsync, then rename) into the shot folder:
     <root>/<shot_id>/frames/frame_<n:06d><ext>     one file per frame   (the chunk returned one file per frame)
     <root>/<shot_id>/segments/seg_<a:06d>_<b:06d><ext>   one file for the chunk (e.g. a video segment)
-and recorded in <root>/<shot_id>/manifest.json. The shot itself (prompt, settings, chunk list) is <shot_id>/shot.json,
-so a shot survives a ComfyUI restart.
+and recorded in <state_root>/<shot_id>/manifest.json. The shot itself (prompt, settings, chunk list) is
+<state_root>/<shot_id>/shot.json, so a shot survives a ComfyUI restart. Production: <root> = input/c2c_farm_shots
+(frames, where loaders find them), <state_root> = the core System User folder user/__c2c_farm/shots, which no HTTP
+route serves (core /view serves input/output/temp; /userdata refuses "__" users). shot.json stores the prompt BEFORE
+the courier ran: the courier (media upload + presigned URLs) runs again on every spool, so no signed URL is written.
 
-Resume re-scans the DISK, not the manifest alone: a frame counts as rendered only if its file exists, is larger
-than 0 bytes and has a decodable header (and, for PNG / JPEG, an intact trailer - a write killed halfway is caught).
-Only the missing / broken frames are spooled again, grouped into chunks of at most chunk_size. Frames already covered
-by a live (queued / running / paused) chunk of this shot are not spooled twice.
+Resume re-scans the DISK, not the manifest alone: a frame counts as rendered only if its file really decodes
+(verify_output: Pillow / OpenImageIO / PyAV, structure checks without them; unknown formats are "unverifiable", never
+valid by size). Only the missing / broken frames are spooled again, grouped into chunks of at most chunk_size. Frames
+covered by a live (queued / running / paused / still being collected) chunk of this shot are not spooled twice; scan,
+live check and spool run under one per-shot lock, so two quick resumes cannot both spool the same frames.
 
 Shots are never re-dispatched automatically after a restart (same rule as the spooler's _reconcile_interrupted: a
 remote render may still be running and billed). The operator resumes them deliberately (POST /c2c/farm/resume).
@@ -77,8 +81,14 @@ def _check_tiff(head: bytes, tail: bytes) -> str | None:
     return None if head[:4] in (b"II*\x00", b"MM\x00*") else "not a TIFF header"
 
 
-def _check_dpx(head: bytes, tail: bytes) -> str | None:
-    return None if head[:4] in (b"SDPX", b"XPDS") else "not a DPX header"
+def _check_dpx(head: bytes, tail: bytes, size: int) -> str | None:
+    if head[:4] not in (b"SDPX", b"XPDS"):
+        return "not a DPX header"
+    end = ">" if head[:4] == b"SDPX" else "<"
+    declared = struct.unpack(end + "I", head[16:20])[0]
+    if declared and declared != size:              # the generic header's total file size
+        return f"DPX truncated (header says {declared} bytes, file has {size})"
+    return None
 
 
 def _check_bmp(head: bytes, tail: bytes, size: int) -> str | None:
@@ -103,22 +113,276 @@ def _check_gif(head: bytes, tail: bytes) -> str | None:
 
 _CHECKS = {
     ".png": _check_png, ".jpg": _check_jpeg, ".jpeg": _check_jpeg, ".exr": _check_exr, ".tif": _check_tiff,
-    ".tiff": _check_tiff, ".dpx": _check_dpx, ".mp4": _check_isobmff, ".mov": _check_isobmff,
+    ".tiff": _check_tiff, ".mp4": _check_isobmff, ".mov": _check_isobmff,
     ".m4v": _check_isobmff, ".webm": _check_ebml, ".mkv": _check_ebml, ".gif": _check_gif,
 }
-_SIZED_CHECKS = {".webp": _check_webp, ".bmp": _check_bmp}
+_SIZED_CHECKS = {".webp": _check_webp, ".bmp": _check_bmp, ".dpx": _check_dpx}
+_PIL_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+_OIIO_EXTS = {".exr", ".tif", ".tiff", ".dpx"}
+_ISOBMFF_EXTS = {".mp4", ".mov", ".m4v"}
+_VIDEO_EXTS = _ISOBMFF_EXTS | {".webm", ".mkv"}
+VERIFIABLE_EXTS = tuple(sorted(set(_CHECKS) | set(_SIZED_CHECKS)))
+
+
+# deep checks: each returns None (decoded / structure intact) or a reason. ImportError -> the caller falls back.
+def _deep_pil(path: str) -> str | None:
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            im.load()                              # full decode; a truncated / corrupt stream raises
+            if getattr(im, "n_frames", 1) > 1:     # animated GIF / WebP: the last frame must decode too
+                im.seek(im.n_frames - 1)
+                im.load()
+    except Exception as exc:  # noqa: BLE001 - any decoder error = not a usable frame
+        return f"does not decode ({exc.__class__.__name__}: {str(exc)[:120]})"
+    return None
+
+
+def _deep_oiio(path: str) -> str | None:
+    """Full read through OpenImageIO in strips of 64 scanlines (bounded memory, every pixel decoded)."""
+    import OpenImageIO as oiio
+    inp = oiio.ImageInput.open(path)
+    if inp is None:
+        return f"does not open ({(oiio.geterror() or 'OpenImageIO refused it')[:160]})"
+    try:
+        spec = inp.spec()
+        if spec.tile_width:
+            px = inp.read_image(0, 0, 0, spec.nchannels, "half")
+            ok = px is not None
+        else:
+            ok = True
+            y = spec.y
+            while y < spec.y + spec.height:
+                y2 = min(y + 64, spec.y + spec.height)
+                if inp.read_scanlines(0, 0, y, y2, spec.z, 0, spec.nchannels, "half") is None:
+                    ok = False
+                    break
+                y = y2
+        if not ok or inp.has_error:
+            return f"does not decode ({(inp.geterror() or oiio.geterror() or 'read failed')[:160]})"
+    finally:
+        inp.close()
+    return None
+
+
+_EXR_LINES_PER_CHUNK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 5: 16, 6: 32, 7: 32, 8: 32, 9: 256}
+
+
+def _exr_structure(path: str, size: int) -> str | None:
+    """No-library EXR check (single-part scanline files): every entry of the chunk offset table is set (OpenEXR
+    writes the table as zeros first) and every chunk lies inside the file. Raises ImportError when it cannot judge
+    (tiled / multipart / deep) so the caller reports the file as unverifiable."""
+    with open(path, "rb") as fh:
+        data_head = fh.read(min(size, 1 << 20))
+        version = struct.unpack("<I", data_head[4:8])[0]
+        if version & (0x200 | 0x800 | 0x1000):
+            raise ImportError("tiled / deep / multipart EXR")
+        i, attrs = 8, {}
+        while True:
+            j = data_head.index(b"\x00", i)
+            name = data_head[i:j]
+            if not name:
+                i = j + 1
+                break
+            k = data_head.index(b"\x00", j + 1)
+            n = struct.unpack("<i", data_head[k + 1:k + 5])[0]
+            attrs[name] = data_head[k + 5:k + 5 + n]
+            i = k + 5 + n
+        if b"dataWindow" not in attrs or b"compression" not in attrs:
+            return "EXR header without dataWindow / compression"
+        _x0, y0, _x1, y1 = struct.unpack("<4i", attrs[b"dataWindow"][:16])
+        lines = _EXR_LINES_PER_CHUNK.get(attrs[b"compression"][0])
+        if lines is None:
+            raise ImportError("unknown EXR compression")
+        n_chunks = -(-(y1 - y0 + 1) // lines)
+        fh.seek(i)
+        table = fh.read(8 * n_chunks)
+        if len(table) < 8 * n_chunks:
+            return "EXR truncated (offset table cut off)"
+        for off in struct.unpack(f"<{n_chunks}Q", table):
+            if off == 0 or off + 8 > size:
+                return "EXR truncated (chunk offset missing or past the end)"
+            fh.seek(off)
+            _y, n = struct.unpack("<ii", fh.read(8))
+            if n < 0 or off + 8 + n > size:
+                return "EXR truncated (a chunk runs past the end of the file)"
+    return None
+
+
+def _isobmff_structure(path: str, size: int) -> str | None:
+    """Top-level MP4/MOV boxes must tile the file exactly and include moov + mdat (a cut file fails here)."""
+    seen, pos = set(), 0
+    with open(path, "rb") as fh:
+        while pos < size:
+            fh.seek(pos)
+            hdr = fh.read(16)
+            if len(hdr) < 8:
+                return "MP4/MOV truncated (box header cut off)"
+            n, kind = struct.unpack(">I", hdr[:4])[0], hdr[4:8]
+            if n == 1:
+                if len(hdr) < 16:
+                    return "MP4/MOV truncated (box header cut off)"
+                n = struct.unpack(">Q", hdr[8:16])[0]
+            elif n == 0:
+                n = size - pos                       # "to end of file"
+            if n < 8 or pos + n > size:
+                return f"MP4/MOV truncated ({kind.decode('latin-1')!r} box runs past the end of the file)"
+            seen.add(kind)
+            pos += n
+    if b"moov" not in seen or b"mdat" not in seen:
+        return "MP4/MOV incomplete (no moov or mdat box)"
+    return None
+
+
+def _ebml_vint(fh, is_id=False):
+    b = fh.read(1)
+    if not b or b[0] == 0:
+        raise ValueError("bad EBML vint")
+    n = 8 - b[0].bit_length() + 1
+    rest = fh.read(n - 1)
+    if len(rest) < n - 1:
+        raise ValueError("EBML cut off")
+    v = b[0] if is_id else b[0] & ((1 << (8 - n)) - 1)
+    unknown = not is_id and v == (1 << (8 - n)) - 1 and all(x == 0xFF for x in rest)
+    for x in rest:
+        v = (v << 8) | x
+    return v, unknown
+
+
+def _ebml_structure(path: str, size: int) -> str | None:
+    """WebM / MKV: the Segment element's declared size must fit the file (a cut file is shorter)."""
+    try:
+        with open(path, "rb") as fh:
+            _id, _u = _ebml_vint(fh, True)
+            n, _u = _ebml_vint(fh)
+            fh.seek(n, 1)
+            seg_id, _u = _ebml_vint(fh, True)
+            if seg_id != 0x18538067:
+                return "WebM/MKV without a Segment element"
+            n, unknown = _ebml_vint(fh)
+            if not unknown and fh.tell() + n > size:
+                return f"WebM/MKV truncated (Segment needs {fh.tell() + n} bytes, file has {size})"
+    except (OSError, ValueError) as exc:
+        return f"WebM/MKV header unreadable ({exc})"
+    return None
+
+
+def _tag_seconds(v) -> float | None:
+    """Matroska per-track DURATION tag, "HH:MM:SS.fffffffff"."""
+    try:
+        h, m, sec = str(v).split(":")
+        return int(h) * 3600 + int(m) * 60 + float(sec)
+    except (TypeError, ValueError):
+        return None
+
+
+def _deep_video(path: str) -> str | None:
+    """PyAV: the container opens, the first frame decodes, and the packets near the end reach the declared
+    duration (seek to the last ~2 s and decode there: bounded cost, no full decode)."""
+    import av
+    try:
+        with av.open(path) as c:
+            if not c.streams.video:
+                return "no video stream"
+            s = c.streams.video[0]
+            tb = float(s.time_base) if s.time_base else 0.0
+            first = next((f for f in c.decode(s)), None)
+            if first is None:
+                return "no decodable video frame"
+            rate = float(s.average_rate or s.guessed_rate or 24) or 24.0
+            start = (s.start_time or 0) * tb if tb else 0.0
+            expected = None
+            if s.duration and tb:
+                expected = s.duration * tb + start
+            elif _tag_seconds((s.metadata or {}).get("DURATION")) is not None:
+                expected = _tag_seconds(s.metadata["DURATION"]) + start
+            elif c.duration and len(c.streams) == 1:  # container duration is the video's only without other streams
+                expected = c.duration / 1_000_000
+            if expected is None:                      # no per-stream length: structure + first frame only
+                return None
+            c.seek(max(0, int((expected - 2.0) * 1_000_000)), backward=True, any_frame=False)
+            last_end, decoded = None, 0
+            for pkt in c.demux(s):
+                if pkt.pts is None or not pkt.size:
+                    continue
+                end = (pkt.pts * tb + ((pkt.duration or 0) * tb or 1.0 / rate)) if tb else None
+                if end is not None and (last_end is None or end > last_end):
+                    last_end = end
+                decoded += len(pkt.decode())
+            if not decoded:
+                return "the last seconds do not decode"
+            tol = 0.75 / rate + 0.005
+            if last_end is None or last_end + tol < expected:
+                return f"video truncated (packets end at {last_end or 0:.2f}s, duration says {expected:.2f}s)"
+    except Exception as exc:  # noqa: BLE001 - any demux / decode error = not a usable segment
+        return f"does not decode ({exc.__class__.__name__}: {str(exc)[:120]})"
+    return None
+
+
+def _deep_check(path: str, ext: str, size: int) -> tuple[bool, str]:
+    """(ok, reason) after the cheap header check passed."""
+    if ext in _ISOBMFF_EXTS or ext in (".mkv", ".webm"):
+        err = _isobmff_structure(path, size) if ext in _ISOBMFF_EXTS else _ebml_structure(path, size)
+        if err:
+            return False, err
+    if ext in _OIIO_EXTS:
+        try:
+            err = _deep_oiio(path)
+            return (False, err) if err else (True, "ok (decoded by OpenImageIO)")
+        except ImportError:
+            pass
+        if ext == ".exr":
+            try:
+                err = _exr_structure(path, size)
+                return (False, err) if err else (True, "ok (EXR chunk table intact; OpenImageIO not installed)")
+            except ImportError as exc:
+                return False, f"unverifiable: {exc} needs OpenImageIO (not installed)"
+            except (ValueError, struct.error) as exc:
+                return False, f"EXR header unreadable ({exc.__class__.__name__})"
+        if ext == ".dpx":                          # header file size already matched the real size
+            return True, "ok (DPX header size matches; OpenImageIO not installed)"
+    if ext in _PIL_EXTS:
+        try:
+            err = _deep_pil(path)
+            return (False, err) if err else (True, "ok (decoded)")
+        except ImportError:
+            return False, "unverifiable: Pillow not installed"
+    if ext in _VIDEO_EXTS:
+        try:
+            err = _deep_video(path)
+            return (False, err) if err else (True, "ok (first + last frames decoded)")
+        except ImportError:
+            return True, "ok (container structure intact; PyAV not installed)"
+    return False, f"unverifiable: no check for {ext}"
+
+
+_verify_cache: dict[str, tuple[int, int, bool, str]] = {}
+_verify_lock = threading.Lock()
+_VERIFY_CACHE_MAX = 50_000
 
 
 def verify_output(path: str) -> tuple[bool, str]:
-    """(ok, reason). ok = the file exists, is > 0 bytes and its header (and trailer where the format has one) is
-    intact. Unknown extensions are judged on size only (the reason says so)."""
+    """(ok, reason). ok = the file exists, is > 0 bytes, its header is right AND it really decodes: Pillow full load
+    for PNG / JPEG / GIF / WebP / BMP, OpenImageIO full read for EXR / TIFF / DPX (pure-Python EXR chunk-table and
+    DPX size checks when OpenImageIO is missing), MP4/MOV box structure + PyAV first/last-frame decode for video.
+    Unknown extensions are NOT valid: the reason starts with "unverifiable". Results are cached per (path, size,
+    mtime) so status polls do not decode every frame again."""
     try:
-        size = os.path.getsize(path)
+        st = os.stat(path)
     except OSError:
         return False, "missing"
+    size = st.st_size
     if size <= 0:
         return False, "0 bytes"
+    key = os.path.abspath(path)
+    with _verify_lock:
+        hit = _verify_cache.get(key)
+    if hit and hit[0] == size and hit[1] == st.st_mtime_ns:
+        return hit[2], hit[3]
     ext = os.path.splitext(path)[1].lower()
+    if ext not in _CHECKS and ext not in _SIZED_CHECKS:
+        return False, (f"unverifiable: the farm cannot check {ext or 'files without an extension'} "
+                       f"(verifiable: {', '.join(VERIFIABLE_EXTS)})")
     try:
         with open(path, "rb") as fh:
             head = fh.read(64)
@@ -126,13 +390,13 @@ def verify_output(path: str) -> tuple[bool, str]:
             tail = fh.read(64)
     except OSError as exc:
         return False, f"unreadable ({exc.__class__.__name__})"
-    if ext in _CHECKS:
-        err = _CHECKS[ext](head, tail)
-    elif ext in _SIZED_CHECKS:
-        err = _SIZED_CHECKS[ext](head, tail, size)
-    else:
-        return True, f"size only (no header check for {ext or 'no extension'})"
-    return (False, err) if err else (True, "ok")
+    err = _CHECKS[ext](head, tail) if ext in _CHECKS else _SIZED_CHECKS[ext](head, tail, size)
+    res = (False, err) if err else _deep_check(path, ext, size)
+    with _verify_lock:
+        if len(_verify_cache) >= _VERIFY_CACHE_MAX:
+            _verify_cache.clear()
+        _verify_cache[key] = (size, st.st_mtime_ns, res[0], res[1])
+    return res
 
 
 # ── chunk planning / prompt injection ─────────────────────────────────────────────────────────────────────────────
@@ -226,25 +490,45 @@ class Shot:
 class ShotManager:
     """Shots on top of a QueueManager. Thread-safe; chunk completions arrive on spooler worker threads."""
 
-    def __init__(self, qm, root: str):
+    def __init__(self, qm, root: str, state_root: str | None = None, prepare=None):
+        """root: frame / segment files. state_root: shot.json + manifest.json (default: root - tests and tools
+        only; production passes a folder no HTTP route serves). prepare(prompt, backend_name) -> prompt: the
+        courier, run on every spool (default: the prompt unchanged)."""
         self._qm = qm
         self.root = os.path.abspath(root)
+        self.state_root = os.path.abspath(state_root) if state_root else self.root
+        self._prepare = prepare
         self._lock = threading.RLock()
+        self._spool_locks: dict[str, threading.Lock] = {}
         self._shots: dict[str, Shot] = {}
         self._closed = False
         os.makedirs(self.root, exist_ok=True)
+        os.makedirs(self.state_root, exist_ok=True)
         self._load_all()
 
     # ── persistence ───────────────────────────────────────────────────
-    def _dir(self, shot_id: str) -> str | None:
+    @staticmethod
+    def _sub(base: str, shot_id: str) -> str | None:
         if not isinstance(shot_id, str) or not _SHOT_ID.match(shot_id):
             return None
-        d = os.path.join(self.root, shot_id)
-        return d if os.path.dirname(os.path.abspath(d)) == self.root else None
+        d = os.path.join(base, shot_id)
+        return d if os.path.dirname(os.path.abspath(d)) == base else None
+
+    def _dir(self, shot_id: str) -> str | None:
+        """The shot's frame folder (frames/, segments/)."""
+        return self._sub(self.root, shot_id)
+
+    def _sdir(self, shot_id: str) -> str | None:
+        """The shot's state folder (shot.json, manifest.json)."""
+        return self._sub(self.state_root, shot_id)
+
+    def _spool_lock(self, shot_id: str) -> threading.Lock:
+        with self._lock:
+            return self._spool_locks.setdefault(shot_id, threading.Lock())
 
     def _load_all(self):
-        for name in sorted(os.listdir(self.root)):
-            d = self._dir(name)
+        for name in sorted(os.listdir(self.state_root)):
+            d = self._sdir(name)
             if d is None or not os.path.isfile(os.path.join(d, "shot.json")):
                 continue
             try:
@@ -263,12 +547,12 @@ class ShotManager:
             self._shots[shot.shot_id] = shot
 
     def _save(self, shot: Shot):
-        d = self._dir(shot.shot_id)
+        d = self._sdir(shot.shot_id)
         os.makedirs(d, exist_ok=True)
         _atomic_write_json(os.path.join(d, "shot.json"), asdict(shot))
 
     def _manifest_path(self, shot_id: str) -> str:
-        return os.path.join(self._dir(shot_id), "manifest.json")
+        return os.path.join(self._sdir(shot_id), "manifest.json")
 
     def _read_manifest(self, shot_id: str) -> dict:
         try:
@@ -299,7 +583,8 @@ class ShotManager:
         with self._lock:
             self._shots[shot.shot_id] = shot
             self._save(shot)
-        self._spool(shot, shot.frames)
+        with self._spool_lock(shot.shot_id):
+            self._spool(shot, shot.frames)
         return shot
 
     def get(self, shot_id: str) -> Shot | None:
@@ -368,21 +653,22 @@ class ShotManager:
         not covered by a live chunk. Frames already rendered are skipped."""
         shot = self._need(shot_id)
         unpaused = []
-        with self._lock:
-            for c in shot.chunks:
-                if c.get("status") == "paused" and self._qm.resume(c["job_id"]):
-                    c["status"] = "queued"
-                    unpaused.append(c["job_id"])
-        scan = self.scan(shot_id)
-        live = self._live_frames(shot)
-        todo = [f for f in scan["missing"] if f not in live]
-        jobs = self._spool(shot, todo) if todo else []
-        with self._lock:
-            if not todo and not live and not scan["missing"]:
-                shot.status = "complete"
-            elif todo or live:
-                shot.status = "rendering"
-            self._save(shot)
+        with self._spool_lock(shot_id):   # scan -> live -> spool is one step: a second resume waits, then sees live
+            with self._lock:
+                for c in shot.chunks:
+                    if c.get("status") == "paused" and self._qm.resume(c["job_id"]):
+                        c["status"] = "queued"
+                        unpaused.append(c["job_id"])
+            scan = self.scan(shot_id)
+            live = self._live_frames(shot)
+            todo = [f for f in scan["missing"] if f not in live]
+            jobs = self._spool(shot, todo) if todo else []
+            with self._lock:   # from the chunk states NOW: chunks spooled above may already have finished
+                if any(c.get("status") in _LIVE for c in shot.chunks):
+                    shot.status = "rendering"
+                else:
+                    shot.status = "complete" if not self.scan(shot_id)["missing"] else "incomplete"
+                self._save(shot)
         return {"ok": True, "shot_id": shot_id, "unpaused": unpaused, "spooled_jobs": jobs,
                 "frames_spooled": todo, "frames_skipped": len(scan["valid"]),
                 "frames_live": sorted(live), "frames_invalid": {str(k): v for k, v in scan["invalid"].items()}}
@@ -437,12 +723,14 @@ class ShotManager:
         return shot
 
     def _live_frames(self, shot: Shot) -> set[int]:
+        """Frames of chunks that are queued / running / paused, or finished on the backend but still being collected
+        (job terminal, completion callback not done yet: its frames are not on disk yet)."""
         live = set()
         with self._lock:
             for c in shot.chunks:
                 if c.get("status") in _LIVE:
                     j = self._qm.get(c["job_id"])
-                    if j is not None and j.status in _LIVE:
+                    if j is not None and (j.status in _LIVE or not j.done.is_set()):
                         live.update(range(int(c["first"]), int(c["last"]) + 1))
         return live
 
@@ -450,9 +738,24 @@ class ShotManager:
         """Register EVERY chunk on the shot before the first one is submitted: a fast chunk that finishes while
         later chunks are still being planned must not see the shot as finished / incomplete."""
         from .spooler.queue_manager import Job
+        plan = plan_chunks(frames, shot.chunk_size)
+        if not plan:
+            return []
+        # the courier runs per spool on the stored (pre-courier) prompt: its upload map / signed URLs live only in
+        # the jobs sent now, never on disk
+        try:
+            base = self._prepare(copy.deepcopy(shot.prompt), shot.backend_name) if self._prepare else shot.prompt
+        except Exception as exc:
+            msg = _redact(f"courier failed: {exc}")
+            with self._lock:
+                shot.errors.append(msg)
+                if not any(c.get("status") in _LIVE for c in shot.chunks):
+                    shot.status = "incomplete"
+                self._save(shot)
+            raise RuntimeError(f"C2C Farm: shot {shot.shot_id}: {msg}") from exc
         jobs = []
-        for first, last in plan_chunks(frames, shot.chunk_size):
-            p = build_chunk_prompt(shot.prompt, first, last, shot.start_input, shot.count_input,
+        for first, last in plan:
+            p = build_chunk_prompt(base, first, last, shot.start_input, shot.count_input,
                                    shot.prefix_input or None)
             job = Job(prompt_json=p, backend_name=shot.backend_name, user=shot.user,
                       project_name=shot.project_name, priority=shot.priority,
@@ -460,8 +763,6 @@ class ShotManager:
                       frame_last=last)
             job.on_done = self._on_chunk_done
             jobs.append(job)
-        if not jobs:
-            return []
         with self._lock:
             for job in jobs:
                 shot.chunks.append({"job_id": job.job_id, "first": job.frame_first, "last": job.frame_last,
@@ -492,9 +793,9 @@ class ShotManager:
                 if c["job_id"] == job.job_id:
                     c["status"] = "complete" if job.status == "complete" and not err else (
                         "failed" if job.status == "complete" else job.status)
-                    c["error"] = err or job.error
+                    c["error"] = _redact(err or job.error)
             if err:
-                shot.errors.append(err)
+                shot.errors.append(_redact(err))
             if shot.status != "cancelled" and not any(c.get("status") in _LIVE for c in shot.chunks):
                 shot.status = "complete" if not self.scan(shot.shot_id)["missing"] else "incomplete"
             self._save(shot)
@@ -521,7 +822,10 @@ class ShotManager:
                 raise RuntimeError(f"{os.path.basename(src)} is not a valid output ({why})")
             dst = os.path.join(d, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(src, dst + ".part")
+            with open(src, "rb") as fi, open(dst + ".part", "wb") as fo:
+                shutil.copyfileobj(fi, fo, 1 << 20)
+                fo.flush()
+                os.fsync(fo.fileno())           # the bytes are on disk before the name says the frame exists
             os.replace(dst + ".part", dst)
         with self._lock:
             man = self._read_manifest(shot.shot_id)
@@ -535,10 +839,22 @@ class ShotManager:
             _atomic_write_json(self._manifest_path(shot.shot_id), man)
 
 
+_SIGNED_QUERY = re.compile(
+    r"(?i)\b(sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
+    r"x-goog-credential|sv|se|sp|st|skoid|sktid|skt|ske|sks|skv|key-pair-id|policy|token|access_token)=[^&\s\"']+")
+
+
+def _redact(text):
+    """Error texts may quote a presigned URL (backend / courier errors): drop the signing query values."""
+    return _SIGNED_QUERY.sub(lambda m: f"{m.group(1)}=REDACTED", text) if isinstance(text, str) else text
+
+
 def _atomic_write_json(path: str, data):
     tmp = f"{path}.{uuid.uuid4().hex[:6]}.part"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, default=str)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
 
 
@@ -548,7 +864,8 @@ _sm: ShotManager | None = None
 
 
 def shots_root() -> str:
-    """input/c2c_farm_shots (inside ComfyUI's input media root, next to c2c_farm_results)."""
+    """input/c2c_farm_shots: the rendered FRAMES (inside ComfyUI's input media root, next to c2c_farm_results, so
+    loaders can read them). No state / prompt is written here: core /view serves this root."""
     try:
         import folder_paths
         base = folder_paths.get_input_directory()
@@ -557,21 +874,46 @@ def shots_root() -> str:
     return os.path.join(base, "c2c_farm_shots")
 
 
+def shots_state_root() -> str:
+    """user/__c2c_farm/shots: shot.json + manifest.json. A core System User folder ("__" prefix): /userdata refuses
+    it, /view only serves input / output / temp."""
+    try:
+        import folder_paths
+        if hasattr(folder_paths, "get_system_user_directory"):
+            base = folder_paths.get_system_user_directory("c2c_farm")
+        else:                                     # older core: same layout by hand
+            base = os.path.join(folder_paths.get_user_directory(), "__c2c_farm")
+    except Exception:  # noqa: BLE001 - tests / tools
+        base = os.path.join(os.getcwd(), "user", "__c2c_farm")
+    return os.path.join(base, "shots")
+
+
+def _courier_prepare(prompt: dict, backend_name: str) -> dict:
+    """The C2C Submit courier step (upload local media, rewrite to URLs) for one spool of a shot."""
+    from . import courier
+    from .user_config import get_backend
+    new_prompt, _uploads = courier.prepare_prompt(prompt, get_backend(backend_name))
+    return new_prompt
+
+
 def get_shot_manager() -> ShotManager:
     global _sm
     with _sm_lock:
         if _sm is None:
             from .spooler.queue_manager import get_queue_manager
-            _sm = ShotManager(get_queue_manager(), shots_root())
+            _sm = ShotManager(get_queue_manager(), shots_root(), state_root=shots_state_root(),
+                              prepare=_courier_prepare)
         return _sm
 
 
 def submit_shot(prompt, backend: str, compute_profile: str, priority: int, project_name: str, frame_first: int,
                 frame_last: int, chunk_size: int, start_input: str, count_input: str, prefix_input: str = "",
                 sm: ShotManager | None = None) -> Shot:
-    """The checks C2C Submit does (user, backend, profile, project, pre-flight, courier upload), then a chunked shot.
-    Shared by the C2C Submit node (chunk_size > 0) and POST /c2c/farm/shot."""
-    from . import courier, preflight
+    """POST /c2c/farm/shot: the checks C2C Submit does (user, backend, profile, project, frame inputs, pre-flight),
+    then a chunked shot. The courier (media upload + URL rewrite) is NOT run here: the shot manager runs it on
+    every spool, so the stored shot keeps the original prompt and no signed URL is written to disk. The C2C Submit
+    node is unchanged and does not create shots."""
+    from . import preflight
     from .backends import get_adapter
     from .user_config import get_backend, get_user, validate_profile
 
@@ -591,7 +933,6 @@ def submit_shot(prompt, backend: str, compute_profile: str, priority: int, proje
     # validate the frame inputs BEFORE anything is uploaded
     build_chunk_prompt(prompt, int(frame_first), int(frame_first), start_input, count_input, prefix_input or None)
     preflight.validate_backend_nodes(prompt, get_adapter(backend), backend)
-    prompt, _uploads = courier.prepare_prompt(prompt, backend_cfg)
     sm = sm or get_shot_manager()
     return sm.create(prompt=prompt, backend_name=backend, user=user["name"], frame_first=frame_first,
                      frame_last=frame_last, chunk_size=chunk_size, start_input=start_input,
