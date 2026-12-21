@@ -37,9 +37,10 @@ STAGING = ".c2c_upload"
 
 
 class UploadError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, extra: dict | None = None) -> None:
         self.status = int(status)
         self.message = str(message)
+        self.extra = dict(extra or {})       # L9.603 N5: added JSON fields (e.g. the size limit and its source)
         super().__init__(message)
 
 
@@ -53,6 +54,61 @@ def max_bytes() -> int:
         return int(float(os.environ.get("C2C_UPLOAD_MAX_MB", "20000")) * 1024 * 1024)
     except ValueError:
         return 20000 * 1024 * 1024
+
+
+_SETTING_ID = "c2c.video.uploadMaxMB"
+_SETTING_NAME = "Largest upload (MB)"
+_ENV = "C2C_UPLOAD_MAX_MB"
+
+
+def limit_source() -> str:
+    """Where max_bytes() took its limit from (L9.603 N5): "env" (C2C_UPLOAD_MAX_MB, valid), "setting" (the saved
+    C2C setting "Largest upload (MB)") or "default". Mirrors the order of _c2c_settings.get / the env fallback."""
+    try:
+        from .. import _c2c_settings as _S
+        s = _S._REG[_SETTING_ID]
+        raw = os.environ.get(_ENV, "")
+        if raw != "":
+            try:
+                _S._coerce(s, raw)
+                return "env"
+            except ValueError:
+                pass                                   # an invalid variable is ignored by get(): saved / default
+        try:
+            return "setting" if _SETTING_ID in _S._saved("default") else "default"
+        except Exception:  # noqa: BLE001 - unreadable settings file: get() uses the default too
+            return "default"
+    except Exception:  # noqa: BLE001 - no registry: the environment as before
+        pass
+    try:
+        float(os.environ.get(_ENV, ""))
+        return "env"
+    except ValueError:
+        return "default"
+
+
+def format_size(n: int) -> str:
+    """A readable size: bytes below 1 KB, KB below 1 MB, else MB; one decimal unless the size is an exact
+    whole number of that unit (20000 MB, 512 KB; 1048 bytes = "1.0 KB", never "(0 MB)")."""
+    n = max(0, int(n))
+    if n < 1024:
+        return f"{n} bytes"
+    unit, div = ("KB", 1024) if n < 1024 * 1024 else ("MB", 1024 * 1024)
+    return f"{n // div} {unit}" if n % div == 0 else f"{n / div:.1f} {unit}"
+
+
+def too_large_error(name: str, limit: int) -> UploadError:
+    """The 413 for a file over the limit, naming the real source of the limit (L9.603 N5)."""
+    src = limit_source()
+    text = format_size(limit)
+    if src == "env":
+        where = f"the limit of {text} set by the environment variable {_ENV}"
+    elif src == "setting":
+        where = f'the limit of {text} set in the C2C setting "{_SETTING_NAME}"'
+    else:
+        where = f'the default limit of {text} (C2C setting "{_SETTING_NAME}")'
+    return UploadError(413, f"{name} is larger than {where}",
+                       {"limit_bytes": int(limit), "limit_source": src, "limit_text": text})
 
 
 def allowed_extensions() -> set[str]:
@@ -273,10 +329,10 @@ class _Writer:
 
     def write(self, chunk: bytes) -> None:
         self.size += len(chunk)
-        if self.size > max_bytes():
+        limit = max_bytes()
+        if self.size > limit:
             self.close()
-            raise UploadError(413, f"{self.name} is larger than C2C_UPLOAD_MAX_MB "
-                                   f"({max_bytes() // (1024 * 1024)} MB)")
+            raise too_large_error(self.name, limit)
         if len(self.head) < 32:
             self.head += chunk[: 32 - len(self.head)]
         self.f.write(chunk)
