@@ -630,17 +630,25 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     """Per frame t >= 1: alpha_change (mean |a_t - a_t-1| where either is above 0.01), boundary_shift_px
     (symmetric mean chamfer distance between the a >= 0.5 boundaries; None when one is empty or no distance
     transform is available) and unstable_alpha (share of semi-transparent pixels, 0.05..0.95 in either frame, whose
-    value changed by more than 0.1)."""
+    value changed by more than 0.1).
+
+    L9.581 MatteQC: the same loop also measures iou_prev, hole_frac and area_jump per frame (see _matte_frame_stats)
+    and adds a clip-level ``matte_qc`` score/grade plus ``matte_qc_summary``. "SeC IoU" stand-in: this node has no
+    SeC / seed reference mask, so the frame-to-frame IoU of the a >= 0.5 masks (iou_prev) stands in for MaskOpsMEC's
+    info.qc.seed_iou; no model is called. Frames failing the MatteQC limits are merged with the L9.380 failures
+    under NEW keys (failing_frames_all, failing_reasons_all, rerun_frames_mask_all, suggested_anchor_all); every
+    pre-L9.581 key keeps its value."""
     a = alpha.detach().float().cpu().numpy()
     if a.ndim == 2:
         a = a[None]
     B = int(a.shape[0])
     if B < 2:
         return {"frames": B, "note": "temporal QC needs a clip (2+ frames)"}
-    rows = []
+    rows, mq_rows = [], []
     for t in range(1, B):
         _ic_check()  # L9.547: Stop within one frame
         p, c = a[t - 1], a[t]
+        mq_rows.append({"frame": t, **_matte_frame_stats(p, c)})  # L9.581
         diff = np.abs(c - p)
         live = np.maximum(c, p) > 0.01
         change = float(diff[live].mean()) if live.any() else 0.0
@@ -657,6 +665,7 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
     shifts = [r["boundary_shift_px"] for r in rows if r["boundary_shift_px"] is not None]
     changes = [r["alpha_change"] for r in rows]
     worst = sorted(rows, key=lambda r: -r["alpha_change"])[:3]
+    verdict = qc_verdict(rows)
     return {
         "frames": B,
         "per_frame": rows,
@@ -665,7 +674,8 @@ def temporal_matte_qc(alpha: torch.Tensor) -> dict:
         "boundary_shift_px_mean": round(float(np.mean(shifts)), 5) if shifts else None,
         "unstable_alpha_mean": round(float(np.mean([r["unstable_alpha"] for r in rows])), 5),
         "worst_frames": [r["frame"] for r in worst],
-        **qc_verdict(rows),
+        **verdict,
+        **matte_qc_score(mq_rows, verdict, B),               # L9.581: new keys only
     }
 
 
@@ -692,11 +702,7 @@ def qc_verdict(rows: list) -> dict:
             failing.append(r["frame"])
             reasons[str(r["frame"])] = "; ".join(why)
     n = len(rows) + 1
-    good = [t for t in range(n) if t not in failing]
-    anchor = None
-    if failing:
-        before = [t for t in good if t < failing[0]]
-        anchor = before[-1] if before else (good[0] if good else None)
+    anchor = _reanchor(failing, n)
     return {
         "verdict": "pass" if not failing else "review",
         "failing_frames": failing,
@@ -704,6 +710,142 @@ def qc_verdict(rows: list) -> dict:
         "rerun_frames_mask": [1 if t in failing else 0 for t in range(n)],
         "suggested_anchor": anchor,
         "pop_limit": round(limit, 5),
+    }
+
+
+def _reanchor(failing: list, n: int):
+    """The frame just before the first failure that itself passed (else the first passing frame, else None)."""
+    if not failing:
+        return None
+    good = [t for t in range(n) if t not in failing]
+    before = [t for t in good if t < failing[0]]
+    return before[-1] if before else (good[0] if good else None)
+
+
+#: L9.581 MatteQC limits: a frame FAILS when its a >= 0.5 mask overlaps the previous frame's by less than
+#: MATTEQC_IOU_MIN (IoU), when more than MATTEQC_HOLE_MAX of its hole-filled region is holes, or when its area
+#: changes by more than MATTEQC_AREA_JUMP_MAX of the larger of the two areas.
+MATTEQC_IOU_MIN, MATTEQC_HOLE_MAX, MATTEQC_AREA_JUMP_MAX = 0.5, 0.05, 0.5
+#: L9.581 MatteQC score (0..100) = 100 * (W_IOU * s_iou + W_HOLE * s_hole + W_AREA * s_area + W_POP * s_pop) with
+#:   s_iou  = (temporal_iou_mean + temporal_iou_min) / 2
+#:   s_hole = 1 - min(1, hole_frac_max / (2 * MATTEQC_HOLE_MAX))        (0 at twice the hole limit)
+#:   s_area = 1 - min(1, area_jump_max / (2 * MATTEQC_AREA_JUMP_MAX))   (0 at twice the area-jump limit)
+#:   s_pop  = 1 - pop_frames / (frames - 1)                             (L9.380 failing frames)
+#: grade: "good" when score >= MATTEQC_GOOD and no frame fails any limit; "bad" when score < MATTEQC_BAD;
+#: else "check".
+MATTEQC_W_IOU, MATTEQC_W_HOLE, MATTEQC_W_AREA, MATTEQC_W_POP = 0.4, 0.2, 0.2, 0.2
+MATTEQC_GOOD, MATTEQC_BAD = 85.0, 60.0
+
+
+def _hole_frac(m: np.ndarray):
+    """Share of the hole-filled ``m`` region that is holes (0 when empty; None without scipy or the Rust core)."""
+    filled_n = None
+    n = int(m.sum())
+    if n == 0:
+        return 0.0
+    if _HAS_SCIPY:
+        filled_n = int(_ndi.binary_fill_holes(m).sum())
+    elif _HAS_C2C_RUST:
+        filled_n = int((_hole_fill(m.astype(np.float32), 0.5) > 0.5).sum())
+    if filled_n is None:
+        return None
+    return float(filled_n - n) / float(max(filled_n, 1))
+
+
+def _matte_frame_stats(p: np.ndarray, c: np.ndarray) -> dict:
+    """L9.581 per-frame MatteQC numbers for frame c against the previous frame p (O(H*W), no model calls)."""
+    bp, bc = p >= 0.5, c >= 0.5
+    ap, ac = int(bp.sum()), int(bc.sum())
+    union = int((bp | bc).sum())
+    iou = 1.0 if union == 0 else float((bp & bc).sum()) / float(union)
+    hole = _hole_frac(bc)
+    return {"iou_prev": round(iou, 5), "hole_frac": None if hole is None else round(hole, 5),
+            "area_jump": round(abs(ac - ap) / float(max(ac, ap, 1)), 5)}
+
+
+def matte_qc_score(mq_rows: list, verdict: dict, frames: int) -> dict:
+    """L9.581: combine the per-frame MatteQC numbers and the L9.380 verdict into one 0..100 score, a grade, a
+    one-sentence summary and the merged re-run list. Returns NEW keys only; the L9.380 keys are not touched."""
+    if not mq_rows:
+        return {}
+    ious = [r["iou_prev"] for r in mq_rows]
+    holes = [r["hole_frac"] for r in mq_rows if r["hole_frac"] is not None]
+    jumps = [r["area_jump"] for r in mq_rows]
+    pop_failing = list(verdict.get("failing_frames") or [])
+    comp = {
+        "temporal_iou_mean": round(float(np.mean(ious)), 5),
+        "temporal_iou_min": round(float(np.min(ious)), 5),
+        "hole_frac_max": round(float(np.max(holes)), 5) if holes else None,
+        "area_jump_max": round(float(np.max(jumps)), 5),
+        "pop_frames": len(pop_failing),
+    }
+    s_iou = 0.5 * (comp["temporal_iou_mean"] + comp["temporal_iou_min"])
+    s_hole = 1.0 - min(1.0, (comp["hole_frac_max"] or 0.0) / (2.0 * MATTEQC_HOLE_MAX))
+    s_area = 1.0 - min(1.0, comp["area_jump_max"] / (2.0 * MATTEQC_AREA_JUMP_MAX))
+    s_pop = 1.0 - min(1.0, comp["pop_frames"] / float(max(frames - 1, 1)))
+    score = 100.0 * (MATTEQC_W_IOU * s_iou + MATTEQC_W_HOLE * s_hole + MATTEQC_W_AREA * s_area
+                     + MATTEQC_W_POP * s_pop)
+    score = round(max(0.0, min(100.0, score)), 1)
+
+    reasons_all = {k: [v] for k, v in (verdict.get("failing_reasons") or {}).items()}
+    new_fail = []
+    for r in mq_rows:
+        why = []
+        if r["iou_prev"] < MATTEQC_IOU_MIN:
+            why.append(f"overlap with previous frame IoU {r['iou_prev']:.2f} < {MATTEQC_IOU_MIN:.2f}")
+        if r["hole_frac"] is not None and r["hole_frac"] > MATTEQC_HOLE_MAX:
+            why.append(f"holes {r['hole_frac']:.1%} of the matte > {MATTEQC_HOLE_MAX:.0%}")
+        if r["area_jump"] > MATTEQC_AREA_JUMP_MAX:
+            why.append(f"area jump {r['area_jump']:.0%} > {MATTEQC_AREA_JUMP_MAX:.0%}")
+        if why:
+            new_fail.append(r["frame"])
+            reasons_all.setdefault(str(r["frame"]), []).extend(why)
+    failing_all = sorted(set(pop_failing) | set(new_fail))
+    if score >= MATTEQC_GOOD and not failing_all:
+        grade = "good"
+    elif score < MATTEQC_BAD:
+        grade = "bad"
+    else:
+        grade = "check"
+    anchor_all = _reanchor(failing_all, frames)
+
+    if failing_all:
+        by_frame = {r["frame"]: r for r in mq_rows}
+
+        def badness(t):
+            r = by_frame[t]
+            return ((1.0 - r["iou_prev"]) + (r["hole_frac"] or 0.0) + r["area_jump"]
+                    + (1.0 if t in pop_failing else 0.0))
+        worst = max(failing_all, key=badness)
+        summary = (f"MatteQC {score:.0f}/100 ({grade}): worst frame {worst} - {'; '.join(reasons_all[str(worst)])}; "
+                   f"re-run frame{'s' if len(failing_all) > 1 else ''} "
+                   f"{', '.join(str(t) for t in failing_all)}"
+                   + (f" from anchor frame {anchor_all}." if anchor_all is not None else "."))
+    else:
+        summary = (f"MatteQC {score:.0f}/100 ({grade}): all {frames} frames stable - mean frame-to-frame IoU "
+                   f"{comp['temporal_iou_mean']:.2f}, no holes, area jumps or pops above the limits.")
+
+    return {
+        "matte_qc": {
+            "score": score,
+            "grade": grade,
+            "components": comp,
+            "weights": {"temporal_iou": MATTEQC_W_IOU, "hole_frac": MATTEQC_W_HOLE,
+                        "area_jump": MATTEQC_W_AREA, "pop_frames": MATTEQC_W_POP},
+            "thresholds": {"iou_prev_min": MATTEQC_IOU_MIN, "hole_frac_max": MATTEQC_HOLE_MAX,
+                           "area_jump_max": MATTEQC_AREA_JUMP_MAX, "grade_good_min": MATTEQC_GOOD,
+                           "grade_bad_below": MATTEQC_BAD},
+            "per_frame": mq_rows,
+            "notes": ("SeC IoU stand-in: MaskRefineMEC has no SeC / seed reference mask, so temporal_iou "
+                      "(frame-to-frame IoU of the a >= 0.5 masks) replaces MaskOpsMEC info.qc.seed_iou. "
+                      "Masks use a >= 0.5; hole_frac = holes / hole-filled area (None without scipy); "
+                      "area_jump = |area_t - area_t-1| / max(area_t, area_t-1, 1). Frame 0 has no row."),
+        },
+        "matte_qc_summary": summary,
+        "failing_frames_all": failing_all,
+        "failing_reasons_all": {k: "; ".join(v) for k, v in reasons_all.items() if int(k) in failing_all},
+        "rerun_frames_mask_all": [1 if t in failing_all else 0 for t in range(frames)],
+        "suggested_anchor_all": anchor_all,
     }
 
 
