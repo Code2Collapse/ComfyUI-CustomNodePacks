@@ -199,6 +199,7 @@ class CoreSAM3:
     _model = _clip = None
     _released = False   # emptied by the memory guard (not by unload()): reading model / clip loads it again (L9.620)
     _reload_scope: Optional[str] = None   # prompt_id in which a holder's read loaded it again (L9.620 pin)
+    _release_pending = False   # release() found it at work: its last user unloads it on leaving at_work (L9.628)
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
@@ -288,6 +289,30 @@ class CoreSAM3:
         finally:
             with _busy_lock:
                 self._busy -= 1
+                drop = self._busy == 0 and self._release_pending
+                if drop:                                  # the last user left a released handle (L9.628)
+                    self._drop()
+            if drop:
+                _soft_empty_cache()
+
+    def release(self) -> None:
+        """release() of the shared handle (another checkpoint asked for, backend unload, ONYX offload): plain
+        unload() when idle; at work, the models stay with the running user and its last at_work exit drops them
+        (L9.628: a viewer-route thread inside track / _prepare / _encode read self.model as None). Never waits."""
+        with _busy_lock:
+            if self._busy > 0:
+                self._release_pending = True
+                return
+            self._drop()
+        _soft_empty_cache()
+
+    def _drop(self, reload_on_read: bool = False) -> None:
+        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
+        self._released = bool(reload_on_read)
+        self._reload_scope = None
+        self._release_pending = False
+        self._model = self._clip = None
+        self._words.clear()
 
     def _load(self):
         import comfy.sd as comfy_sd
@@ -511,16 +536,16 @@ class CoreSAM3:
         """Drop the models (core's model management holds weak refs only, so this frees them once no caller holds
         them). reload_on_read: the memory guard's release; the handle stays the current one, so model / clip load
         again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
-        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
-        self._released = bool(reload_on_read)
-        self._reload_scope = None
-        self._model = self._clip = None
-        self._words.clear()
-        try:
-            import comfy.model_management as mm
-            mm.soft_empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        self._drop(reload_on_read)
+        _soft_empty_cache()
+
+
+def _soft_empty_cache() -> None:
+    try:
+        import comfy.model_management as mm
+        mm.soft_empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ── one checkpoint in memory, shared by the viewer and the matte ──────────────────────────────────────────────────
@@ -595,7 +620,7 @@ def release() -> None:
         _current.clear()
     if h is not None:
         try:
-            h.unload()
+            (getattr(h, "release", None) or h.unload)()   # busy: its last user unloads it (L9.628); idle: unload()
         except Exception:  # noqa: BLE001
             pass
 
