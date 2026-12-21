@@ -104,7 +104,15 @@ def parse_overrides(extra_data: Any) -> Dict[str, str]:
 
 
 def _node_mode(pctx: PromptCtx, uid: str) -> str:
-    m = pctx.overrides.get(str(uid)) if pctx.overrides else None
+    m = None
+    if pctx.overrides:
+        # An override on a subgraph instance ("7") covers its contents ("7:3", "7:3:1"): nearest ancestor wins.
+        key = str(uid)
+        while m is None:
+            m = pctx.overrides.get(key)
+            if ":" not in key:
+                break
+            key = key.rsplit(":", 1)[0]
     if m is None:
         return pctx.snap["effective_mode"]
     if m == "repair" and not config.REPAIR_AVAILABLE:
@@ -343,7 +351,9 @@ def _make_h2(orig):
                 pasync = _arg(args, kwargs, 9, "pending_async_nodes") or {}
                 was_pending = uid in psub or uid in pasync
                 node = dynprompt.get_node(uid)
-                display = dynprompt.get_display_node_id(uid)
+                # Contract 3: badges are keyed by the top-level node; a front-end-flattened subgraph id "7:3" and an
+                # expanded id both map to "7" (same mapping as the cached path).
+                display = str(dynprompt.get_display_node_id(uid)).split(":", 1)[0]
                 nctx = NodeCtx(str(uid), node["class_type"], str(display), dynprompt)
         except Exception as exc:  # noqa: BLE001
             _log_once("H2", exc)

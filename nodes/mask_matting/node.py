@@ -778,6 +778,19 @@ def _with_info_key(out, key, value):
     return tuple(out)
 
 
+def _remember_colour_parts(unique_id, out) -> None:
+    """L9.602: keep info.onyx.colour_band_matte (the parts) of this run for GET /c2c/maskops/colour_parts."""
+    try:
+        if unique_id is None or len(out) < 8 or not isinstance(out[7], str):
+            return
+        rep = ((json.loads(out[7]) or {}).get("onyx") or {}).get("colour_band_matte")
+        if isinstance(rep, dict):
+            from . import _colour_band
+            _colour_band.remember(unique_id, rep)
+    except Exception as exc:  # noqa: BLE001 - the chips record never fails a run
+        logger.debug("[MaskOps] colour parts not recorded: %s", exc)
+
+
 def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
     to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
@@ -1204,6 +1217,12 @@ def _owner_notes(node, L: Dict[str, Any]) -> List[str]:
             if mat:
                 notes.append(f"output 0 (mask) is the tracker's coarse mask; {', '.join(mat)} shape alpha (output 1) "
                              "and binary_mask, not mask. Wire alpha or binary_mask to see the matte.")
+        _cp_set = [n for n, v in (("colour_parts", str(L.get("colour_parts") or "").strip()),
+                                  ("colour_band_strength", float(1.0 if L.get("colour_band_strength") is None
+                                                                 else L.get("colour_band_strength")) != 1.0)) if v]
+        if _cp_set and not (onyx and bool(L.get("colour_band_matte"))):          # L9.602
+            notes.append(f"{', '.join(_cp_set)} not used: they shape the colour band matte, which runs with "
+                         "colour_band_matte on and pipeline = onyx.")
         sf = int(L.get("start_frame") or 0)
         if B > 1 and sf >= B:
             notes.append(f"start_frame {sf} is past the last frame ({B - 1}): it is clamped to frame {B - 1}, so a "
@@ -1299,6 +1318,9 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
 
 
 #: Inputs appended after the A28 layout pin (2026-11-30, L9.375 / L9.376); kept LAST so saved widget orders hold.
+#: L9.602 (owner 2026-12-17): per-part colour-cluster control + band strength of the colour band matte (appended last)
+COLOUR_PARTS_NAMES = ("colour_parts", "colour_band_strength")
+
 APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_band", "output_mode",   # + L9.428
                       "sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width",       # + L9.429
                      "bidirectional_merge",                                                        # + L9.462
@@ -1308,7 +1330,9 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES \
                       + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES \
                       + ("hard_edge_band", "colour_band_matte") \
-                      + _parts_sapiens2.ALL_NAMES   # + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + _parts_sapiens2.ALL_NAMES \
+                      + ("sapiens_pipeline", "sapiens_op") \
+                      + COLOUR_PARTS_NAMES   # + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1855,6 +1879,22 @@ class MaskOpsMEC:
                 **_parts_sapiens2.geometry_inputs(),
                 # 2026-12-17: Sapiens2 + SAM 3.1 combined pipeline mode (appended last; post_filter = as before)
                 **_parts_sapiens2.pipeline_inputs(),
+                # L9.602 (2026-12-17): appended last; "" / 1.0 = exactly as before. Read only with colour_band_matte
+                # on (pipeline onyx); _visibility.py folds them otherwise.
+                "colour_parts": ("STRING", {
+                    "default": "",
+                    "tooltip": "Colour band matte, per part: JSON {\"parts\": [{\"id\": 0, \"enabled\": true, "
+                               "\"strength\": 1.0}, ...]} with the part ids a run reports (info.onyx."
+                               "colour_band_matte.parts: skin / part N with their mean colour). A disabled part "
+                               "(or strength 0) keeps the matter's alpha on its edges; unlisted parts stay at full "
+                               "strength. Empty = every part at full strength (as before).",
+                }),
+                "colour_band_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Colour band matte: how much of the colour solve replaces the matter's alpha in the "
+                               "band, everywhere (times each part's strength). 1 = as before, 0 = the matter's "
+                               "alpha (same as colour_band_matte off).",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         })
@@ -1975,7 +2015,8 @@ class MaskOpsMEC:
                 temporal_median="off", edge_snap=0.0, chroma_guard=0.0, hard_edge_band=False,
                 colour_band_matte=False, part_layers="off", part_select="", part_apply="layers only",
                 cryptomatte_path="", geometry_layers="off", geometry_model="0.4b",
-                sapiens_pipeline="post_filter", sapiens_op="keep_only"):
+                sapiens_pipeline="post_filter", sapiens_op="keep_only",
+                colour_parts="", colour_band_strength=1.0):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -1983,7 +2024,8 @@ class MaskOpsMEC:
         w2_names = ("sam_box_crop", "sam_box_crop_pad", "band_fusion", "band_fusion_width", "bidirectional_merge",
                     "object_order", "refine_mode", "trimap_band_px") + _FOUR_STEP_NAMES + ("temporal_smooth", "smooth_strength",
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
-            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op")  # L9.560: read only by the finishing pass
+            + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op") \
+            + COLOUR_PARTS_NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call
         _sap_pipe = str(sapiens_pipeline or "post_filter").strip().lower()
         if _sap_pipe not in _parts_sapiens2.PIPELINE_MODES:
             _sap_pipe = "post_filter"
@@ -2010,6 +2052,17 @@ class MaskOpsMEC:
         self._bidir_merge = str(bidirectional_merge or _ONYX_MERGE_CHOICES[0])     # read by the ONYX call (L9.462)
         self._hard_edge = bool(hard_edge_band)                               # read by the ONYX call (L9.547 carry)
         self._colour_band = bool(colour_band_matte)                          # read by the ONYX call (L9.550)
+        # L9.602: per-part gains + band strength, parsed before the run (bad JSON fails here, naming the input);
+        # None = the defaults (the solve exactly as before)
+        self._colour_opts = None
+        if self._colour_band:
+            from ._colour_band import parse_parts as _cb_parse
+            _cb_parts = _cb_parse(colour_parts, "colour_parts")
+            _cb_str = float(1.0 if colour_band_strength is None else colour_band_strength)
+            if not 0.0 <= _cb_str <= 1.0:
+                raise ValueError(f"colour_band_strength must be from 0 to 1 (got {_cb_str}); 1 = as before.")
+            if _cb_parts is not None or _cb_str != 1.0:
+                self._colour_opts = {"parts": _cb_parts, "strength": _cb_str}
         if str(tracking_direction) == "auto" and str(pipeline).strip().lower() != "onyx":
             # L9.462: only ONYX resolves "auto" itself (from its keyframes); the other trackers get a plain direction
             tracking_direction = "bidirectional" if int(frame_annotation or 0) > 0 else "forward"
@@ -2287,6 +2340,8 @@ class MaskOpsMEC:
             _cut_out = torch.zeros_like(_a[:1], dtype=torch.float32) if _a is not None else torch.zeros(1, 64, 64, dtype=torch.float32)
         if _sap_pipe_info is not None:
             out = _with_info_key(out, "sapiens_pipeline", _sap_pipe_info)
+        if self._colour_band:                         # L9.602: GET /c2c/maskops/colour_parts (Neon's chips)
+            _remember_colour_parts(unique_id, out)
         return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
                              part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float())
 
@@ -3144,6 +3199,7 @@ class MaskOpsMEC:
                     sapiens_pre_matte=getattr(self, "_sapiens_pre_matte", None),
                     hard_edge_band=bool(getattr(self, "_hard_edge", False)),
                     colour_band_matte=bool(getattr(self, "_colour_band", False)),
+                    colour_band_opts=getattr(self, "_colour_opts", None),
                     post_refine=str(post_refine),
                     refine_radius=int(refine_radius),
                     refine_iterations=int(refine_iterations),
