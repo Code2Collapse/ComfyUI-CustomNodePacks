@@ -25,6 +25,70 @@ from ._common import IMAGE_EXTENSIONS, get_input_dir, get_output_dir
 
 LOG = logging.getLogger("C2C.ImageSuite")
 _REGISTERED = False
+_EXPAND_MAX = 64          # L9.607 X4: the MaskByTouchC2C widget ranges (wave4_fast_mask.py expand_px / feather_px)
+_FEATHER_MAX = 64.0
+
+
+def _refuse_remote(request, what: str):
+    """L9.607 X3: 403 unless the request comes from the ComfyUI page on this machine (nodes/_local_ui_guard.py)."""
+    try:
+        from .._local_ui_guard import refuse_remote
+    except ImportError:
+        from _local_ui_guard import refuse_remote                  # loaded by file path (tests / tools)
+    return refuse_remote(request, what)
+
+
+def _list_output_folder(target: str) -> Tuple[List[Dict[str, Any]], int]:
+    """One os.scandir pass per folder (entry types are cached); runs in a worker thread, never on the event loop."""
+    folders: List[Dict[str, Any]] = []
+    files_count = 0
+    if not os.path.isdir(target):
+        return folders, files_count
+    with os.scandir(target) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            if e.is_dir():
+                try:
+                    with os.scandir(e.path) as sub:
+                        n_sub = sum(1 for x in sub if not x.name.startswith("."))
+                except OSError:
+                    n_sub = 0
+                folders.append({"name": e.name, "items": n_sub})
+            elif e.is_file():
+                files_count += 1
+        except OSError:
+            pass
+    return folders, files_count
+
+
+def _list_input_gallery(in_dir: str, q: str) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    if not os.path.isdir(in_dir):
+        return items
+    with os.scandir(in_dir) as it:
+        for e in it:
+            low = e.name.lower()
+            if not low.endswith(IMAGE_EXTENSIONS):
+                continue
+            if q and q not in low:
+                continue
+            try:
+                if not e.is_file():
+                    continue
+                st = e.stat()
+                items.append({
+                    "filename": e.name,
+                    "ext": os.path.splitext(low)[1].lstrip(".").upper(),
+                    "size_kb": round(st.st_size / 1024.0, 1),
+                    "mtime": st.st_mtime,
+                })
+            except OSError:
+                pass
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
 
 
 def get_temp_dir() -> str:
@@ -154,6 +218,8 @@ def _run_touch_preview_sync(payload: Dict[str, Any]) -> Tuple[bytes, Dict[str, s
         lbl = int(p.get("label", 1))
         px = x * w if 0.0 <= x <= 1.0 else x
         py = y * h if 0.0 <= y <= 1.0 else y
+        px = min(max(px, 0.0), float(max(0, w - 1)))          # X4: points stay on the image
+        py = min(max(py, 0.0), float(max(0, h - 1)))
         (pos if lbl > 0 else neg).append((px, py))
 
     bbox = None
@@ -165,10 +231,13 @@ def _run_touch_preview_sync(payload: Dict[str, Any]) -> Tuple[bytes, Dict[str, s
             if max(x1, y1, x2, y2) <= 1.0:
                 x1, x2 = x1 * w, x2 * w
                 y1, y2 = y1 * h, y2 * h
+            x1, x2 = min(max(x1, 0.0), float(w)), min(max(x2, 0.0), float(w))   # X4: box stays on the image
+            y1, y2 = min(max(y1, 0.0), float(h)), min(max(y2, 0.0), float(h))
             bbox = (int(round(min(x1, x2))), int(round(min(y1, y2))), int(round(max(x1, x2))), int(round(max(y1, y2))))
 
-    expand_px = int(payload.get("expand_px", 0) or 0)
-    feather_px = float(payload.get("feather_px", 0.0) or 0.0)
+    # X4: clamp to the node's widget ranges - an unclamped expand_px built a (2*expand+1)^2 kernel (100000 -> ~40 GB)
+    expand_px = max(-_EXPAND_MAX, min(_EXPAND_MAX, int(payload.get("expand_px", 0) or 0)))
+    feather_px = max(0.0, min(_FEATHER_MAX, float(payload.get("feather_px", 0.0) or 0.0)))
     fill_holes = bool(payload.get("fill_holes", False))
     invert = bool(payload.get("invert", False))
     view = str(payload.get("view") or "overlay").lower()
@@ -233,32 +302,24 @@ def register_routes() -> None:
     except Exception:
         return
 
+    touch_gate = asyncio.Semaphore(1)        # X4: one SAM 3 preview at a time
+
     @routes.get("/c2c/image_suite/output_folders")
     async def list_output_folders(request: web.Request) -> web.Response:
         rel = request.query.get("path", "")
         try:
             target, norm = _safe_subdir(get_output_dir(), rel)
-            folders: List[Dict[str, Any]] = []
-            files_count = 0
-            if os.path.isdir(target):
-                for name in sorted(os.listdir(target)):
-                    if name.startswith("."):
-                        continue
-                    full = os.path.join(target, name)
-                    if os.path.isdir(full):
-                        try:
-                            n_sub = sum(1 for x in os.listdir(full) if not x.startswith("."))
-                        except OSError:
-                            n_sub = 0
-                        folders.append({"name": name, "items": n_sub})
-                    elif os.path.isfile(full):
-                        files_count += 1
+            loop = asyncio.get_running_loop()
+            folders, files_count = await loop.run_in_executor(None, _list_output_folder, target)   # X5
             return web.json_response({"ok": True, "path": norm, "folders": folders, "files": files_count})
         except Exception as exc:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     @routes.post("/c2c/image_suite/output_folders")
     async def create_output_folder(request: web.Request) -> web.Response:
+        refused = _refuse_remote(request, "Creating an output folder")
+        if refused is not None:
+            return refused
         try:
             data = await request.json()
             parent = str(data.get("path") or "")
@@ -279,37 +340,20 @@ def register_routes() -> None:
             limit = max(1, min(200, int(request.query.get("limit") or 80)))
         except ValueError:
             limit = 80
-        in_dir = get_input_dir()
-        items: List[Dict[str, Any]] = []
-        if os.path.isdir(in_dir):
-            for name in os.listdir(in_dir):
-                low = name.lower()
-                if not low.endswith(IMAGE_EXTENSIONS):
-                    continue
-                if q and q not in low:
-                    continue
-                full = os.path.join(in_dir, name)
-                if not os.path.isfile(full):
-                    continue
-                try:
-                    st = os.stat(full)
-                    items.append({
-                        "filename": name,
-                        "ext": os.path.splitext(low)[1].lstrip(".").upper(),
-                        "size_kb": round(st.st_size / 1024.0, 1),
-                        "mtime": st.st_mtime,
-                    })
-                except OSError:
-                    pass
-        items.sort(key=lambda x: x["mtime"], reverse=True)
+        loop = asyncio.get_running_loop()
+        items = await loop.run_in_executor(None, _list_input_gallery, get_input_dir(), q)       # X5
         return web.json_response({"ok": True, "total": len(items), "items": items[:limit]})
 
     @routes.post("/c2c/image_suite/touch_preview")
     async def touch_preview(request: web.Request) -> web.Response:
+        refused = _refuse_remote(request, "The touch preview")
+        if refused is not None:
+            return refused
         try:
             payload = await request.json()
             loop = asyncio.get_running_loop()
-            png_bytes, headers = await loop.run_in_executor(None, _run_touch_preview_sync, payload)
+            async with touch_gate:
+                png_bytes, headers = await loop.run_in_executor(None, _run_touch_preview_sync, payload)
             return web.Response(body=png_bytes, content_type="image/png", headers=headers)
         except Exception as exc:  # noqa: BLE001
             return web.json_response({"ok": False, "error": str(exc)}, status=400)

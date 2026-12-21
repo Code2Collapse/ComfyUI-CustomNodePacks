@@ -586,6 +586,9 @@ def is_output_linked(prompt: dict | None, unique_id: str | None, slot: int = 0) 
     if prompt is None or unique_id is None:
         return True
     uid = str(unique_id)
+    # L9.607 X17: a node made by expansion (C2C Vault, loops) is not in the ORIGINAL prompt core passes as PROMPT
+    if uid not in prompt and unique_id not in prompt:
+        return True
     for node in prompt.values():
         if not isinstance(node, dict):
             continue
