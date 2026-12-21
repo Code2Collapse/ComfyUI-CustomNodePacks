@@ -689,6 +689,27 @@ Defaults and saved workflows are unchanged.
 - **Render farm**: your own users go into `renderfarm/config/users.local.json` (not in git). The shipped `users.json`
   holds only the example user `farm_admin`. If you used a name from the shipped file, add it to your local file.
 
+## Color Match (C2C) and Keep Detail (C2C): new methods (2026-12-21, L9.627)
+
+Old workflows give the same pixels: every new option is appended and off by default. Numbers below are from
+synthetic tests on CPU (no real footage yet).
+
+- **kept_edit_drift**: undoes an edit's exposure/tint drift, learned from the pixels the edit kept. On SDR it ties
+  AusBoss's kept match for a drift in linear RGB (error 0.0170 vs 0.0171) and loses for a drift in AusBoss's own
+  CIELAB (0.0159 vs 0.0025). It wins clearly only on HDR: values above 1 survive (error on those pixels 0.016-0.018
+  vs AusBoss 0.21, which clips). For a plain per-channel exposure or white-balance drift, mkl or linear_gain_offset
+  fit better.
+- **reinhard_lab** keeps HDR: a frame with any value outside 0..1 now takes its statistics from the unclipped
+  picture (an HDR -1 EV test: error 0.166 old, now below 1e-6). Frames inside 0..1 give the old output exactly.
+- **guided_relight** (experimental): moves the reference's soft light onto the target and keeps the target's
+  texture (texture strength 0.99-1.01x, also with the key light on the opposite side). The light change is smoothed
+  over about spatial_radius_px, so it also spreads that far across silhouettes.
+- **uv_correspondence** (experimental) needs a uv_map (ST map). Without one it passes the target through unchanged
+  and writes a warning to the console.
+- **skin_texture_match** (experimental, Keep Detail): on a video batch the source texture level is smoothed and
+  restarts on a scene change; the edit's own jitter is removed every frame (output jitter 0.0015 vs 0.0244 before
+  this fix).
+
 ## Merged and removed nodes
 
 These ids were folded into the nodes above (or moved to another pack). A saved workflow that uses one loads with the replacement node, its links and values carried over (ComfyUI's node replacement; C2C also migrates API prompts).
