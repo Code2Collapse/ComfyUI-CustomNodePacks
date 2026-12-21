@@ -74,10 +74,27 @@ let _cfg = {
 let _badgesPref = "warnings"; // "off" | "warnings" | "all"
 let _syncingFromServer = false;
 
-// Records indexed both by display_node_id -> Map<node_id, ev> (for worst-severity aggregation)
-// and flat by exact execution node_id -> ev (for inner subgraph views).
-const _byDisplay = new Map();
-const _byExecId = new Map();
+// Records stored PER root LGraph instance (WeakMap) so switching between already-open
+// workflow tabs in fe 1.61+ never leaks Workflow A's badges onto Workflow B, AND switching
+// back to Workflow A still shows A's badges without re-running!
+const _graphStores = new WeakMap();
+const _fallbackStore = { byDisplay: new Map(), byExecId: new Map() };
+
+function rootGraphOf(g) {
+    return g?.rootGraph || app.graph || g || null;
+}
+
+function storeFor(g) {
+    const root = rootGraphOf(g);
+    if (!root || typeof root !== "object") return _fallbackStore;
+    let st = _graphStores.get(root);
+    if (!st) {
+        st = { byDisplay: new Map(), byExecId: new Map() };
+        _graphStores.set(root, st);
+    }
+    return st;
+}
+
 const _badgeRects = new WeakMap(); // node -> { x, y, w, h, ev } in node-local coords
 const _widthCache = new Map();
 let _popover = null;
@@ -149,21 +166,23 @@ function toast(severity, summary, detail) {
 
 // ── Record Storage & Worst-Severity Resolution ───────────────────────────────────────────────
 
-function recordEvent(ev) {
+function recordEvent(ev, targetGraph) {
     if (!ev) return null;
     const dispKey = String(ev.display_node_id ?? ev.node_id ?? "");
     const execKey = String(ev.node_id ?? dispKey);
     if (!dispKey) return null;
-    _byExecId.set(execKey, ev);
-    let bucket = _byDisplay.get(dispKey);
-    if (!bucket) { bucket = new Map(); _byDisplay.set(dispKey, bucket); }
+    const st = storeFor(targetGraph || app.graph);
+    st.byExecId.set(execKey, ev);
+    let bucket = st.byDisplay.get(dispKey);
+    if (!bucket) { bucket = new Map(); st.byDisplay.set(dispKey, bucket); }
     bucket.set(execKey, ev);
     return dispKey;
 }
 
-function clearRecords() {
-    _byDisplay.clear();
-    _byExecId.clear();
+function clearRecords(targetGraph) {
+    const st = storeFor(targetGraph || app.graph);
+    st.byDisplay.clear();
+    st.byExecId.clear();
     closePopover();
     for (const old of document.querySelectorAll(".c2c-pg-v2")) old.remove();
 }
@@ -196,19 +215,20 @@ function matchesNodeClass(ev, node) {
 
 function resolveEventForNode(node) {
     if (!node) return null;
+    const st = storeFor(node.graph || app.graph);
     const idStr = String(node.id);
     if (isInsideSubgraph(node)) {
         // Inside a subgraph: match only execution records whose path ends with `:${idStr}` and class matches
         const cls = nodeClassOf(node);
         const matches = [];
-        for (const [execId, ev] of _byExecId.entries()) {
+        for (const [execId, ev] of st.byExecId.entries()) {
             if (!execId.includes(":")) continue;
             const last = execId.slice(execId.lastIndexOf(":") + 1);
             if (last === idStr && (!ev.class_type || ev.class_type === cls)) matches.push(ev);
         }
         return pickWorst(matches);
     }
-    const bucket = _byDisplay.get(idStr);
+    const bucket = st.byDisplay.get(idStr);
     if (!bucket || !bucket.size) return null;
     const worst = pickWorst(bucket.values());
     if (!worst || !matchesNodeClass(worst, node)) return null;
@@ -318,6 +338,17 @@ function findNodeById(idStr) {
     return root._nodes?.find((n) => String(n.id) === want) || root.getNodeById?.(Number(want)) || null;
 }
 
+function markWorkflowChanged() {
+    const tracker = app.extensionManager?.workflow?.activeWorkflow?.changeTracker;
+    if (!tracker) return;
+    if (typeof tracker.afterChange === "function" && typeof tracker.beforeChange === "function") {
+        tracker.beforeChange();
+        tracker.afterChange();
+    } else if (typeof tracker.checkState === "function") {
+        tracker.checkState();
+    }
+}
+
 function setNodeOverride(node, val) {
     if (!node) return;
     node.properties = node.properties || {};
@@ -325,7 +356,7 @@ function setNodeOverride(node, val) {
     else node.properties.c2c_precision = val;
     node.graph?.setDirtyCanvas?.(true, true);
     app.graph?.setDirtyCanvas?.(true, true);
-    app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    markWorkflowChanged();
     syncAllNodes20Badges();
 }
 
@@ -371,7 +402,7 @@ async function runAction(action, ev, targetNode) {
         w.value = val;
         try { w.callback?.(val, app.canvas, n); } catch (_e) { /* */ }
         n.setDirtyCanvas?.(true, true);
-        app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+        markWorkflowChanged();
         toast("success", "Precision Guard", `Set ${w.name} = ${val}.`);
         return;
     }
@@ -389,6 +420,15 @@ async function runAction(action, ev, targetNode) {
         try {
             newN.pos = [oldN.pos[0], oldN.pos[1]];
             g.add(newN);
+            // Preserve matching widget values (e.g. filename_prefix) on replacement
+            for (const ow of oldN.widgets || []) {
+                if (!ow?.name || ow.serialize === false) continue;
+                const nw = (newN.widgets || []).find((x) => x?.name === ow.name);
+                if (!nw) continue;
+                if (Array.isArray(nw.options?.values) && !nw.options.values.includes(ow.value)) continue;
+                nw.value = ow.value;
+                try { nw.callback?.(ow.value, app.canvas, newN); } catch (_e) { /* */ }
+            }
             const unmapped = [];
             for (const inp of oldN.inputs || []) {
                 if (inp.link == null) continue;
@@ -420,7 +460,6 @@ async function runAction(action, ev, targetNode) {
             }
         } finally {
             tracker?.afterChange?.();
-            tracker?.checkState?.();
         }
         return;
     }
@@ -445,7 +484,6 @@ async function runAction(action, ev, targetNode) {
             toast("success", "Precision Guard", `Added ${action.display || action.node} after node.`);
         } finally {
             tracker?.afterChange?.();
-            tracker?.checkState?.();
         }
     }
 }
@@ -620,7 +658,8 @@ function syncSingleNode20Badge(dispKey) {
     const el = document.querySelector(`[data-node-id="${CSS.escape(dispKey)}"]`);
     if (!el) return;
     const node = app.canvas?.graph?._nodes?.find((n) => String(n.id) === dispKey) || findNodeById(dispKey);
-    const ev = node ? resolveEventForNode(node) : pickWorst((_byDisplay.get(dispKey) || new Map()).values());
+    const st = storeFor(node?.graph || app.canvas?.graph || app.graph);
+    const ev = node ? resolveEventForNode(node) : pickWorst((st.byDisplay.get(dispKey) || new Map()).values());
     const badge = badgeForEvent(ev);
     let btn = el.querySelector(":scope > .c2c-pg-v2");
     if (!badge) {
@@ -733,6 +772,15 @@ function attachCanvasPointerHook() {
     }, true);
 }
 
+function scheduleNodes20Sync() {
+    syncAllNodes20Badges();
+    requestAnimationFrame(() => syncAllNodes20Badges());
+    setTimeout(() => syncAllNodes20Badges(), 140);
+    setTimeout(() => syncAllNodes20Badges(), 420);
+}
+
+let _initialConfigureDone = false;
+
 function patchLiteGraphDraw() {
     const rt = getRuntime();
     if (window.LGraphCanvas?.prototype) {
@@ -746,24 +794,57 @@ function patchLiteGraphDraw() {
             },
             { id: "precision.drawNode" },
         );
+        // Re-sync Nodes 2.0 badges after subgraph enter/exit (setGraph) once Vue finishes mounting
+        rt.safePatch(
+            window.LGraphCanvas.prototype,
+            "setGraph",
+            (orig) => function () {
+                const r = orig.apply(this, arguments);
+                closePopover();
+                scheduleNodes20Sync();
+                return r;
+            },
+            { id: "precision.setGraph" },
+        );
     }
     attachCanvasPointerHook();
-    // Clear stale records when switching workflows / configuring a new graph
     if (typeof rt.onGraphChange === "function") {
         rt.onGraphChange(() => {
             attachCanvasPointerHook();
             closePopover();
-            syncAllNodes20Badges();
+            scheduleNodes20Sync();
         });
     }
+    // Re-sync Nodes 2.0 badges when switching between Classic and Nodes 2.0 renderers
+    try {
+        const vueSetting = app.extensionManager?.setting?.settings?.["Comfy.VueNodes.Enabled"];
+        if (vueSetting && !vueSetting.__c2cPgVueHooked) {
+            vueSetting.__c2cPgVueHooked = true;
+            const prev = vueSetting.onChange;
+            vueSetting.onChange = function () {
+                const r = prev?.apply(this, arguments);
+                scheduleNodes20Sync();
+                return r;
+            };
+        }
+    } catch (_e) { /* ignore */ }
     if (window.LGraph?.prototype) {
         rt.safePatch(
             window.LGraph.prototype,
             "configure",
             (orig) => function () {
-                if (this === app.graph) clearRecords();
+                if (this === app.graph) clearRecords(this);
                 const r = orig.apply(this, arguments);
-                if (this === app.graph) setTimeout(() => { hydrateFromLast(); syncAllNodes20Badges(); }, 150);
+                // Only hydrate /last on the initial page-reload configure; switching to another
+                // workflow later must NOT re-show stale badges from a previous workflow's /last.
+                if (this === app.graph) {
+                    if (!_initialConfigureDone) {
+                        _initialConfigureDone = true;
+                        setTimeout(() => { hydrateFromLast(); scheduleNodes20Sync(); }, 150);
+                    } else {
+                        scheduleNodes20Sync();
+                    }
+                }
                 return r;
             },
             { id: "precision.graphConfigure" },

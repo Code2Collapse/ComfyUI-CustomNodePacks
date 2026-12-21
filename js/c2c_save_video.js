@@ -410,8 +410,10 @@ function mountSaveWidget(node) {
         serialize: false,
         margin: MARGIN,
         getMinHeight: () => getReserved(nodeWidth()),
+        getMaxHeight: () => getReserved(nodeWidth()),
     });
-    widgetRef.computeSize = (w) => [w, getReserved(w)];
+    widgetRef.computeSize = (w) => [w, getReserved(Math.max(w || 0, nodeWidth()))];
+    widgetRef.computeLayoutSize = undefined;   // Nodes 2.0: fixed height, never flex-grow into runaway spare height
     const uninstallFloor = installResizeFloor(ui.root, measureRootContent);
     const cleanupVideo = attachPauseObservers(node, ui.video);
 

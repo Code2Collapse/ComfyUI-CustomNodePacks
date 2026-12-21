@@ -89,7 +89,7 @@ _DETECTION_CACHE: "OrderedDict[str, dict]" = OrderedDict()
 _DETECTION_CACHE_LOCK = threading.Lock()
 _DETECTION_CACHE_MAX_RAM = 16
 _DETECTION_CACHE_MAX_DISK_MB = 256
-_DETECTION_CACHE_VER = 1
+_DETECTION_CACHE_VER = 2      # L9.607: 2 = full-content key + float64 points (entries of 1 are never read)
 _FP_SKIPPED: Dict[str, Tuple[int, ...]] = {}
 _FP_RERUN = itertools.count()
 
@@ -143,6 +143,23 @@ def _tensor_fast_fingerprint(t: torch.Tensor) -> str:
     return h.hexdigest()
 
 
+def _tensor_content_fingerprint(t: torch.Tensor, as_u8: bool = False) -> str:
+    """L9.607 X18: a hash of EVERY frame and pixel (the sampled fingerprint above gave one key to different clips).
+    ``as_u8`` hashes the image exactly as detection reads it (RGB clamped, x255, rounded to uint8) - 4x fewer bytes,
+    and detection cannot see any difference it ignores. Streamed one frame at a time (no full-clip copy)."""
+    h = hashlib.sha256()
+    h.update(f"{tuple(t.shape)}|{t.dtype}|{'u8' if as_u8 else 'raw'}".encode())
+    if t.numel() == 0:
+        return h.hexdigest()
+    for idx in range(int(t.shape[0])):
+        fr = t[idx]
+        if as_u8 and fr.ndim == 3:
+            fr = (fr[:, :, :3].clamp(0, 1) * 255.0).round().to(torch.uint8)
+        arr = np.ascontiguousarray(fr.detach().cpu().numpy())
+        h.update(memoryview(arr).cast("B"))
+    return h.hexdigest()
+
+
 def _model_release_sig() -> Optional[str]:
     """Return a stable signature for the installed real weights, or None if missing/mocked."""
     folder = find_release()
@@ -177,10 +194,10 @@ def _detection_cache_key(
     if not msig:
         return None
     h = hashlib.sha256()
-    h.update(f"v{_DETECTION_CACHE_VER}|{msig}|".encode())
-    h.update(_tensor_fast_fingerprint(img).encode())
+    h.update(f"v{_DETECTION_CACHE_VER}|{msig}|{STD_CALIBRATION}|{LOST_FACTOR}|".encode())
+    h.update(_tensor_content_fingerprint(img, as_u8=True).encode())
     h.update(b"|")
-    h.update((_tensor_fast_fingerprint(face_mask) if face_mask is not None else "nomask").encode())
+    h.update((_tensor_content_fingerprint(face_mask) if face_mask is not None else "nomask").encode())
     params = json.dumps({
         "finder": str(face_finder), "max_faces": int(max_faces), "passes": int(passes),
         "track": bool(track_video), "fconf": round(float(finder_confidence), 5),
@@ -193,11 +210,12 @@ def _detection_cache_key(
 
 def _pack_face_for_cache(f: dict) -> dict:
     return {
-        "points": np.asarray(f["points"], dtype=np.float32),
-        "std": np.asarray(f["std"], dtype=np.float32),
-        "300w": np.asarray(f["300w"], dtype=np.float32),
-        "wflw": np.asarray(f["wflw"], dtype=np.float32),
-        "iris": np.asarray(f["iris"], dtype=np.float32),
+        # L9.607 X19: the engine's own dtype (float64), copied - a float32 cast moved points and drawn dots
+        "points": np.array(f["points"], copy=True),
+        "std": np.array(f["std"], copy=True),
+        "300w": np.array(f["300w"], copy=True),
+        "wflw": np.array(f["wflw"], copy=True),
+        "iris": np.array(f["iris"], copy=True),
         "box": [float(v) for v in f["box"]],
         "face_size_px": float(f["face_size_px"]),
         "median_std_px": float(f["median_std_px"]),
@@ -220,7 +238,11 @@ def _det_cache_get(key: str) -> Optional[dict]:
             _DETECTION_CACHE.move_to_end(key)
             return hit
     # Disk fallback (survives ComfyUI restarts and RAM-pressure evictions)
-    d = _det_cache_dir()
+    try:
+        d = _det_cache_dir()
+    except Exception as exc:  # noqa: BLE001 - L9.607 X22: the cache is optional, an unusable folder is a miss
+        LOG.debug("Face Landmarks: disk cache unavailable (%s)", exc)
+        return None
     meta_p = os.path.join(d, f"{key}.json")
     npz_p = os.path.join(d, f"{key}.npz")
     if not (os.path.isfile(meta_p) and os.path.isfile(npz_p)):
@@ -232,11 +254,11 @@ def _det_cache_get(key: str) -> Optional[dict]:
             return None
         with np.load(npz_p, allow_pickle=False) as z:
             n_faces = int(meta["n_faces"])
-            pts_all = z["points"] if n_faces else np.empty((0, 620, 2), np.float32)
-            std_all = z["std"] if n_faces else np.empty((0, 620), np.float32)
-            p68_all = z["p68"] if n_faces else np.empty((0, 68, 2), np.float32)
-            p98_all = z["p98"] if n_faces else np.empty((0, 98, 2), np.float32)
-            iris_all = z["iris"] if n_faces else np.empty((0, 2, 2), np.float32)
+            pts_all = z["points"] if n_faces else np.empty((0, 620, 2), np.float64)
+            std_all = z["std"] if n_faces else np.empty((0, 620), np.float64)
+            p68_all = z["p68"] if n_faces else np.empty((0, 68, 2), np.float64)
+            p98_all = z["p98"] if n_faces else np.empty((0, 98, 2), np.float64)
+            iris_all = z["iris"] if n_faces else np.empty((0, 2, 2), np.float64)
         frames_out = []
         cursor = 0
         for fm in meta["frames"]:
@@ -294,6 +316,8 @@ def _det_cache_put(key: str, entry: dict) -> None:
         while len(_DETECTION_CACHE) > _DETECTION_CACHE_MAX_RAM:
             _DETECTION_CACHE.popitem(last=False)
     # Persist compact npz + json to disk atomically
+    npz_tmp = meta_tmp = npz_p = None
+    json_done = False
     try:
         d = _det_cache_dir()
         pts_list, std_list, p68_list, p98_list, iris_list = [], [], [], [], []
@@ -301,12 +325,12 @@ def _det_cache_put(key: str, entry: dict) -> None:
         for fr in entry["frames"]:
             kmeta = []
             for f in fr["kept"]:
-                pts_list.append(np.asarray(f["points"], dtype=np.float32))
-                std_list.append(np.asarray(f["std"], dtype=np.float32))
-                p68_list.append(np.asarray(f["300w"], dtype=np.float32))
-                p98_list.append(np.asarray(f["wflw"], dtype=np.float32))
-                ir = np.asarray(f["iris"], dtype=np.float32)
-                ir2 = np.zeros((2, 2), dtype=np.float32)
+                pts_list.append(np.asarray(f["points"], dtype=np.float64))     # X19: float64 on disk too
+                std_list.append(np.asarray(f["std"], dtype=np.float64))
+                p68_list.append(np.asarray(f["300w"], dtype=np.float64))
+                p98_list.append(np.asarray(f["wflw"], dtype=np.float64))
+                ir = np.asarray(f["iris"], dtype=np.float64)
+                ir2 = np.zeros((2, 2), dtype=np.float64)
                 n_ir = min(2, len(ir))
                 if n_ir:
                     ir2[:n_ir] = ir[:n_ir]
@@ -351,9 +375,20 @@ def _det_cache_put(key: str, entry: dict) -> None:
         with open(meta_tmp, "w", encoding="utf-8") as fh:
             json.dump(meta, fh, separators=(",", ":"))
         os.replace(meta_tmp, meta_p)
+        json_done = True
         _prune_det_disk_cache(d)
     except Exception as exc:  # noqa: BLE001
         LOG.debug("Face Landmarks: disk cache write skipped (%s)", exc)
+        # L9.607 X22: a failed write leaves no temp file and no .npz without its .json (prune counts only pairs)
+        for leftover in (npz_tmp, meta_tmp, None if json_done else npz_p):
+            if leftover:
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+
+
+_ORPHAN_AGE_S = 600.0     # L9.607 X22: a temp / unpaired file older than this is left over from a failed write
 
 
 def _prune_det_disk_cache(d: str) -> None:
@@ -361,7 +396,19 @@ def _prune_det_disk_cache(d: str) -> None:
     try:
         items = []
         total = 0
-        for name in os.listdir(d):
+        names = os.listdir(d)
+        now = time.time()
+        for name in names:                       # X22: remove stale temp files and .npz without their .json
+            orphan = ".tmp" in name or (name.endswith(".npz") and name[:-4] + ".json" not in names)
+            if not orphan:
+                continue
+            op = os.path.join(d, name)
+            try:
+                if now - os.stat(op).st_mtime > _ORPHAN_AGE_S:
+                    os.remove(op)
+            except OSError:
+                pass
+        for name in names:
             if not name.endswith(".json"):
                 continue
             jp = os.path.join(d, name)
@@ -407,9 +454,13 @@ def _running_prompt(unique_id: str) -> Optional[dict]:
 def _linked_output_slots(prompt: Optional[dict], unique_id: Optional[str]) -> set:
     """Which output slots (0..4) are actually wired in `prompt`. When `prompt` is None (unit tests / direct
     Python calls), treat all 5 outputs as linked so outputs stay 100% bit-for-bit identical."""
-    if prompt is None or unique_id is None:
+    if not prompt or unique_id is None:
         return {0, 1, 2, 3, 4}
     uid = str(unique_id)
+    # L9.607 X17: PROMPT is the ORIGINAL prompt - a node made by expansion (C2C Vault, loops: ids like '7.0.0.12')
+    # is never in it, so nothing there can say which of its outputs are read: render them all.
+    if uid not in prompt and unique_id not in prompt:
+        return {0, 1, 2, 3, 4}
     linked = set()
     for node in prompt.values():
         if not isinstance(node, dict):
@@ -1600,21 +1651,23 @@ class FacepointsLandmarksC2C:
                 inside = (np.isfinite(gp).all(1) & (gp[:, 0] >= 0) & (gp[:, 0] < Wo) & (gp[:, 1] >= 0)
                           & (gp[:, 1] < Ho))
                 finite_in_frame += int(inside.sum())
-                if need_ov:
-                    if landmark_set == SETS[2]:
-                        alpha, factor = FC.point_alpha(f["conf620"], len(gd["points"]), rthr, low_mode, low_op,
-                                                       opacity)
-                        for kk, sel, col in plan620:
+                # L9.607 X21: the JSON counts are made whether or not overlay is wired (only the drawing is skipped)
+                if landmark_set == SETS[2]:
+                    alpha, factor = FC.point_alpha(f["conf620"], len(gd["points"]), rthr, low_mode, low_op,
+                                                   opacity)
+                    for kk, sel, col in plan620:
+                        if need_ov:
                             FC.draw_points(ov, gd["points"][sel], pal["overlay"] or col, max(1, r - 1),
                                            alpha[sel], factor[sel])
-                            drawn_per_class[kk] = drawn_per_class.get(kk, 0) + int(
-                                (inside[sel] & (np.asarray(alpha)[sel] > 0)).sum())
-                    else:
-                        sp = np.asarray(_set_points(gd, landmark_set), np.float64)
-                        key = "68+iris" if landmark_set == SETS[0] else "98"
-                        drawn_per_class[key] = drawn_per_class.get(key, 0) + int(
-                            (np.isfinite(sp).all(1) & (sp[:, 0] >= 0) & (sp[:, 0] < Wo) & (sp[:, 1] >= 0)
-                             & (sp[:, 1] < Ho)).sum()) if opacity > 0 else 0
+                        drawn_per_class[kk] = drawn_per_class.get(kk, 0) + int(
+                            (inside[sel] & (np.asarray(alpha)[sel] > 0)).sum())
+                else:
+                    sp = np.asarray(_set_points(gd, landmark_set), np.float64)
+                    key = "68+iris" if landmark_set == SETS[0] else "98"
+                    drawn_per_class[key] = drawn_per_class.get(key, 0) + int(
+                        (np.isfinite(sp).all(1) & (sp[:, 0] >= 0) & (sp[:, 0] < Wo) & (sp[:, 1] >= 0)
+                         & (sp[:, 1] < Ho)).sum()) if opacity > 0 else 0
+                    if need_ov:
                         col = pal["overlay"] or (pal["set98"] if landmark_set == SETS[1] else pal["set68"])
                         if line_k > 0 and line_runs:
                             FC.draw_lines(ov, _set_points(gd, landmark_set), line_runs, col, line_w,
@@ -1644,16 +1697,16 @@ class FacepointsLandmarksC2C:
             # Zero-copy in-place writes into pre-allocated output tensors (no list+stack+float+div 3.25x RAM spike!)
             if need_lm:
                 lm_t[i].copy_(torch.from_numpy(np.ascontiguousarray(lm[:, :, ::-1])))
-                lm_t[i].mul_(1.0 / 255.0)
+                lm_t[i].div_(255.0)          # X20: bit-identical to the old stack().float() / 255.0
             if need_ov:
                 ov_t[i].copy_(torch.from_numpy(np.ascontiguousarray(ov[:, :, ::-1])))
-                ov_t[i].mul_(1.0 / 255.0)
+                ov_t[i].div_(255.0)
             if need_mk:
                 if mask_f is not None:
                     mk_t[i].copy_(torch.from_numpy(mask_f))
                 else:
                     mk_t[i].copy_(torch.from_numpy(fm))
-                    mk_t[i].mul_(1.0 / 255.0)
+                    mk_t[i].div_(255.0)
             if cached_det is not None:
                 pbar.update_absolute(i + 1, frames)
 

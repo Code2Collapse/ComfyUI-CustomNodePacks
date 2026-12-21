@@ -119,8 +119,11 @@ def smooth_alpha_bidir_median(
 
     # Fast fused Rust zero-copy parallel path across all frames (no 4x full-res remap buffers!)
     if _HAS_C2C_RUST:
-        fl_prev = np.empty((B - 2, fh, fw, 2), dtype=np.float32)
-        fl_next = np.empty((B - 2, fh, fw, 2), dtype=np.float32)
+        # L9.607 X8: DIS returns the flow at the GRAY size - grays are resized only when f_scale < 0.99 and fw/fh are
+        # floored at 32, so (fh, fw) is not always that size (360x644, or a side < 32, failed to broadcast).
+        gh, gw = int(grays[0].shape[0]), int(grays[0].shape[1])
+        fl_prev = np.empty((B - 2, gh, gw, 2), dtype=np.float32)
+        fl_next = np.empty((B - 2, gh, gw, 2), dtype=np.float32)
         for k, i in enumerate(range(1, B - 1)):
             _interrupt_check()
             fl_prev[k] = dis.calc(grays[i], grays[i - 1], None)
@@ -138,7 +141,10 @@ def smooth_alpha_bidir_median(
             float(s),
             float(PHOTO_TOL),
         )
-        return torch.from_numpy(out_rs), max(0, B - 2)
+        # X9: count the frames the native pass really changed (it reported B-2 even when it changed none)
+        out_np = np.asarray(out_rs)
+        blended = int(sum(1 for i in range(1, B - 1) if not np.array_equal(out_np[i], a[i])))
+        return torch.from_numpy(out_rs), blended
 
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
     out = a.copy()
