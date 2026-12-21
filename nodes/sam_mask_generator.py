@@ -432,6 +432,13 @@ class SAMMaskGeneratorMEC:
                  auto_negative_points=False, edge_refine="guided", edge_radius=8,
                  bbox=None, bboxes_json="", spline_json="", existing_mask=None, allow_download=False,
                  candidate_select=CANDIDATE_MODES[0], objects_json="", object_order=OBJECT_ORDERS[0]):
+        # L9.613 (as L9.611 / L9.612): the model-free GrabCut path seeds its colour GMMs by k-means on OpenCV's shared
+        # theRNG(); reset it once per run so an identical re-run equals the first run (fresh-thread state).
+        try:
+            from .mask_matting._classic import reset_cv_rng
+            reset_cv_rng()
+        except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
+            pass
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._generate_entry(sam_model, image, points_json, bbox_json, text_prompt,
