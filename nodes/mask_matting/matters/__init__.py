@@ -85,7 +85,7 @@ _HINT_BY_MODULE = {
     "guided_filter_backend":  "Model-free guided-filter matter (OpenCV/torch only) - should always load; report it if not.",
     "vitmatte_backend":       "Install `transformers` and download ViTMatte weights to models/vitmatte/.",
     "rvm_backend":            "Install `torchvision` and download Robust Video Matting weights to models/rvm/.",
-    "bgmattingv2_backend":    "Install `torchvision` and download BackgroundMattingV2 weights to models/bgmatting/.",
+    "bgmattingv2_backend":    "Install `torchvision` and put a BackgroundMattingV2 torchscript_*.pth (GitHub release v1.0.0) in models/bgmattingv2/.",
     "matanyone_backend":      "Install MatAnyone runtime and place weights under models/matanyone/.",
     "salient_matter_backend": "Install `transformers` (BiRefNet/U2-Net) for salient-object matting.",
     "wave2_matters":          "FeyNoBg / MultiMatte (pip nobg), MatAnyone 2 (pip matanyone2), RMBG-3.0 / VRMBG-3.0 "

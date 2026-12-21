@@ -41,7 +41,8 @@ export function openGallery(api) {
                 api.choose(j.saved[0].id);
                 if (api.refresh) { close(); api.refresh(); }
             } else {
-                say.textContent = j.error ? `Upload failed: ${j.error}` : `Upload failed (HTTP ${res.status}).`;
+                const msg = j.message || j.error;
+                say.textContent = msg ? `Upload failed: ${msg}` : `Upload failed (HTTP ${res.status}).`;
             }
         } catch (e) { say.textContent = "Upload error: " + e.message; }
     };

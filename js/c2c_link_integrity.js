@@ -31,8 +31,34 @@ function linkOf(graph, id) {
     return (L instanceof Map ? L.get(id) : L?.[id]) ?? null;
 }
 
+const WILDCARD_TYPES = new Set(["*", "ANY", "UNKNOWN", ""]);
+
+function isWildcard(t) {
+    if (t == null) return true;
+    if (Array.isArray(t)) return false;
+    return WILDCARD_TYPES.has(String(t).trim().toUpperCase());
+}
+
 function valid(from, to) {
-    try { return LiteGraph.isValidConnection(from, to); } catch (_e) { return true; }
+    if (isWildcard(from) || isWildcard(to)) return true;
+    // V3 COMBO sockets can carry an Array of options as `to` while `from` is "COMBO" or "STRING"
+    if (Array.isArray(to)) {
+        const f = String(from).toUpperCase();
+        return f === "COMBO" || f === "STRING" || Array.isArray(from);
+    }
+    if (Array.isArray(from)) {
+        const t = String(to).toUpperCase();
+        return t === "COMBO" || t === "STRING";
+    }
+    const fParts = String(from).split(",").map((s) => s.trim()).filter(Boolean);
+    const tParts = String(to).split(",").map((s) => s.trim()).filter(Boolean);
+    for (const f of fParts) {
+        for (const t of tParts) {
+            if (isWildcard(f) || isWildcard(t) || f === t) return true;
+            try { if (LiteGraph.isValidConnection(f, t)) return true; } catch (_e) { return true; }
+        }
+    }
+    return false;
 }
 
 function label(node) {
@@ -47,14 +73,19 @@ export function repairNode(node) {
     (node.inputs || []).forEach((inp, i) => {
         const l = linkOf(graph, inp?.link);
         if (!l) return;
-        const origin = graph.getNodeById(l.origin_id);
-        const outType = origin?.outputs?.[l.origin_slot]?.type ?? l.type;
+        // Never touch subgraph boundary links (origin_id < 0, e.g. inputNode -10) or unresolved origins
+        if (l.origin_id == null || l.origin_id < 0) return;
+        const origin = graph.getNodeById?.(l.origin_id);
+        if (!origin) return;
+        // Never touch dynamic/passthrough nodes (Reroute, Primitive, Get/Set) whose output type settles asynchronously
+        if (/Reroute|Primitive|GetNode|SetNode/i.test(String(origin.type || origin.comfyClass || ""))) return;
+        const outType = origin.outputs?.[l.origin_slot]?.type ?? l.type;
         if (valid(outType, inp.type)) return;
         const name = inp.label || inp.widget?.name || inp.name;
         const to = (node.inputs || []).findIndex((s, j) => j !== i && s && s.link == null && !s.widget
             && valid(outType, s.type));
         node.disconnectInput(i);
-        if (origin && to >= 0) {
+        if (to >= 0) {
             origin.connect(l.origin_slot, node, to);
             notes.push(`${label(node)}: the wire from ${label(origin)} sat on "${name}" (it takes ${inp.type}, not `
                 + `${outType}). Moved to "${node.inputs[to].label || node.inputs[to].name}".`);

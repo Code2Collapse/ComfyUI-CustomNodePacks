@@ -348,24 +348,27 @@ register(
 )
 
 # L9.605 Precision Guard (docs/design/L9.605/README.md section 3.1, NEON_CONTRACT section 1). Read once per prompt by
-# the guard's snapshot. C2C_PRECISION=0 (or off) is the kill switch: nothing is installed. S1 detects only: "repair" and
-# the float lanczos are refused by POST /c2c/precision/config until S4 / S5 ship.
+# the guard's snapshot. C2C_PRECISION=0 (or off) is the kill switch: nothing is installed. "repair" (S4) is opt-in and
+# experimental; the float lanczos is refused by POST /c2c/precision/config until S5 ships.
 _PG = ("Colour management",)
 _PG_C = "nodes._precision_guard.config:snapshot"
 register(
     Setting("c2c.precision.mode", "combo", "off", "Precision guard", _PG, options=("off", "detect", "repair"),
             env="C2C_PRECISION",
             tooltip="Checks every node with an image input and output for lost precision (8-bit snapping, clipped "
-                    "HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair: not "
-                    "available yet. C2C_PRECISION=0 removes the guard entirely.", consumer=_PG_C),
+                    "HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair "
+                    "(experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. "
+                    "C2C_PRECISION=0 removes the guard entirely.", consumer=_PG_C),
     Setting("c2c.precision.repairLevel", "combo", "balanced", "Precision guard: repair quality (slower = more bits)",
             _PG, options=("fast", "balanced", "max"), env="C2C_PRECISION_LEVEL",
-            tooltip="How hard repair works (not available yet).", consumer=_PG_C),
+            tooltip="How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs "
+                    "(~11-12 bits).", consumer=_PG_C),
     Setting("c2c.precision.hdrRescue", "boolean", True, "Precision guard: keep HDR (values above 1) where possible",
-            _PG, tooltip="Lets repair keep values above 1 (not available yet).", consumer=_PG_C),
+            _PG, tooltip="Lets repair keep values above 1 on nodes that clip HDR (Sharpen, Blend, Batch Uncrop).",
+            consumer=_PG_C),
     Setting("c2c.precision.maxCostX", "number", 6, "Precision guard: max run-time multiplier", _PG,
             min=1, max=32, step=1, tooltip="Repair is skipped when it would make a node slower than this many times "
-                                           "(not available yet).", consumer=_PG_C),
+                                           "(predicted from measured costs).", consumer=_PG_C),
     Setting("c2c.precision.lanczosFloat", "boolean", False, "Precision guard: float lanczos resize (experimental)",
             _PG, env="C2C_PRECISION_LANCZOS",
             tooltip="Replaces core's 8-bit lanczos resize with a float one (not available yet).", consumer=_PG_C),

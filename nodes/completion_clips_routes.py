@@ -171,7 +171,8 @@ def register_routes(prompt_server=None) -> bool:
             return refused
         target_dir = _user_clip_dir()
         if target_dir is None:
-            return web.json_response({"ok": False, "error": "No writable clip folder"}, status=500)
+            return web.json_response({"ok": False, "error": "No writable clip folder",
+                                      "message": "No writable clip folder"}, status=500)
         MU = _upload_helpers()
         reader = await request.multipart()
         saved = []
@@ -201,7 +202,10 @@ def register_routes(prompt_server=None) -> bool:
                 final = Path(MU._free_name(str(dest))) if dest.exists() else dest
                 os.replace(str(tmp), str(final))
             except MU.UploadError as exc:
-                return web.json_response({"ok": False, "error": exc.message, "saved": saved}, status=exc.status)
+                # L9.603 N5: same keys as before; "message" (the same text) and the error's extra fields are added
+                body = {**getattr(exc, "extra", {}), "ok": False, "error": exc.message, "saved": saved,
+                        "message": exc.message}
+                return web.json_response(body, status=exc.status)
             finally:
                 w.close()
                 try:

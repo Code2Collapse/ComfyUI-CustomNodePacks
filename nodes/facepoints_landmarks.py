@@ -454,27 +454,13 @@ def _running_prompt(unique_id: str) -> Optional[dict]:
 def _linked_output_slots(prompt: Optional[dict], unique_id: Optional[str]) -> set:
     """Which output slots (0..4) are actually wired in `prompt`. When `prompt` is None (unit tests / direct
     Python calls), treat all 5 outputs as linked so outputs stay 100% bit-for-bit identical."""
-    if not prompt or unique_id is None:
-        return {0, 1, 2, 3, 4}
-    uid = str(unique_id)
     # L9.607 X17: PROMPT is the ORIGINAL prompt - a node made by expansion (C2C Vault, loops: ids like '7.0.0.12')
-    # is never in it, so nothing there can say which of its outputs are read: render them all.
-    if uid not in prompt and unique_id not in prompt:
-        return {0, 1, 2, 3, 4}
-    linked = set()
-    for node in prompt.values():
-        if not isinstance(node, dict):
-            continue
-        inputs = node.get("inputs") or {}
-        if not isinstance(inputs, dict):
-            continue
-        for value in inputs.values():
-            if isinstance(value, (list, tuple)) and len(value) == 2 and str(value[0]) == uid:
-                try:
-                    linked.add(int(value[1]))
-                except (TypeError, ValueError):
-                    pass
-    return linked
+    # is never in it, so nothing there can say which of its outputs are read: render them all. Shared rule with
+    # Load Video (C2C): nodes/_prompt_links.py.
+    from ._prompt_links import output_links
+
+    slots = output_links(prompt, unique_id)
+    return {0, 1, 2, 3, 4} if slots is None else slots
 # L9.583: one owner of the cached detector at a time. A queued run holds it from load (det.to(device)) to offload
 # (det.to("cpu")); the live-preview route (nodes/_facepoints_preview_routes.py) holds it too, so its offload or
 # Detector._normal_weights() can no longer move / replace the weights under a queued run's forward (and vice versa).

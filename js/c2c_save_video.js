@@ -850,7 +850,9 @@ if (!globalThis.__c2cSaveVideoExt) {
                         if (fp && fp.value === "C2C/video") fp.value = FROM_LOAD;
                     }
                     resolveNaming(node);
-                    applyVisibility(node, null);
+                    // N2 fix: on tab-switch / workflow load (!fresh), onConfigure already ran with cached MATRIX;
+                    // calling applyVisibility(node, null) here unhid SUB_OPTS/color widgets and grew Classic 593 -> 864.
+                    if (fresh && !node._c2cConfigured) applyVisibility(node, null);
                     loadMatrix().then(() => {
                         if (fresh && hasSubformats() && W(node, "subformat")?.value === MATRIX.from_controls) {
                             W(node, "format_family").value = "Video";
@@ -866,9 +868,22 @@ if (!globalThis.__c2cSaveVideoExt) {
             };
             const onConfigure = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function (...args) {
+                this._c2cConfigured = true;
                 restoreByName(this, args[0]);               // before anything reads the values
                 const r = onConfigure?.apply(this, args);
                 const node = this;
+                const healHeight = () => {
+                    if (!node.graph) return;
+                    if (node.__c2cCard && !node.__c2cCard.disposed) {
+                        try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
+                    }
+                    const sz = node.computeSize?.();
+                    if (sz && node.size?.[1] > sz[1] + 24) {
+                        node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+                        vueFitNodeHeight(node);
+                        node.setDirtyCanvas?.(true, true);
+                    }
+                };
                 loadMatrix().then(() => {
                     const from = migrateLegacy(node);
                     if (from) node._c2cSaveMigrated = from;
@@ -876,6 +891,8 @@ if (!globalThis.__c2cSaveVideoExt) {
                     node._c2cSave?.refreshFormat();
                     node._c2cSave?.schedulePath();
                     node._c2cSave?.refreshLink?.();
+                    setTimeout(healHeight, 120);
+                    setTimeout(healHeight, 600);             // after schedulePath() 450ms settle
                 });
                 return r;
             };
