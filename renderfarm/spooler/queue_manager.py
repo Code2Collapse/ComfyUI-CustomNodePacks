@@ -44,6 +44,11 @@ class Job:
     result_paths: list = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event, repr=False)
     fingerprint: str = ""           # A22 L9.135: same work = same fingerprint (reuse instead of a second paid job)
+    # L9.578: a chunk of a shot (renderfarm/shots.py) - frames frame_first..frame_last (inclusive) of shot_id
+    shot_id: str = ""
+    frame_first: int | None = None
+    frame_last: int | None = None
+    on_done: object = field(default=None, repr=False, compare=False)   # callable(job) after a terminal state
 
     @staticmethod
     def fingerprint_of(prompt_json, backend_name, compute_profile, project_name, user) -> str:
@@ -64,6 +69,8 @@ class Job:
             "compute_profile": self.compute_profile, "submitted_at": self.submitted_at,
             "status": self.status, "remote_id": self.remote_id, "error": self.error,
             "progress": self.progress, "result_paths": list(self.result_paths),
+            "shot_id": self.shot_id or None,
+            "frames": [self.frame_first, self.frame_last] if self.frame_first is not None else None,
         }
 
 
@@ -361,6 +368,12 @@ class QueueManager:
             del self._history[200:]
         if self._audit:
             self._audit.mark_completed(job.job_id, status, error)
+        if callable(job.on_done):
+            # L9.578: shot chunks store their outputs here; a callback failure never breaks the spooler
+            try:
+                job.on_done(job)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("job %s completion callback failed: %s", job.job_id, exc)
         job.done.set()
 
     def _set_status(self, job: Job, status: str):

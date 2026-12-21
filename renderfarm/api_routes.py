@@ -27,6 +27,43 @@ def _c2c_refuse_remote(req, what: str = "This"):
 log = logging.getLogger("C2C.Farm.api")
 _registered = False
 
+_SHOT_ACTIONS = ("resume", "pause", "cancel")
+
+
+def farm_action(body: dict, action: str, qm, sm, can_control) -> tuple[dict, int]:
+    """Logic of POST /c2c/farm/{cancel,pause,resume,bump} -> (json, http status). No PromptServer needed (tests).
+
+    {"job_id": ...}  the job verbs as before (resume = un-pause a locally queued job). L9.578: when that job is a
+                     chunk of a shot and cannot simply be un-paused, resume falls through to the SHOT.
+    {"shot_id": ...} cancel / pause / resume a whole shot; resume re-scans the shot folder and spools chunks only
+                     for the frames that are missing or broken on disk.
+    can_control(owner) -> bool decides permission (admins: anyone's; users: their own)."""
+    shot_id = body.get("shot_id") or ""
+    job_id = body.get("job_id") or ""
+    if not shot_id:
+        job = qm.get(job_id)
+        if job is None:
+            return {"ok": False, "error": f"unknown job {job_id}"}, 404
+        if not can_control(job.user):
+            return {"ok": False, "error": "permission denied — only admins can control "
+                                          "other users' jobs (see config/users.json)"}, 403
+        if action == "bump":
+            ok = qm.bump(job_id, int(body.get("priority", job.priority + 1)))
+        else:
+            ok = getattr(qm, action)(job_id)
+        if ok or action != "resume" or not getattr(job, "shot_id", "") or sm is None:
+            return {"ok": bool(ok)}, 200
+        shot_id = job.shot_id
+    if action not in _SHOT_ACTIONS:
+        return {"ok": False, "error": f"{action} is not a shot action (use one of {list(_SHOT_ACTIONS)})"}, 400
+    shot = sm.get(shot_id) if sm is not None else None
+    if shot is None:
+        return {"ok": False, "error": f"unknown shot {shot_id}"}, 404
+    if not can_control(shot.user):
+        return {"ok": False, "error": "permission denied — only admins can control "
+                                      "other users' shots (see config/users.json)"}, 403
+    return getattr(sm, action)(shot_id), 200
+
 
 def register_routes():
     global _registered
@@ -109,22 +146,19 @@ def register_routes():
         return web.json_response({"preview": preview})
 
     async def _job_action(request, fn_name: str):
-        body = await request.json()
-        job_id = body.get("job_id", "")
-        qm = _qm()
-        job = qm.get(job_id)
-        if job is None:
-            return web.json_response({"ok": False, "error": f"unknown job {job_id}"}, status=404)
-        if not _can_control(job.user):
-            return web.json_response(
-                {"ok": False, "error": "permission denied — only admins can control "
-                                       "other users' jobs (see config/users.json)"},
-                status=403)
-        if fn_name == "bump":
-            ok = qm.bump(job_id, int(body.get("priority", job.priority + 1)))
-        else:
-            ok = getattr(qm, fn_name)(job_id)
-        return web.json_response({"ok": bool(ok)})
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        sm = None
+        _j = _qm().get(body.get("job_id") or "") if not body.get("shot_id") else None
+        if body.get("shot_id") or getattr(_j, "shot_id", ""):
+            from .shots import get_shot_manager
+            sm = get_shot_manager()
+        payload, code = farm_action(body, fn_name, _qm(), sm, lambda owner: _can_control(owner))
+        return web.json_response(payload, status=code)
 
     @routes.post("/c2c/farm/cancel")
     async def farm_cancel(request):
@@ -153,6 +187,46 @@ def register_routes():
         if _deny is not None:
             return _deny
         return await _job_action(request, "bump")
+
+    # ── L9.578: shots (a frame range split into chunk jobs; resume skips frames already on disk) ──────────
+    @routes.post("/c2c/farm/shot")
+    async def farm_shot_create(request):
+        _deny = _c2c_refuse_remote(request, "This action")
+        if _deny is not None:
+            return _deny
+        import asyncio
+        from .shots import submit_shot
+        try:
+            b = await request.json()
+            shot = await asyncio.to_thread(
+                submit_shot, b.get("prompt"), str(b.get("backend", "")), str(b.get("compute_profile", "")),
+                int(b.get("priority", 5)), str(b.get("project_name", "")), int(b["frame_first"]),
+                int(b["frame_last"]), int(b.get("chunk_size", 10)), str(b.get("frame_start_input", "")),
+                str(b.get("frame_count_input", "")), str(b.get("prefix_input", "") or ""))
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)[:500]}, status=400)
+        from .shots import get_shot_manager
+        return web.json_response({"ok": True, **get_shot_manager().status(shot.shot_id)})
+
+    @routes.get("/c2c/farm/shots")
+    async def farm_shots(request):
+        _deny = _c2c_refuse_remote(request, "This list")
+        if _deny is not None:
+            return _deny
+        from .shots import get_shot_manager
+        return web.json_response({"shots": get_shot_manager().list()})
+
+    @routes.get("/c2c/farm/shot/{shot_id}")
+    async def farm_shot_status(request):
+        _deny = _c2c_refuse_remote(request, "This list")
+        if _deny is not None:
+            return _deny
+        from .shots import get_shot_manager
+        sm = get_shot_manager()
+        sid = request.match_info["shot_id"]
+        if sm.get(sid) is None:
+            return web.json_response({"ok": False, "error": f"unknown shot {sid}"}, status=404)
+        return web.json_response({"ok": True, **sm.status(sid)})
 
     _registered = True
     log.info("C2C Farm dashboard routes registered under /c2c/farm/*")
