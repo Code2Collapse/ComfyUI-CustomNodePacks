@@ -318,6 +318,17 @@ function findNodeById(idStr) {
     return root._nodes?.find((n) => String(n.id) === want) || root.getNodeById?.(Number(want)) || null;
 }
 
+function markWorkflowChanged() {
+    const tracker = app.extensionManager?.workflow?.activeWorkflow?.changeTracker;
+    if (!tracker) return;
+    if (typeof tracker.afterChange === "function" && typeof tracker.beforeChange === "function") {
+        tracker.beforeChange();
+        tracker.afterChange();
+    } else if (typeof tracker.checkState === "function") {
+        tracker.checkState();
+    }
+}
+
 function setNodeOverride(node, val) {
     if (!node) return;
     node.properties = node.properties || {};
@@ -325,7 +336,7 @@ function setNodeOverride(node, val) {
     else node.properties.c2c_precision = val;
     node.graph?.setDirtyCanvas?.(true, true);
     app.graph?.setDirtyCanvas?.(true, true);
-    app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    markWorkflowChanged();
     syncAllNodes20Badges();
 }
 
@@ -371,7 +382,7 @@ async function runAction(action, ev, targetNode) {
         w.value = val;
         try { w.callback?.(val, app.canvas, n); } catch (_e) { /* */ }
         n.setDirtyCanvas?.(true, true);
-        app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+        markWorkflowChanged();
         toast("success", "Precision Guard", `Set ${w.name} = ${val}.`);
         return;
     }
@@ -389,6 +400,15 @@ async function runAction(action, ev, targetNode) {
         try {
             newN.pos = [oldN.pos[0], oldN.pos[1]];
             g.add(newN);
+            // Preserve matching widget values (e.g. filename_prefix) on replacement
+            for (const ow of oldN.widgets || []) {
+                if (!ow?.name || ow.serialize === false) continue;
+                const nw = (newN.widgets || []).find((x) => x?.name === ow.name);
+                if (!nw) continue;
+                if (Array.isArray(nw.options?.values) && !nw.options.values.includes(ow.value)) continue;
+                nw.value = ow.value;
+                try { nw.callback?.(ow.value, app.canvas, newN); } catch (_e) { /* */ }
+            }
             const unmapped = [];
             for (const inp of oldN.inputs || []) {
                 if (inp.link == null) continue;
@@ -420,7 +440,6 @@ async function runAction(action, ev, targetNode) {
             }
         } finally {
             tracker?.afterChange?.();
-            tracker?.checkState?.();
         }
         return;
     }
@@ -445,7 +464,6 @@ async function runAction(action, ev, targetNode) {
             toast("success", "Precision Guard", `Added ${action.display || action.node} after node.`);
         } finally {
             tracker?.afterChange?.();
-            tracker?.checkState?.();
         }
     }
 }
@@ -733,6 +751,15 @@ function attachCanvasPointerHook() {
     }, true);
 }
 
+function scheduleNodes20Sync() {
+    syncAllNodes20Badges();
+    requestAnimationFrame(() => syncAllNodes20Badges());
+    setTimeout(() => syncAllNodes20Badges(), 140);
+    setTimeout(() => syncAllNodes20Badges(), 420);
+}
+
+let _initialConfigureDone = false;
+
 function patchLiteGraphDraw() {
     const rt = getRuntime();
     if (window.LGraphCanvas?.prototype) {
@@ -746,16 +773,40 @@ function patchLiteGraphDraw() {
             },
             { id: "precision.drawNode" },
         );
+        // Re-sync Nodes 2.0 badges after subgraph enter/exit (setGraph) once Vue finishes mounting
+        rt.safePatch(
+            window.LGraphCanvas.prototype,
+            "setGraph",
+            (orig) => function () {
+                const r = orig.apply(this, arguments);
+                closePopover();
+                scheduleNodes20Sync();
+                return r;
+            },
+            { id: "precision.setGraph" },
+        );
     }
     attachCanvasPointerHook();
-    // Clear stale records when switching workflows / configuring a new graph
     if (typeof rt.onGraphChange === "function") {
         rt.onGraphChange(() => {
             attachCanvasPointerHook();
             closePopover();
-            syncAllNodes20Badges();
+            scheduleNodes20Sync();
         });
     }
+    // Re-sync Nodes 2.0 badges when switching between Classic and Nodes 2.0 renderers
+    try {
+        const vueSetting = app.extensionManager?.setting?.settings?.["Comfy.VueNodes.Enabled"];
+        if (vueSetting && !vueSetting.__c2cPgVueHooked) {
+            vueSetting.__c2cPgVueHooked = true;
+            const prev = vueSetting.onChange;
+            vueSetting.onChange = function () {
+                const r = prev?.apply(this, arguments);
+                scheduleNodes20Sync();
+                return r;
+            };
+        }
+    } catch (_e) { /* ignore */ }
     if (window.LGraph?.prototype) {
         rt.safePatch(
             window.LGraph.prototype,
@@ -763,7 +814,16 @@ function patchLiteGraphDraw() {
             (orig) => function () {
                 if (this === app.graph) clearRecords();
                 const r = orig.apply(this, arguments);
-                if (this === app.graph) setTimeout(() => { hydrateFromLast(); syncAllNodes20Badges(); }, 150);
+                // Only hydrate /last on the initial page-reload configure; switching to another
+                // workflow later must NOT re-show stale badges from a previous workflow's /last.
+                if (this === app.graph) {
+                    if (!_initialConfigureDone) {
+                        _initialConfigureDone = true;
+                        setTimeout(() => { hydrateFromLast(); scheduleNodes20Sync(); }, 150);
+                    } else {
+                        scheduleNodes20Sync();
+                    }
+                }
                 return r;
             },
             { id: "precision.graphConfigure" },

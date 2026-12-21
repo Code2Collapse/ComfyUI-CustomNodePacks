@@ -70,9 +70,15 @@ export function fmtNum(n) {
     return Number(n).toLocaleString("en-US");
 }
 
+export const PREVIEW_MAX_H = 520;
+export const REST_MAX_H = 420;
+export const RESERVED_MAX_H = 960;
+
 export function previewHeight(width, aspect, hasPreview) {
     if (!hasPreview) return 0;
-    return Math.max(PREVIEW_MIN_H, Math.round(width / aspect));
+    const safeW = Math.max(120, Math.min(1200, Number(width) || 340));
+    const safeAspect = Math.max(0.45, Math.min(4.0, Number(aspect) || DEFAULT_ASPECT));
+    return Math.min(PREVIEW_MAX_H, Math.max(PREVIEW_MIN_H, Math.round(safeW / safeAspect)));
 }
 
 export function restHeight(ui) {
@@ -80,16 +86,18 @@ export function restHeight(ui) {
     let n = 0;
     for (const el of [ui.sourceBar, ui.timeline, ui.info, ui.summary, ui.status?.el]) {   // sourceBar: L9.89
         if (!el || el.offsetParent === null) continue;
-        h += el.offsetHeight;
+        // Guard against flex-stretched containers feeding huge heights back into computeSize()
+        const eh = Math.min(260, el.offsetHeight || 0);
+        h += eh;
         n += 1;
     }
-    return n ? h + GAP * (n - 1) : TIMELINE_H + INFO_H + GAP;
+    return Math.min(REST_MAX_H, n ? h + GAP * (n - 1) : TIMELINE_H + INFO_H + GAP);
 }
 
 export function reservedHeight(width, hasPreview, aspect, ui) {
     let h = restHeight(ui);
     if (hasPreview) h += previewHeight(Math.max(1, width - 2 * MARGIN), aspect, true) + GAP;
-    return h + 2 * MARGIN;
+    return Math.min(RESERVED_MAX_H, h + 2 * MARGIN);
 }
 
 export function buildDom(cfg) {
