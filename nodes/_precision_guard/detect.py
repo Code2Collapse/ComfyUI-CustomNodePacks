@@ -36,32 +36,57 @@ def _type_name(t: Any) -> str:
         return ""
 
 
+MATCHTYPE = "COMFY_MATCHTYPE_V3"
+
+
+def _allows(tn: str, opts: Any, want: str) -> bool:
+    """Does a declared input/output type admit ``want`` ("IMAGE" / "VIDEO")? ``"IMAGE"`` itself; a V3 MultiType
+    (``"IMAGE,MASK"``, comma-joined by ``MultiType.Input.get_io_type``); a V3 MatchType (``"COMFY_MATCHTYPE_V3"``
+    whose ``template.allowed_types`` lists ``want``) - core 0.47 ImageSharpen / ImageBlur take "image or mask"
+    this way (L9.618, READ: comfy_extras/nodes_post_processing.py and comfy_api/latest/_io.py on core 0.47.0)."""
+    if tn == want:
+        return True
+    if "," in tn:
+        return want in (x.strip() for x in tn.split(","))
+    if tn == MATCHTYPE and isinstance(opts, dict):
+        tpl = opts.get("template")
+        allowed = tpl.get("allowed_types") if isinstance(tpl, dict) else None
+        return isinstance(allowed, str) and want in (x.strip() for x in allowed.split(","))
+    return False
+
+
 def slots(cls: type) -> Tuple[Tuple[int, ...], Tuple[str, ...], Tuple[str, ...]]:
     """(IMAGE output indices, IMAGE input names, VIDEO input names) of a node class, from its declared types.
-    Cached per class. Wildcard / custom type objects compare as ``""`` (never hashed)."""
+    Cached per class. Wildcard / custom type objects compare as ``""`` (never hashed). MultiType / MatchType inputs
+    that admit IMAGE count as IMAGE inputs; a MatchType OUTPUT counts as IMAGE when one of the class's MatchType
+    inputs admits IMAGE (a MASK flowing through it is 3-D at run time and is never measured: ``stats`` -> None)."""
     hit = _SLOT_CACHE.get(cls)
     if hit is not None:
         return hit
     outs: List[int] = []
     img_in: List[str] = []
     vid_in: List[str] = []
-    try:
-        rt = getattr(cls, "RETURN_TYPES", ()) or ()
-        for i, t in enumerate(rt):
-            if _type_name(t) == "IMAGE":
-                outs.append(i)
-    except Exception:  # noqa: BLE001
-        pass
+    match_image = False
     try:
         it = cls.INPUT_TYPES() if hasattr(cls, "INPUT_TYPES") else {}
         for section in ("required", "optional"):
             for name, spec in (it.get(section) or {}).items():
                 t = spec[0] if isinstance(spec, (tuple, list)) and spec else spec
+                opts = spec[1] if isinstance(spec, (tuple, list)) and len(spec) > 1 else None
                 tn = _type_name(t)
-                if tn == "IMAGE":
+                if _allows(tn, opts, "IMAGE"):
                     img_in.append(name)
-                elif tn == "VIDEO":
+                    match_image = match_image or tn == MATCHTYPE
+                elif _allows(tn, opts, "VIDEO"):
                     vid_in.append(name)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rt = getattr(cls, "RETURN_TYPES", ()) or ()
+        for i, t in enumerate(rt):
+            tn = _type_name(t)
+            if tn == "IMAGE" or ("," in tn and _allows(tn, None, "IMAGE")) or (tn == MATCHTYPE and match_image):
+                outs.append(i)
     except Exception:  # noqa: BLE001
         pass
     res = (tuple(outs), tuple(img_in), tuple(vid_in))

@@ -14,6 +14,7 @@ from . import provenance
 EPS = 1e-4
 MAX_PROMPTS = 32
 MAX_LAST = 4096
+MAX_WORKFLOW_ID = 128          # L9.618: a root graph id is a UUID (36 chars); longer = not one
 
 _LOCK = threading.Lock()
 _PROMPTS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
@@ -107,9 +108,11 @@ def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, sever
 
 
 # ── store ──────────────────────────────────────────────────────────────────────────────────────────────────────
-def begin(prompt_id: str) -> None:
+def begin(prompt_id: str, workflow_id: Optional[str] = None) -> None:
+    """``workflow_id`` (L9.618, contract v1.3.1): the root graph id the front end sent in
+    ``extra_data.extra_pnginfo.workflow.id``; None when absent."""
     with _LOCK:
-        _PROMPTS[prompt_id] = {"prompt_id": prompt_id, "records": [], "summary": None}
+        _PROMPTS[prompt_id] = {"prompt_id": prompt_id, "records": [], "summary": None, "workflow_id": workflow_id}
         _PROMPTS.move_to_end(prompt_id)
         while len(_PROMPTS) > MAX_PROMPTS:
             _PROMPTS.popitem(last=False)
@@ -119,7 +122,8 @@ def add(rec: Dict[str, Any], remember: bool = True) -> None:
     with _LOCK:
         p = _PROMPTS.get(rec["prompt_id"])
         if p is None:
-            p = _PROMPTS[rec["prompt_id"]] = {"prompt_id": rec["prompt_id"], "records": [], "summary": None}
+            p = _PROMPTS[rec["prompt_id"]] = {"prompt_id": rec["prompt_id"], "records": [], "summary": None,
+                                              "workflow_id": None}
         p["records"].append(rec)
         if remember:
             key = (rec["node_id"], rec["class_type"])
@@ -192,17 +196,25 @@ def finish(prompt_id: str, epoch: int) -> Optional[Dict[str, Any]]:
         return s
 
 
-def last(prompt_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def last(prompt_id: Optional[str] = None, workflow_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The prompt ``prompt_id``, else the most recent prompt. With ``workflow_id`` (L9.618): the most recent prompt
+    queued from that workflow (or ``prompt_id`` only when it belongs to it); None when there is none."""
     with _LOCK:
         if not _PROMPTS:
             return None
         if prompt_id is None:
-            p = next(reversed(_PROMPTS.values()))
+            if workflow_id is None:
+                p = next(reversed(_PROMPTS.values()))
+            else:
+                p = next((q for q in reversed(_PROMPTS.values()) if q.get("workflow_id") == workflow_id), None)
         else:
             p = _PROMPTS.get(prompt_id)
-            if p is None:
-                return None
-        return {"prompt_id": p["prompt_id"], "records": [dict(r) for r in p["records"]],
+            if p is not None and workflow_id is not None and p.get("workflow_id") != workflow_id:
+                p = None
+        if p is None:
+            return None
+        return {"prompt_id": p["prompt_id"], "workflow_id": p.get("workflow_id"),
+                "records": [dict(r) for r in p["records"]],
                 "summary": dict(p["summary"]) if p["summary"] else None}
 
 

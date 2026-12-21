@@ -67,15 +67,19 @@ What to do: use the "Replace with" button. Load Video (C2C) and VHS "Load Video 
 ## io_8bit_writer
 
 This node writes or encodes 8 bits per channel while its input is deeper. The saved file has 256 levels per channel.
+The record's "after" side (`out_grid` / `out_range`) describes the written file, not the image the node passes on.
 
-What to do: Save Image (Advanced) with `bit_depth` 16-bit (PNG) or EXR, Save EXR, Save Video (C2C) with a 10/16-bit
-format, or Create Video with `bit_depth` 10.
+What to do: Save Image (Advanced) with `bit_depth` 16-bit (PNG) or EXR, an EXR writer, Save Video (C2C) with a
+10/16-bit format, or Create Video with `bit_depth` 10. The EXR writer offered is the first one installed of: EXR Sequence
+Write (Nuke) (`NukeMax_EXRSequenceSave`, ComfyUI-NukeMaxNodes), NukeMax Write EXR Pro, Save EXR (MEC) (only with
+`C2C_LEGACY_EXR=1`). With none installed, no "Add EXR writer" button is shown.
 
 ## io_hdr_clamp
 
 The input holds HDR values (above 1.0 or below 0.0) and this saver writes an integer format, which clips them.
 
-What to do: save EXR (Save EXR, Save Image (Advanced) format `exr`, Save Video (C2C) "EXR sequence (float)").
+What to do: save EXR (an EXR writer as above, Save Image (Advanced) format `exr`, Save Video (C2C) "EXR sequence
+(float)"). The record's `out_range` shows the range the file keeps (clipped to 0..1).
 
 ## fake_highbit
 
@@ -94,7 +98,8 @@ appears a moment later.
 
 - Detection samples about 4096 pixels per image plus a strided min/max; it costs about 1-2.5 ms per node output at
   1080p (measured on CPU).
-- Only outputs declared as `IMAGE` are checked, plus the loaders and savers the guard knows ("Precision guard: check
+- Only outputs declared as `IMAGE` are checked (also "image or mask" inputs and outputs, as core 0.47 Sharpen and
+  Blur declare them; a mask passing through is not checked), plus the loaders and savers the guard knows ("Precision guard: check
   loaders and savers" turns that part off).
 - Repair (below) is opt-in and **experimental**: it is measured on CPU only, not yet A/B-tested on real GPU
   workflows. A float lanczos resize is planned and not in this version.
@@ -121,7 +126,8 @@ within 1.5 LSB of the plain result.
 **Clear failure**: any sample more than 3 LSB away, a value at 0 or 1 that moved, or more than 64 samples beyond 1.5
 LSB; the plain result is kept and that recipe is not used on that node type again until the server restarts. **Marginal
 failure** (17 to 64 samples beyond 1.5 LSB, none beyond 3 LSB): the plain result is kept; the recipe is switched off
-only when this happens a second time. The node type's other recipes (for example its SDR recipe after a failed HDR
+only when this happens a second time. Eight passed repairs in a row with that recipe on that node type clear the count,
+so two rare marginal results far apart do not switch it off. The node type's other recipes (for example its SDR recipe after a failed HDR
 one) still run. With `off` or `detect` no image is ever changed.
 
 The bits shown on the badge are a **statistic over a set of test images, not a guarantee**: the lowest value
@@ -199,7 +205,8 @@ Reasons: `cost`, `ram`, `vram`, `input_8bit` (the source is 8-bit), `input_gener
 graph, its bit depth is unknown), `source_unknown`, `condition` (the settings or the input do not fit the recipe, for
 example a flat image for the affine recipe, or blending on an HDR Batch Uncrop), `hdr_rescue_off` ("keep HDR" is
 switched off), `hdr_not_supported`, `ui_output` (the node also shows a preview, so it is not run again), `carrier`
-(bfloat16 output), `async`, `list`, `impure`, `vetoed` (this recipe failed its check earlier this session),
+(bfloat16 output), `async`, `list`, `impure`, `vetoed` (the recipe these settings select failed its check earlier
+this session; another recipe of the node type that failed does not count),
 `not_allowlisted`, `error`.
 
 ## rescue_failed

@@ -79,6 +79,20 @@ def _log_once(key: str, exc: BaseException) -> None:
         log.warning("[precision] guard error (%s), original result kept: %s: %s", key, type(exc).__name__, exc)
 
 
+def workflow_id_of(extra_data: Any) -> Optional[str]:
+    """L9.618 (contract v1.3.1): the root graph id the front end sends as ``extra_data.extra_pnginfo.workflow.id``
+    (READ: frontend 1.53 api.queuePrompt puts the serialized workflow there; saved workflows carry a UUID ``id``).
+    None when absent, not a string, empty, or longer than ``records.MAX_WORKFLOW_ID``."""
+    try:
+        wf = ((extra_data or {}).get("extra_pnginfo") or {}).get("workflow")
+        wid = wf.get("id") if isinstance(wf, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(wid, str) and 0 < len(wid) <= records.MAX_WORKFLOW_ID:
+        return wid
+    return None
+
+
 # ── per-node overrides from extra_data.extra_pnginfo.workflow (design 3.2) ──────────────────────────────────────
 def parse_overrides(extra_data: Any) -> Dict[str, str]:
     """{api node id: off|detect|repair}. Top-level ``nodes[].id`` -> ``"<id>"``; subgraph definition nodes ->
@@ -159,14 +173,15 @@ def _send_to(srv, sid, event: str, data: Dict[str, Any]) -> None:
         _log_once("send", exc)
 
 
-def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, src, in_hdr):
-    """S3 L3 advisor verdict (reader / writer), or None. Honours ``ioAdvisor``."""
+def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, src, in_hdr, info_out=None):
+    """S3 L3 advisor verdict (reader / writer), or None. Honours ``ioAdvisor``. ``info_out``: writer format facts."""
     if not pctx.snap.get("ioAdvisor", True):
         return None
     if advisor.is_reader(nctx.class_type):
         return advisor.reader_verdict(nctx.class_type, src, nctx.uid)
     if advisor.is_writer(nctx.class_type):
-        return advisor.writer_verdict(nctx.class_type, cls, prompt_inputs, in_stats, src, in_hdr, nctx.uid)
+        return advisor.writer_verdict(nctx.class_type, cls, prompt_inputs, in_stats, src, in_hdr, nctx.uid,
+                                      info_out=info_out)
     return None
 
 
@@ -214,9 +229,14 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
     else:
         v, sev, reason = "ok", "none", None
     msg = acts = None
-    io = _io_verdict(pctx, nctx, cls, prompt_inputs, in_stats, src, in_hdr)
+    finfo: Dict[str, Any] = {}
+    io = _io_verdict(pctx, nctx, cls, prompt_inputs, in_stats, src, in_hdr, finfo)
     if io is None and out_stats is None:
         return                                    # a writer whose format / widgets cannot be read: no record
+    rec_out = out_stats
+    if io is not None and writer and finfo:
+        # L9.618 (c): a saver's out side is the written file, not its pass-through IMAGE output ("fine -> fine")
+        rec_out = advisor.file_side(in_stats, finfo) or out_stats
     if io is not None and (io[0] != "ok" or out_stats is None):
         v, sev, reason, msg, acts = io
     rescue_info = plain = None
@@ -229,13 +249,16 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
         if hint:                                  # detect mode on an allow-listed node: offer "Try repair"
             reason, acts = "mode", [{"kind": "set_override", "value": "repair"}] + records.actions_for(v, sev)
         elif reason == "not_allowlisted" and rescue.entry_for(nctx.class_type) is not None:
-            # r3 (r2 verifier nit 6): the class HAS recipes, none covers these settings / inputs (or it was vetoed)
-            reason = "vetoed" if rescue.is_vetoed(nctx.class_type) else "condition"
+            # r3 (r2 verifier nit 6): the class HAS recipes, none covers these settings / inputs (or it was vetoed).
+            # L9.618 NIT-3: "vetoed" only when the strategy that WOULD run for these settings was vetoed
+            sid = rescue.hint_strategy(nctx.class_type, prompt_inputs, in_hdr,
+                                       str(pctx.snap.get("repairLevel", "balanced")))
+            reason = "vetoed" if sid is not None and rescue.is_vetoed(nctx.class_type, sid) else "condition"
     source = dict(src, hdr=in_hdr)
     provenance.put(nctx.uid, nctx.class_type, out_prov)
     ms = t_spent + (time.perf_counter() - t0) * 1000.0
     rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, v, sev, reason, in_stats,
-                        out_stats, source, ms, pctx.snap["epoch"], message=msg, actions=acts, rescue=rescue_info,
+                        rec_out, source, ms, pctx.snap["epoch"], message=msg, actions=acts, rescue=rescue_info,
                         plain_verdict=plain)
     records.add(rec)
     _send(pctx, "c2c.precision.node", rec)
@@ -252,11 +275,10 @@ def _repair_hint(pctx: PromptCtx, nctx: NodeCtx, prompt_inputs, in_hdr: bool) ->
     """Detect mode, warn verdict, allow-listed class with a recipe for these settings -> reason ``mode`` + action."""
     if not config.repair_available() or _node_mode(pctx, nctx.uid) != "detect":
         return False
-    e = rescue.entry_for(nctx.class_type)
-    if e is None or rescue.is_vetoed(nctx.class_type):
-        return False
-    rows = e.hdr if in_hdr else e.sdr
-    return any(rescue.when_matches(r.when, prompt_inputs or {}, static=True) for r in rows)
+    # L9.618 NIT-3: only the strategy these settings select counts (another vetoed recipe does not hide the hint,
+    # and a vetoed matching one does)
+    sid = rescue.hint_strategy(nctx.class_type, prompt_inputs, in_hdr, str(pctx.snap.get("repairLevel", "balanced")))
+    return sid is not None and not rescue.is_vetoed(nctx.class_type, sid)
 
 
 # ── S4 repair (design 2.2) ──────────────────────────────────────────────────────────────────────────────────────
@@ -461,6 +483,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
                      "message": rescue.failed_message("envelope"), "actions": [_doc("rescue_failed")],
                      "rescue": info, "plain_verdict": v0}
+    rescue.note_good(ct, sid)                        # L9.618 NIT-4: 8 in a row clear this strategy's marginal count
     if ceiling is not None:
         reach = min(rescue.carrier_bits(dt, vmax) for dt in out_dt)
         info["ceiling_bits"] = min(float(ceiling), reach)
@@ -578,7 +601,7 @@ def _make_h1(orig):
             ov = parse_overrides(extra)
             if snap["effective_mode"] != "off" or any(v != "off" for v in ov.values()):
                 pctx = PromptCtx(str(prompt_id), snap, ov, getattr(self_, "server", None))
-                records.begin(pctx.prompt_id)
+                records.begin(pctx.prompt_id, workflow_id_of(extra))
         except Exception as exc:  # noqa: BLE001
             _log_once("H1", exc)
             pctx = None

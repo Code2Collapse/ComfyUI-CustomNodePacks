@@ -35,6 +35,7 @@ ENV_HARD_LSB = 3.0                # any sample beyond this (or a moved 0/1 bound
 ENV_OUTLIERS_OK = 16              # <= 16 of 4096 samples in (1.5, 3.0] LSB: accepted (0.4 %; measured max 3)
 ENV_OUTLIERS_CLEAR = 64           # > 64 of 4096 outliers = a clear failure; 17..64 = marginal
 ENV_MARGINAL_VETO = 2             # marginal failures of one (class, strategy) before that strategy is vetoed
+ENV_MARGINAL_RESET_GOOD = 8       # L9.618 NIT-4: this many CONSECUTIVE good repairs of a strategy clear its count
 TOUCH_EPS = 1e-6                  # R7 headroom guard
 MAX_SLICES = 32                   # R4: at most 32 HDR slices (cost gate usually refuses far earlier)
 MEM_HEADROOM = 0.75               # use at most 75 % of the free RAM / VRAM for the repair passes
@@ -140,6 +141,7 @@ ALLOW: Dict[str, Entry] = {
 
 _VETO: set = set()                # {(class_type, strategy id)} - r2 M-1: per strategy, not per class
 _MARGINAL: Dict[Tuple[str, str], int] = {}    # r3: marginal envelope failures per (class_type, strategy id)
+_GOOD: Dict[Tuple[str, str], int] = {}        # L9.618: consecutive good repairs since the last marginal failure
 _LOCK = threading.Lock()
 
 
@@ -147,17 +149,33 @@ def reset_session() -> None:
     with _LOCK:
         _VETO.clear()
         _MARGINAL.clear()
+        _GOOD.clear()
 
 
 def note_marginal(class_type: str, sid: str) -> bool:
-    """r3: count a MARGINAL envelope failure; True (and vetoed) once it happened ``ENV_MARGINAL_VETO`` times."""
+    """r3: count a MARGINAL envelope failure; True (and vetoed) once it happened ``ENV_MARGINAL_VETO`` times without
+    ``ENV_MARGINAL_RESET_GOOD`` consecutive good repairs of the same strategy in between (L9.618). Breaks the streak."""
     with _LOCK:
         k = (class_type, sid)
+        _GOOD.pop(k, None)
         _MARGINAL[k] = _MARGINAL.get(k, 0) + 1
         if _MARGINAL[k] >= ENV_MARGINAL_VETO:
             _VETO.add(k)
             return True
         return False
+
+
+def note_good(class_type: str, sid: str) -> None:
+    """L9.618 NIT-4: a repair of this strategy passed its check (tier ``ok``). After ``ENV_MARGINAL_RESET_GOOD``
+    consecutive ones its marginal-failure count is cleared, so two rare marginal results far apart do not veto it."""
+    with _LOCK:
+        k = (class_type, sid)
+        if k not in _MARGINAL:
+            return
+        _GOOD[k] = _GOOD.get(k, 0) + 1
+        if _GOOD[k] >= ENV_MARGINAL_RESET_GOOD:
+            _MARGINAL.pop(k, None)
+            _GOOD.pop(k, None)
 
 
 def class_strategy_ids(class_type: str) -> Tuple[str, ...]:
@@ -228,6 +246,27 @@ def salt_strategies(class_type: str, prompt_inputs: Dict[str, Any]) -> Tuple[str
     if e is None:
         return ()
     return tuple(s.sid for s in e.sdr + e.hdr if when_matches(s.when, prompt_inputs or {}, static=True))
+
+
+def hint_strategy(class_type: str, values: Dict[str, Any], in_hdr: bool, level: str) -> Optional[str]:
+    """L9.618 NIT-3: the resolved strategy id that ``select`` would run for these widget values (static match: a linked
+    widget counts as a match; a ``check`` that cannot be evaluated counts as a match), or None."""
+    e = ALLOW.get(class_type)
+    if e is None:
+        return None
+    vals = values or {}
+    for s in (e.hdr if in_hdr else e.sdr):
+        if not when_matches(s.when, vals, static=True):
+            continue
+        ok = True
+        if s.check is not None:
+            try:
+                ok = bool(s.check(vals))
+            except Exception:  # noqa: BLE001
+                ok = True
+        if ok:
+            return resolve(s.sid, level)[0]
+    return None
 
 
 def resolve(sid: str, level: str) -> Tuple[str, int, str]:
