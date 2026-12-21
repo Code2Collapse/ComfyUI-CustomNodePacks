@@ -47,6 +47,8 @@
 
 ## Overview
 
+- **2026-12-21 Precision Guard (L9.605) subgraph fix:** a warning from a node inside a subgraph now shows on the subgraph node itself, and turning the check off on a subgraph node also turns it off for the nodes inside it.
+
 > **Recent changes (2026-12-21, L9.602).** **MaskOps colour band matte: per-part control.** With `colour_band_matte` on, the edge colours are grouped into up to 4 parts (largest first, labelled "skin" where the colour is in the skin range, otherwise "part N"); the node reports them in `info` (`onyx.colour_band_matte.parts`: id, label, mean colour, share). Two inputs appended at the end (shown only when the colour band is on): `colour_parts` (JSON, empty = every part at full strength; e.g. `{"parts":[{"id":1,"enabled":false}]}` keeps the plain matte on that part) and `colour_band_strength` (0-1, default 1 = before; 0 = colour band off). Defaults give the same matte as before. `GET /c2c/maskops/colour_parts?id=<node id>` returns the last run's parts (local only).
 
 > **Recent changes (2026-12-21, L9.605 part 1).** **Precision Guard (detect)**: a new setting (Settings > C2C > Colour management > "Precision guard", default `off`) checks every node output and reports which node dropped your image to 8-bit levels or clipped HDR values above 1. It never changes an image; it samples about 4096 pixels per output (about 1-2 ms per node at 1080p, measured on CPU). Warnings appear only when the source is deeper than 8 bits or HDR. Badges in the graph come with the next front-end update. `C2C_PRECISION=0` switches it off completely. What each result means: [docs/precision-guard.md](docs/precision-guard.md). No node inputs or outputs changed.

@@ -1,5 +1,5 @@
 /**
- * c2c_precision_guard.js — L9.605 Precision Guard Front-End (CONTRACT v1.1, S2).
+ * c2c_precision_guard.js — L9.605 Precision Guard Front-End (CONTRACT v1.1, S2 rev 2).
  *
  * Lone-Wolf Obsidian + Deep Violet + Blood Crimson per-node precision badges,
  * interactive action popover, per-node override context menu (`node.properties.c2c_precision`),
@@ -9,7 +9,7 @@
  *  - Never computes verdicts in JS and never polls the graph.
  *  - Never patches `queuePrompt` (backend reads `node.properties.c2c_precision` from workflow).
  *  - `c2c.precision.badges` is front-end only (never POSTed to `/c2c/precision/config`).
- *  - Supports LiteGraph canvas, Nodes 2.0 DOM, and subgraphs.
+ *  - Supports LiteGraph canvas, Nodes 2.0 DOM, and subgraphs (worst-severity per display key).
  *
  * License: Apache-2.0
  */
@@ -30,6 +30,8 @@ const CONFIG_FIELD_BY_SETTING = {
     "c2c.precision.lanczosFloat": "lanczosFloat",
     "c2c.precision.ioAdvisor": "ioAdvisor",
 };
+
+const SEV_RANK = { none: 0, info: 1, warn: 2 };
 
 const REASON_TEXT = {
     not_allowlisted: "This node has no safe repair recipe.",
@@ -68,10 +70,16 @@ let _cfg = {
     env_locked: [],
 };
 let _badgesPref = "warnings"; // "off" | "warnings" | "all"
-const _records = new Map();   // display_node_id (string) -> latest node event
-const _badgeRects = new WeakMap(); // node -> { x, y, w, h } in node-local coords
+let _syncingFromServer = false;
+
+// Records indexed both by display_node_id -> Map<node_id, ev> (for worst-severity aggregation)
+// and flat by exact execution node_id -> ev (for inner subgraph views).
+const _byDisplay = new Map();
+const _byExecId = new Map();
+const _badgeRects = new WeakMap(); // node -> { x, y, w, h, ev } in node-local coords
 const _widthCache = new Map();
 let _popover = null;
+let _canvasHooked = false;
 
 function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -102,7 +110,7 @@ function ensureStyles() {
 .c2c-pg-btn--muted{border-color:#2a2040;background:#100c1b;color:#a99cc9}
 .c2c-pg-btn--danger{border-color:rgba(255,42,85,.5);background:rgba(255,42,85,.14);color:#ff8ca3}
 .c2c-pg-btn--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.3);color:#fff}
-.c2c-pg-v2{position:absolute;top:-18px;left:6px;z-index:20;height:16px;padding:0 6px;border-radius:4px;
+.c2c-pg-v2{position:absolute;top:-19px;left:6px;z-index:20;height:16px;padding:0 6px;border-radius:4px;
   font:700 9.5px/15px ui-monospace,monospace;cursor:pointer;white-space:nowrap;pointer-events:auto}
 .c2c-pg-v2--warn{background:#120710;border:1px solid #ff2a55;color:#ff8ba3}
 .c2c-pg-v2--info{background:#0e091b;border:1px solid #a855f7;color:#e9d5ff}
@@ -137,14 +145,86 @@ function toast(severity, summary, detail) {
     catch (_e) { /* ignore */ }
 }
 
+// ── Record Storage & Worst-Severity Resolution ───────────────────────────────────────────────
+
+function recordEvent(ev) {
+    if (!ev) return null;
+    const dispKey = String(ev.display_node_id ?? ev.node_id ?? "");
+    const execKey = String(ev.node_id ?? dispKey);
+    if (!dispKey) return null;
+    _byExecId.set(execKey, ev);
+    let bucket = _byDisplay.get(dispKey);
+    if (!bucket) { bucket = new Map(); _byDisplay.set(dispKey, bucket); }
+    bucket.set(execKey, ev);
+    return dispKey;
+}
+
+function clearRecords() {
+    _byDisplay.clear();
+    _byExecId.clear();
+    closePopover();
+    for (const old of document.querySelectorAll(".c2c-pg-v2")) old.remove();
+}
+
+function pickWorst(iterable) {
+    let best = null;
+    let bestRank = -1;
+    for (const ev of iterable) {
+        const r = SEV_RANK[ev?.severity || "none"] ?? 0;
+        if (r > bestRank) { best = ev; bestRank = r; }
+    }
+    return best;
+}
+
+function isInsideSubgraph(node) {
+    return Boolean(node?.graph && app.graph && node.graph !== app.graph);
+}
+
+function nodeClassOf(node) {
+    return String(node?.comfyClass || node?.type || "");
+}
+
+function matchesNodeClass(ev, node) {
+    if (!ev?.class_type || !node) return true;
+    const cls = nodeClassOf(node);
+    // For a subgraph host node, its class is a UUID / subgraph type, while inner ev.class_type is the inner node class.
+    if (node.subgraph || String(ev.node_id || "").includes(":")) return true;
+    return ev.class_type === cls;
+}
+
+function resolveEventForNode(node) {
+    if (!node) return null;
+    const idStr = String(node.id);
+    if (isInsideSubgraph(node)) {
+        // Inside a subgraph: match only execution records whose path ends with `:${idStr}` and class matches
+        const cls = nodeClassOf(node);
+        const matches = [];
+        for (const [execId, ev] of _byExecId.entries()) {
+            if (!execId.includes(":")) continue;
+            const last = execId.slice(execId.lastIndexOf(":") + 1);
+            if (last === idStr && (!ev.class_type || ev.class_type === cls)) matches.push(ev);
+        }
+        return pickWorst(matches);
+    }
+    const bucket = _byDisplay.get(idStr);
+    if (!bucket || !bucket.size) return null;
+    const worst = pickWorst(bucket.values());
+    if (!worst || !matchesNodeClass(worst, node)) return null;
+    return worst;
+}
+
 // ── Badge Formatting (Contract v1.1 §4) ──────────────────────────────────────────────────────
 
 function plainVerdictBadge(verdict, ev) {
     switch (verdict) {
         case "quantised":
-            return ev?.severity === "info"
-                ? { text: "8-bit (src 8-bit)", tone: "info" }
-                : { text: "8-bit", tone: "warn" };
+            if (ev?.severity === "info") {
+                if (ev?.reason === "source_unknown" || ev?.source?.kind === "unknown") {
+                    return { text: "8-bit (src ?)", tone: "info" };
+                }
+                return { text: "8-bit (src 8-bit)", tone: "info" };
+            }
+            return { text: "8-bit", tone: "warn" };
         case "clamped":
             return { text: "HDR clipped", tone: "warn" };
         case "quantised+clamped":
@@ -209,7 +289,14 @@ function tooltipFor(ev, node) {
     return parts.filter(Boolean).join(" · ");
 }
 
-// ── Graph Lookup Helpers (Top-Level + Subgraphs) ─────────────────────────────────────────────
+// ── Graph Helpers (fe 1.53 Map-safe Links + Subgraphs) ───────────────────────────────────────
+
+function getLinkObj(g, linkId) {
+    if (!g || linkId == null) return null;
+    if (typeof g.getLink === "function") return g.getLink(linkId) || null;
+    if (g.links instanceof Map) return g.links.get(linkId) || null;
+    return g.links?.[linkId] || null;
+}
 
 function findNodeById(idStr) {
     const want = String(idStr);
@@ -236,11 +323,8 @@ function setNodeOverride(node, val) {
     else node.properties.c2c_precision = val;
     node.graph?.setDirtyCanvas?.(true, true);
     app.graph?.setDirtyCanvas?.(true, true);
-    syncNodes20Badges();
-}
-
-function isInsideSubgraph(node) {
-    return Boolean(node?.graph && app.graph && node.graph !== app.graph);
+    app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    syncAllNodes20Badges();
 }
 
 // ── Action Execution (Contract v1.1 §3 & §5.3) ───────────────────────────────────────────────
@@ -259,8 +343,8 @@ async function runAction(action, ev, targetNode) {
         return;
     }
     if (action.kind === "set_setting") {
+        // Setting onChange hook already POSTs to /c2c/precision/config (no double-POST).
         await setSetting(action.id, action.value);
-        await pushConfigChange(action.id, action.value);
         toast("info", "Precision Guard", `Updated ${action.id} -> ${action.value}.`);
         return;
     }
@@ -274,6 +358,7 @@ async function runAction(action, ev, targetNode) {
         w.value = action.value;
         try { w.callback?.(action.value, app.canvas, n); } catch (_e) { /* */ }
         n.setDirtyCanvas?.(true, true);
+        app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
         toast("success", "Precision Guard", `Set ${action.widget} = ${action.value}.`);
         return;
     }
@@ -286,37 +371,43 @@ async function runAction(action, ev, targetNode) {
             toast("warn", "Precision Guard", `Node '${action.node}' is not registered.`);
             return;
         }
-        newN.pos = [oldN.pos[0], oldN.pos[1]];
-        g.add(newN);
-        const unmapped = [];
-        // Reconnect matching inputs
-        for (const inp of oldN.inputs || []) {
-            if (inp.link == null) continue;
-            const link = g.links?.[inp.link];
-            if (!link) continue;
-            const src = g.getNodeById?.(link.origin_id);
-            const dstIdx = (newN.inputs || []).findIndex((ni) => ni.name === inp.name || ni.type === inp.type);
-            if (src && dstIdx >= 0) src.connect(link.origin_slot, newN, dstIdx);
-            else unmapped.push(inp.name);
-        }
-        // Reconnect matching outputs
-        for (let oi = 0; oi < (oldN.outputs || []).length; oi++) {
-            const out = oldN.outputs[oi];
-            const dstLinks = [...(out.links || [])];
-            const newOi = (newN.outputs || []).findIndex((no) => no.name === out.name || no.type === out.type);
-            if (newOi < 0) continue;
-            for (const lid of dstLinks) {
-                const link = g.links?.[lid];
-                const dst = link ? g.getNodeById?.(link.target_id) : null;
-                if (dst) newN.connect(newOi, dst, link.target_slot);
+        const tracker = app.extensionManager?.workflow?.activeWorkflow?.changeTracker;
+        tracker?.beforeChange?.();
+        try {
+            newN.pos = [oldN.pos[0], oldN.pos[1]];
+            g.add(newN);
+            const unmapped = [];
+            for (const inp of oldN.inputs || []) {
+                if (inp.link == null) continue;
+                const link = getLinkObj(g, inp.link);
+                if (!link) continue;
+                const src = g.getNodeById?.(link.origin_id);
+                const dstIdx = (newN.inputs || []).findIndex((ni) => ni.name === inp.name || ni.type === inp.type);
+                if (src && dstIdx >= 0) src.connect(link.origin_slot, newN, dstIdx);
+                else unmapped.push(inp.name);
             }
-        }
-        g.remove(oldN);
-        g.setDirtyCanvas?.(true, true);
-        if (unmapped.length) {
-            toast("info", "Precision Guard", `Replaced with ${action.display || action.node}. Unmapped inputs left unconnected: ${unmapped.join(", ")}`);
-        } else {
-            toast("success", "Precision Guard", `Replaced with ${action.display || action.node}.`);
+            // Collect outgoing links via graph links (avoid deprecated output.links mutation)
+            const outLinks = [];
+            const allLinks = g.links instanceof Map ? g.links.values() : Object.values(g.links || {});
+            for (const link of allLinks) {
+                if (link && link.origin_id === oldN.id) outLinks.push(link);
+            }
+            for (const link of outLinks) {
+                const oldOut = oldN.outputs?.[link.origin_slot];
+                const newOi = (newN.outputs || []).findIndex((no) => (oldOut && no.name === oldOut.name) || (oldOut && no.type === oldOut.type));
+                const dst = g.getNodeById?.(link.target_id);
+                if (newOi >= 0 && dst) newN.connect(newOi, dst, link.target_slot);
+            }
+            g.remove(oldN);
+            g.setDirtyCanvas?.(true, true);
+            if (unmapped.length) {
+                toast("info", "Precision Guard", `Replaced with ${action.display || action.node}. Unmapped inputs: ${unmapped.join(", ")}`);
+            } else {
+                toast("success", "Precision Guard", `Replaced with ${action.display || action.node}.`);
+            }
+        } finally {
+            tracker?.afterChange?.();
+            tracker?.checkState?.();
         }
         return;
     }
@@ -329,13 +420,20 @@ async function runAction(action, ev, targetNode) {
             toast("warn", "Precision Guard", `Node '${action.node}' is not registered.`);
             return;
         }
-        newN.pos = [srcN.pos[0] + (srcN.size?.[0] || 220) + 40, srcN.pos[1]];
-        g.add(newN);
-        const imgOut = (srcN.outputs || []).findIndex((o) => String(o.type).toUpperCase() === "IMAGE");
-        const imgIn = (newN.inputs || []).findIndex((i) => String(i.type).toUpperCase() === "IMAGE");
-        if (imgOut >= 0 && imgIn >= 0) srcN.connect(imgOut, newN, imgIn);
-        g.setDirtyCanvas?.(true, true);
-        toast("success", "Precision Guard", `Added ${action.display || action.node} after node.`);
+        const tracker = app.extensionManager?.workflow?.activeWorkflow?.changeTracker;
+        tracker?.beforeChange?.();
+        try {
+            newN.pos = [srcN.pos[0] + (srcN.size?.[0] || 220) + 40, srcN.pos[1]];
+            g.add(newN);
+            const imgOut = (srcN.outputs || []).findIndex((o) => String(o.type).toUpperCase() === "IMAGE");
+            const imgIn = (newN.inputs || []).findIndex((i) => String(i.type).toUpperCase() === "IMAGE");
+            if (imgOut >= 0 && imgIn >= 0) srcN.connect(imgOut, newN, imgIn);
+            g.setDirtyCanvas?.(true, true);
+            toast("success", "Precision Guard", `Added ${action.display || action.node} after node.`);
+        } finally {
+            tracker?.afterChange?.();
+            tracker?.checkState?.();
+        }
     }
 }
 
@@ -355,7 +453,6 @@ function openPopover(ev, node, clientX, clientY) {
     pop.className = `c2c-pg-pop${isWarn ? " c2c-pg-pop--warn" : ""}`;
     pop.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    // Header
     const hdr = document.createElement("div");
     hdr.className = "c2c-pg-pop__hdr";
     const tag = document.createElement("span");
@@ -363,7 +460,7 @@ function openPopover(ev, node, clientX, clientY) {
     tag.textContent = badge?.text || ev.verdict || "precision";
     const cls = document.createElement("span");
     cls.className = "c2c-pg-pop__cls";
-    cls.textContent = `${ev.class_type || "Node"} #${ev.display_node_id ?? ev.node_id}`;
+    cls.textContent = `${ev.class_type || "Node"} #${ev.node_id ?? ev.display_node_id}`;
     const xBtn = document.createElement("button");
     xBtn.type = "button";
     xBtn.className = "c2c-pg-pop__close";
@@ -378,7 +475,6 @@ function openPopover(ev, node, clientX, clientY) {
     msg.textContent = ev.message || "Precision event detected.";
     pop.appendChild(msg);
 
-    // Metadata chips
     const meta = document.createElement("div");
     meta.className = "c2c-pg-pop__meta";
     if (ev.in_grid && ev.out_grid) {
@@ -441,19 +537,20 @@ function openPopover(ev, node, clientX, clientY) {
     }
 
     if (isWarn) {
-        // v1.1 rule 4: UI always adds "Stop checking this node" once on warn badges
+        // v1.1 rule 4 + review #6: target inner node when inside subgraph, else host node (ancestor fallback covers inner)
         const stopBtn = document.createElement("button");
         stopBtn.type = "button";
         stopBtn.className = "c2c-pg-btn c2c-pg-btn--muted";
         stopBtn.textContent = "Stop checking this node";
         stopBtn.onclick = () => {
-            setNodeOverride(node, "off");
+            const target = (isInsideSubgraph(node) && ev.node_id) ? (findNodeById(ev.node_id) || node) : node;
+            setNodeOverride(target, "off");
             toast("info", "Precision Guard", "Node set to 'off'. Applies from next run.");
             closePopover();
         };
         acts.appendChild(stopBtn);
 
-        // v1.1 rule 6: Only show "Ignore this node type" when classesAvailable === true (S3+)
+        // v1.1 rule 6: Hide until S3 flips classesAvailable=true
         if (_cfg.classesAvailable && ev.class_type) {
             const ignBtn = document.createElement("button");
             ignBtn.type = "button";
@@ -467,6 +564,7 @@ function openPopover(ev, node, clientX, clientY) {
                         body: JSON.stringify({ deny_add: [ev.class_type] }),
                     });
                     if (r.ok) toast("info", "Precision Guard", `Ignored '${ev.class_type}' for future runs.`);
+                    else if (r.status === 403) toast("warn", "Precision Guard", "Local browser required to change Precision Guard settings.");
                     else toast("warn", "Precision Guard", `Could not ignore type (HTTP ${r.status}).`);
                 } catch (_e) { toast("warn", "Precision Guard", "Request failed."); }
                 closePopover();
@@ -478,7 +576,6 @@ function openPopover(ev, node, clientX, clientY) {
     pop.appendChild(acts);
     document.body.appendChild(pop);
 
-    // Clamp inside viewport
     const r = pop.getBoundingClientRect();
     const x = Math.max(8, Math.min(window.innerWidth - r.width - 8, (clientX || 200) + 8));
     const y = Math.max(8, Math.min(window.innerHeight - r.height - 8, (clientY || 160) + 8));
@@ -490,34 +587,51 @@ function openPopover(ev, node, clientX, clientY) {
 document.addEventListener("pointerdown", (e) => {
     if (_popover && !_popover.contains(e.target)) closePopover();
 }, true);
+document.addEventListener("wheel", () => closePopover(), { passive: true, capture: true });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopover(); });
 
-// ── Nodes 2.0 DOM Badges ─────────────────────────────────────────────────────────────────────
+// ── Nodes 2.0 DOM Badges (O(1) per-node update + full sync on reload/switch) ─────────────────
 
-function syncNodes20Badges() {
+function syncSingleNode20Badge(dispKey) {
+    if (!window.LiteGraph?.vueNodesMode) return;
+    ensureStyles();
+    const el = document.querySelector(`[data-node-id="${CSS.escape(dispKey)}"]`);
+    if (!el) return;
+    const node = app.canvas?.graph?._nodes?.find((n) => String(n.id) === dispKey) || findNodeById(dispKey);
+    const ev = node ? resolveEventForNode(node) : pickWorst((_byDisplay.get(dispKey) || new Map()).values());
+    const badge = badgeForEvent(ev);
+    let btn = el.querySelector(":scope > .c2c-pg-v2");
+    if (!badge) {
+        btn?.remove();
+        return;
+    }
+    if (!btn) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        el.appendChild(btn);
+    }
+    btn.className = `c2c-pg-v2 ${badge.tone === "warn" ? "c2c-pg-v2--warn" : "c2c-pg-v2--info"}`;
+    btn.textContent = badge.text;
+    btn.title = tooltipFor(ev, node);
+    btn.onclick = (e) => {
+        e.stopPropagation();
+        openPopover(ev, node, e.clientX, e.clientY);
+    };
+}
+
+function syncAllNodes20Badges() {
     if (!window.LiteGraph?.vueNodesMode) return;
     ensureStyles();
     const activeIds = new Set();
-    for (const [id, ev] of _records.entries()) {
+    const g = app.canvas?.graph || app.graph;
+    for (const node of g?._nodes || []) {
+        const key = String(node.id);
+        const ev = resolveEventForNode(node);
+        if (!ev) continue;
         const badge = badgeForEvent(ev);
         if (!badge) continue;
-        const el = document.querySelector(`[data-node-id="${CSS.escape(id)}"]`);
-        if (!el) continue;
-        activeIds.add(id);
-        let btn = el.querySelector(":scope > .c2c-pg-v2");
-        if (!btn) {
-            btn = document.createElement("button");
-            btn.type = "button";
-            el.appendChild(btn);
-        }
-        const node = findNodeById(id);
-        btn.className = `c2c-pg-v2 ${badge.tone === "warn" ? "c2c-pg-v2--warn" : "c2c-pg-v2--info"}`;
-        btn.textContent = badge.text;
-        btn.title = tooltipFor(ev, node);
-        btn.onclick = (e) => {
-            e.stopPropagation();
-            openPopover(ev, node, e.clientX, e.clientY);
-        };
+        activeIds.add(key);
+        syncSingleNode20Badge(key);
     }
     for (const old of document.querySelectorAll(".c2c-pg-v2")) {
         const hostId = old.parentElement?.getAttribute("data-node-id");
@@ -525,11 +639,11 @@ function syncNodes20Badges() {
     }
 }
 
-// ── LiteGraph Canvas Badge Drawing & Click Hit-Test ──────────────────────────────────────────
+// ── LiteGraph Canvas Badge Drawing & Capture-Phase Click Hit-Test ────────────────────────────
 
 function drawLiteGraphBadge(node, ctx) {
     if (!node || window.LiteGraph?.vueNodesMode) return;
-    const ev = _records.get(String(node.id));
+    const ev = resolveEventForNode(node);
     if (!ev) { _badgeRects.delete(node); return; }
     const badge = badgeForEvent(ev);
     if (!badge) { _badgeRects.delete(node); return; }
@@ -541,9 +655,11 @@ function drawLiteGraphBadge(node, ctx) {
         boxW = Math.ceil(ctx.measureText(badge.text).width) + 12;
         _widthCache.set(badge.text, boxW);
     }
+    const titleH = window.LiteGraph?.NODE_TITLE_HEIGHT || 30;
     const boxH = 15;
     const x = 6;
-    const y = -17;
+    // Sit cleanly ABOVE the title bar so it never overlaps title text or the collapse button
+    const y = -titleH - boxH - 3;
     const isWarn = badge.tone === "warn";
 
     ctx.fillStyle = isWarn ? "rgba(18, 7, 16, 0.96)" : "rgba(14, 9, 27, 0.96)";
@@ -566,62 +682,70 @@ function drawLiteGraphBadge(node, ctx) {
     _badgeRects.set(node, { x, y, w: boxW, h: boxH, ev });
 }
 
-function patchCanvasAndContextMenu() {
+function attachCanvasPointerHook() {
+    if (_canvasHooked) return;
+    const el = app.canvas?.canvas;
+    if (!el) return;
+    _canvasHooked = true;
+    // Capture-phase pointerdown fires BEFORE LiteGraph's bound processMouseDown so clicking the badge
+    // opens the popover instead of collapsing or dragging the node.
+    el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
+        const c = app.canvas;
+        const g = c?.graph;
+        if (!c || !g || typeof c.convertEventToCanvasOffset !== "function") return;
+        const pos = c.convertEventToCanvasOffset(e);
+        if (!pos) return;
+        const [gx, gy] = pos;
+        for (const n of g._nodes || []) {
+            const rect = _badgeRects.get(n);
+            if (!rect) continue;
+            const lx = gx - n.pos[0], ly = gy - n.pos[1];
+            if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
+                e.stopPropagation();
+                e.preventDefault();
+                openPopover(rect.ev, n, e.clientX, e.clientY);
+                return;
+            }
+        }
+    }, true);
+}
+
+function patchLiteGraphDraw() {
     const rt = getRuntime();
     if (window.LGraphCanvas?.prototype) {
-        rt.safePatch(window.LGraphCanvas.prototype, "drawNode", (orig) => function (node, ctx) {
-            const r = orig.apply(this, arguments);
-            try { drawLiteGraphBadge(node, ctx); } catch (_e) { /* never break canvas */ }
-            return r;
+        rt.safePatch(
+            window.LGraphCanvas.prototype,
+            "drawNode",
+            (orig) => function (node, ctx) {
+                const r = orig.apply(this, arguments);
+                try { drawLiteGraphBadge(node, ctx); } catch (_e) { /* never break canvas */ }
+                return r;
+            },
+            { id: "precision.drawNode" },
+        );
+    }
+    attachCanvasPointerHook();
+    // Clear stale records when switching workflows / configuring a new graph
+    if (typeof rt.onGraphChange === "function") {
+        rt.onGraphChange(() => {
+            attachCanvasPointerHook();
+            closePopover();
+            syncAllNodes20Badges();
         });
-
-        rt.safePatch(window.LGraphCanvas.prototype, "processMouseDown", (orig) => function (e) {
-            try {
-                if (e && e.button === 0 && this.graph && !window.LiteGraph?.vueNodesMode) {
-                    const gx = e.canvasX, gy = e.canvasY;
-                    if (Number.isFinite(gx) && Number.isFinite(gy)) {
-                        for (const n of this.graph._nodes || []) {
-                            const rect = _badgeRects.get(n);
-                            if (!rect) continue;
-                            const lx = gx - n.pos[0], ly = gy - n.pos[1];
-                            if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
-                                openPopover(rect.ev, n, e.clientX, e.clientY);
-                                e.stopPropagation?.();
-                                return true;
-                            }
-                        }
-                    }
-                }
-            } catch (_err) { /* fall through */ }
-            return orig.apply(this, arguments);
-        });
-
-        // Per-node override context menu (Contract v1.1 §6)
-        rt.safePatch(window.LGraphCanvas.prototype, "getNodeMenuOptions", (orig) => function (node) {
-            const opts = orig.apply(this, arguments) || [];
-            if (!node) return opts;
-            const cur = node.properties?.c2c_precision || "inherit";
-            const inSub = isInsideSubgraph(node);
-            const subNote = inSub ? " (applies to every subgraph instance)" : "";
-            const mkOpt = (val, label) => ({
-                content: `${cur === val ? "● " : "   "}${label}`,
-                callback: () => setNodeOverride(node, val),
-            });
-            opts.push(null, {
-                content: `Precision: ${cur}${inSub ? " [subgraph]" : ""}`,
-                title: `Per-node Precision Guard override${subNote}`,
-                has_submenu: true,
-                submenu: {
-                    options: [
-                        mkOpt("inherit", "Inherit (global setting)"),
-                        mkOpt("off", "Off (stop checking this node)"),
-                        mkOpt("detect", "Detect only"),
-                        mkOpt("repair", _cfg.repairAvailable ? "Repair" : "Repair (unavailable)"),
-                    ],
-                },
-            });
-            return opts;
-        });
+    }
+    if (window.LGraph?.prototype) {
+        rt.safePatch(
+            window.LGraph.prototype,
+            "configure",
+            (orig) => function () {
+                if (this === app.graph) clearRecords();
+                const r = orig.apply(this, arguments);
+                if (this === app.graph) setTimeout(() => { hydrateFromLast(); syncAllNodes20Badges(); }, 150);
+                return r;
+            },
+            { id: "precision.graphConfigure" },
+        );
     }
 }
 
@@ -631,15 +755,26 @@ async function fetchConfig() {
     try {
         const r = await api.fetchApi("/c2c/precision/config");
         if (!r.ok) return;
-        const data = await r.json();
-        applyConfigSnapshot(data);
+        applyConfigSnapshot(await r.json(), true);
     } catch (_e) { /* server may be older */ }
 }
 
-function applyConfigSnapshot(data) {
+function applyConfigSnapshot(data, mirrorToSettings = false) {
     if (!data || typeof data !== "object") return;
     _cfg = { ..._cfg, ...data };
     applySettingLocks();
+    if (mirrorToSettings) {
+        _syncingFromServer = true;
+        try {
+            for (const [id, field] of Object.entries(CONFIG_FIELD_BY_SETTING)) {
+                if (field in data && getSetting(id) !== data[field]) {
+                    setSetting(id, data[field]);
+                }
+            }
+        } finally {
+            _syncingFromServer = false;
+        }
+    }
 }
 
 function applySettingLocks() {
@@ -650,18 +785,28 @@ function applySettingLocks() {
         const def = settingsObj[id];
         if (!def) continue;
         const isEnvLocked = locked.has(id);
-        const repairBlocked = !_cfg.repairAvailable && (id === "c2c.precision.lanczosFloat");
-        def.attrs = { ...(def.attrs || {}), disabled: isEnvLocked || repairBlocked };
+        const lanczosBlocked = (id === "c2c.precision.lanczosFloat") && !_cfg.lanczosFloatAvailable;
+        def.attrs = { ...(def.attrs || {}), disabled: isEnvLocked || lanczosBlocked };
         if (isEnvLocked) def.tooltip = "Set by environment variable";
-        else if (repairBlocked && _cfg.repairReason) def.tooltip = _cfg.repairReason;
+        else if (lanczosBlocked && _cfg.repairReason) def.tooltip = _cfg.repairReason;
+        // Drop "repair" option from c2c.precision.mode while !repairAvailable
+        if (id === "c2c.precision.mode" && Array.isArray(def.options)) {
+            def.options = _cfg.repairAvailable ? ["off", "detect", "repair"] : ["off", "detect"];
+        }
     }
 }
 
 async function pushConfigChange(settingId, value) {
+    if (_syncingFromServer) return;
     const field = CONFIG_FIELD_BY_SETTING[settingId];
     if (!field) return; // c2c.precision.badges is front-end only — NEVER POST
+    const prevVal = _cfg[field];
     if (Array.isArray(_cfg.env_locked) && _cfg.env_locked.includes(settingId)) {
         toast("warn", "Precision Guard", `${settingId} is set by environment variable.`);
+        if (prevVal !== undefined) {
+            _syncingFromServer = true;
+            try { await setSetting(settingId, prevVal); } finally { _syncingFromServer = false; }
+        }
         return;
     }
     try {
@@ -671,11 +816,21 @@ async function pushConfigChange(settingId, value) {
             body: JSON.stringify({ [field]: value }),
         });
         if (r.ok) {
-            applyConfigSnapshot(await r.json());
+            applyConfigSnapshot(await r.json(), false);
         } else {
             const err = await r.json().catch(() => ({}));
-            if (r.status === 409) toast("warn", "Precision Guard", `Locked by environment variable (${field}).`);
-            else if (r.status === 400) toast("warn", "Precision Guard", err.error || `Invalid value for ${field}.`);
+            if (r.status === 403) {
+                toast("warn", "Precision Guard", "Precision Guard settings can only be changed from a local browser.");
+            } else if (r.status === 409) {
+                toast("warn", "Precision Guard", `Locked by environment variable (${field}).`);
+            } else if (r.status === 400) {
+                toast("warn", "Precision Guard", err.error || `Invalid value for ${field}.`);
+            }
+            // Revert setting back to server truth on 400/403/409
+            if (prevVal !== undefined) {
+                _syncingFromServer = true;
+                try { await setSetting(settingId, prevVal); } finally { _syncingFromServer = false; }
+            }
         }
     } catch (_e) { /* offline */ }
 }
@@ -694,8 +849,8 @@ function hookSettingsChanges() {
             if (id === "c2c.precision.badges") {
                 _badgesPref = String(newVal || "warnings");
                 app.graph?.setDirtyCanvas?.(true, true);
-                syncNodes20Badges();
-            } else if (newVal !== oldVal) {
+                syncAllNodes20Badges();
+            } else if (newVal !== oldVal && !_syncingFromServer) {
                 pushConfigChange(id, newVal);
             }
             return r;
@@ -708,42 +863,68 @@ async function hydrateFromLast() {
         const r = await api.fetchApi("/c2c/precision/last");
         if (!r.ok) return; // 404 before first run or 403 remote — ignore cleanly
         const data = await r.json();
-        for (const rec of data?.records || []) {
-            const key = String(rec?.display_node_id ?? rec?.node_id ?? "");
-            if (key) _records.set(key, rec);
-        }
+        for (const rec of data?.records || []) recordEvent(rec);
         app.graph?.setDirtyCanvas?.(true, true);
-        syncNodes20Badges();
+        syncAllNodes20Badges();
     } catch (_e) { /* ignore */ }
 }
 
-// ── Extension Registration ───────────────────────────────────────────────────────────────────
+// ── Extension Registration (including native getNodeMenuItems hook) ──────────────────────────
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
+
+    getNodeMenuItems(node) {
+        if (!node) return [];
+        const cur = node.properties?.c2c_precision || "inherit";
+        const inSub = isInsideSubgraph(node);
+        const mkOpt = (val, label, disabled = false) => ({
+            content: `${cur === val ? "● " : "   "}${label}`,
+            disabled,
+            callback: disabled ? undefined : () => setNodeOverride(node, val),
+        });
+        return [
+            null,
+            {
+                content: `Precision: ${cur}${inSub ? " (all subgraph instances)" : ""}`,
+                has_submenu: true,
+                submenu: {
+                    options: [
+                        mkOpt("inherit", "Inherit (global setting)"),
+                        mkOpt("off", "Off (stop checking this node)"),
+                        mkOpt("detect", "Detect only"),
+                        mkOpt("repair", _cfg.repairAvailable ? "Repair" : "Repair (unavailable)", !_cfg.repairAvailable),
+                    ],
+                },
+            },
+        ];
+    },
+
     async setup() {
         _badgesPref = String(getSetting("c2c.precision.badges", "warnings"));
-        patchCanvasAndContextMenu();
-        hookSettingsChanges();
-        await fetchConfig();
-        await hydrateFromLast();
 
+        // Register API listeners BEFORE awaiting network calls so boot events are never dropped (#12)
         api.addEventListener("c2c.precision.node", (e) => {
-            const ev = e?.detail;
-            const key = String(ev?.display_node_id ?? ev?.node_id ?? "");
-            if (!key) return;
-            _records.set(key, ev);
+            const dispKey = recordEvent(e?.detail);
+            if (!dispKey) return;
             app.graph?.setDirtyCanvas?.(true, true);
-            syncNodes20Badges();
+            syncSingleNode20Badge(dispKey);
         });
 
         api.addEventListener("c2c.precision.summary", () => {
             app.graph?.setDirtyCanvas?.(true, true);
-            syncNodes20Badges();
+            syncAllNodes20Badges();
         });
 
         api.addEventListener("c2c.precision.config", (e) => {
-            if (e?.detail) applyConfigSnapshot(e.detail);
+            if (e?.detail) applyConfigSnapshot(e.detail, true);
         });
+
+        patchLiteGraphDraw();
+        hookSettingsChanges();
+        await fetchConfig();
+        await hydrateFromLast();
+        // Re-sync once Vue Nodes 2.0 finishes initial DOM mount
+        setTimeout(() => { attachCanvasPointerHook(); syncAllNodes20Badges(); }, 400);
     },
 });
