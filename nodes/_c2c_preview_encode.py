@@ -12,6 +12,12 @@ encode_still(rgb_or_rgba_u8, fmt) -> bytes picks a format that can hold the fram
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import io
 from typing import List, Optional, Sequence, Tuple
 
@@ -61,6 +67,7 @@ def preview_frames(t, indices: Optional[Sequence[int]] = None, long_edge: Option
         tw, th = (int(size[0]), int(size[1])) if size else target_size(w, h, long_edge)
         out: List[np.ndarray] = []
         for s in range(0, len(idx), CHUNK):
+            _ic_check()  # L9.525: Stop button
             sel = idx[s:s + CHUNK]
             with torch.no_grad():
                 # consecutive frames: a VIEW of the batch (no copy); otherwise a small gather of <= CHUNK frames
@@ -101,6 +108,7 @@ def iter_preview_frames(t, indices: Optional[Sequence[int]] = None, chunk: int =
     idx = list(range(n)) if indices is None else [int(i) for i in indices if 0 <= int(i) < n]
     step = max(1, int(chunk))
     for s in range(0, len(idx), step):
+        _ic_check()  # L9.525: Stop button
         sel = idx[s:s + step]
         frames, why = preview_frames(t, indices=sel, **kwargs)
         if frames is None:

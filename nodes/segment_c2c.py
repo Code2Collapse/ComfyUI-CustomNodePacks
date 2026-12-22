@@ -16,6 +16,12 @@ Apache-2.0, C2C.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import re
@@ -437,6 +443,7 @@ class SegmentC2C:
                     seed_init = init
                     cursor = k
                     for f in later:                             # L9.172: corrections - track up to f, fix f, go on
+                        _ic_check()  # L9.525: Stop button
                         seg = det.track(image[cursor:f + 1], init)
                         for t in range(1, f - cursor + 1):
                             obj[cursor + t] = _to_hw_stack(seg.frame(t), H, W)
@@ -492,6 +499,7 @@ class SegmentC2C:
                 union = np.zeros((B, H, W), np.float32)
                 first, per_frame = [], []
                 for b in range(B):
+                    _ic_check()  # L9.525: Stop button
                     rows = []
                     for o in detect(b, None if terms else fpicks.get(b)):
                         m = o["mask"]

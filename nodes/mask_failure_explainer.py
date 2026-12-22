@@ -1195,6 +1195,7 @@ def _apply_fix(mask, op, r):
     if op in ("fill_holes", "remove_specks"):
         out = []
         for i in range(m.shape[0]):
+            _IC.check()  # L9.525: Stop button
             b = (m[i] > 0.5).cpu().numpy()
             f = _fill_holes_frame(b) if op == "fill_holes" else _remove_specks_frame(b)
             if f is None:

@@ -158,9 +158,12 @@ def _write_mp4(image_bhwc, path, fps=16):
     vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (W, H))
     if not vw.isOpened():
         raise RuntimeError("cv2.VideoWriter could not open mp4 writer")
-    for i in range(T):
-        vw.write(cv2.cvtColor(arr[i], cv2.COLOR_RGB2BGR))
-    vw.release()
+    try:  # L9.525: Stop releases the writer
+        for i in range(T):
+            _ic_check()  # L9.525: Stop button
+            vw.write(cv2.cvtColor(arr[i], cv2.COLOR_RGB2BGR))
+    finally:
+        vw.release()
 
 
 # ----------------------------------------------------------------- classical depth (L7.89, no weights)
@@ -295,6 +298,7 @@ def run_classical_regions(image_bhwc, k=8):
     centres = _classical_region_centres(frame(0), k=k)
     out = np.empty((b, h, w, 3), np.float32)
     for i in range(b):
+        _ic_check()  # L9.525: Stop button
         lab = _assign(_region_features(frame(i), 0.35), centres).reshape(h, w)
         np.take(_REGION_PALETTE, lab, axis=0, out=out[i])
         del lab

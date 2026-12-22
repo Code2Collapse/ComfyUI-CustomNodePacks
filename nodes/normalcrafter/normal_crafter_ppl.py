@@ -1,3 +1,9 @@
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Union
 
@@ -102,6 +108,7 @@ class NormalCrafterPipeline(StableVideoDiffusionPipeline):
         video_latents = []
         # chunk_size = 14
         for i in range(0, images.shape[0], chunk_size):                
+            _ic_check()  # L9.525: Stop button
             video_latents.append(self.vae.encode(images[i : i + chunk_size]).latent_dist.mode())
         image_latents = torch.cat(video_latents)
 
@@ -233,6 +240,7 @@ class NormalCrafterPipeline(StableVideoDiffusionPipeline):
 
         pred = None
         for i, se in enumerate(ses):
+            _ic_check()  # L9.525: Stop button
             window_num_frames = window_size
             window_image_embeddings = image_embeddings[se[0]:se[1]]
             window_image_latents = image_latents[:, se[0]:se[1]]
@@ -346,6 +354,7 @@ class NormalCrafterPipeline(StableVideoDiffusionPipeline):
         with self.progress_bar(total=num_inference_steps) as progress_bar:
             for i, t in enumerate(timesteps):
                 # replace part of latents with conditons. ToDo: t embedding should also replace
+                _ic_check()  # L9.525: Stop button
                 if to_replace_latents is not None:
                     num_img_condition = to_replace_latents.shape[1]
                     if not determineTrain:

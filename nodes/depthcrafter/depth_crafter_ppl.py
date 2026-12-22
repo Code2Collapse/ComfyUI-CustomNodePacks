@@ -1,3 +1,9 @@
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from typing import Callable, Dict, List, Optional, Union
 
 import numpy as np
@@ -40,6 +46,7 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
 
         embeddings = []
         for i in range(0, video_224.shape[0], chunk_size):
+            _ic_check()  # L9.525: Stop button
             tmp = self.feature_extractor(
                 images=video_224[i : i + chunk_size],
                 do_normalize=True,
@@ -71,6 +78,7 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
         """
         video_latents = []
         for i in range(0, video.shape[0], chunk_size):
+            _ic_check()  # L9.525: Stop button
             video_latents.append(
                 self.vae.encode(video[i : i + chunk_size]).latent_dist.mode()
             )
@@ -267,6 +275,7 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
         # inference strategy for long videos
         # two main strategies: 1. noise init from previous frame, 2. segments stitching
         while idx_start < num_frames - overlap:
+            _ic_check()  # L9.525: Stop button
             idx_end = min(idx_start + window_size, num_frames)
             self.scheduler.set_timesteps(num_inference_steps, device=device)
 

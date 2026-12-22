@@ -240,6 +240,7 @@ def frequency_separate(
         m_full = resize_mask(mask.to(image.device), image.shape[2], image.shape[1]).clamp(0.0, 1.0)
     hf_parts, lf_parts, hfm_parts = [], [], []
     for s0 in range(0, image.shape[0], _SEPARATE_FRAME_CHUNK):
+        _ic_check()  # L9.525: Stop button
         s1 = min(image.shape[0], s0 + _SEPARATE_FRAME_CHUNK)
         work = work_device(image_to_nchw(image[s0:s1]))
         if linear:
@@ -313,6 +314,7 @@ def frequency_combine(
                                          mask_feather)
     outs, notes = [], None
     for s0 in range(0, B, _SEPARATE_FRAME_CHUNK):
+        _ic_check()  # L9.525: Stop button
         s1 = min(B, s0 + _SEPARATE_FRAME_CHUNK)
         lf_c = low_frequency[s0:s1] if low_frequency.shape[0] == B else low_frequency
         m_c = None

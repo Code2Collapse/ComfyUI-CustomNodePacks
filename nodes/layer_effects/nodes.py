@@ -16,6 +16,12 @@
 """MEC Layer Effect nodes — torch-native, batch-correct."""
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import torch
 
 from .._is_changed_util import hash_args_and_kwargs
@@ -459,6 +465,7 @@ class LayerEffectStrokeMEC:
             out_frames = []
             effect_frames = []
             for i in range(b):
+                _ic_check()  # L9.525: Stop button
                 n: list[str] = []
                 m = masks[i : i + 1]
                 inner_m = expand_mask(m, inner_stroke, blur, n, grow_label="stroke_grow")

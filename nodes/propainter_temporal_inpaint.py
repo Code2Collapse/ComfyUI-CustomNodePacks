@@ -92,6 +92,7 @@ def _compute_bidirectional_flow(raft, video_bchw: torch.Tensor,
     n_pairs = a_all.shape[0]
     chunk = max(1, int(chunk))
     for s in range(0, n_pairs, chunk):
+        _ic_check()  # L9.525: Stop button
         e = min(s + chunk, n_pairs)
         _, fwd_c = raft(a_all[s:e], b_all[s:e], iters=iters, test_mode=True)
         _, bwd_c = raft(b_all[s:e], a_all[s:e], iters=iters, test_mode=True)
@@ -187,6 +188,7 @@ def _inpaint_window(model, frames_in: torch.Tensor, masks_in: torch.Tensor,
 
     pos = 0
     while pos < T:
+        _ic_check()  # L9.525: Stop button
         end = min(pos + subvideo_length, T)
         # Neighbour indices: every neighbor_stride frames inside [pos, end).
         local = list(range(pos, end))

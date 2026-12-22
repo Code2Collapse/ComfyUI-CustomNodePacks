@@ -25,6 +25,12 @@ Apache-2.0, C2C/MEC.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -1087,6 +1093,7 @@ class MaskPlacementMEC:
             q32 = np.asarray(corners, np.float64)[None]
             new_mats = []
             for i in range(B):
+                _ic_check()  # L9.525: Stop button
                 c = cv2.perspectiveTransform(q32, np.asarray(mats[i], np.float64))[0].mean(0)
                 new_mats.append(animation_matrix(*animation_at(anim, i), centre=c) @ np.asarray(mats[i], np.float64))
             mats, use_mats = new_mats, True
@@ -1157,6 +1164,7 @@ class MaskPlacementMEC:
             # L9.463 P1: union with the un-stretched placement (static / tracked; the mesh uses its own warp)
             vac = np.empty((B, H, W), np.float32)
             for i in range(B):
+                _ic_check()  # L9.525: Stop button
                 if mesh is not None:
                     pts = mesh_points_at(mesh["keys"], i, mesh["interp"])
                     if use_mats:

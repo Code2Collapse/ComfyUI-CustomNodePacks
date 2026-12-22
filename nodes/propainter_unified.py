@@ -40,6 +40,12 @@ the output and its input differ in size, both stay zeros and info says why.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 from typing import Any, Dict, Optional
 
@@ -200,6 +206,7 @@ def _opencv_flow_fill(images: torch.Tensor, mask: torch.Tensor, max_flow_side: i
     stats["propagated_px"] = int((hole & np.isfinite(age)).sum())
     stats["telea_px"] = int(unknown.sum())
     for t in range(B):
+        _ic_check()  # L9.525: Stop button
         if not unknown[t].any():
             continue
         _check_interrupt()

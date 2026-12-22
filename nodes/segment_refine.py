@@ -20,6 +20,12 @@ Apache-2.0, C2C.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 from typing import Optional, Tuple
 
 import numpy as np
@@ -64,6 +70,7 @@ def refine(core, frame_hwc: np.ndarray, mask: np.ndarray, iterations: int = 2) -
     s = float(core.SIDE)
     log = []
     for it in range(max(1, int(iterations))):
+        _ic_check()  # L9.525: Stop button
         pr = mine_prompts(cur)
         if pr is None:
             break

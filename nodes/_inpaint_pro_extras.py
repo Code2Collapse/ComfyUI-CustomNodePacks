@@ -16,6 +16,12 @@ No image-quality claim is made for any of these: the tests are synthetic unit te
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -60,6 +66,7 @@ def classic_fill(images: torch.Tensor, masks: torch.Tensor, method: str, radius:
     out = images.clone()
     hole = masks > 0.5
     for i in range(int(images.shape[0])):
+        _ic_check()  # L9.525: Stop button
         h = hole[min(i, hole.shape[0] - 1)]
         if not bool(h.any()):
             continue

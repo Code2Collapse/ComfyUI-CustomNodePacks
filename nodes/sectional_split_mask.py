@@ -14,6 +14,12 @@ Moved geometry (beads on a torso that changed shape) cannot be pasted back - see
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 
 import cv2
@@ -74,6 +80,7 @@ def _feather(m: torch.Tensor, px: float) -> torch.Tensor:
         return m
     out = []
     for f in m.numpy():
+        _ic_check()  # L9.525: Stop button
         out.append(cv2.GaussianBlur(f.astype(np.float32), (0, 0), max(0.1, px / 2.0)))
     return torch.from_numpy(np.stack(out)).clamp(0.0, 1.0)
 

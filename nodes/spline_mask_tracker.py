@@ -374,6 +374,7 @@ class SplineMaskTrackerMEC:
 
         fail_count = 0
         for seg_idx in range(len(kfs) - 1):
+            _ic_check()  # L9.525: Stop button
             f_start, pts_start = kfs[seg_idx]
             f_end, pts_end = kfs[seg_idx + 1]
             if f_end <= f_start:
@@ -426,6 +427,7 @@ class SplineMaskTrackerMEC:
         # ----- Step B: rasterize per-frame mask ----------------------
         out = np.zeros((B, H, W), dtype=np.float32)
         for f in range(B):
+            _ic_check()  # L9.525: Stop button
             curve = _catmull_rom_curve(tracked_per_frame[f],
                                        samples_per_segment, closed)
             # Clip and convert to int32 for fillPoly.
