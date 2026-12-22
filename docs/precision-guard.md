@@ -309,7 +309,11 @@ of one extra run is the larger of two numbers:
   the output check of the plain run, and the output check of the returned image, which is counted as the same
   measured time because it is the same check on an output of the same size), so `maxCostX` compares against "node
   time with repair on / off". Before L9.638 it counted only the repair, and fast 1080p GPU nodes learned 2.6-7x where
-  their on/off ratio was 8-15x.
+  their on/off ratio was 8-15x. On a GPU the plain run is timed with its GPU work (the guard waits for it only when a
+  repair is planned). Measured on the GPU machine at 1080p after L9.638: Image Blend learned 15-19x where node time
+  on / off was 13-15x (refused from the third run at a limit of 7x or 8x; before: learned 5.5-8.6x and repaired at
+  12-13x); Sharpen Image learned 5.3-6.0x where on / off was 6.2-7.4x, so it still reads up to 20 % low and was
+  repaired above a 6x limit.
 
 So the first repair of a node type on a device decides on the prior alone, exactly as before on the CPU. If it then
 took longer than the limit, the record says so (`rescue.cost_note`), and the next repair of that node type (on a GPU:
