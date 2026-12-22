@@ -128,8 +128,10 @@ appears a moment later.
   loaders and savers" turns that part off).
 - Repair (below) is opt-in and **experimental**. Measured on CPU (S4-S7) and on one GPU machine (section "measured
   on GPU"); only the affine recipe (core Sharpen Image, HDR) has run in a real GPU workflow A/B so far.
-- On GPU the repair's real run time is higher than its fixed estimate (measured 5.4x to 9.3x where the estimate says
-  4.1x to 4.2x, see below), so "max run-time multiplier" lets through repairs that take longer than the limit says.
+- On GPU the repair's real run time is higher than its fixed CPU estimate (measured 5.3x to 9.3x where the CPU
+  estimate says 4.1x to 4.2x, see below). Since L9.634 the limit uses a CUDA estimate taken from these measurements and
+  learns the real cost of each repair (section "repair", **Cost**). The first repair of a node type on a device can
+  still take longer than the limit; its record says so, and the next one is refused.
 - Not measured: repair inside a subgraph on GPU, video batches on GPU, any GPU other than the one below, the curve
   recipe with the real LayerStyle nodes on GPU, Batch Uncrop and Constrain Image for Video on GPU.
 
@@ -152,13 +154,19 @@ synchronised around each node. Raw data: `docs/evidence/L9.605/S8/` in the works
 
 **Repair and float lanczos cost on GPU** (node time with the feature on / off):
 
-| Node, input | Recipe | 1080p | 4K | Fixed estimate |
-|---|---|---|---|---|
-| Sharpen Image, HDR (max 3.6), CUDA input | affine range (3 runs: the retry ran) | 7.1x | 5.6x | 4.2x |
-| Sharpen Image, HDR, CPU input (the node computes on the GPU) | affine range | 5.4x | 5.7x | 4.2x |
-| Image Blend `normal`, HDR, CUDA input | affine range | 9.3x (0.25 -> 2.4 ms) | 5.9x | 4.1x |
-| Upscale Image lanczos 1080p -> 4K / 4K -> 1080p, CUDA input | float lanczos | 0.01x (117 -> 1.2 ms) | 0.01x (132 -> 1.3 ms) | |
-| same, CPU input | float lanczos | 0.23x (112 -> 25 ms) | 0.30x (101 -> 31 ms) | |
+| Node, input | Recipe | 1080p (noisy) | 4K | Estimate before L9.634 | Prior since L9.634 |
+|---|---|---|---|---|---|
+| Sharpen Image, HDR (max 3.6), CUDA input | affine range (3 runs: the retry ran) | 6.3x / 7.1x | 5.3x / 5.6x | 4.2x | 5.8x (CUDA) |
+| Sharpen Image, HDR, CPU input (the node computes on the GPU) | affine range | 3.1x / 5.4x | 5.7x / 5.7x | 4.2x | 4.2x (CPU input), then learned |
+| Image Blend `normal`, HDR, CUDA input | affine range | 9.3x / 12.5x (0.16-0.25 -> 2.0-2.4 ms) | 5.9x / 5.9x | 4.1x | 6.0x (CUDA) |
+| Upscale Image lanczos 1080p -> 4K / 4K -> 1080p, CUDA input | float lanczos | 0.01x (117 -> 1.2 ms) | 0.01x (132 -> 1.3 ms) | | |
+| same, CPU input | float lanczos | 0.23x (112 -> 25 ms) | 0.30x (101 -> 31 ms) | | |
+
+Two values = the first run and an independent re-run (`verify_independent/`). The **1080p repair multipliers are
+noisy**: the plain node takes 0.2-9 ms there, so a few milliseconds of fixed work change the ratio a lot (Image Blend
+9.3x against 12.5x). The 4K values agree within 0.3x; the CUDA priors are taken from them. The device of the IMAGE
+input decides which prior is used (a CPU tensor uses the CPU prior even if the node moves it to the GPU; the learned
+cost catches that from the second repair on).
 
 Core's lanczos always goes through PIL on the CPU, so the float one is faster, most of all on GPU tensors.
 
@@ -280,9 +288,25 @@ KJ Batch Uncrop with blending is not repaired for HDR inputs: inside the blend b
 were already clipped to 1, so a correct HDR result differs from the plain one by up to about 230 LSB there and the
 check cannot tell it from a wrong one.
 
-**Cost.** The limit is checked against a fixed estimate per recipe: 1 + (extra runs x a per-node cost measured once),
-never against a clock, so the same settings always give the same answer. The measured time is shown in the record as
-information only. The estimates:
+**Cost.** The limit is checked against an estimate per recipe: 1 + (extra runs x the cost of one extra run). The cost
+of one extra run is the larger of two numbers:
+
+- the **prior**: on the CPU the per-node cost measured once (table below), unchanged since S4; on CUDA the cost
+  measured on the GPU machine above (Sharpen Image 2.4, Image Blend 5.0 per extra run, the largest 4K values of two
+  runs, rounded up). Nodes without a CUDA number use the CPU one;
+- the **learned** cost: after each repair the guard measures the real time (plain run + repair runs + check) against the
+  plain run and keeps it per node type, recipe and device type (cpu / cuda). A higher measurement replaces the stored
+  one; a lower one moves it a quarter of the way down. The table lives in memory only (at most 256 entries, never
+  written to disk, cleared on restart). A measurement above 64x (a paused process, a debugger) is ignored.
+
+So the first repair of a node type on a device decides on the prior alone, exactly as before on the CPU. If it then
+took longer than the limit, the record says so (`rescue.cost_note`), and the next repair of that node type is refused
+with `rescue_skipped` `cost` ("this repair took ~Nx this node's time on an earlier run"); the action offers the limit it
+needs. Very small or very fast nodes measure high (the repair's fixed work is large next to a run of a millisecond),
+so they are often refused after their first repair. The record also carries `cost_x_gate` (the estimate the limit was
+checked against), `cost_basis` (`static`, `device_prior` or `learned`), `device` and `cost_x_measured`.
+
+The CPU estimates:
 
 | Node | `fast` | `balanced` | `max` | other |
 |---|---|---|---|---|
@@ -295,7 +319,7 @@ information only. The estimates:
 The affine recipe retries once with half the scale when the first try still touches 0 or 1. The retry runs only if
 its estimate fits the limit (Image Blend needs a limit of 8 or more for it); otherwise the result is `rescue_skipped`
 `cost` (the recipe stays available; the tooltip offers the limit the retry needs). The record's `cost_x` counts the
-runs that really happened.
+runs that really happened (always with the CPU prior, for compatibility); `cost_x_gate` is the estimate the limit used.
 
 **8-bit sources.** An image whose values sit exactly on the 8-bit steps (for example a lossless 8-bit PNG) is never
 repaired, even when repair is forced on the node: there is nothing below one step to recover. Measured on Constrain

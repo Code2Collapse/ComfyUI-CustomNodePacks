@@ -58,10 +58,11 @@ class Strat:
 
 
 class Entry:
-    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "ceiling_8bit", "overhead_x", "evidence")
+    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "ceiling_8bit", "overhead_x", "evidence",
+                 "overhead_x_dev")
 
     def __init__(self, sdr=(), hdr=(), n_q=1, input_cast="truncate", bias_lsb=None, ceiling=None, overhead_x=1.15,
-                 evidence=None, ceiling_8bit=None):
+                 evidence=None, ceiling_8bit=None, overhead_x_dev=None):
         self.sdr, self.hdr = tuple(sdr), tuple(hdr)
         self.n_q, self.input_cast = n_q, input_cast
         self.bias_lsb = (0.5 * n_q) if bias_lsb is None else float(bias_lsb)
@@ -75,6 +76,9 @@ class Entry:
         # the S4_levels evidence JSON. The cost gate uses only this static number (r1 M3: deterministic verdicts).
         self.overhead_x = float(overhead_x)
         self.evidence = evidence
+        # L9.634: per-device-type prior for ONE extra pass ({"cuda": x}), MEASURED on gpu96 (L9.605 S8). A device type
+        # that is absent (cpu, mps, ...) uses ``overhead_x``, so CPU decisions are unchanged.
+        self.overhead_x_dev = {str(k): float(v) for k, v in dict(overhead_x_dev or {}).items()}
 
 
 def _first(v):
@@ -117,9 +121,11 @@ def _uncrop_no_resize(vals: Dict[str, Any]) -> bool:
 ALLOW: Dict[str, Entry] = {
     # core, float-internal, the only loss is the final clamp -> R7 (REVIEW e3, REV1 e6)
     "ImageSharpen": Entry(hdr=(Strat("R7"),), n_q=0, input_cast="float", bias_lsb=0.0,
-                          ceiling={"R7": 17.4}, overhead_x=1.6, evidence=EVIDENCE.format("ImageSharpen")),
+                          ceiling={"R7": 17.4}, overhead_x=1.6, overhead_x_dev={"cuda": 2.4},
+                          evidence=EVIDENCE.format("ImageSharpen")),
     "ImageBlend": Entry(hdr=(Strat("R7", [("blend_mode", "==", "normal")]),), n_q=0, input_cast="float",
-                        bias_lsb=0.0, ceiling={"R7": 20.9}, overhead_x=3.1, evidence=EVIDENCE.format("ImageBlend")),
+                        bias_lsb=0.0, ceiling={"R7": 20.9}, overhead_x=3.1, overhead_x_dev={"cuda": 5.0},
+                        evidence=EVIDENCE.format("ImageBlend")),
     # custom-scripts (MIT): uint8 truncating cast -> PIL LANCZOS (8-bit) -> /255. No HDR recipe (negative lobes).
     # ConstrainImage|pysssss is OUTPUT_IS_LIST: no repair for lists in v1 (4.6), so only the video variant ships.
     "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
@@ -190,6 +196,7 @@ def reset_session() -> None:
         _MARGINAL.clear()
         _GOOD.clear()
         _R5_CACHE.clear()
+        _LEARNED.clear()
 
 
 def note_marginal(class_type: str, sid: str) -> bool:
@@ -475,6 +482,95 @@ def estimate_cost(class_type: str, key: str, calls: int, entry: Entry) -> float:
     return round(1.0 + max(0, calls - 1) * entry.overhead_x, 2)
 
 
+# L9.634: measure-and-learn. S8 (gpu96 CUDA) measured R7 Sharpen 5.3-7.1x and Blend 5.9-9.3x (1080p noisy, 4K stable)
+# against the static 4.1-4.2x, so the static number alone let repairs through that were slower than maxCostX. Each
+# finished repair now records its REAL multiplier per (class, strategy, device type) as the overhead of one extra
+# pass; the next gate decision uses max(prior, learned). In-process only (never written to disk), bounded LRU, O(1).
+# CUDA priors (``Entry.overhead_x_dev``) = the largest 4K per-pass overhead of the two S8 runs, rounded up to 0.1:
+# Sharpen (5.72 - 1) / 2 = 2.36 -> 2.4, Blend (5.93 - 1) / 1 = 4.93 -> 5.0 (docs/evidence/L9.605/S8/s8_gpu_cuda.json,
+# verify_independent/s8_gpu_cuda_verify.json). The FIRST run of a (class, strategy, device) can still exceed the
+# limit: its record says so (``rescue.cost_note``) and the next run is refused.
+LEARN_MAX_ENTRIES = 256           # bounded table (LRU)
+LEARN_MAX_X = 64.0                # a measured multiplier above this is a clock glitch (suspend, debugger): not learned
+LEARN_DECAY = 0.25                # a lower sample moves the learned value 25 % of the way down; a higher one replaces
+                                  # it
+_LEARNED: "OrderedDict[Tuple[str, str, str], float]" = OrderedDict()
+
+
+def device_type(xs: Dict[str, torch.Tensor]) -> str:
+    """Device type of the repaired IMAGE inputs ("cuda" when any is on CUDA, else the first one's type)."""
+    types = [t.device.type for t in xs.values() if isinstance(t, torch.Tensor)]
+    if "cuda" in types:
+        return "cuda"
+    return types[0] if types else "cpu"
+
+
+def learned_overhead(class_type: str, sid: str, dev: str) -> Optional[float]:
+    with _LOCK:
+        v = _LEARNED.get((class_type, sid, dev))
+        if v is not None:
+            _LEARNED.move_to_end((class_type, sid, dev))
+        return v
+
+
+def gate_overhead(class_type: str, sid: str, entry: Entry, dev: str) -> Tuple[float, str]:
+    """(overhead of one extra pass, basis) for the cost gate: max(prior, learned). basis = "static" (the declared CPU
+    number), "device_prior" (the measured per-device prior) or "learned" (a previous run of this class + strategy on
+    this device type was slower than the prior)."""
+    if dev in entry.overhead_x_dev:
+        prior, basis = entry.overhead_x_dev[dev], "device_prior"
+    else:
+        prior, basis = entry.overhead_x, "static"
+    lv = learned_overhead(class_type, sid, dev)
+    if lv is not None and lv > prior + 1e-9:
+        return lv, "learned"
+    return prior, basis
+
+
+def estimate_with(overhead: float, calls: int) -> float:
+    """Same formula as ``estimate_cost`` with an explicit per-pass overhead."""
+    return round(1.0 + max(0, calls - 1) * float(overhead), 2)
+
+
+def measured_cost(t_plain_s: float, t_extra_s: float) -> Optional[float]:
+    """(plain + repair) / plain, or None when the plain time is unusable."""
+    try:
+        t0, t1 = float(t_plain_s), float(t_extra_s)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(t0) and math.isfinite(t1)) or t0 <= 0.0 or t1 < 0.0:
+        return None
+    return (t0 + t1) / t0
+
+
+def learn(class_type: str, sid: str, dev: str, calls: int, cost_x: Optional[float]) -> Optional[float]:
+    """Record one measured multiplier as a per-extra-pass overhead. Returns the stored value (None = not learned:
+    fewer than 2 calls, no measurement, or above ``LEARN_MAX_X``)."""
+    if cost_x is None or calls < 2 or not math.isfinite(cost_x) or cost_x > LEARN_MAX_X:
+        return None
+    o = max(0.0, (cost_x - 1.0) / (calls - 1))
+    key = (class_type, sid, dev)
+    with _LOCK:
+        old = _LEARNED.get(key)
+        new = o if (old is None or o >= old) else old + LEARN_DECAY * (o - old)
+        _LEARNED[key] = new
+        _LEARNED.move_to_end(key)
+        while len(_LEARNED) > LEARN_MAX_ENTRIES:
+            _LEARNED.popitem(last=False)
+        return new
+
+
+def reset_learned() -> None:
+    """Forget every learned cost (also part of ``reset_session``)."""
+    with _LOCK:
+        _LEARNED.clear()
+
+
+def learned_size() -> int:
+    with _LOCK:
+        return len(_LEARNED)
+
+
 def _work_factor(class_type: str) -> float:
     try:
         from .. import _autobatch as AB  # type: ignore
@@ -670,6 +766,14 @@ def r5_key(class_type: str, values: Dict[str, Any], xs: Dict[str, torch.Tensor])
         return None
 
 
+def r5_cached(key: Optional[tuple]) -> bool:
+    """L9.634: True when the probe LUT for ``key`` is cached, so this R5 run is ONE call (pass 0 + the LUT apply)."""
+    if key is None:
+        return False
+    with _LOCK:
+        return key in _R5_CACHE
+
+
 def _r5_probe(H: int, W: int, C: int, hold: float, device) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     i = torch.arange(H * W)
     k = i % 256
@@ -830,7 +934,10 @@ SKIP_MESSAGES = {
 }
 
 
-def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None) -> str:
+def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None,
+                 basis: Optional[str] = None) -> str:
+    if reason == "cost" and est is not None and basis == "learned":
+        return f"Not repaired: this repair took ~{est:.1f}x this node's time on an earlier run; the limit is {max_x:g}x."
     if reason == "cost" and est is not None:
         return f"Not repaired: repair would take ~{est:.1f}x this node's time; the limit is {max_x:g}x."
     return SKIP_MESSAGES.get(reason, "Not repaired.")
