@@ -377,6 +377,7 @@ class MaskMath:
             expanded = high_mask
             max_iters = min(500, int(max(m.shape[-2], m.shape[-1]) * 0.1))
             for _ in range(max(1, max_iters)):
+                _ic_check()  # L9.525: Stop button
                 if expanded.dim() == 2:
                     expanded = expanded.unsqueeze(0).unsqueeze(0)
                 elif expanded.dim() == 3:

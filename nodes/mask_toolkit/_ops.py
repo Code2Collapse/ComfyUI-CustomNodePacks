@@ -13,6 +13,12 @@
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 from typing import Sequence
 
@@ -314,6 +320,7 @@ def edge_spread_image(
     color = img * (interior.unsqueeze(1) > 0)        # the plate colour where known (not darkened by soft interior)
     weight = interior.unsqueeze(1)
     for _ in range(steps):
+        _ic_check()  # L9.525: Stop button
         color, weight = _dilate_colors(color, weight)
     spread_rgb = color.permute(0, 2, 3, 1)
     use = (zone.unsqueeze(-1) > 0.01) & (weight.permute(0, 2, 3, 1) > BLEND_EPS)

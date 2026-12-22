@@ -126,17 +126,14 @@ function install() {
             const _sc = ctx.shadowColor;
             const _sb = ctx.shadowBlur;
             try {
-                if (interacting) {
-                    this.connections_width = (_w || 3) + 4;
-                    ctx.globalAlpha = 0.35;
-                    ctx.shadowBlur = 0;
-                    orig.call(this, ctx, link, startPt, endPt, paths, time, startDir, endDir, disabled);
-                } else {
-                    ctx.shadowColor = col;
-                    ctx.shadowBlur = 14;
-                    ctx.globalAlpha = 0.95;
-                    this.connections_width = (_w || 3) + 1;
-                    orig.call(this, ctx, link, startPt, endPt, paths, time, startDir, endDir, disabled);
+                // PERF: zero ctx.shadowBlur (two shadowBlur passes per wire stall multi-wire selection)
+                this.connections_width = (_w || 3) + (interacting ? 4 : 6);
+                ctx.globalAlpha = interacting ? 0.30 : 0.34;
+                ctx.shadowBlur = 0;
+                orig.call(this, ctx, link, startPt, endPt, paths, time, startDir, endDir, disabled);
+                if (!interacting) {
+                    this.connections_width = (_w || 3) + 1.5;
+                    ctx.globalAlpha = 0.92;
                     orig.call(this, ctx, link, startPt, endPt, paths, time, startDir, endDir, disabled);
                 }
             } finally {
@@ -147,21 +144,12 @@ function install() {
                 _rerender = false;
             }
             // slot pairing cue: slot-coloured dot on the output end, ring on the
-            // input end — same colour as the slot itself.
-            if (interacting) {
-                const pf = ctx.fillStyle, ps = ctx.strokeStyle, pl = ctx.lineWidth;
-                ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
-                ctx.beginPath(); ctx.arc(startPt[0], startPt[1], 3.5, 0, Math.PI * 2); ctx.fill();
-                ctx.beginPath(); ctx.arc(endPt[0], endPt[1], 4, 0, Math.PI * 2); ctx.stroke();
-                ctx.fillStyle = pf; ctx.strokeStyle = ps; ctx.lineWidth = pl;
-            } else {
-                ctx.save();
-                ctx.shadowColor = col; ctx.shadowBlur = 6;
-                ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
-                ctx.beginPath(); ctx.arc(startPt[0], startPt[1], 3.5, 0, Math.PI * 2); ctx.fill();
-                ctx.beginPath(); ctx.arc(endPt[0], endPt[1], 4, 0, Math.PI * 2); ctx.stroke();
-                ctx.restore();
-            }
+            // input end — same colour as the slot itself (no shadowBlur stall).
+            const pf = ctx.fillStyle, ps = ctx.strokeStyle, pl = ctx.lineWidth;
+            ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.arc(startPt[0], startPt[1], 3.5, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(endPt[0], endPt[1], 4, 0, Math.PI * 2); ctx.stroke();
+            ctx.fillStyle = pf; ctx.strokeStyle = ps; ctx.lineWidth = pl;
         } catch (_) { _rerender = false; /* never break link rendering */ }
         return r;
     }, { id: "connectedhighlight._renderAllLinkSegments" });

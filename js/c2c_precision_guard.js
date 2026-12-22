@@ -74,7 +74,7 @@ let _cfg = {
     repairLevel: "balanced",
     hdrRescue: true,
     maxCostX: 6,
-    lanczosFloat: false,
+    lanczosFloat: true,
     ioAdvisor: true,
     env_locked: [],
 };
@@ -322,8 +322,9 @@ function tooltipFor(ev, node) {
         const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x ?? "?";
         const basis = ev.rescue.cost_basis ? ` [${ev.rescue.cost_basis}]` : "";
         const meas = ev.rescue.cost_x_measured != null ? `, measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
+        const det = ev.rescue.cost_detect_ms != null ? ` (detect ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms)` : "";
         const ceil = ev.rescue.ceiling_bits != null ? `~${Math.round(Number(ev.rescue.ceiling_bits))}-bit, ` : "";
-        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (${ceil}${gateX}×${basis}${meas}${env})`);
+        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (${ceil}${gateX}×${basis}${meas}${det}${env})`);
         if (ev.rescue.cost_note) parts.push(ev.rescue.cost_note);
     }
     if (ev.source?.kind === "unknown") parts.push("source depth unknown");
@@ -561,7 +562,11 @@ function openPopover(ev, node, clientX, clientY) {
         const sp = document.createElement("span");
         if (ev.rescue.cost_note) {
             sp.className = "c2c-pg-pop__cost--warn";
-            sp.title = ev.rescue.cost_note;
+            sp.title = ev.rescue.cost_detect_ms != null
+                ? `${ev.rescue.cost_note} (detection: ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms)`
+                : ev.rescue.cost_note;
+        } else if (ev.rescue.cost_detect_ms != null) {
+            sp.title = `Includes ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms detection time`;
         }
         const env = ev.rescue.envelope_check ? ` · ${ev.rescue.envelope_check}` : "";
         const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x;
@@ -758,6 +763,8 @@ function syncAllNodes20Badges() {
 
 function drawLiteGraphBadge(node, ctx) {
     if (!node || window.LiteGraph?.vueNodesMode) return;
+    const st = _graphStores.get(rootGraphOf(node.graph));
+    if (!st || (!st.byDisplay.size && !st.byExecId.size)) return;
     const ev = resolveEventForNode(node);
     if (!ev) { _badgeRects.delete(node); return; }
     const badge = badgeForEvent(ev);
@@ -1132,11 +1139,11 @@ app.registerExtension({
         },
         {
             id: "c2c.precision.lanczosFloat",
-            name: "Precision guard: float lanczos resize (experimental)",
+            name: "Precision guard: float lanczos resize",
             type: "boolean",
-            defaultValue: false,
+            defaultValue: true,
             category: ["C2C", "Colour management", "Precision guard: float lanczos"],
-            tooltip: "Replaces core's 8-bit lanczos resize with a 32-bit float one (experimental).",
+            tooltip: "Replaces core's 8-bit lanczos resize with a 32-bit float one (on by default; C2C_PRECISION_LANCZOS=0 or C2C_PRECISION=0 disables it).",
             onChange: (v, prev) => handleSettingChange("c2c.precision.lanczosFloat", v, prev),
         },
         {

@@ -581,6 +581,7 @@ class UnifiedSegmentation:
             acc = None
             score = 0.0
             for bx in boxes_multi:
+                _ic_check()  # L9.525: Stop button
                 mk, sc = self._image(
                     model, family, image[0], pt_coords, pt_labels,
                     np.array(bx, dtype=float), neg_box, text_prompt, False, mask_index,

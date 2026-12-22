@@ -464,13 +464,44 @@ function buildQuadPanel(node, io) {
                     if (i === 0) dctx.moveTo(px, py); else dctx.lineTo(px, py);
                 });
                 dctx.strokeStyle = "#9b5cff"; dctx.lineWidth = 1.4; dctx.stroke();
+                const samFrames = new Set();
+                for (const sr of dr.sam_reprompts || dr.sam_reprompt || []) {
+                    const sf = typeof sr === "object" ? Number(sr.frame) : Number(sr);
+                    if (Number.isFinite(sf)) samFrames.add(sf);
+                }
                 for (const rf of dr.reanchored || []) {
-                    const px = (Number(rf) / Math.max(1, vals.length - 1)) * W;
+                    const f = typeof rf === "object" ? Number(rf.frame) : Number(rf);
+                    if (!Number.isFinite(f)) continue;
+                    if (typeof rf === "object" && rf.sam) samFrames.add(f);
+                    const px = (f / Math.max(1, vals.length - 1)) * W;
                     dctx.fillStyle = "#c084fc"; dctx.fillRect(px - 1, 0, 2, H);
                 }
+                for (const sf of samFrames) {
+                    const px = Math.max(4, Math.min(W - 4, (sf / Math.max(1, vals.length - 1)) * W));
+                    dctx.fillStyle = "#a855f7";
+                    dctx.fillRect(px - 1, 0, 2, H);
+                    dctx.beginPath();
+                    dctx.moveTo(px, 2); dctx.lineTo(px + 4, 6); dctx.lineTo(px, 10); dctx.lineTo(px - 4, 6);
+                    dctx.closePath();
+                    dctx.fillStyle = "#d8b4fe"; dctx.fill();
+                    dctx.strokeStyle = "#7e22ce"; dctx.lineWidth = 1; dctx.stroke();
+                }
                 for (const ff of dr.reanchor_failed_frames || []) {
-                    const px = (Number(ff) / Math.max(1, vals.length - 1)) * W;
+                    const f = typeof ff === "object" ? Number(ff.frame) : Number(ff);
+                    if (!Number.isFinite(f)) continue;
+                    const px = (f / Math.max(1, vals.length - 1)) * W;
                     dctx.fillStyle = "#ff2a55"; dctx.fillRect(px - 1.5, 0, 3, H);
+                }
+                for (const sf of dr.sam_failed || []) {
+                    const f = typeof sf === "object" ? Number(sf.frame) : Number(sf);
+                    if (!Number.isFinite(f)) continue;
+                    const px = (f / Math.max(1, vals.length - 1)) * W;
+                    dctx.fillStyle = "rgba(255, 42, 85, 0.7)"; dctx.fillRect(px - 1, H - 7, 2, 7);
+                }
+                if (samFrames.size) {
+                    dctx.fillStyle = "#e9d5ff";
+                    dctx.font = "700 8.5px ui-monospace,monospace";
+                    dctx.fillText(`SAM×${samFrames.size}`, 4, 9);
                 }
             }
         } else {
@@ -588,7 +619,43 @@ function installEditor(node) {
     // (the real size arrives with the first run); writing it made the backend place the matte off-frame on any other
     // size (a 160 x 120 clip got corners 102..410). Empty stays empty -> the backend centres the quad on the real
     // frame; the first real edit commits in real frame pixels.
-    node._mpEditor = { load, render, commit };
+    // L9.637: show drift_sam_reprompt + drift_sam_keyframe_near only when drift_monitor is "report + re-anchor"
+    const syncDriftSamWidgets = () => {
+        const dm = node.widgets?.find((w) => w?.name === "drift_monitor");
+        const show = /re-anchor/i.test(String(dm?.value || ""));
+        for (const wName of ["drift_sam_reprompt", "drift_sam_keyframe_near"]) {
+            const w = node.widgets?.find((x) => x?.name === wName);
+            if (!w) continue;
+            if (!show) {
+                if (!w.__mpSaved) w.__mpSaved = { type: w.type, computeSize: w.computeSize };
+                w.hidden = true;
+                w.type = "converted-widget";
+                w.computeSize = () => [0, -4];
+            } else if (w.__mpSaved) {
+                w.hidden = false;
+                w.type = w.__mpSaved.type;
+                if (w.__mpSaved.computeSize) w.computeSize = w.__mpSaved.computeSize;
+                else delete w.computeSize;
+                delete w.__mpSaved;
+            } else {
+                w.hidden = false;
+            }
+        }
+        node.setDirtyCanvas?.(true, true);
+    };
+    const wDriftMon = node.widgets?.find((w) => w?.name === "drift_monitor");
+    if (wDriftMon && !wDriftMon.__mpSamHooked) {
+        wDriftMon.__mpSamHooked = true;
+        const origDmCb = wDriftMon.callback;
+        wDriftMon.callback = function (...args) {
+            const r = origDmCb?.apply(this, args);
+            syncDriftSamWidgets();
+            return r;
+        };
+    }
+    syncDriftSamWidgets();
+
+    node._mpEditor = { load, render, commit, syncDriftSamWidgets };
     // L9.493 pilot: uniform "Open editor" button, appended LAST and serialize:false (saved values never shift).
     addOpenEditorButton(node);
     setTimeout(render, 50);
@@ -633,7 +700,11 @@ if (!(app.extensions || []).some((e) => e?.name === "C2C.MaskPlacementEditor")) 
             const orig = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function (info) {
                 orig?.apply(this, arguments);
-                if (this._mpEditor) { this._mpEditor.load(); this._mpEditor.render(); }
+                if (this._mpEditor) {
+                    this._mpEditor.load();
+                    this._mpEditor.syncDriftSamWidgets?.();
+                    this._mpEditor.render();
+                }
             };
         },
         async nodeCreated(node) {

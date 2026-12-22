@@ -28,6 +28,12 @@ frame, and it would deflicker across tiles rather than across time.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import colorsys
 import dataclasses
 import json
@@ -371,6 +377,7 @@ def _adaptive_merge(per_tile, pl, merged: torch.Tensor, lums, count, exponent: f
     acc = torch.zeros_like(m)
     wacc = torch.zeros((*m.shape[:3], 1), dtype=torch.float32, device=m.device)
     for (top, left, ph, pw, w2), p, l in zip(pl, per_tile, lums):
+        _ic_check()  # L9.525: Stop button
         d = box_mean(gradient_magnitude(l))
         e = box_mean((l - lm[:, top:top + ph, left:left + pw]).abs())
         q = ((d + 0.01) / (e + 0.01)).clamp(0.1, 10.0)

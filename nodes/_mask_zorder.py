@@ -10,6 +10,12 @@ Pure numpy + cv2; CPU only.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -133,10 +139,12 @@ def decide(placement: np.ndarray, objs: np.ndarray, mode: str, near: Optional[np
     r = max(0, int(band_px))
     hyst = max(1, int(hyst))
     for k in range(K):
+        _ic_check()  # L9.525: Stop button
         state = False            # object behind the placement until shown otherwise (= placement on top, as before)
         manual: Optional[bool] = None
         run, touched, switches, keyed = 0, 0, 0, 0
         for i in range(B):
+            _ic_check()  # L9.525: Stop button
             if i in keys and k in keys[i]:
                 manual = keys[i][k] if keys[i][k] is None else (not keys[i][k])   # stored: placement in front
                 if manual is None:

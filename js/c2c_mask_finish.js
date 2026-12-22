@@ -16,29 +16,39 @@
 import { app } from "../../scripts/app.js";
 import { getRuntime } from "./_c2c_runtime.js";
 
-const STYLE_ID = "c2c-mask-finish-v1";
-const BADGE_FONT = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+const STYLE_ID = "c2c-mask-finish-v3";
+const BADGE_FONT = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
 const PROP_KEY = "c2c_mask_finish";
 
 let _badgesPref = "all"; // "all" | "active" | "off"
 const _badgeRects = new WeakMap();
+const _activeBadgeNodes = new Set();
+const _specCache = new WeakMap();
 const _widthCache = new Map();
+let _hoveredNodeId = null;
 let _canvasHooked = false;
 let _lastActiveGraph = null;
 let _popMod = null;
+let _n20Raf = 0;
+let _n20Timer = 0;
 
 function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    for (const oldId of ["c2c-mask-finish-v1", "c2c-mask-finish-v2"]) {
+        document.getElementById(oldId)?.remove();
+    }
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-mf-v2{position:absolute;top:-19px;left:50%;transform:translateX(-50%);z-index:24;padding:1px 6px;border-radius:4px;cursor:pointer;
-  font:700 9.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
-  border:1px solid #352c54;background:rgba(12,10,22,.94);color:#a69ec9;transition:border-color .12s,color .12s}
-.c2c-mf-v2:hover{border-color:#9b5cff;color:#fff}
-.c2c-mf-v2--hard{border-color:#ff2a55;background:rgba(22,8,18,.96);color:#ff8ba3}
-.c2c-mf-v2--soft{border-color:#9b5cff;background:rgba(14,9,27,.96);color:#e2c6ff}
-.c2c-mf-v2--core{border-color:#d946ef;background:rgba(20,9,28,.96);color:#f5b8ff}
+.c2c-mf-v2{position:absolute;top:-27px;left:50%;transform:translateX(-50%);z-index:24;height:22px;padding:0 10px;border-radius:6px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;
+  font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
+  border:1.5px solid #7c4dff;background:#100b1e;color:#e8dcff;
+  transition:border-color .12s,background .12s,color .12s}
+.c2c-mf-v2:hover{border-color:#c084fc;background:#241442;color:#fff}
+.c2c-mf-v2--hard{border-color:#ff2a55;background:#200914;color:#ffb0c0}
+.c2c-mf-v2--soft{border-color:#a855f7;background:#180d30;color:#f0e0ff}
+.c2c-mf-v2--core{border-color:#e879f9;background:#200c2e;color:#fae0ff}
 `;
     document.head.appendChild(s);
 }
@@ -109,23 +119,42 @@ export function writeMaskFinish(node, cfg) {
 }
 
 function badgeSpecFor(node) {
-    if (_badgesPref === "off") return null;
-    const slots = nodeMaskSlots(node);
-    if (!slots.hasIn && !slots.hasOut) return null;
-    const cfg = readMaskFinish(node);
-    if (!cfg.active && _badgesPref !== "all") return null;
-    if (!cfg.active) {
-        return { text: "MASK", tone: "idle", cfg };
+    if (_badgesPref === "off" || !node) return null;
+    const inLen = node.inputs ? node.inputs.length : 0;
+    const outLen = node.outputs ? node.outputs.length : 0;
+    const propRef = node.properties?.[PROP_KEY] ?? null;
+    const cached = _specCache.get(node);
+    if (
+        cached &&
+        cached.inLen === inLen &&
+        cached.outLen === outLen &&
+        cached.propRef === propRef &&
+        cached.pref === _badgesPref
+    ) {
+        return cached.spec;
     }
-    const parts = [];
-    if (cfg.mode === "hard_binary") parts.push(`HARD ≥${cfg.threshold.toFixed(2)}`);
-    else if (cfg.mode === "soft") parts.push(cfg.feather_px > 0 ? `SOFT ${cfg.feather_px}px` : "SOFT");
-    else if (cfg.mode === "core_hard_edge_soft") parts.push(`CORE+${cfg.feather_px}px`);
-    else parts.push("MASK");
-    if (cfg.expand_px !== 0) parts.push(`${cfg.expand_px > 0 ? "+" : ""}${cfg.expand_px}px`);
-    if (cfg.invert) parts.push("INV");
-    const tone = cfg.mode === "hard_binary" ? "hard" : (cfg.mode === "core_hard_edge_soft" ? "core" : "soft");
-    return { text: parts.join(" "), tone, cfg };
+    const slots = nodeMaskSlots(node);
+    let spec = null;
+    if (slots.hasIn || slots.hasOut) {
+        const cfg = readMaskFinish(node);
+        if (cfg.active || _badgesPref === "all") {
+            if (!cfg.active) {
+                spec = { text: "MASK: Original ▾", tone: "idle", cfg };
+            } else {
+                const parts = [];
+                if (cfg.mode === "hard_binary") parts.push(`MASK: HARD ≥${cfg.threshold.toFixed(2)}`);
+                else if (cfg.mode === "soft") parts.push(cfg.feather_px > 0 ? `MASK: SOFT ${cfg.feather_px}px` : "MASK: SOFT");
+                else if (cfg.mode === "core_hard_edge_soft") parts.push(`MASK: CORE+${cfg.feather_px}px`);
+                else parts.push("MASK");
+                if (cfg.expand_px !== 0) parts.push(`${cfg.expand_px > 0 ? "+" : ""}${cfg.expand_px}px`);
+                if (cfg.invert) parts.push("INV");
+                const tone = cfg.mode === "hard_binary" ? "hard" : (cfg.mode === "core_hard_edge_soft" ? "core" : "soft");
+                spec = { text: `${parts.join(" ")} ▾`, tone, cfg };
+            }
+        }
+    }
+    _specCache.set(node, { inLen, outLen, propRef, pref: _badgesPref, spec });
+    return spec;
 }
 
 async function openEditor(node, clientX, clientY) {
@@ -146,53 +175,114 @@ function closeEditor() {
 }
 
 function drawLiteGraphBadge(node, ctx) {
-    if (!node || window.LiteGraph?.vueNodesMode) return;
+    if (!node || node.flags?.collapsed || window.LiteGraph?.vueNodesMode) return;
+    const scale = app.canvas?.ds?.scale ?? 1;
+    if (scale < 0.42) return;
     const spec = badgeSpecFor(node);
-    if (!spec) { _badgeRects.delete(node); return; }
+    if (!spec) {
+        if (_badgeRects.has(node)) { _badgeRects.delete(node); _activeBadgeNodes.delete(node); }
+        return;
+    }
 
     ctx.save();
     ctx.font = BADGE_FONT;
     let boxW = _widthCache.get(spec.text);
     if (boxW === undefined) {
-        boxW = Math.ceil(ctx.measureText(spec.text).width) + 12;
+        boxW = Math.ceil(ctx.measureText(spec.text).width) + 24;
         _widthCache.set(spec.text, boxW);
     }
     const titleH = window.LiteGraph?.NODE_TITLE_HEIGHT || 30;
-    const boxH = 15;
+    const boxH = 22;
     const nodeW = Number(node.size?.[0]) || 200;
-    // Sit top-center above title bar: zero collision with Precision Guard (top-left) and ComfyUI pack badge (top-right)
-    const x = Math.max(6, Math.round((nodeW - boxW) / 2));
-    const y = -titleH - boxH - 3;
+    const x = Math.round((nodeW - boxW) / 2);
+    const y = -titleH - boxH - 4;
+    const isHover = _hoveredNodeId !== null && _hoveredNodeId === node.id;
 
-    let fill = "rgba(12, 10, 22, 0.90)";
-    let stroke = "#3a3159";
-    let ink = "#a69ec9";
+    let fill = isHover ? "#22143e" : "#100b1e";
+    let stroke = isHover ? "#c084fc" : "#7c4dff";
+    let dot = "#9b5cff";
+    let ink = isHover ? "#ffffff" : "#e8dcff";
     if (spec.tone === "hard") {
-        fill = "rgba(22, 8, 18, 0.96)"; stroke = "#ff2a55"; ink = "#ff93a9";
+        fill = isHover ? "#340c1e" : "#200914";
+        stroke = "#ff2a55"; dot = "#ff2a55"; ink = "#ffb8c7";
     } else if (spec.tone === "soft") {
-        fill = "rgba(14, 9, 27, 0.96)"; stroke = "#9b5cff"; ink = "#e6d0ff";
+        fill = isHover ? "#26124a" : "#180d30";
+        stroke = "#a855f7"; dot = "#c084fc"; ink = "#f2e4ff";
     } else if (spec.tone === "core") {
-        fill = "rgba(20, 9, 28, 0.96)"; stroke = "#d946ef"; ink = "#f5c2ff";
+        fill = isHover ? "#301044" : "#200c2e";
+        stroke = "#e879f9"; dot = "#e879f9"; ink = "#fae2ff";
     }
 
+    // PERF: zero ctx.shadowBlur (software blur per node per frame stalls 200-node workflows)
     ctx.fillStyle = fill;
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = isHover ? 2 : 1.5;
     if (ctx.roundRect) {
         ctx.beginPath();
-        ctx.roundRect(x, y, boxW, boxH, 4);
+        ctx.roundRect(x, y, boxW, boxH, 6);
         ctx.fill();
         ctx.stroke();
     } else {
         ctx.fillRect(x, y, boxW, boxH);
         ctx.strokeRect(x, y, boxW, boxH);
     }
+
+    ctx.beginPath();
+    ctx.arc(x + 9, y + boxH / 2, 3, 0, Math.PI * 2);
+    ctx.fillStyle = dot;
+    ctx.fill();
+
     ctx.fillStyle = ink;
     ctx.textBaseline = "middle";
-    ctx.fillText(spec.text, x + 6, y + boxH / 2 + 0.5);
+    ctx.fillText(spec.text, x + 16, y + boxH / 2 + 0.5);
     ctx.restore();
 
     _badgeRects.set(node, { x, y, w: boxW, h: boxH });
+    _activeBadgeNodes.add(node);
+}
+
+let _cachedRect = null;
+let _cachedRectAt = 0;
+function getCanvasRect(el) {
+    const now = performance.now();
+    if (!_cachedRect || now - _cachedRectAt > 500) {
+        _cachedRect = el.getBoundingClientRect();
+        _cachedRectAt = now;
+    }
+    return _cachedRect;
+}
+
+function hitBadgeAt(e, el, freshRect) {
+    if (!_activeBadgeNodes.size) return null;
+    const c = app.canvas;
+    const g = c?.graph;
+    if (!c || !g) return null;
+    let gx, gy;
+    if (c.ds && typeof el.getBoundingClientRect === "function") {
+        const br = freshRect ? el.getBoundingClientRect() : getCanvasRect(el);
+        const sc = Number(c.ds.scale) || 1;
+        if (sc < 0.42) return null;
+        const ox = Number(c.ds.offset?.[0]) || 0;
+        const oy = Number(c.ds.offset?.[1]) || 0;
+        gx = (e.clientX - br.left) / sc - ox;
+        gy = (e.clientY - br.top) / sc - oy;
+    } else if (typeof c.convertEventToCanvasOffset === "function") {
+        const pos = c.convertEventToCanvasOffset(e);
+        if (!pos) return null;
+        [gx, gy] = pos;
+    } else {
+        return null;
+    }
+    for (const n of _activeBadgeNodes) {
+        if (n.graph !== g) continue;
+        const rect = _badgeRects.get(n);
+        if (!rect) continue;
+        const lx = gx - n.pos[0], ly = gy - n.pos[1];
+        if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
+            return n;
+        }
+    }
+    return null;
 }
 
 function attachCanvasPointerHook() {
@@ -200,38 +290,38 @@ function attachCanvasPointerHook() {
     const el = app.canvas?.canvas;
     if (!el) return;
     _canvasHooked = true;
+    window.addEventListener("resize", () => { _cachedRect = null; }, { passive: true });
     el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
-        const c = app.canvas;
-        const g = c?.graph;
-        if (!c || !g) return;
-        let gx, gy;
-        if (c.ds && typeof el.getBoundingClientRect === "function") {
-            const br = el.getBoundingClientRect();
-            const sc = Number(c.ds.scale) || 1;
-            const ox = Number(c.ds.offset?.[0]) || 0;
-            const oy = Number(c.ds.offset?.[1]) || 0;
-            gx = (e.clientX - br.left) / sc - ox;
-            gy = (e.clientY - br.top) / sc - oy;
-        } else if (typeof c.convertEventToCanvasOffset === "function") {
-            const pos = c.convertEventToCanvasOffset(e);
-            if (!pos) return;
-            [gx, gy] = pos;
-        } else {
-            return;
-        }
-        for (const n of g._nodes || []) {
-            const rect = _badgeRects.get(n);
-            if (!rect) continue;
-            const lx = gx - n.pos[0], ly = gy - n.pos[1];
-            if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
-                e.stopPropagation();
-                e.preventDefault();
-                openEditor(n, e.clientX, e.clientY);
-                return;
-            }
+        const hit = hitBadgeAt(e, el, true);
+        if (hit) {
+            e.stopPropagation();
+            e.preventDefault();
+            openEditor(hit, e.clientX, e.clientY);
         }
     }, true);
+    let hoverRaf = 0;
+    let lastMoveEv = null;
+    el.addEventListener("pointermove", (e) => {
+        if (window.LiteGraph?.vueNodesMode || e.buttons !== 0) return;
+        const c = app.canvas;
+        if (!c || c.dragging_canvas || c.node_dragged || !_activeBadgeNodes.size) return;
+        lastMoveEv = e;
+        if (hoverRaf) return;
+        hoverRaf = requestAnimationFrame(() => {
+            hoverRaf = 0;
+            const ev = lastMoveEv;
+            lastMoveEv = null;
+            if (!ev || ev.buttons !== 0) return;
+            const hit = hitBadgeAt(ev, el, false);
+            const nextId = hit ? hit.id : null;
+            if (nextId !== _hoveredNodeId) {
+                _hoveredNodeId = nextId;
+                el.style.cursor = hit ? "pointer" : "";
+                app.canvas?.setDirty?.(true, false);
+            }
+        });
+    }, { capture: true, passive: true });
 }
 
 function syncAllNodes20Badges() {
@@ -267,9 +357,18 @@ function syncAllNodes20Badges() {
 }
 
 function scheduleNodes20Sync() {
-    syncAllNodes20Badges();
-    requestAnimationFrame(() => syncAllNodes20Badges());
-    setTimeout(() => syncAllNodes20Badges(), 180);
+    if (!window.LiteGraph?.vueNodesMode) return;
+    if (!_n20Raf) {
+        _n20Raf = requestAnimationFrame(() => {
+            _n20Raf = 0;
+            syncAllNodes20Badges();
+        });
+    }
+    if (_n20Timer) clearTimeout(_n20Timer);
+    _n20Timer = setTimeout(() => {
+        _n20Timer = 0;
+        syncAllNodes20Badges();
+    }, 180);
 }
 
 app.registerExtension({
@@ -343,6 +442,8 @@ app.registerExtension({
             const active = app.canvas?.graph || app.graph || null;
             if (active !== _lastActiveGraph) {
                 _lastActiveGraph = active;
+                _activeBadgeNodes.clear();
+                _hoveredNodeId = null;
                 closeEditor();
             }
             scheduleNodes20Sync();

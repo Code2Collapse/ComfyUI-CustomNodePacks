@@ -86,9 +86,12 @@ function _patchCanvas() {
             if (compatible) {
                 const t = (Date.now() % 800) / 800;          // 0..1 pulse
                 const alpha = 0.5 + 0.5 * Math.sin(t * Math.PI * 2);
+                // PERF: outer soft ring instead of ctx.shadowBlur per slot per frame
+                ctx.lineWidth = 4;
+                ctx.strokeStyle = `rgba(166, 227, 161, ${(alpha * 0.28).toFixed(2)})`;
+                ctx.stroke();
+                ctx.lineWidth = 2;
                 ctx.strokeStyle = `rgba(166, 227, 161, ${alpha.toFixed(2)})`;
-                ctx.shadowColor = "rgba(166, 227, 161, 0.8)";
-                ctx.shadowBlur = 6;
             } else {
                 ctx.strokeStyle = "rgba(243, 139, 168, 0.35)";
             }

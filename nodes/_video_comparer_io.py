@@ -210,19 +210,22 @@ def _try_extract_audio_from_video(path: str) -> tuple[Optional[np.ndarray], int]
             return None, 0
         sr = int(astream.rate or 48000)
         chunks: list[np.ndarray] = []
-        for frame in container.decode(audio=0):
-            a = frame.to_ndarray()
-            if a.ndim == 1:
-                a = a[None, :]
-            n_ch = len(frame.layout.channels) if getattr(frame, "layout", None) is not None else a.shape[0]
-            if getattr(frame.format, "is_packed", False) and a.shape[0] == 1 and n_ch > 1:
-                a = a.reshape(-1, n_ch).T                       # interleaved L R L R ... -> [channels, samples]
-            # audit (c2c_backend_audit _video_comparer_io.py:198-206): the chunks were cast to float32 BEFORE the
-            # integer check, so 16-bit PCM stayed at +-32767 (about +90 dB). Scale each chunk by its own int range.
-            if np.issubdtype(a.dtype, np.integer):
-                a = a.astype(np.float32) / float(np.iinfo(a.dtype).max)
-            chunks.append(a.astype(np.float32))
-        container.close()
+        try:  # L9.525: a Stop inside the decode loop still closes the container
+            for frame in container.decode(audio=0):
+                _ic_check()  # L9.525: Stop button
+                a = frame.to_ndarray()
+                if a.ndim == 1:
+                    a = a[None, :]
+                n_ch = len(frame.layout.channels) if getattr(frame, "layout", None) is not None else a.shape[0]
+                if getattr(frame.format, "is_packed", False) and a.shape[0] == 1 and n_ch > 1:
+                    a = a.reshape(-1, n_ch).T                       # interleaved L R L R ... -> [channels, samples]
+                # audit (c2c_backend_audit _video_comparer_io.py:198-206): the chunks were cast to float32 BEFORE the
+                # integer check, so 16-bit PCM stayed at +-32767 (about +90 dB). Scale each chunk by its own int range.
+                if np.issubdtype(a.dtype, np.integer):
+                    a = a.astype(np.float32) / float(np.iinfo(a.dtype).max)
+                chunks.append(a.astype(np.float32))
+        finally:
+            container.close()
         if not chunks:
             return None, sr
         return np.concatenate(chunks, axis=-1).astype(np.float32), sr
@@ -484,8 +487,10 @@ def _save_alpha_preview_media(images: torch.Tensor, tag: str, fps: float) -> tup
     try:
         encode_alpha_webm(path, (row for _i, row in iter_preview_frames(rgba, chunk=8, size=(nw, nh))),
                           nw, nh, meta["fps"])
-    except Exception as exc:  # noqa: BLE001 - the opaque preview is written instead, and the node says why
-        _remove_quietly(path)
+    except BaseException as exc:  # noqa: BLE001 - the opaque preview is written instead, and the node says why
+        _remove_quietly(path)                       # L9.525: a stopped / failed write leaves no partial preview
+        if not isinstance(exc, Exception):
+            raise                                   # Stop button / KeyboardInterrupt keep their meaning
         return None, f"alpha preview failed ({type(exc).__name__}: {exc})"[:240] + " - shown opaque."
     retire(out_dir, prefix)
     return {**meta, "filename": name, "kind": "video"}, ""
@@ -521,6 +526,7 @@ def write_alpha_proxy(images, fps: float, tag: str) -> tuple[Optional[dict], str
 
     def rows():
         for a in range(0, n, 32):
+            _ic_check()  # L9.525: Stop button
             x = images[a:min(n, a + 32)]
             x = x.detach().float().cpu() if torch.is_tensor(x) else torch.as_tensor(np.asarray(x), dtype=torch.float32)
             x = torch.nan_to_num(x[..., :4], nan=0.0, posinf=1.0, neginf=0.0).clamp(0, 1)
@@ -621,12 +627,14 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
                 container.close()
             retire(out_dir, prefix)
             return {**meta, "filename": name, "kind": "video"}
-        except Exception:  # noqa: BLE001 - no encoder: still show the first frame
+        except BaseException as exc:  # noqa: BLE001 - no encoder: still show the first frame
             if name:
                 try:
                     os.remove(os.path.join(out_dir, name))     # a half-written file must not linger
                 except OSError:
                     pass
+            if not isinstance(exc, Exception):
+                raise                                       # L9.525: Stop button / KeyboardInterrupt keep their meaning
     first = _to_uint8_frames(rgb[:1], 1, PREVIEW_MAX_LONG)[0]
     name = f"{stem}.png"
     Image.fromarray(first).save(os.path.join(out_dir, name), compress_level=1)

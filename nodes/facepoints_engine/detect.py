@@ -17,6 +17,12 @@
 # (config.json): one standard deviation per point, in image px, valid for either coordinate.
 # detect() runs `passes` forwards: the given box first, then the box of the predicted mesh points
 # x SELF_BOX, because the face finder's box is only a start and the output moves with the box.
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import cv2
 import numpy as np
 import torch
@@ -126,6 +132,7 @@ class Detector:
         """detect() for several faces at once (batched): each re-framed on its own previous points."""
         outs = self.forward_many(images_bgr, boxes)
         for _ in range(passes - 1):
+            _ic_check()  # L9.525: Stop button
             outs = self.forward_many(images_bgr, [box_of_points(o["points"][self.mesh]) for o in outs])
         for o, b in zip(outs, boxes, strict=True):
             o["box"] = b
