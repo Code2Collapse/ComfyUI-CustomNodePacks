@@ -349,7 +349,7 @@ register(
 
 # L9.605 Precision Guard (docs/design/L9.605/README.md section 3.1, NEON_CONTRACT section 1). Read once per prompt by
 # the guard's snapshot. C2C_PRECISION=0 (or off) is the kill switch: nothing is installed. "repair" (S4) is opt-in and
-# experimental; the float lanczos is refused by POST /c2c/precision/config until S5 ships.
+# experimental; the float lanczos (S5, lanczosFloat) is opt-in, experimental and changes pixels of existing workflows.
 _PG = ("Colour management",)
 _PG_C = "nodes._precision_guard.config:snapshot"
 register(
@@ -371,7 +371,9 @@ register(
                                            "(predicted from measured costs).", consumer=_PG_C),
     Setting("c2c.precision.lanczosFloat", "boolean", False, "Precision guard: float lanczos resize (experimental)",
             _PG, env="C2C_PRECISION_LANCZOS",
-            tooltip="Replaces core's 8-bit lanczos resize with a float one (not available yet).", consumer=_PG_C),
+            tooltip="Replaces core's 8-bit lanczos resize (Upscale Image lanczos, Flux Kontext scale, Image Stitch ...) "
+                    "with a float one: no 8-bit steps, values above 1 kept; 0-1 images stay in 0-1. Changes the "
+                    "pixels of existing workflows, so it is off by default.", consumer=_PG_C),
     Setting("c2c.precision.ioAdvisor", "boolean", True, "Precision guard: check loaders and savers", _PG,
             tooltip="Flags loaders and savers that read or write fewer bits than the source has.", consumer=_PG_C),
     Setting("c2c.precision.badges", "combo", "warnings", "Precision guard: badges", _PG,

@@ -23,7 +23,11 @@ KILL_ENV = "C2C_PRECISION"
 # H3 + H5 (cache-key salt): without them it stays unavailable (design 2, 11) - see repair_available().
 REPAIR_AVAILABLE = True
 REPAIR_REASON = "Repair needs the executor hooks (prompt, node output, cache key); one is missing in this ComfyUI."
-LANCZOS_AVAILABLE = False
+# S5 ships the float lanczos (lanczos_float.py; EXPERIMENTAL, owner decision D1, default off). It also needs H1 (the
+# per-prompt flag), H5 (cache-key salt of the lanczos callers) and H6 (comfy.utils.lanczos) - see lanczos_available().
+LANCZOS_AVAILABLE = True
+LANCZOS_REASON = "Float lanczos needs the executor hooks (prompt, cache key) and comfy.utils.lanczos(samples, width, " \
+                 "height); one is missing or changed in this ComfyUI."
 # S3: GET /c2c/precision/registry + POST /c2c/precision/classes exist (routes.py)
 CLASSES_AVAILABLE = True
 REGISTRY_AVAILABLE = True
@@ -31,6 +35,8 @@ REGISTRY_AVAILABLE = True
 _LOCK = threading.Lock()
 _REPAIR_HOOKS = [False]          # set by hooks.install(): H1 + H3 + H5 installed
 _REPAIR_MISSING: List[str] = []  # r1 L6: which of H1 / H3 / H5 is missing (named in repairReason)
+_LANCZOS_HOOKS = [False]         # S5: set by hooks.install(): H1 + H5 + H6 installed
+_LANCZOS_MISSING: List[str] = []
 _STAGED: Dict[str, Any] = {}
 _EPOCH = [0]
 
@@ -42,6 +48,23 @@ def killed() -> bool:
 def set_repair_hooks(ok: bool, missing=None) -> None:
     _REPAIR_HOOKS[0] = bool(ok)
     _REPAIR_MISSING[:] = [] if ok else [str(m) for m in (missing or [])]
+
+
+def set_lanczos_hooks(ok: bool, missing=None) -> None:
+    _LANCZOS_HOOKS[0] = bool(ok)
+    _LANCZOS_MISSING[:] = [] if ok else [str(m) for m in (missing or [])]
+
+
+def lanczos_available() -> bool:
+    return bool(LANCZOS_AVAILABLE and _LANCZOS_HOOKS[0] and not killed())
+
+
+def lanczos_reason() -> Optional[str]:
+    if lanczos_available():
+        return None
+    if _LANCZOS_MISSING:
+        return LANCZOS_REASON + " Missing: " + ", ".join(_LANCZOS_MISSING) + "."
+    return LANCZOS_REASON
 
 
 def repair_available() -> bool:
@@ -142,6 +165,7 @@ def snapshot() -> Mapping[str, Any]:
     if eff == "repair" and not repair_available():
         eff = "detect"
     v["effective_mode"] = eff
+    v["lanczosFloat"] = bool(v.get("lanczosFloat")) and lanczos_available()   # S5: off unless H1 + H5 + H6
     v["epoch"] = epoch()
     return MappingProxyType(v)
 
@@ -165,7 +189,7 @@ def stage(body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Tupl
         if k == "mode" and val == "repair" and not repair_available():
             # r2 L-1: the same text as GET /config repairReason (names the missing hook)
             return None, (400, {"error": "repair_unavailable: " + (repair_reason() or REPAIR_REASON), "field": k})
-        if k == "lanczosFloat" and val and not LANCZOS_AVAILABLE:
+        if k == "lanczosFloat" and val and not lanczos_available():
             return None, (400, {"error": "lanczos_float_unavailable", "field": k})
         changed[k] = val
     if not changed:                       # an empty body changes nothing: no new epoch
@@ -187,7 +211,7 @@ def config_body(hooks: Dict[str, bool], installed: bool) -> Dict[str, Any]:
         v["mode"] = "off"
     body = {"version": 1, "installed": bool(installed), "killed": killed(), "hooks": dict(hooks),
             "repairAvailable": repair_available(), "repairReason": repair_reason(),
-            "lanczosFloatAvailable": LANCZOS_AVAILABLE,
+            "lanczosFloatAvailable": lanczos_available(), "lanczosFloatReason": lanczos_reason(),
             # S3 routes (POST /classes, GET /registry) are built: the UI shows "Ignore this node type"
             "classesAvailable": CLASSES_AVAILABLE, "registryAvailable": REGISTRY_AVAILABLE}
     body.update({k: v[k] for k in POSTABLE})

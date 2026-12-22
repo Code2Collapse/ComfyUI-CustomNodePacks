@@ -14,7 +14,13 @@ Bounded in BYTES, not entries: least recently used entries go first, an entry bi
 kept. Budget: env C2C_MATTE_CACHE_MB (default 1024 MB; 0 turns the cache off). Tensors are kept on the CPU (never
 VRAM). The plate fingerprint is SHA-1 over every byte of the plate (1.6 GB/s measured on this machine,
 2026-10-15, 30 x 1080p float32 frames): a sampled hash could miss a small upstream edit and hand back a stale matte.
-Plain runs (picks empty) never touch this module.
+Plain runs (picks empty) never touch the viewer cache above.
+
+L9.587 S6: plain runs keep their PASS-1 (TRACK) result in a second, smaller instance of the same class
+(`get_pass1_cache`): at most PASS1_MAX_ENTRIES entries and C2C_MASKOPS_CACHE_MB (default 1024 MB; 0 turns it off),
+binary masks stored as bool (lossless), a fresh copy handed out on every hit, nothing kept while free RAM is below
+the floor (`ram_ok`), and emptied by the C2C memory guard under RAM pressure and by utils.free_vram(unload_models=True).
+Its plate key is `fast_fingerprint` (BLAKE3 over every byte when the package is installed, else the SHA-1 above).
 """
 from __future__ import annotations
 
@@ -136,13 +142,16 @@ def make_key(*parts: Any) -> Tuple[Hashable, ...]:
 class StageCache:
     """Least-recently-used cache bounded by the bytes of the tensors it holds."""
 
-    def __init__(self, budget: int):
+    def __init__(self, budget: int, max_entries: Optional[int] = None, pass1: bool = False):
         self.budget = int(budget)
         self._data: "OrderedDict[Hashable, Tuple[Any, int]]" = OrderedDict()
         self._bytes = 0
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
+        # L9.587 S6: the pass-1 instance - entry cap, lossless bool packing, a copy per hit, the free-RAM floor
+        self.max_entries = None if max_entries is None else max(1, int(max_entries))
+        self.pass1 = bool(pass1)
 
     @property
     def bytes(self) -> int:
@@ -161,14 +170,21 @@ class StageCache:
                 return None
             self._data.move_to_end(key)
             self.hits += 1
-            return hit[0]
+            value = hit[0]
+        return _unpack(value) if self.pass1 else value
 
     def put(self, key: Hashable, value: Any) -> bool:
         """Keep ``value`` (moved to the CPU). False when it is bigger than the whole budget."""
         if key is None or self.budget <= 0:
             return False
         value = to_cpu(value)
+        if self.pass1:
+            value = _pack(value)
         size = nbytes(value)
+        if self.pass1 and not ram_ok(size):
+            logger.info("[MaskOps] pass-1 cache: free RAM is below the floor - the cache is emptied, nothing kept")
+            self.clear()
+            return False
         if size > self.budget:
             logger.info("[MaskOps] stage result of %.1f MB is bigger than the %.1f MB cache - not kept",
                         size / 2**20, self.budget / 2**20)
@@ -183,7 +199,8 @@ class StageCache:
         return True
 
     def _evict(self) -> None:
-        while self._bytes > self.budget and self._data:
+        while self._data and (self._bytes > self.budget
+                              or (self.max_entries is not None and len(self._data) > self.max_entries)):
             _k, (_v, s) = self._data.popitem(last=False)
             self._bytes -= s
 
@@ -230,3 +247,157 @@ def installed(key: str) -> Tuple[str, ...]:
         return tuple(sorted(list_backend_files(key)))
     except Exception:  # noqa: BLE001
         return ()
+
+
+# ── L9.587 S6: the pass-1 (TRACK) cache of plain runs ───────────────────────────────────────────────────────────
+
+PASS1_ENV = "C2C_MASKOPS_CACHE_MB"
+PASS1_DEFAULT_MB = 1024
+PASS1_MAX_ENTRIES = 2
+#: no entry is stored (and the cache is emptied) while free RAM after the store would be below this floor:
+#: max(RAM_FLOOR_MB, RAM_FLOOR_FRAC x total RAM)
+RAM_FLOOR_MB = 2048
+RAM_FLOOR_FRAC = 0.10
+_MEMGUARD_NAME = "c2c_maskops_pass1_cache"
+
+_PASS1: Optional[StageCache] = None
+
+
+def pass1_budget_bytes() -> int:
+    raw = os.environ.get(PASS1_ENV, "").strip()
+    if not raw:
+        return PASS1_DEFAULT_MB * 1024 * 1024
+    try:
+        mb = float(raw)
+    except ValueError:
+        logger.warning("[MaskOps] %s=%r is not a number - using %d MB", PASS1_ENV, raw, PASS1_DEFAULT_MB)
+        return PASS1_DEFAULT_MB * 1024 * 1024
+    return max(0, int(mb * 1024 * 1024))
+
+
+def _ram() -> Optional[Tuple[int, int]]:
+    """(available, total) bytes of system RAM, or None without psutil."""
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        return int(vm.available), int(vm.total)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ram_floor(total: int) -> int:
+    return max(RAM_FLOOR_MB * 1024 * 1024, int(RAM_FLOOR_FRAC * total))
+
+
+def ram_ok(extra: int = 0) -> bool:
+    """True when ``extra`` more bytes still leave free RAM above the floor (True when RAM cannot be read)."""
+    r = _ram()
+    if r is None:
+        return True
+    avail, total = r
+    return avail - int(extra) >= ram_floor(total)
+
+
+def _guard_loaded() -> bool:
+    """Memory-guard probe: the pass-1 cache holds something AND free RAM is below the floor. A VRAM-only free (a
+    GPU model load with plenty of RAM) keeps the entries, so a pass-2 model load inside the same run (the Protect
+    SAM, ViTMatte) does not throw pass 1 away."""
+    c = _PASS1
+    return c is not None and len(c) > 0 and not ram_ok(0)
+
+
+def release_pass1(reason: str = "") -> None:
+    c = _PASS1
+    if c is not None and len(c):
+        logger.info("[MaskOps] pass-1 cache emptied (%.1f MB)%s", c.bytes / 2**20, f": {reason}" if reason else "")
+        c.clear()
+
+
+def _register_guard() -> None:
+    try:
+        from .._c2c_memguard import register
+        register(_MEMGUARD_NAME, lambda: release_pass1("memory guard: low RAM"), _guard_loaded)
+    except Exception:  # noqa: BLE001 - outside ComfyUI there is no guard
+        pass
+
+
+def get_pass1_cache() -> Optional[StageCache]:
+    """The process-wide pass-1 cache, or None when C2C_MASKOPS_CACHE_MB=0. The budget follows the env on every
+    call; while free RAM is below the floor it is emptied first."""
+    global _PASS1
+    b = pass1_budget_bytes()
+    if b <= 0:
+        if _PASS1 is not None:
+            _PASS1.clear()
+        return None
+    if _PASS1 is None:
+        _PASS1 = StageCache(b, max_entries=PASS1_MAX_ENTRIES, pass1=True)
+        _register_guard()
+    elif _PASS1.budget != b:
+        _PASS1.set_budget(b)
+    if len(_PASS1) and not ram_ok(0):
+        release_pass1("free RAM below the floor")
+    return _PASS1
+
+
+def fast_fingerprint(t: Any) -> str:
+    """Exact content fingerprint like ``fingerprint`` (shape, dtype, every byte), with multi-threaded BLAKE3 when
+    the package is installed (25 GB/s measured vs 1.7 GB/s SHA-1, comfy_env, 30 x 1080p float32)."""
+    try:
+        import blake3
+        import torch
+    except Exception:  # noqa: BLE001
+        return fingerprint(t)
+    if not isinstance(t, torch.Tensor):
+        return fingerprint(t)
+    a = t.detach()
+    if a.device.type != "cpu":
+        a = a.cpu()
+    a = a.contiguous()
+    h = blake3.blake3(max_threads=blake3.blake3.AUTO)
+    h.update(f"{tuple(a.shape)}|{a.dtype}|".encode())
+    if a.numel():
+        h.update(memoryview(a.view(torch.uint8).reshape(-1).numpy()))
+    return "b3:" + h.hexdigest(length=20)
+
+
+_BIN = "__c2c_bin__"
+
+
+def _pack(value: Any) -> Any:
+    """Floating tensors whose every value is 0 or 1 become bool (lossless: torch.equal after _unpack)."""
+    try:
+        import torch
+    except Exception:  # pragma: no cover
+        return value
+    if isinstance(value, torch.Tensor):
+        if value.is_floating_point() and value.numel() and bool(((value == 0) | (value == 1)).all()):
+            return {_BIN: value.bool(), "dtype": value.dtype}
+        return value
+    if isinstance(value, dict):
+        return {k: _pack(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_pack(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_pack(v) for v in value)
+    return value
+
+
+def _unpack(value: Any) -> Any:
+    """A fresh copy: packed masks restored to their dtype, other tensors cloned (a caller's in-place edit never
+    reaches the stored entry), containers rebuilt."""
+    try:
+        import torch
+    except Exception:  # pragma: no cover
+        return value
+    if isinstance(value, torch.Tensor):
+        return value.clone()
+    if isinstance(value, dict):
+        if _BIN in value and len(value) == 2 and "dtype" in value:
+            return value[_BIN].to(value["dtype"])
+        return {k: _unpack(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unpack(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_unpack(v) for v in value)
+    return value

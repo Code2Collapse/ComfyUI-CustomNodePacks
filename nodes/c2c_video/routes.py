@@ -60,6 +60,20 @@ _encode_calls = 0
 _PREVIEW_CHUNK = 8
 _DEFAULT_MAX_FRAMES = 240
 _PREVIEW_MAX_LONG = 640
+# L9.415 item 3: the front end may ask for a preview sized to the node (``preview_w``, long side in px); clamped so one
+# request can neither ask for a 4K proxy nor a uselessly small one. Absent or unreadable = _PREVIEW_MAX_LONG (as before).
+_PREVIEW_W_MIN, _PREVIEW_W_MAX = 256, 1920
+
+
+def _preview_long(params: Mapping[str, Any]) -> int:
+    raw = params.get("preview_w")
+    if raw in (None, ""):
+        return _PREVIEW_MAX_LONG
+    try:
+        v = int(float(raw))
+    except (TypeError, ValueError):
+        return _PREVIEW_MAX_LONG
+    return max(_PREVIEW_W_MIN, min(_PREVIEW_W_MAX, v))
 _MAX_FRAMES_CAP = 2000  # a preview, not an export: bound what one request can decode
 
 
@@ -586,16 +600,17 @@ def _pick_encoder() -> tuple[str, str]:
     raise RouteError(500, "No H.264 or WebM encoder is available to build a preview.")
 
 
-def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int, alpha: bool = False) -> None:
+def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int, alpha: bool = False,
+                    max_long: int = _PREVIEW_MAX_LONG) -> None:
     global _encode_calls
     import av
 
     if alpha:
-        _encode_alpha_preview(loaded, raw, out_path, max_frames)
+        _encode_alpha_preview(loaded, raw, out_path, max_frames, max_long)
         _encode_calls += 1
         return
 
-    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)), max_long)      # L7.116: PAR-correct
     scaled = loaded.scaled(pw, ph)
     n = min(len(scaled), max(1, int(max_frames)))
     capped = scaled.capped(n) if n < len(scaled) else scaled
@@ -637,11 +652,12 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
     _encode_calls += 1
 
 
-def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int) -> None:
+def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: int,
+                          max_long: int = _PREVIEW_MAX_LONG) -> None:
     """L9.404: the RGBA proxy - same size, frames, colour view and BT.709 tags as the RGB one, plus the alpha plane."""
     import av
 
-    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)), max_long)
     scaled = loaded.scaled(pw, ph)
     n = min(len(scaled), max(1, int(max_frames)))
     capped = scaled.capped(n) if n < len(scaled) else scaled
@@ -681,7 +697,8 @@ def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_fr
 def ensure_preview(params: dict[str, Any]) -> str:
     raw, loaded = build_handle_from_params(params)
     max_frames = int(params.get("max_frames", _DEFAULT_MAX_FRAMES))
-    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)))      # L7.116: PAR-correct
+    max_long = _preview_long(params)                                    # L9.415 item 3: node-width preview size
+    pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)), max_long)      # L7.116: PAR-correct
     alpha = _wants_alpha_proxy(loaded, raw)                             # L9.404: keep the alpha plane
     if alpha:
         ext = "webm"
@@ -699,7 +716,7 @@ def ensure_preview(params: dict[str, Any]) -> str:
             return out_path
         tmp = f"{out_path}.{os.getpid()}.tmp.{ext}"
         try:
-            _encode_preview(loaded, raw, tmp, max_frames, alpha=alpha)
+            _encode_preview(loaded, raw, tmp, max_frames, alpha=alpha, max_long=max_long)
             os.replace(tmp, out_path)
         except Exception as exc:
             try:

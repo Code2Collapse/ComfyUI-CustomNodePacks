@@ -579,7 +579,7 @@ def build_preview_from_saved(paths: list[str], spec: FormatSpec) -> dict:
     return {"filename": name, "subfolder": "", "type": "temp"}
 
 
-def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dict) -> dict:
+def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dict, alpha: bool = False) -> dict:
     if spec.browser_playable and saved.get("type") != "external":
         return {
             "filename": saved["filename"],
@@ -587,14 +587,17 @@ def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dic
             "type": saved["type"],
         }
     from .._video_comparer_io import save_preview_media
-    prev = save_preview_media(images, "save_preview", fps)
+    prev = save_preview_media(images, "save_preview", fps, alpha=alpha)    # L9.404: RGBA -> VP9 yuva420p WebM
     if not prev:
         raise SaveVideoError("Could not build H.264 preview for this format.")
-    return {
+    out = {
         "filename": prev["filename"],
         "subfolder": prev["subfolder"],
         "type": prev.get("type", "temp"),
     }
+    if alpha:
+        out.update({k: prev[k] for k in ("alpha", "alpha_note") if k in prev})
+    return out
 
 
 def _encode_av_stream(
@@ -1247,7 +1250,7 @@ def _encode_video(
     if getattr(images, "delivered", None) is not None and (not spec.browser_playable or external):
         preview = build_preview_from_saved(paths, spec)          # streamed: the frames are already gone
     else:
-        preview = build_preview(images, fps, spec, saved_meta)
+        preview = build_preview(images, fps, spec, saved_meta, alpha=alpha_out)
 
     return {
         "paths": paths,

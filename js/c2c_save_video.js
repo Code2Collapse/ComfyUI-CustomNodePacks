@@ -35,7 +35,7 @@ import {
 } from "./c2c_video_player_ui.js";
 import { attachPlayer, holdPlayerWidth, playerButton } from "./c2c_video_player.js";
 import { attachABView, WIPE_SHAPES } from "./_c2c_ab_view.js";
-import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./_c2c_load_trace.js";
+import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./lazy/c2c_load_trace.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 const NODE = "SaveVideoC2C";
@@ -638,8 +638,10 @@ function mountSaveWidget(node) {
         if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
         if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
         setAlphaChecker(ui, Boolean(
-            data?.has_alpha || data?.alpha || data?.channels === "RGBA"
+            data?.has_alpha || data?.alpha || /^rgba$/i.test(data?.channels || "")
+            || /yuva|rgba|bgra|argb|abgr|gbra/i.test(data?.pix_fmt || "")
             || /\.webm(\?|$)/i.test(data?.preview?.filename || "")
+            || /\.webm(\?|$)/i.test(data?.source_preview?.filename || "")
             || /\.webm(\?|$)/i.test(data?.saved?.filename || "")
         ));
         renderChips(ui.info, data);
@@ -921,17 +923,33 @@ if (!globalThis.__c2cSaveVideoExt) {
                 return r;
             };
             // N2: in fe 1.61+ Classic, switching back to a cached workflow tab reuses the node without
-            // onConfigure, and ComfyNode._arrangeWidgets <- arrange <- drawNode can overshoot computeSize()
-            // by ~271px on the first draw. Clamp spurious arrange-only jumps while preserving manual resizes.
+            // onConfigure, and ComfyNode._arrangeWidgets <- arrange <- drawNode can overshoot by ~271px
+            // on the first paint (while DOM widgets are still reattaching, computeSize() momentarily
+            // spikes too, then settles back to 593 next frame). Clamp both immediate and post-paint
+            // arrange-only jumps while preserving real growth and manual user resizes.
             const origArrange = nodeType.prototype.arrange;
             if (typeof origArrange === "function") {
                 nodeType.prototype.arrange = function (...args) {
                     const prevH = this.size?.[1] || 0;
                     const r = origArrange.apply(this, args);
                     if (!window.LiteGraph?.vueNodesMode && this.size) {
+                        const grownH = this.size[1];
                         const sz = this.computeSize?.();
-                        if (sz && this.size[1] > sz[1] + 24 && prevH > 0 && prevH <= sz[1] + 24) {
+                        if (sz && grownH > sz[1] + 24 && prevH > 0 && prevH <= sz[1] + 24) {
                             this.size[1] = sz[1];
+                        } else if (prevH > 0 && grownH > prevH + 24) {
+                            const node = this;
+                            const heal = () => {
+                                if (!node.graph || window.LiteGraph?.vueNodesMode || !node.size) return;
+                                if (Math.round(node.size[1]) !== Math.round(grownH)) return;
+                                const settled = node.computeSize?.();
+                                if (settled && grownH > settled[1] + 24 && prevH <= settled[1] + 24) {
+                                    node.size[1] = settled[1];
+                                    node.setDirtyCanvas?.(true, true);
+                                }
+                            };
+                            requestAnimationFrame(heal);
+                            setTimeout(heal, 80);
                         }
                     }
                     return r;
