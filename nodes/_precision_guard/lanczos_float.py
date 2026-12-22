@@ -14,10 +14,16 @@ Rules (design 2.4):
   elementwise tap loop keeps full fp32 precision;
 * small / thin items (per-item work of an axis <= SMALL_MAX, round 4): one dense (tiny matrix) or sparse-CSR matmul
   per axis and item, the whole call on ONE intra-op thread (restored after). Measured cost, 24-thread CPU, warm,
-  IMAGE layout: RGB 8x8 .. 300x400 and 1 x 3840 -> 1 x 7680 / 3840 x 1 -> 7680 x 1 at 0.2-1.2x core; RGBA thin and
-  >= 128 px at 0.9-1.2x. MEASURED EXCEPTION: a tiny LA / RGBA item (8x8 .. 64x64, 7 x 1000) is 1.2-2.3x core
+  IMAGE layout: RGB 8x8 .. 300x400 and 1 x 3840 -> 1 x 7680 / 3840 x 1 -> 7680 x 1 at 0.2-1.2x core. MEASURED
+  EXCEPTION: a tiny LA / RGBA item (8x8 .. 64x64, 7 x 1000) is 1.2-2.3x core
   (0.25-0.7 ms against 0.11-0.53 ms): the alpha path is ~20 torch ops of ~5-10 us each, a fixed cost PIL does not
   pay. Design 2.4 records this exception;
+* finite LA / RGBA (round 5): one buffer (straight colour, alpha, premultiplied colour) filled by ONE copy of the
+  channels-last input and resized once; the result is written back over the straight / alpha planes (no ``cat``, no
+  strided elementwise op). Round 4 measured medium RGBA / LA downscales (448 .. 768 px, x0.25 .. x0.75) at
+  1.4-2.2x core; round 5 measured (warm, IMAGE layout, interleaved, median) 128 .. 2048 px RGBA / LA downscales and
+  upscales at 0.5-1.25x and 8K RGBA below core (``docs/evidence/L9.605/S5/round5/``). Output = round 4 within
+  2.4e-7 (float rounding of the matmul layout; VERSION 5);
 * SDR input (every value of a batch ITEM in [-SDR_TOL, 1 + SDR_TOL], i.e. float noise of upstream nodes allowed;
   NaN pixels are ignored for this test) -> that item clamped to [0, 1] (NaN stays NaN); HDR items are kept
   unclamped; fp16 / bf16 output saturates at the dtype maximum (lanczos overshoot never becomes inf);
@@ -51,7 +57,7 @@ import torch
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
-VERSION = 4                       # part of the H5 cache-key salt; bump when the float output changes (4 = round 4)
+VERSION = 5                       # part of the H5 cache-key salt; bump when the float output changes (5 = round 5)
 SUPPORT = 3.0                     # Lanczos-3
 ACTIVE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_lanczos", default=False)
 # set by H2 per executing node: True only for a registry lanczos caller (the nodes H5 salts). The float path needs
@@ -342,8 +348,49 @@ def lanczos_float(samples: torch.Tensor, width: int, height: int) -> Optional[to
         return _run(samples, x.contiguous(), width, height)
 
 
+def _alpha_finite(x: torch.Tensor, width: int, height: int):
+    """Finite LA / RGBA fast path (round 5): the same arithmetic as the general alpha path, laid out so a medium
+    image pays no strided elementwise op, no ``cat`` and no output copy. ``x`` = [B, nc + 1, H, W] (colour, alpha)
+    in any memory layout; returns None when it is not finite. ONE buffer [B, 2 nc + 1, H, W] = (straight colour, alpha, premultiplied colour): the
+    channels-last IMAGE is copied into its first nc + 1 planes (the only copy of the input), the premultiplied colour
+    is written into the last nc planes, the buffer is resized once, and the unpremultiplied colour and clamped alpha
+    are written back over the straight colour / alpha planes after the straight range was read. Round 4 measured
+    1.4-2.2x core at 448..768 px RGBA / LA downscales; ~2/3 of it was strided copies, ``cat`` and reductions over a
+    strided slice, the resize itself ~1.6 ms. Returns (y [B, nc + 1, h, w], lo, hi) with the per-item host bounds of
+    ``x``."""
+    B, nc = x.shape[0], x.shape[1] - 1
+    buf = torch.empty(B, 2 * nc + 1, *x.shape[-2:], dtype=x.dtype, device=x.device)
+    buf[:, :nc + 1].copy_(x)
+    lol, hil = _bounds(buf[:, :nc + 1])
+    if not (all(math.isfinite(v) for v in lol) and all(math.isfinite(v) for v in hil)):
+        return None
+    alo, ahi = _bounds(buf[:, nc:nc + 1])
+    torch.mul(buf[:, :nc], buf[:, nc:nc + 1], out=buf[:, nc + 1:])
+    y = resize_float(buf, width, height, True)
+    straight, ya = y[:, :nc], y[:, nc:nc + 1]
+    ya.copy_(_clamp_items(ya, alo, ahi))               # coverage: rings back into [0, 1] (or the input alpha range)
+    sf = straight.reshape(B, nc, -1) if straight.is_contiguous() else straight.contiguous().view(B, nc, -1)
+    blo, bhi = sf.amin(dim=-1)[..., None, None], sf.amax(dim=-1)[..., None, None]
+    ok = ya > ALPHA_EPS
+    col = y[:, nc + 1:] / torch.where(ok, ya, 1.0)
+    if not bool(ok.all()):
+        col = torch.where(ok, col, straight)
+    torch.clamp(col, blo, bhi, out=straight)          # bounded by the straight resize's range, as round 4
+    out = y[:, :nc + 1]
+    if B > 1:
+        out = out.contiguous()                         # a batch: the colour + alpha planes are not adjacent
+    elif y.numel() >= (1 << 22):
+        out = out.clone()                              # a big view would keep the premultiplied planes alive
+    return out, lol, hil
+
+
 def _run(samples: torch.Tensor, x: torch.Tensor, width: int, height: int) -> torch.Tensor:
     """The float path proper (``x`` = ``samples`` in the compute dtype, mask squeezed)."""
+    if x.ndim == 4 and x.shape[1] in (2, 4):
+        fast = _alpha_finite(x, width, height)        # None: not finite, the general path below handles it
+        if fast is not None:
+            y, lol, hil = fast
+            return _finish(samples, y, [lv >= -SDR_TOL and hv <= 1 + SDR_TOL for lv, hv in zip(lol, hil)])
     # per-item bounds: one amin + one amax, read on the host once (round 4: the small-image cost is the NUMBER of
     # ops, ~5-10 us each); NaN-free bounds when the input is not finite (one NaN pixel keeps the SDR clamp)
     lol, hil = _bounds(x)
@@ -384,6 +431,11 @@ def _run(samples: torch.Tensor, x: torch.Tensor, width: int, height: int) -> tor
         y = torch.cat([col, ya], dim=1)
     else:
         y = resize_float(x, width, height, True if finite else None)
+    return _finish(samples, y, sdr)
+
+
+def _finish(samples: torch.Tensor, y: torch.Tensor, sdr) -> torch.Tensor:
+    """Per-item SDR clamp, fp16 / bf16 saturation and the cast back to the caller's dtype / device."""
     if y.untyped_storage().data_ptr() == samples.untyped_storage().data_ptr():
         y = y.clone()                                  # unchanged size: never clamp the caller's tensor in place
     if all(sdr):
