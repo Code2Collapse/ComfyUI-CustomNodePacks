@@ -3322,6 +3322,7 @@ class MaskOpsMEC:
                 _s1 = _s2 = _k1 = _k2 = None
                 _n_reasons, _n_trail = len(_auto_route_reasons), len(_cascade_trail)
                 _n_notes = len(_mask_notes)
+                _n_w2 = len((getattr(self, "_w2", None) or {}).get("notes") or [])   # L9.587 S6: wave-2 notes of pass 1
                 if seg_cls is None and seg_key == "none" and external_mask is not None:
                     # Direct pre-tracked external mask bypass (cotracker3_patch / sapiens_direct)
                     mask_t = _fit_mask(to_mask(external_mask), (H, W), "external_mask").float().clamp(0, 1)
@@ -3856,6 +3857,7 @@ class MaskOpsMEC:
                             "model_free": _model_free.get("segmenter"),
                             # L9.587 S6: the rest this stage writes for info (a hit gives the same info)
                             "text_grounding": dict(_text_grounding), "mask_notes": list(_mask_notes[_n_notes:]),
+                            "w2_notes": list(((getattr(self, "_w2", None) or {}).get("notes") or [])[_n_w2:]),
                             "xcheck_report": getattr(self, "_xcheck_report", None)})
                     # Honor offload != "none": free segmenter weights before loading the matte stage
                     if str(offload or "none").lower() != "none":
@@ -3878,6 +3880,8 @@ class MaskOpsMEC:
                     if _s1.get("text_grounding"):
                         _text_grounding = dict(_s1["text_grounding"])
                     _mask_notes.extend(_s1.get("mask_notes") or [])
+                    if _s1.get("w2_notes") and isinstance(getattr(self, "_w2", None), dict):
+                        self._w2.setdefault("notes", []).extend(_s1["w2_notes"])
                     if _s1.get("xcheck_report") is not None:
                         self._xcheck_report = _s1["xcheck_report"]
                     _live.set_cache_hit(True)                    # L9.587 S6: the HUD's cache_hit
