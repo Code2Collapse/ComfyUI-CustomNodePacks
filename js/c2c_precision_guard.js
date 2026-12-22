@@ -311,7 +311,10 @@ function tooltipFor(ev, node) {
     const parts = [ev.message || ""];
     if (ev.rescue) {
         const env = ev.rescue.envelope_check ? `, check: ${ev.rescue.envelope_check}` : "";
-        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${ev.rescue.cost_x ?? "?"}×${env})`);
+        const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x ?? "?";
+        const meas = ev.rescue.cost_x_measured != null ? `, measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
+        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${gateX}×${meas}${env})`);
+        if (ev.rescue.cost_note) parts.push(`⚠ ${ev.rescue.cost_note}`);
     }
     if (ev.source?.kind === "unknown") parts.push("source depth unknown");
     const ov = node?.properties?.c2c_precision;
@@ -547,7 +550,9 @@ function openPopover(ev, node, clientX, clientY) {
     if (ev.rescue) {
         const sp = document.createElement("span");
         const env = ev.rescue.envelope_check ? ` · ${ev.rescue.envelope_check}` : "";
-        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${ev.rescue.cost_x}×${env})`;
+        const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x;
+        const meas = ev.rescue.cost_x_measured != null ? ` · measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
+        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${gateX}×${meas}${env})`;
         meta.appendChild(sp);
     }
     const ov = node?.properties?.c2c_precision;
@@ -555,6 +560,12 @@ function openPopover(ev, node, clientX, clientY) {
         const sp = document.createElement("span"); sp.textContent = `override: ${ov}`; meta.appendChild(sp);
     }
     if (meta.childElementCount) pop.appendChild(meta);
+    if (ev.rescue?.cost_note) {
+        const cn = document.createElement("div");
+        cn.style.cssText = "margin:4px 0 6px;padding:4px 7px;border-radius:5px;border:1px solid rgba(245,194,107,.55);background:rgba(245,194,107,.12);color:#ffdca0;font-size:11px;line-height:1.35";
+        cn.textContent = ev.rescue.cost_note;
+        pop.appendChild(cn);
+    }
 
     // 2. Why it was not fixed
     if (ev.reason) {

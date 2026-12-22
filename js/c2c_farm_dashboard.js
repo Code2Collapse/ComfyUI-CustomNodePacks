@@ -44,6 +44,8 @@ const CSS = `
 .c2c-farm-status-complete { color:var(--c2c-okBright); } .c2c-farm-status-failed { color:var(--c2c-danger); }
 .c2c-farm-status-running { color:var(--c2c-blue); } .c2c-farm-status-queued, .c2c-farm-status-paused { color:var(--c2c-warn); }
 .c2c-farm-status-cancelled { color:var(--c2c-dim); }
+.c2c-farm-sla-breach { display:inline-block; margin-left:6px; padding:1px 5px; border-radius:4px;
+  font:700 9.5px/1.2 ui-monospace,monospace; background:rgba(255,42,85,.2); border:1px solid #ff2a55; color:#ff9ab0; }
 .c2c-farm-empty { opacity:0.6; padding:14px; text-align:center; }
 `;
 
@@ -87,15 +89,20 @@ function fmtDur(s) {
     return s >= 3600 ? `${(s / 3600).toFixed(1)}h` : s >= 60 ? `${(s / 60).toFixed(1)}m` : `${s}s`;
 }
 
+function hasSlaBreach(j) {
+    return Boolean(j?.sla_breached || j?.sla_breach || j?.telemetry?.sla_breached || /\bsla\b.*(breach|timeout|exceed)/i.test(String(j?.error || "")));
+}
+
 // ── job card (live + admin views) ───────────────────────────────────
 function jobCard(j, { withPreview } = {}) {
     const card = document.createElement("div");
     card.className = "c2c-farm-card";
     const pct = j.progress != null ? Math.round(j.progress * 100) : null;
+    const slaTag = hasSlaBreach(j) ? `<span class="c2c-farm-sla-breach">SLA BREACH</span>` : "";
     card.innerHTML = `
       <div class="top">
         <b>${esc(j.job_id)}</b>
-        <span class="c2c-farm-status-${esc(j.status)}">${esc(j.status)}</span>
+        <span><span class="c2c-farm-status-${esc(j.status)}">${esc(j.status)}</span>${slaTag}</span>
       </div>
       <div class="meta">${esc(j.user)} · ${esc(j.project_name || "no project")} ·
         ${esc(j.backend_name)} · ${esc(j.compute_profile)} · prio ${j.priority}</div>
@@ -208,10 +215,11 @@ async function renderHistory(body) {
     const tb = table.createTBody();
     for (const r of rows) {
         const tr = tb.insertRow();
+        const slaTag = hasSlaBreach(r) ? `<span class="c2c-farm-sla-breach">SLA</span>` : "";
         tr.innerHTML = `
           <td>${esc(r.job_id)}</td><td>${esc(r.user)}</td><td>${esc(r.project_name)}</td>
           <td>${esc(r.backend_name)}</td><td>${r.priority}</td>
-          <td class="c2c-farm-status-${esc(r.status)}">${esc(r.status)}</td>
+          <td class="c2c-farm-status-${esc(r.status)}">${esc(r.status)}${slaTag}</td>
           <td>${fmtTime(r.submitted_at)}</td><td>${fmtDur(r.duration_seconds)}</td>`;
     }
     body.appendChild(table);
@@ -344,6 +352,39 @@ if (!(app.extensions || []).some((e) => e?.name === "C2C.FarmDashboard")) app.re
     // lifecycle — the draw hook must not depend on setup-time state.
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData?.name !== "C2C_Submit") return;
+        const onCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+            const r = onCreated ? onCreated.apply(this, arguments) : undefined;
+            const whW = (this.widgets || []).find((w) => w?.name === "failure_webhook_id");
+            if (whW && !(this.widgets || []).some((w) => w?.name === "Pick failure webhook…")) {
+                const btn = this.addWidget("button", "Pick failure webhook…", null, async (_v, _c, node, _pos, ev) => {
+                    try {
+                        const data = await jget("/c2c/webhook/outbound/list");
+                        const list = Array.isArray(data) ? data : (data?.webhooks || data?.endpoints || []);
+                        const items = [
+                            { content: "(none — clear)", callback: () => { whW.value = ""; whW.callback?.(""); node.setDirtyCanvas?.(true, true); } },
+                            ...list.map((ep) => ({
+                                content: `${ep.id || ep.name || "?"}${ep.url ? ` — ${String(ep.url).slice(0, 36)}` : ""}`,
+                                callback: () => {
+                                    const id = String(ep.id || ep.name || "");
+                                    whW.value = id;
+                                    whW.callback?.(id);
+                                    node.setDirtyCanvas?.(true, true);
+                                },
+                            })),
+                        ];
+                        if (list.length === 0) items.push({ content: "(no outbound webhooks configured)", disabled: true });
+                        if (window.LiteGraph?.ContextMenu) {
+                            new window.LiteGraph.ContextMenu(items, { event: ev || window.event });
+                        }
+                    } catch (err) {
+                        toast(`Webhook list failed: ${err.message}`, "error");
+                    }
+                });
+                if (btn) btn.serialize = false;
+            }
+            return r;
+        };
         const onDraw = nodeType.prototype.onDrawForeground;
         nodeType.prototype.onDrawForeground = function (ctx) {
             const r = onDraw ? onDraw.apply(this, arguments) : undefined;
