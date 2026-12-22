@@ -1006,6 +1006,7 @@ async function hydrateFromLast() {
         const r = await api.fetchApi(`/c2c/precision/last${qs}`);
         if (!r.ok) return; // 404 before first run / different workflow, or 403 remote — ignore cleanly
         const data = await r.json();
+        if (!data || data.last === null) return; // Contract v1.3.2: 200 {"last": null} means no run yet
         if (wfId && data?.workflow_id && String(data.workflow_id) !== String(wfId)) return;
         for (const rec of data?.records || []) recordEvent(rec, app.graph);
         app.graph?.setDirtyCanvas?.(true, true);
@@ -1014,6 +1015,32 @@ async function hydrateFromLast() {
 }
 
 // ── Extension Registration (including native getNodeMenuItems hook) ──────────────────────────
+
+// Register API listeners eagerly at module evaluation (before WebSocket boot events) so ComfyUI's
+// api.js never logs "Unknown message type c2c.precision.config" during early startup (L9.02).
+let _wsListenersBound = false;
+function bindWsListenersOnce() {
+    if (_wsListenersBound) return;
+    _wsListenersBound = true;
+    try {
+        api.addEventListener("c2c.precision.node", (e) => {
+            const ev = e?.detail;
+            const dispKey = recordEvent(ev);
+            if (!dispKey) return;
+            if (ev?.late && _popover) closePopover();
+            app.graph?.setDirtyCanvas?.(true, true);
+            syncSingleNode20Badge(dispKey);
+        });
+        api.addEventListener("c2c.precision.summary", () => {
+            app.graph?.setDirtyCanvas?.(true, true);
+            syncAllNodes20Badges();
+        });
+        api.addEventListener("c2c.precision.config", (e) => {
+            if (e?.detail) applyConfigSnapshot(e.detail, true);
+        });
+    } catch (_e) { /* api may not be ready in unit-test shims */ }
+}
+bindWsListenersOnce();
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
@@ -1036,7 +1063,7 @@ app.registerExtension({
             defaultValue: "balanced",
             options: ["fast", "balanced", "max"],
             category: ["C2C", "Colour management", "Precision guard: repair quality"],
-            tooltip: "How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+            tooltip: "How hard repair works (experimental, up to ~9x on GPU): fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
             onChange: (v, prev) => handleSettingChange("c2c.precision.repairLevel", v, prev),
         },
         {
@@ -1055,7 +1082,7 @@ app.registerExtension({
             defaultValue: 6,
             attrs: { min: 1, max: 32, step: 1 },
             category: ["C2C", "Colour management", "Precision guard: max run-time multiplier"],
-            tooltip: "Repair is skipped when it would make a node slower than this many times (predicted from measured costs).",
+            tooltip: "Repair (experimental, up to ~9x on GPU) is skipped when it would make a node slower than this many times (predicted from measured costs).",
             onChange: (v, prev) => handleSettingChange("c2c.precision.maxCostX", v, prev),
         },
         {
@@ -1064,7 +1091,7 @@ app.registerExtension({
             type: "boolean",
             defaultValue: false,
             category: ["C2C", "Colour management", "Precision guard: float lanczos"],
-            tooltip: "Replaces core's 8-bit lanczos resize with a float one (not available yet).",
+            tooltip: "Replaces core's 8-bit lanczos resize with a 32-bit float one (experimental).",
             onChange: (v, prev) => handleSettingChange("c2c.precision.lanczosFloat", v, prev),
         },
         {
@@ -1116,25 +1143,7 @@ app.registerExtension({
 
     async setup() {
         _badgesPref = String(getSetting("c2c.precision.badges", "warnings"));
-
-        // Register API listeners BEFORE awaiting network calls so boot events are never dropped (#12)
-        api.addEventListener("c2c.precision.node", (e) => {
-            const ev = e?.detail;
-            const dispKey = recordEvent(ev);
-            if (!dispKey) return;
-            if (ev?.late && _popover) closePopover();
-            app.graph?.setDirtyCanvas?.(true, true);
-            syncSingleNode20Badge(dispKey);
-        });
-
-        api.addEventListener("c2c.precision.summary", () => {
-            app.graph?.setDirtyCanvas?.(true, true);
-            syncAllNodes20Badges();
-        });
-
-        api.addEventListener("c2c.precision.config", (e) => {
-            if (e?.detail) applyConfigSnapshot(e.detail, true);
-        });
+        bindWsListenersOnce();
 
         patchLiteGraphDraw();
         hookSettingsChanges();
