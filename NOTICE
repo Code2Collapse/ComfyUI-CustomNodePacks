@@ -90,8 +90,8 @@ NOT shipped; only the ported code listed below is part of this pack):
   * ComfyUI_LayerStyle (layer effects port)
       Author:   chflame163
       Source:   https://github.com/chflame163/ComfyUI_LayerStyle
-      License:  MIT (declared in the upstream pyproject.toml and README;
-                the clone under third_party/ ships no LICENSE file).
+      License:  MIT (GitHub licence API and the upstream LICENSE file, checked
+                2026-12-22; copy in THIRD_PARTY_LICENSES/ComfyUI_LayerStyle-LICENSE.txt).
       Usage:    nodes/layer_effects/ is a PORT, not a clean-room rewrite.
                 The eight MEC/LayerEffects nodes carry the feature union of
                 upstream's V1/V2/V3 variants of drop_shadow, inner_shadow,
@@ -128,6 +128,18 @@ NOT shipped; only the ported code listed below is part of this pack):
                 Segformer nodes and RemBgUltra need model weights.
                 Front-ends in js/c2c_mask_toolkit.js and the shared
                 js/_c2c_fx_controls.js are original work.
+
+                Third, nodes/_vendored_resize.py: tensor2pil, pil2tensor,
+                image2mask, num_round_up_to_multiple and fit_resize_image are
+                copied from py/imagefunc.py, and compute_target_size follows
+                ImageScaleByAspectRatioV2 (py/image_scale_by_aspect_ratio_v2.py);
+                used by nodes/control_forge.py.
+
+                _vendored_resize.py, layer_effects/_ops.py, mask_toolkit/_ops.py
+                and mask_toolkit/nodes.py (and layer_effects/nodes.py,
+                _blend.py) carry a '# PORTED FROM:' line 1. The
+                precision guard (nodes/_precision_guard/) only NAMES and CALLS
+                installed LayerStyle nodes; it contains no LayerStyle code.
 
   * Virtuoso Pack (blend-mode table, via ComfyUI_LayerStyle)
       Author:   Chris Freilich
