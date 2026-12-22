@@ -428,12 +428,13 @@ class SaveVideoC2C:
         fingerprint = _fingerprint(settings, images if stream_info is None else None, latent)
         common = {"handles": trim_rep, "fingerprint": fingerprint, "write_mode": write_mode, "frames_total": n_full}
         if str(write_mode) == "preview first" and str(write_token or "") != fingerprint:
-            from .c2c_video.save_encode import write_proxy
             guard = _SanityGuard.make(guard_mode, spec, cs_in, cs_out, cm_plan, channels)
+            want_alpha = _alpha_proxy_wanted(images, spec, channels)    # L9.404: what Write file will write
             if guard is not None:                     # L9.579: the player shows the fault before Write file
                 images = guard.check(images)
+            alpha_note = ""
             try:
-                proxy = write_proxy(images, eff_fps, "save_preview_first")
+                proxy, alpha_note = _write_save_proxy(images, eff_fps, "save_preview_first", want_alpha)
             except BaseException:
                 if stream_info is not None:           # L9.584: a refused streamed preview stops its decode too
                     images.close()
@@ -454,6 +455,10 @@ class SaveVideoC2C:
             if guard is not None:
                 ui_prev["warnings"] = ui_prev["warnings"] + guard.messages()
                 ui_prev["sanity"] = guard.report()
+            if want_alpha:                            # L9.404: only for RGBA frames (RGB: the same fields as before)
+                ui_prev["alpha"] = bool(proxy and proxy.get("alpha"))
+                if alpha_note:
+                    ui_prev["warnings"] = ui_prev["warnings"] + [alpha_note]
             return {"ui": {"c2c_save_video": [ui_prev]}, "result": ("", last)}
         source_images = images       # L9.584: the source proxy is written once the guard has passed (see below)
         images, audio, range_note, (r_in, r_out) = HIO.export_range(images, audio, int(range_in), int(range_out),
@@ -500,9 +505,10 @@ class SaveVideoC2C:
         # L9.584: the A/B source proxy of the arriving frames, written only after the guard passed: a refused save
         # (or any refusal above) writes none and so retires none - the node's 2 newest proxies stay (was: 1).
         source_proxy = None
+        source_alpha_note = ""
         if stream_info is None and not _proxy_off():         # a streamed save's frames are read once: no proxy
-            from .c2c_video.save_encode import write_proxy
-            source_proxy = write_proxy(source_images, eff_fps, "save_source")
+            source_proxy, source_alpha_note = _write_save_proxy(          # L9.404: RGBA frames keep their alpha
+                source_images, eff_fps, "save_source", _alpha_proxy_wanted(source_images, spec, channels))
         source_images = None
 
         _, h, w, _ = images.shape
@@ -692,7 +698,8 @@ class SaveVideoC2C:
             "colorspace": result["colorspace"],
             "alpha": result["alpha"],
             "preview": result["preview"],
-            "warnings": link_warn + list(result.get("warnings") or []) + pp_warn,
+            "warnings": link_warn + list(result.get("warnings") or []) + pp_warn
+            + _alpha_notes(result, source_alpha_note),
             "link": link_report,
             "name_from": name_note,
             "review": review,
@@ -939,6 +946,38 @@ def _apply_pixel_aspect(images, carry: dict | None, video_info: Any, mode: Any, 
 def _proxy_off() -> bool:
     from .c2c_video.save_encode import proxy_disabled
     return proxy_disabled()
+
+
+def _alpha_proxy_wanted(images, spec, channels) -> bool:
+    """L9.404: the preview / A-B source proxy keeps alpha exactly when the written file will (the encoder's own rule,
+    SE.frames_carry_alpha + the format's support). Tensors only: a streamed (VAE-decoded) save has no alpha."""
+    try:
+        return (torch.is_tensor(images) and int(images.shape[-1]) >= 4 and bool(spec.supports_alpha)
+                and SE.frames_carry_alpha(images, str(channels or "auto")))
+    except Exception:  # noqa: BLE001 - never fail a save over its preview
+        return False
+
+
+def _write_save_proxy(images, fps: float, tag: str, alpha: bool) -> tuple[dict | None, str]:
+    """write_proxy (H.264, unchanged) - or, for frames with alpha, the VP9 yuva420p WebM twin. A missing alpha encoder
+    or a failed alpha write falls back to the H.264 proxy and returns the reason (shown in the node's warnings)."""
+    from .c2c_video.save_encode import write_proxy
+    note = ""
+    if alpha:
+        from ._video_comparer_io import write_alpha_proxy
+        proxy, note = write_alpha_proxy(images, fps, tag)
+        if proxy is not None:
+            return proxy, ""
+    return write_proxy(images, fps, tag), note
+
+
+def _alpha_notes(result: dict, source_note: str) -> list[str]:
+    """L9.404: why a preview of alpha frames is opaque (empty for RGB saves: their warnings are unchanged)."""
+    notes = [source_note] if source_note else []
+    prev = result.get("preview") if isinstance(result, dict) else None
+    if isinstance(prev, dict) and prev.get("alpha_note") and prev["alpha_note"] not in notes:
+        notes.append(prev["alpha_note"])
+    return notes
 
 
 def _fingerprint(settings: dict, images, latent) -> str:
