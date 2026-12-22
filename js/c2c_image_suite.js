@@ -26,7 +26,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { ensureStyles } from "./c2c_ui/theme.js";
 
-const STYLE_ID = "c2c-image-suite-v2";
+const STYLE_ID = "c2c-image-suite-v3";
 
 function ensureSuiteStyles() {
     ensureStyles();
@@ -34,92 +34,107 @@ function ensureSuiteStyles() {
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-is{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:6px;padding:6px;
-  border-radius:8px;background:#08070f;border:1px solid #261e3d;color:#ece7f8;
-  font:11.5px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden;user-select:none}
+.c2c-is{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:2px 2px 4px;
+  background:transparent;border:none;color:#ece7f8;
+  font:11.5px/1.35 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
+.c2c-is--fill{height:100%;overflow:hidden}
 .c2c-is *{box-sizing:border-box}
-.c2c-is__row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.c2c-is__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:none}
 .c2c-is__row--nowrap{flex-wrap:nowrap}
-.c2c-is__cap{font:700 9.5px/1 system-ui,sans-serif;letter-spacing:.11em;text-transform:uppercase;
-  color:#7e70a3;margin-top:1px}
-.c2c-is__btn{height:24px;padding:0 8px;border-radius:5px;border:1px solid #302552;
-  background:#130f22;color:#d6ccf2;font:600 10.5px/1 system-ui,sans-serif;cursor:pointer;
+.c2c-is__cap{font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
+  color:#8478a8;padding:0 2px}
+.c2c-is__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid transparent;
+  background:rgba(22,17,38,.88);color:#d8cff4;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
   transition:border-color .12s,background .12s,color .12s}
-.c2c-is__btn:hover{border-color:#9b5cff;background:#1e1638;color:#fff}
-.c2c-is__btn--primary{border-color:#9b5cff;background:rgba(155,92,255,.24);color:#f3eaff}
-.c2c-is__btn--primary:hover{background:rgba(155,92,255,.40);color:#fff}
-.c2c-is__btn--danger{border-color:rgba(255,42,85,.5);background:rgba(255,42,85,.14);color:#ff7b96}
-.c2c-is__btn--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.28);color:#fff}
-.c2c-is__btn.is-on{border-color:#a855f7;background:#9b5cff;color:#090512;font-weight:700}
-.c2c-is__seg{display:flex;gap:2px;padding:2px;border-radius:6px;background:#0e0b19;
-  border:1px solid #261e3d;flex:1 1 auto;min-width:0}
-.c2c-is__seg button{flex:1 1 0;min-width:0;height:21px;padding:0 5px;border:none;border-radius:4px;
-  background:transparent;color:#9d92bf;font:600 10px/1 system-ui,sans-serif;cursor:pointer;
+.c2c-is__btn:hover{border-color:rgba(155,92,255,.62);background:rgba(36,26,64,.95);color:#fff}
+.c2c-is__btn--primary{border-color:rgba(155,92,255,.45);background:rgba(155,92,255,.2);color:#f3eaff}
+.c2c-is__btn--primary:hover{border-color:#a855f7;background:rgba(155,92,255,.36);color:#fff}
+.c2c-is__btn--danger{border-color:rgba(255,42,85,.42);background:rgba(255,42,85,.12);color:#ff7b96}
+.c2c-is__btn--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.26);color:#fff}
+.c2c-is__btn.is-on{border-color:#a855f7;background:#9b5cff;color:#080510;font-weight:700}
+.c2c-is__seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;border-radius:6px;
+  background:rgba(14,11,24,.92);border:1px solid rgba(155,92,255,.14);flex:1 1 auto;min-width:0}
+.c2c-is__seg button{min-width:0;height:21px;padding:0 5px;border:none;border-radius:4px;
+  background:transparent;color:#9d92bf;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
 .c2c-is__seg button:hover{color:#fff;background:rgba(155,92,255,.15)}
-.c2c-is__seg button.is-on{background:#9b5cff;color:#090512;font-weight:700}
-.c2c-is__chips{display:flex;flex-wrap:wrap;gap:4px}
-.c2c-is__chip{height:20px;padding:0 7px;border-radius:5px;border:1px solid #2b2245;
-  background:#110d1e;color:#afa4cf;font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
-  cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:all .12s}
-.c2c-is__chip:hover{border-color:#9b5cff;color:#fff;background:#1d1536}
-.c2c-is__chip.is-on{border-color:#a855f7;background:rgba(155,92,255,.28);color:#f3eaff;
-  box-shadow:0 0 8px rgba(155,92,255,.25)}
-.c2c-is__chip--crimson{border-color:rgba(255,42,85,.55);background:rgba(255,42,85,.15);color:#ff728f}
-.c2c-is__input{flex:1 1 auto;min-width:0;height:24px;padding:0 7px;border-radius:5px;
-  border:1px solid #2d234a;background:#0b0915;color:#ece7f8;
-  font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;outline:none}
-.c2c-is__input:focus{border-color:#9b5cff;box-shadow:0 0 0 1px rgba(155,92,255,.35)}
-.c2c-is__stage{position:relative;width:100%;height:230px;border-radius:7px;overflow:hidden;
-  border:1px solid #2e244c;background:#06050b;transition:border-color .15s,box-shadow .15s}
+.c2c-is__seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
+.c2c-is__chips{display:flex;flex-wrap:wrap;gap:4px;flex:none}
+.c2c-is__chip{height:20px;padding:0 7px;border-radius:5px;border:1px solid transparent;
+  background:rgba(22,17,38,.86);color:#b8add6;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
+  cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:border-color .12s,background .12s,color .12s}
+.c2c-is__chip:hover{border-color:rgba(155,92,255,.55);color:#fff;background:rgba(36,26,64,.95)}
+.c2c-is__chip.is-on{border-color:rgba(168,85,247,.75);background:rgba(155,92,255,.26);color:#f5eeff}
+.c2c-is__chip--crimson{border-color:rgba(255,42,85,.5);background:rgba(255,42,85,.14);color:#ff728f}
+.c2c-is__input{flex:1 1 auto;min-width:0;height:23px;padding:0 8px;border-radius:5px;
+  border:1px solid transparent;background:rgba(16,12,28,.94);color:#ece7f8;
+  font:11px/1 var(--cu-font-mono,ui-monospace,monospace);outline:none;transition:border-color .12s}
+.c2c-is__input:hover{border-color:rgba(155,92,255,.32)}
+.c2c-is__input:focus{border-color:#9b5cff}
+.c2c-is__stage{position:relative;flex:1 1 auto;min-height:210px;width:100%;border-radius:7px;overflow:hidden;
+  border:1px solid rgba(155,92,255,.26);background:#07060c;transition:border-color .15s,box-shadow .15s}
 .c2c-is__stage.is-drop{border-color:#a855f7;box-shadow:inset 0 0 0 2px rgba(168,85,247,.55)}
 .c2c-is__stage canvas{width:100%;height:100%;display:block;touch-action:none}
-.c2c-is__hud{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:4px 7px;border-radius:5px;
-  background:#0d0a17;border:1px solid #231c38;font:600 10px/1.25 ui-monospace,monospace;color:#b8aed6}
-.c2c-is__hud-badge{padding:1px 5px;border-radius:4px;background:#161127;border:1px solid #2c2348;color:#d6ccf2}
+.c2c-is__stage-tl,.c2c-is__stage-tr{position:absolute;top:7px;display:flex;align-items:center;gap:4px;z-index:3;pointer-events:none}
+.c2c-is__stage-tl{left:7px}
+.c2c-is__stage-tr{right:7px}
+.c2c-is__pill{pointer-events:auto;height:21px;padding:0 8px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.12);background:rgba(9,7,17,.84);backdrop-filter:blur(6px);
+  color:#d6ccf2;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
+  transition:border-color .12s,background .12s,color .12s}
+.c2c-is__pill:hover{border-color:rgba(168,85,247,.82);background:rgba(24,17,44,.94);color:#fff}
+.c2c-is__pill--pri{border-color:rgba(155,92,255,.55);color:#ebd9ff}
+.c2c-is__pill--danger:hover{border-color:#ff2a55;color:#ff8ea6}
+.c2c-is__drawer{display:flex;flex-direction:column;gap:5px;padding:5px 6px;border-radius:6px;
+  background:rgba(13,10,23,.82);border:1px solid rgba(155,92,255,.14);flex:none}
+.c2c-is__drawer[hidden]{display:none}
+.c2c-is__hud{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 6px;border-radius:5px;
+  background:rgba(13,10,23,.82);border:1px solid rgba(155,92,255,.12);font:600 10px/1.25 var(--cu-font-mono,monospace);color:#b8aed6;flex:none}
+.c2c-is__hud-badge{padding:1px 5px;border-radius:4px;background:rgba(24,18,42,.9);border:1px solid rgba(155,92,255,.18);color:#d6ccf2}
 .c2c-is__hud-badge--violet{border-color:rgba(168,85,247,.55);background:rgba(168,85,247,.18);color:#e9d5ff}
 .c2c-is__hud-badge--hdr{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ff728f}
-.c2c-is__rot{display:flex;align-items:center;gap:5px}
-.c2c-is__rot input[type=range]{flex:1 1 auto;accent-color:#9b5cff;height:14px;cursor:pointer}
-.c2c-is__term{padding:6px 8px;border-radius:6px;background:#05040a;border:1px solid #271f40;
-  font:10.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:hidden}
+.c2c-is__rot{display:flex;align-items:center;gap:5px;flex:none}
+.c2c-is__rot input[type=range]{flex:1 1 auto;accent-color:#9b5cff;height:14px;cursor:pointer;min-width:48px}
+.c2c-is__term{padding:6px 8px;border-radius:6px;background:rgba(10,8,19,.92);border:1px solid rgba(155,92,255,.16);
+  font:10.5px/1.35 var(--cu-font-mono,ui-monospace,monospace);overflow:hidden;flex:none}
 .c2c-is__term-sub{color:#786c9c;font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c2c-is__term-name{color:#e6defa;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .c2c-is__term.is-saved .c2c-is__term-name{color:#c084fc}
-.c2c-is__thumb{width:100%;max-height:150px;object-fit:contain;display:block;border-radius:5px;
-  border:1px solid #292042;background:#06050b;cursor:zoom-in}
+.c2c-is__thumb{width:100%;max-height:170px;object-fit:contain;display:block;border-radius:6px;
+  border:1px solid rgba(155,92,255,.22);background:#07060c;cursor:zoom-in;flex:none}
 .c2c-is__aspect-box{display:flex;align-items:center;justify-content:center;gap:10px;padding:7px 9px;
-  border-radius:6px;background:#0c0916;border:1px solid #251d3c}
+  border-radius:6px;background:rgba(14,11,25,.88);border:1px solid rgba(155,92,255,.14);flex:none}
 .c2c-is__aspect-frame{border:1.5px solid #9b5cff;background:rgba(155,92,255,.14);border-radius:3px;
-  box-shadow:0 0 12px rgba(155,92,255,.22);transition:width .15s,height .15s;flex:none}
+  transition:width .15s,height .15s;flex:none}
 .c2c-is__aspect-meta{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;
-  font:600 10.5px/1.3 ui-monospace,monospace;color:#d6ccf2}
+  font:600 10.5px/1.3 var(--cu-font-mono,monospace);color:#d6ccf2}
 .c2c-is__aspect-sub{color:#8c7fb3;font-size:9.5px;font-weight:500}
-.c2c-is__popup{position:fixed;z-index:10050;width:360px;max-width:92vw;max-height:460px;display:flex;
+.c2c-is__popup{position:fixed;z-index:10050;width:368px;max-width:92vw;max-height:460px;display:flex;
   flex-direction:column;gap:6px;padding:8px;border-radius:9px;background:#0c0916;
-  border:1px solid #48337d;box-shadow:0 16px 48px rgba(0,0,0,.78);color:#ece7f8;
-  font:11.5px/1.35 system-ui,sans-serif}
+  border:1px solid rgba(155,92,255,.45);box-shadow:0 18px 52px rgba(0,0,0,.84);color:#ece7f8;
+  font:11.5px/1.35 var(--cu-font-ui,system-ui,sans-serif)}
 .c2c-is__gal-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
   overflow-y:auto;max-height:340px;padding:2px}
 .c2c-is__gal-card{display:flex;flex-direction:column;gap:3px;padding:4px;border-radius:6px;
-  border:1px solid #261e3e;background:#120e21;cursor:pointer;text-align:left;color:#d6ccf2;
+  border:1px solid rgba(155,92,255,.14);background:#120e21;cursor:pointer;text-align:left;color:#d6ccf2;
   transition:border-color .12s,transform .1s}
 .c2c-is__gal-card:hover{border-color:#a855f7;background:#1c1434;transform:translateY(-1px)}
 .c2c-is__gal-card img{width:100%;height:74px;object-fit:cover;border-radius:4px;background:#06050b}
-.c2c-is__gal-name{font:600 9.5px/1.2 ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c2c-is__gal-meta{font:500 8.5px/1 ui-monospace,monospace;color:#8275a8}
+.c2c-is__gal-name{font:600 9.5px/1.2 var(--cu-font-mono,monospace);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c2c-is__gal-meta{font:500 8.5px/1 var(--cu-font-mono,monospace);color:#8275a8}
 .c2c-is__folder-list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;max-height:280px}
 .c2c-is__folder-item{display:flex;align-items:center;justify-content:space-between;width:100%;
   padding:5px 8px;border:none;border-radius:5px;background:transparent;color:#ded6f5;
-  font:11.5px/1.25 system-ui,sans-serif;cursor:pointer;text-align:left}
+  font:11.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;text-align:left}
 .c2c-is__folder-item:hover{background:#1c1434;color:#fff}
-.c2c-is__lightbox{position:fixed;inset:0;z-index:10080;background:rgba(4,3,9,.90);
-  backdrop-filter:blur(6px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px}
+.c2c-is__lightbox{position:fixed;inset:0;z-index:10080;background:rgba(4,3,9,.92);
+  backdrop-filter:blur(8px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px}
 .c2c-is__lightbox img{max-width:94vw;max-height:84vh;object-fit:contain;border-radius:8px;
-  border:1px solid #4c3585;box-shadow:0 24px 80px rgba(0,0,0,.85)}
+  border:1px solid rgba(155,92,255,.45);box-shadow:0 24px 80px rgba(0,0,0,.88)}
 .c2c-is__lightbox-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:7px;
-  background:#110d1e;border:1px solid #35275c;color:#e8e0fa;font:600 11px ui-monospace,monospace}
+  background:#110d1e;border:1px solid rgba(155,92,255,.35);color:#e8e0fa;font:600 11px var(--cu-font-mono,monospace)}
 `;
     document.head.appendChild(s);
 }
@@ -225,6 +240,112 @@ function formatRatio(w, h) {
 function snapDiv(v, d) {
     const step = Math.max(1, Number(d) || 1);
     return Math.max(step, Math.round(v / step) * step);
+}
+
+function parseImageRef(value) {
+    let text = String(value ?? "");
+    if (!text.trim()) return null;
+    let type = "input";
+    const m = /^(.*) \[(input|output|temp)\]$/i.exec(text);
+    if (m) {
+        text = m[1];
+        type = m[2].toLowerCase();
+    }
+    const norm = text.replace(/\\/g, "/");
+    const slash = norm.lastIndexOf("/");
+    const filename = slash < 0 ? norm : norm.slice(slash + 1);
+    if (!filename) return null;
+    return { filename, subfolder: slash < 0 ? "" : norm.slice(0, slash), type };
+}
+
+function suppressCoreImagePreview(node, onFollow) {
+    node.hideOutputImages = true;
+    const idx = node.widgets?.findIndex((w) => w?.name === "$$canvas-image-preview") ?? -1;
+    if (idx >= 0) {
+        try { node.widgets[idx].onRemove?.(); } catch (_e) { /* ignore */ }
+        node.widgets.splice(idx, 1);
+    }
+    if (node.__c2cImgsSuppressed) return;
+    node.__c2cImgsSuppressed = true;
+    const priorAdd = node.addCustomWidget;
+    if (typeof priorAdd === "function") {
+        node.addCustomWidget = function (cw) {
+            if (cw?.name === "$$canvas-image-preview") hideRawWidget(cw);
+            return priorAdd.call(this, cw);
+        };
+    }
+    try {
+        Object.defineProperty(node, "imgs", {
+            configurable: true,
+            enumerable: true,
+            get() { return undefined; },
+            set() { if (typeof onFollow === "function") queueMicrotask(onFollow); },
+        });
+    } catch (_e) { /* ignore */ }
+}
+
+/** AusBoss-grade responsive stage layout: fills leftover node height in BOTH Classic & Nodes 2.0. */
+function fillStageWidget(node, domW, root, { minW = 320, minH = 260 } = {}) {
+    root.classList.add("c2c-is--fill");
+    domW.serialize = false;
+    if (domW.options) {
+        domW.options.serialize = false;
+        domW.options.getMinHeight = () => minH;
+    }
+    const applyVueFloor = () => {
+        const insideVue = Boolean(root.closest?.("[data-node-id]"));
+        const want = insideVue ? `${Math.max(180, minH - 20)}px` : "";
+        if ((root.style.minHeight || "") !== want) root.style.minHeight = want;
+        const host = root.closest?.("[data-node-id]");
+        if (host?.style) {
+            const mw = `${Math.round(minW)}px`;
+            if ((parseFloat(host.style.minWidth) || 0) < minW) host.style.minWidth = mw;
+        }
+    };
+    // Delete computeSize so LGraphNode._arrangeWidgets uses computeLayoutSize and gives leftover height!
+    delete domW.computeSize;
+    domW.computeLayoutSize = () => {
+        applyVueFloor();
+        return { minWidth: minW, minHeight: minH };
+    };
+    if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(applyVueFloor);
+        ro.observe(root);
+        const origRem = node.onRemoved;
+        node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
+    }
+    return domW;
+}
+
+/** AusBoss-grade compact pinned widget: auto-measures exact content height & never stretches in Nodes 2.0. */
+function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
+    domW.serialize = false;
+    if (domW.options) domW.options.serialize = false;
+    let measuredH = fallbackH;
+    const measure = () => {
+        const sh = Math.ceil(root.scrollHeight || 0);
+        if (sh > 16) {
+            const next = sh + 16;
+            if (Math.abs(next - measuredH) >= 2) {
+                measuredH = next;
+                node.setDirtyCanvas?.(true, true);
+            }
+        }
+    };
+    domW.computeSize = (w) => [Math.max(minW, Number(w) || minW), measuredH];
+    domW.computeLayoutSize = undefined; // Nodes 2.0: pinned height, NEVER flex-stretch into empty void!
+    if (domW.options) {
+        domW.options.getMinHeight = () => measuredH;
+        domW.options.getMaxHeight = () => measuredH;
+    }
+    if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(measure);
+        ro.observe(root);
+        const origRem = node.onRemoved;
+        node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
+    }
+    requestAnimationFrame(measure);
+    return { domW, measure };
 }
 
 function viewUrl(ref) {
@@ -358,10 +479,44 @@ function createTransformStudio(node, opts) {
         ctx.restore();
     };
 
+    const drawBackdrop = (ctx, w, h) => {
+        ctx.fillStyle = "#07060c";
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "rgba(186,166,245,0.09)";
+        for (let y = 9; y < h; y += 14) {
+            for (let x = 9; x < w; x += 14) ctx.fillRect(x, y, 1, 1);
+        }
+    };
+
+    const drawCanvasPill = (ctx, text, cx, cy, tone = "neutral") => {
+        ctx.save();
+        ctx.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+        const padX = 7;
+        const height = 18;
+        const width = ctx.measureText(text).width + padX * 2;
+        const x = cx - width * 0.5;
+        const y = cy - height * 0.5;
+        ctx.beginPath();
+        ctx.roundRect(x, y, width, height, 9);
+        ctx.fillStyle = tone === "hdr" ? "rgba(42,10,20,0.88)" : "rgba(8,6,15,0.86)";
+        ctx.fill();
+        ctx.strokeStyle = tone === "hdr"
+            ? "rgba(255,42,85,0.68)"
+            : tone === "accent" ? "rgba(168,85,247,0.62)" : "rgba(255,255,255,0.14)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = tone === "hdr" ? "#ff829c" : tone === "accent" ? "#e9d5ff" : "#e6e0f8";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, cx, cy + 0.5);
+        ctx.restore();
+        return width;
+    };
+
     const draw = () => {
         const rect = canvas.getBoundingClientRect();
-        const W = Math.max(120, Math.round(rect.width || 300));
-        const H = Math.max(120, Math.round(rect.height || 230));
+        const W = Math.max(120, Math.round(canvas.clientWidth || rect.width || 300));
+        const H = Math.max(120, Math.round(canvas.clientHeight || rect.height || 230));
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
             canvas.width = Math.round(W * dpr);
@@ -369,21 +524,27 @@ function createTransformStudio(node, opts) {
         }
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, W, H);
-        ctx.fillStyle = "#06050b";
-        ctx.fillRect(0, 0, W, H);
+        drawBackdrop(ctx, W, H);
 
         const st = readState();
-        // Total visual world = source image + outpaint padding around it
         const totalW = srcW + st.pl + st.pr;
         const totalH = srcH + st.pt + st.pb;
-        const margin = 24;
-        const scale = Math.min((W - margin * 2) / Math.max(1, totalW), (H - margin * 2) / Math.max(1, totalH));
-        const ox = (W - totalW * scale) * 0.5;
-        const oy = (H - totalH * scale) * 0.5;
-
-        const imgX = ox + st.pl * scale;
-        const imgY = oy + st.pt * scale;
+        const margin = 26;
+        // Freeze scale + image origin during an active pad drag so the edge never slips under the cursor!
+        let scale, imgX, imgY;
+        if (activeDrag?.frozen) {
+            scale = activeDrag.frozen.scale;
+            imgX = activeDrag.frozen.imgX;
+            imgY = activeDrag.frozen.imgY;
+        } else {
+            scale = Math.max(0.001, Math.min((W - margin * 2) / Math.max(1, totalW), (H - margin * 2) / Math.max(1, totalH)));
+            const ox0 = (W - totalW * scale) * 0.5;
+            const oy0 = (H - totalH * scale) * 0.5;
+            imgX = ox0 + st.pl * scale;
+            imgY = oy0 + st.pt * scale;
+        }
+        const ox = imgX - st.pl * scale;
+        const oy = imgY - st.pt * scale;
         const imgW = srcW * scale;
         const imgH = srcH * scale;
         const totW = totalW * scale;
@@ -396,18 +557,26 @@ function createTransformStudio(node, opts) {
 
         geom = { scale, ox, oy, totW, totH, imgX, imgY, imgW, imgH, cropX, cropY, cropW, cropH, st };
 
-        // Draw outer pad regions (hatched violet)
-        if (st.pl > 0 || st.pr > 0 || st.pt > 0 || st.pb > 0) {
-            drawHatch(ctx, ox, oy, totW, totH);
+        const hasPad = st.pl > 0 || st.pr > 0 || st.pt > 0 || st.pb > 0;
+        // Draw outer pad ring (evenodd around source image)
+        if (hasPad) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(ox, oy, totW, totH);
+            ctx.rect(imgX, imgY, imgW, imgH);
+            ctx.fillStyle = "rgba(155,92,255,0.16)";
+            ctx.fill("evenodd");
+            ctx.restore();
+            ctx.save();
             ctx.strokeStyle = "#a855f7";
             ctx.lineWidth = 1.5;
-            ctx.setLineDash([4, 3]);
+            ctx.setLineDash([6, 4]);
             ctx.strokeRect(ox + 0.5, oy + 0.5, totW - 1, totH - 1);
-            ctx.setLineDash([]);
+            ctx.restore();
         }
 
         // Source background checker + bitmap (rotated if rotate_deg != 0)
-        if (showChecker) drawChecker(ctx, imgX, imgY, imgW, imgH);
+        if (showChecker && bitmap) drawChecker(ctx, imgX, imgY, imgW, imgH);
         ctx.save();
         if (st.rot !== 0) {
             ctx.translate(imgX + imgW * 0.5, imgY + imgH * 0.5);
@@ -417,35 +586,42 @@ function createTransformStudio(node, opts) {
         if (bitmap) {
             ctx.drawImage(bitmap, imgX, imgY, imgW, imgH);
         } else {
-            ctx.fillStyle = "#100c1c";
+            ctx.fillStyle = "#100d19";
             ctx.fillRect(imgX, imgY, imgW, imgH);
-            ctx.strokeStyle = "#382a60";
+            ctx.strokeStyle = "rgba(196,181,253,0.14)";
             ctx.lineWidth = 1;
-            ctx.strokeRect(imgX + 0.5, imgY + 0.5, imgW - 1, imgH - 1);
+            ctx.beginPath();
+            ctx.moveTo(imgX, imgY); ctx.lineTo(imgX + imgW, imgY + imgH);
+            ctx.moveTo(imgX + imgW, imgY); ctx.lineTo(imgX, imgY + imgH);
+            ctx.stroke();
             ctx.fillStyle = "#8a7db3";
-            ctx.font = "600 11px system-ui,sans-serif";
+            ctx.font = "500 11.5px system-ui,sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(emptyLabel, imgX + imgW * 0.5, imgY + imgH * 0.5);
+            ctx.shadowColor = "rgba(0,0,0,0.85)";
+            ctx.shadowBlur = 4;
+            ctx.fillText(emptyLabel, W * 0.5, H * 0.5);
         }
         ctx.restore();
 
-        // Source outline
-        ctx.strokeStyle = "rgba(196,181,253,0.45)";
+        // Crisp subtle dashed source border (AusBoss-grade quiet precision)
+        ctx.save();
+        ctx.strokeStyle = (hasPad || st.useCrop) ? "rgba(220,210,255,0.48)" : "rgba(210,196,255,0.28)";
         ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
         ctx.strokeRect(imgX + 0.5, imgY + 0.5, imgW - 1, imgH - 1);
+        ctx.restore();
 
-        // Crop dim vignette + rule-of-thirds + 8 handles (when crop is active or hovering)
+        // Crop dim vignette + rule-of-thirds + 8 handles (when crop is active)
         const hasCrop = st.cx > 0 || st.cy > 0 || st.cw < srcW || st.ch < srcH;
         if (st.useCrop || hasCrop) {
-            ctx.fillStyle = "rgba(5,3,12,0.58)";
+            ctx.fillStyle = "rgba(6,4,12,0.62)";
             ctx.fillRect(imgX, imgY, imgW, Math.max(0, cropY - imgY));
             ctx.fillRect(imgX, cropY + cropH, imgW, Math.max(0, (imgY + imgH) - (cropY + cropH)));
             ctx.fillRect(imgX, cropY, Math.max(0, cropX - imgX), cropH);
             ctx.fillRect(cropX + cropW, cropY, Math.max(0, (imgX + imgW) - (cropX + cropW)), cropH);
 
-            // Rule of thirds
-            ctx.strokeStyle = "rgba(196,181,253,0.28)";
+            ctx.strokeStyle = "rgba(196,181,253,0.24)";
             ctx.lineWidth = 1;
             ctx.beginPath();
             for (const f of [1 / 3, 2 / 3]) {
@@ -454,12 +630,10 @@ function createTransformStudio(node, opts) {
             }
             ctx.stroke();
 
-            // Crop box border
             ctx.strokeStyle = "#c084fc";
-            ctx.lineWidth = 1.6;
+            ctx.lineWidth = 1.5;
             ctx.strokeRect(cropX + 0.5, cropY + 0.5, cropW - 1, cropH - 1);
 
-            // 8 crop corner/edge handles
             const hs = 6;
             const pts = [
                 [cropX, cropY], [cropX + cropW * 0.5, cropY], [cropX + cropW, cropY],
@@ -470,53 +644,71 @@ function createTransformStudio(node, opts) {
             for (const [hx, hy] of pts) {
                 ctx.fillStyle = "#0b0716";
                 ctx.fillRect(hx - hs * 0.5, hy - hs * 0.5, hs, hs);
-                ctx.strokeStyle = "#d8b4fe";
+                ctx.strokeStyle = "#e9d5ff";
                 ctx.lineWidth = 1.4;
                 ctx.strokeRect(hx - hs * 0.5, hy - hs * 0.5, hs, hs);
             }
         }
 
-        // 4 outer outpaint pad drag pills (always grab-able on outer border!)
-        const drawPadPill = (px, py, horizontal, label, active) => {
-            const bw = horizontal ? 28 : 7;
-            const bh = horizontal ? 7 : 28;
-            ctx.fillStyle = active ? "#d8b4fe" : "#9b5cff";
-            ctx.beginPath();
-            ctx.roundRect(px - bw * 0.5, py - bh * 0.5, bw, bh, 3);
-            ctx.fill();
-            if (label) {
-                ctx.fillStyle = "rgba(10,7,20,0.88)";
-                ctx.font = "700 9.5px ui-monospace,monospace";
-                const tw = ctx.measureText(label).width + 8;
-                const lx = px - tw * 0.5;
-                const ly = py - 7;
-                ctx.fillRect(lx, ly, tw, 14);
-                ctx.strokeStyle = "rgba(168,85,247,0.65)";
-                ctx.lineWidth = 1;
-                ctx.strokeRect(lx, ly, tw, 14);
-                ctx.fillStyle = "#f3eaff";
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                ctx.fillText(label, px, py);
+        // Clean per-side pad edge highlight + "+N px" pill ONLY when padded, in pad mode, or hovered/dragged
+        const padEdges = [
+            ["pad_left",   st.pl, ox,            oy + totH * 0.5, false, st.pl * scale],
+            ["pad_right",  st.pr, ox + totW,     oy + totH * 0.5, false, st.pr * scale],
+            ["pad_top",    st.pt, ox + totW * 0.5, oy,            true,  st.pt * scale],
+            ["pad_bottom", st.pb, ox + totW * 0.5, oy + totH,     true,  st.pb * scale],
+        ];
+        for (const [key, pxVal, ex, ey, horiz, bandPx] of padEdges) {
+            const isHover = hoverHandle === key || activeDrag?.handle === key;
+            if (isHover || st.usePad) {
+                const bw = horiz ? 26 : 4;
+                const bh = horiz ? 4 : 26;
+                ctx.fillStyle = isHover ? "#e9d5ff" : "rgba(168,85,247,0.72)";
+                ctx.beginPath();
+                ctx.roundRect(ex - bw * 0.5, ey - bh * 0.5, bw, bh, 2);
+                ctx.fill();
             }
-        };
-        drawPadPill(ox, oy + totH * 0.5, false, st.pl > 0 ? `+${st.pl}` : "", hoverHandle === "pad_left");
-        drawPadPill(ox + totW, oy + totH * 0.5, false, st.pr > 0 ? `+${st.pr}` : "", hoverHandle === "pad_right");
-        drawPadPill(ox + totW * 0.5, oy, true, st.pt > 0 ? `+${st.pt}` : "", hoverHandle === "pad_top");
-        drawPadPill(ox + totW * 0.5, oy + totH, true, st.pb > 0 ? `+${st.pb}` : "", hoverHandle === "pad_bottom");
+            if (pxVal > 0 || activeDrag?.handle === key) {
+                const lbl = `+${pxVal} px`;
+                let lx = ex, ly = ey;
+                if (bandPx >= 26) {
+                    if (key === "pad_left") lx = imgX - bandPx * 0.5;
+                    else if (key === "pad_right") lx = imgX + imgW + bandPx * 0.5;
+                    else if (key === "pad_top") ly = imgY - bandPx * 0.5;
+                    else if (key === "pad_bottom") ly = imgY + imgH + bandPx * 0.5;
+                } else {
+                    if (key === "pad_left") lx = imgX + 34;
+                    else if (key === "pad_right") lx = imgX + imgW - 34;
+                    else if (key === "pad_top") ly = imgY + 14;
+                    else if (key === "pad_bottom") ly = imgY + imgH - 14;
+                }
+                drawCanvasPill(ctx, lbl, lx, ly, "accent");
+            }
+        }
 
-        // Corner rotation badge if rotated
+        // Bottom-left rotation pill if rotated
         if (st.rot !== 0) {
             const lbl = `${st.rot > 0 ? "+" : ""}${st.rot.toFixed(1)}°`;
-            ctx.fillStyle = "rgba(14,10,26,0.9)";
-            ctx.fillRect(8, 8, 54, 18);
-            ctx.strokeStyle = "#9b5cff";
-            ctx.strokeRect(8, 8, 54, 18);
-            ctx.fillStyle = "#e9d5ff";
-            ctx.font = "700 10px ui-monospace,monospace";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(lbl, 35, 17);
+            drawCanvasPill(ctx, lbl, 34, H - 16, "accent");
+        }
+
+        // Bottom-right truth pill drawn directly on canvas (AusBoss-grade clean HUD!)
+        const meta = opts.getMeta?.();
+        if (srcKnown || !opts.isLoader) {
+            const mp = ((st.outW * st.outH) / 1e6).toFixed(2);
+            const parts = [st.mode === "none" ? `${srcW} × ${srcH}` : `${st.outW} × ${st.outH}`, `${mp} MP`];
+            if (meta?.bit_depth) parts.push(`${meta.bit_depth}b`);
+            if (meta?.has_alpha) parts.push("α");
+            const txt = parts.join(" · ");
+            ctx.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+            const tw = ctx.measureText(txt).width + 14;
+            const rx = W - 10 - tw * 0.5;
+            drawCanvasPill(ctx, txt, rx, H - 16, "accent");
+            const pk = Number(meta?.hdr_peak);
+            if (Number.isFinite(pk) && pk > 1.001) {
+                const hTxt = `HDR +${Math.log2(pk).toFixed(1)} EV`;
+                const hw = ctx.measureText(hTxt).width + 14;
+                drawCanvasPill(ctx, hTxt, rx - tw * 0.5 - 6 - hw * 0.5, H - 16, "hdr");
+            }
         }
 
         opts.onHudUpdate?.(st, { srcW, srcH, srcKnown });
@@ -525,8 +717,7 @@ function createTransformStudio(node, opts) {
     const hitTest = (x, y) => {
         if (!geom) return null;
         const { ox, oy, totW, totH, cropX, cropY, cropW, cropH, st } = geom;
-        const tol = 11;
-        // 1. Check crop handles first when crop is active
+        const tol = 14;
         if (st.useCrop) {
             const near = (ax, ay) => Math.hypot(x - ax, y - ay) <= tol;
             if (near(cropX, cropY)) return { kind: "crop", handle: "nw", cursor: "nwse-resize" };
@@ -538,12 +729,12 @@ function createTransformStudio(node, opts) {
             if (near(cropX, cropY + cropH * 0.5)) return { kind: "crop", handle: "w", cursor: "ew-resize" };
             if (near(cropX + cropW, cropY + cropH * 0.5)) return { kind: "crop", handle: "e", cursor: "ew-resize" };
         }
-        // 2. Outer pad edge drag handles (always available — dragging auto-enables pad mode!)
-        if (Math.abs(x - ox) <= tol && y >= oy - tol && y <= oy + totH + tol) return { kind: "pad", handle: "pad_left", cursor: "ew-resize" };
-        if (Math.abs(x - (ox + totW)) <= tol && y >= oy - tol && y <= oy + totH + tol) return { kind: "pad", handle: "pad_right", cursor: "ew-resize" };
-        if (Math.abs(y - oy) <= tol && x >= ox - tol && x <= ox + totW + tol) return { kind: "pad", handle: "pad_top", cursor: "ns-resize" };
-        if (Math.abs(y - (oy + totH)) <= tol && x >= ox - tol && x <= ox + totW + tol) return { kind: "pad", handle: "pad_bottom", cursor: "ns-resize" };
-        // 3. Inside crop box -> pan crop
+        // Whole outer edge is the pad drag handle (AusBoss 16px grab band)
+        const pTol = 16;
+        if (Math.abs(x - ox) <= pTol && y >= oy - pTol && y <= oy + totH + pTol) return { kind: "pad", handle: "pad_left", cursor: "ew-resize" };
+        if (Math.abs(x - (ox + totW)) <= pTol && y >= oy - pTol && y <= oy + totH + pTol) return { kind: "pad", handle: "pad_right", cursor: "ew-resize" };
+        if (Math.abs(y - oy) <= pTol && x >= ox - pTol && x <= ox + totW + pTol) return { kind: "pad", handle: "pad_top", cursor: "ns-resize" };
+        if (Math.abs(y - (oy + totH)) <= pTol && x >= ox - pTol && x <= ox + totW + pTol) return { kind: "pad", handle: "pad_bottom", cursor: "ns-resize" };
         if (st.useCrop && x > cropX + tol && x < cropX + cropW - tol && y > cropY + tol && y < cropY + cropH - tol) {
             return { kind: "crop", handle: "move", cursor: "move" };
         }
@@ -552,25 +743,31 @@ function createTransformStudio(node, opts) {
 
     const localXY = (ev) => {
         const r = canvas.getBoundingClientRect();
-        return [ev.clientX - r.left, ev.clientY - r.top];
+        const kx = (canvas.clientWidth || r.width || 1) / Math.max(1, r.width);
+        const ky = (canvas.clientHeight || r.height || 1) / Math.max(1, r.height);
+        return [(ev.clientX - r.left) * kx, (ev.clientY - r.top) * ky];
     };
 
     canvas.addEventListener("pointerdown", (ev) => {
-        ev.stopPropagation();
         if (ev.button !== 0) return;
         const [x, y] = localXY(ev);
         const hit = hitTest(x, y);
+        // No hit: let pointerdown bubble so dragging empty stage drags the node smoothly (AusBoss behavior!)
         if (!hit) return;
-        canvas.setPointerCapture(ev.pointerId);
+        ev.preventDefault();
+        ev.stopPropagation();
+        try { canvas.setPointerCapture(ev.pointerId); } catch (_e) { /* mouse fallback */ }
         activeDrag = {
             kind: hit.kind,
             handle: hit.handle,
             startX: x,
             startY: y,
             scale: geom.scale,
+            frozen: hit.kind === "pad" ? { scale: geom.scale, imgX: geom.imgX, imgY: geom.imgY } : null,
             init: { ...geom.st },
         };
         ensureEditableMode(hit.kind);
+        draw();
     });
 
     canvas.addEventListener("pointermove", (ev) => {
@@ -855,40 +1052,17 @@ function attachLoadImageStudio(node) {
     if (node.__c2cLoadImgStudio) return;
     node.__c2cLoadImgStudio = true;
     ensureSuiteStyles();
-    node.hideOutputImages = true;
 
     const root = mkEl("div", "c2c-is");
     stopCanvasLeak(root);
 
-    // Top Action Bar
-    const bar = mkEl("div", "c2c-is__row");
-    const uploadBtn = mkEl("button", "c2c-is__btn c2c-is__btn--primary", "⬆ Upload");
-    uploadBtn.type = "button";
-    const pasteBtn = mkEl("button", "c2c-is__btn", "📋 Paste");
-    pasteBtn.type = "button";
-    pasteBtn.title = "Paste image from clipboard (or focus canvas & press Ctrl+V)";
-    const galBtn = mkEl("button", "c2c-is__btn", "▦ Gallery");
-    galBtn.type = "button";
-    galBtn.title = "Browse searchable thumbnail gallery of ComfyUI/input images";
-    const zoomBtn = mkEl("button", "c2c-is__btn", "⤢");
-    zoomBtn.type = "button";
-    zoomBtn.title = "Open full-resolution lightbox";
-    const resetBtn = mkEl("button", "c2c-is__btn", "↺ Reset");
-    resetBtn.type = "button";
-    resetBtn.title = "Reset crop, rotation, and outpaint padding";
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.accept = "image/*,.exr,.tif,.tiff,.jxl";
-    fileInput.hidden = true;
-    bar.append(uploadBtn, pasteBtn, galBtn, zoomBtn, resetBtn, fileInput);
-
-    // Mode Segmented Bar
+    // Compact 1-line Mode Bar right above the full-bleed stage
     const modeRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
     const modeSeg = mkEl("div", "c2c-is__seg");
     const modeDefs = [
         ["none", "Original"],
         ["crop", "Crop"],
-        ["pad", "Outpaint Pad"],
+        ["pad", "Pad"],
         ["crop_rotate_pad", "Crop+Rot+Pad"],
     ];
     const modeBtns = new Map();
@@ -901,7 +1075,10 @@ function attachLoadImageStudio(node) {
     }
     modeRow.appendChild(modeSeg);
 
-    // Aspect Ratio Lock Chips
+    // Contextual Transform Drawer (ONLY visible when Crop / Pad / Crop+Rot+Pad is active!)
+    const drawer = mkEl("div", "c2c-is__drawer");
+    drawer.hidden = true;
+
     const aspRow = mkEl("div", "c2c-is__chips");
     const aspBtns = new Map();
     for (const a of ASPECT_CHIPS) {
@@ -915,7 +1092,6 @@ function attachLoadImageStudio(node) {
         aspBtns.set(a.ratio, ch);
     }
 
-    // Rotation Strip
     const rotRow = mkEl("div", "c2c-is__rot");
     const rotLbl = mkEl("span", "c2c-is__cap", "Rot");
     const rotSlider = document.createElement("input");
@@ -945,40 +1121,68 @@ function attachLoadImageStudio(node) {
         studio.draw();
     });
     rotRow.append(rotLbl, rotSlider, rotVal, mkRotSnap(-90), mkRotSnap(0), mkRotSnap(90));
+    drawer.append(aspRow, rotRow);
 
-    // HUD Telemetry Bar
-    const hud = mkEl("div", "c2c-is__hud");
     let lastMeta = null;
     let currentPreviewUrl = "";
-
-    const renderHud = (st, srcInfo) => {
-        hud.textContent = "";
-        const origTxt = srcInfo.srcKnown ? `${srcInfo.srcW}×${srcInfo.srcH}` : "—";
-        const outTxt = `${st.outW}×${st.outH}`;
-        const mp = ((st.outW * st.outH) / 1e6).toFixed(2);
-        hud.appendChild(mkEl("span", "c2c-is__hud-badge c2c-is__hud-badge--violet",
-            st.mode === "none" ? origTxt : `${origTxt} → ${outTxt}`));
-        hud.appendChild(mkEl("span", "c2c-is__hud-badge", `${mp} MP`));
-        hud.appendChild(mkEl("span", "c2c-is__hud-badge", formatRatio(st.outW, st.outH)));
-        if (lastMeta?.bit_depth) hud.appendChild(mkEl("span", "c2c-is__hud-badge", `${lastMeta.bit_depth}-bit`));
-        if (lastMeta?.has_alpha) hud.appendChild(mkEl("span", "c2c-is__hud-badge", "α"));
-        const pk = Number(lastMeta?.hdr_peak);
-        if (Number.isFinite(pk) && pk > 1.001) {
-            hud.appendChild(mkEl("span", "c2c-is__hud-badge c2c-is__hud-badge--hdr",
-                `HDR ${pk.toFixed(2)} (+${Math.log2(pk).toFixed(1)} EV)`));
-        }
-    };
 
     const studio = createTransformStudio(node, {
         hasModeWidget: true,
         isLoader: true,
-        emptyText: "Drop, Paste (Ctrl+V), or Upload image",
-        onHudUpdate: renderHud,
+        emptyText: "Drop, Paste (Ctrl+V), or Upload an image",
+        getMeta: () => lastMeta,
     });
+
+    // Floating glass corner overlays inside the stage (AusBoss-grade clean visual hierarchy!)
+    const tlBar = mkEl("div", "c2c-is__stage-tl");
+    const trBar = mkEl("div", "c2c-is__stage-tr");
+    const uploadBtn = mkEl("button", "c2c-is__pill c2c-is__pill--pri", "Upload");
+    uploadBtn.type = "button";
+    const galBtn = mkEl("button", "c2c-is__pill", "Gallery");
+    galBtn.type = "button";
+    galBtn.title = "Browse searchable thumbnail gallery of ComfyUI/input images";
+    const pasteBtn = mkEl("button", "c2c-is__pill", "Paste");
+    pasteBtn.type = "button";
+    pasteBtn.title = "Paste image from clipboard (or focus stage & press Ctrl+V)";
+    const clearBtn = mkEl("button", "c2c-is__pill c2c-is__pill--danger", "Clear");
+    clearBtn.type = "button";
+    clearBtn.title = "Clear selected image";
+    clearBtn.hidden = true;
+    const resetBtn = mkEl("button", "c2c-is__pill", "Reset");
+    resetBtn.type = "button";
+    resetBtn.title = "Reset crop, rotation, and outpaint padding";
+    resetBtn.hidden = true;
+    const zoomBtn = mkEl("button", "c2c-is__pill", "⤢");
+    zoomBtn.type = "button";
+    zoomBtn.title = "Open full-resolution lightbox";
+    zoomBtn.hidden = true;
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*,.exr,.tif,.tiff,.jxl";
+    fileInput.hidden = true;
+    tlBar.append(uploadBtn, galBtn, pasteBtn, clearBtn);
+    trBar.append(resetBtn, zoomBtn);
+    studio.stageWrap.append(tlBar, trBar, fileInput);
+
+    const hasTransforms = () => {
+        const curMode = String(getW(node, "transform_mode")?.value || "none");
+        if (curMode !== "none") return true;
+        return ["crop_x", "crop_y", "crop_w", "crop_h", "pad_left", "pad_right", "pad_top", "pad_bottom", "rotate_deg"]
+            .some((k) => Math.abs(numW(node, k, 0)) > 0.001);
+    };
 
     const syncControls = () => {
         const curMode = String(getW(node, "transform_mode")?.value || "none");
         for (const [val, btn] of modeBtns) btn.classList.toggle("is-on", val === curMode);
+        const showCrop = curMode === "crop" || curMode === "crop_rotate_pad";
+        const showRot = curMode === "crop_rotate_pad";
+        aspRow.style.display = showCrop ? "" : "none";
+        rotRow.style.display = showRot ? "" : "none";
+        drawer.hidden = !(showCrop || showRot);
+        resetBtn.hidden = !hasTransforms();
+        const hasImg = Boolean(String(getW(node, "image")?.value || "").trim());
+        clearBtn.hidden = !hasImg;
+        zoomBtn.hidden = !currentPreviewUrl;
         const lk = studio.getAspectLock();
         for (const [r, btn] of aspBtns) btn.classList.toggle("is-on", r === lk);
         const rv = numW(node, "rotate_deg", 0);
@@ -988,26 +1192,32 @@ function attachLoadImageStudio(node) {
 
     let loadSerial = 0;
     const loadPreviewFromWidget = () => {
-        const name = String(getW(node, "image")?.value || "").trim();
+        const raw = String(getW(node, "image")?.value || "").trim();
         const serial = ++loadSerial;
-        if (!name) {
+        const ref = parseImageRef(raw);
+        if (!ref) {
             currentPreviewUrl = "";
-            studio.setSource(null, 1024, 1024, false, "Drop, Paste (Ctrl+V), or Upload image");
+            studio.setSource(null, 1024, 1024, false, "Drop, Paste (Ctrl+V), or Upload an image");
+            syncControls();
             return;
         }
-        const url = api.apiURL(`/view?filename=${encodeURIComponent(name)}&type=input&t=${Date.now()}`);
+        const url = viewUrl(ref);
         currentPreviewUrl = url;
+        syncControls();
         const im = new Image();
         im.onload = () => {
             if (serial !== loadSerial) return;
+            suppressCoreImagePreview(node, loadPreviewFromWidget);
             studio.setSource(im, im.naturalWidth, im.naturalHeight, true);
         };
         im.onerror = () => {
             if (serial !== loadSerial) return;
-            studio.setSource(null, 1024, 1024, false, `${name} (EXR/TIFF preview on run)`);
+            studio.setSource(null, 1024, 1024, false, `${ref.filename} (EXR/TIFF preview on run)`);
         };
         im.src = url;
     };
+
+    suppressCoreImagePreview(node, loadPreviewFromWidget);
 
     const pickFilename = (uploaded) => {
         const imgW = getW(node, "image");
@@ -1039,8 +1249,13 @@ function attachLoadImageStudio(node) {
     galBtn.onclick = () => openInputGallery(galBtn, pickFilename);
     zoomBtn.onclick = () => openLightbox(currentPreviewUrl, String(getW(node, "image")?.value || ""));
     resetBtn.onclick = () => { studio.resetAll(); syncControls(); };
+    clearBtn.onclick = () => {
+        const imgW = getW(node, "image");
+        if (imgW) { imgW.value = ""; imgW.callback?.(""); }
+        lastMeta = null;
+        loadPreviewFromWidget();
+    };
 
-    // Clipboard Paste button
     pasteBtn.onclick = async () => {
         try {
             const items = await navigator.clipboard.read();
@@ -1055,12 +1270,11 @@ function attachLoadImageStudio(node) {
                 }
             }
         } catch (_e) {
-            pasteBtn.textContent = "Ctrl+V on box";
-            setTimeout(() => { pasteBtn.textContent = "📋 Paste"; }, 1600);
+            pasteBtn.textContent = "Ctrl+V";
+            setTimeout(() => { pasteBtn.textContent = "Paste"; }, 1600);
         }
     };
 
-    // Drag & Drop directly onto stage
     const stage = studio.stageWrap;
     stage.tabIndex = 0;
     stage.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); stage.classList.add("is-drop"); });
@@ -1077,20 +1291,29 @@ function attachLoadImageStudio(node) {
         if (f) { e.preventDefault(); e.stopPropagation(); handleFileUpload(f); }
     });
 
-    root.append(bar, modeRow, studio.stageWrap, aspRow, rotRow, hud);
+    root.append(modeRow, studio.stageWrap, drawer);
 
     const domW = node.addDOMWidget("c2c_load_image_studio", "c2c_image_studio", root, {
         serialize: false,
         hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(330, w || 350), 372];
+    fillStageWidget(node, domW, root, { minW: 340, minH: 270 });
+
+    if (!app.configuringGraph && node.size) {
+        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(390, node.size[1] || 0)]);
+    }
 
     watchW(node, "image", loadPreviewFromWidget);
     for (const k of ["transform_mode", "crop_x", "crop_y", "crop_w", "crop_h", "rotate_deg",
         "pad_left", "pad_right", "pad_top", "pad_bottom", "divisible_by"]) {
         watchW(node, k, () => { syncControls(); studio.draw(); });
     }
+
+    node.__c2cImageSuiteSync = () => {
+        suppressCoreImagePreview(node, loadPreviewFromWidget);
+        syncControls();
+        loadPreviewFromWidget();
+    };
 
     const origExec = node.onExecuted;
     node.onExecuted = function (msg) {
@@ -1105,7 +1328,7 @@ function attachLoadImageStudio(node) {
     node.onRemoved = function () { studio.dispose(); return origRem?.apply(this, arguments); };
 
     syncControls();
-    setTimeout(loadPreviewFromWidget, 60);
+    setTimeout(loadPreviewFromWidget, 40);
 }
 
 // ── 2. ImageCropRotatePadC2C — Full Interactive Transform Canvas ─────────────────────────────
@@ -1203,12 +1426,15 @@ function attachCropRotatePadStudio(node) {
         for (const [v, b] of divBtns) b.classList.toggle("is-on", v === dv);
     };
 
-    root.append(topBar, studio.stageWrap, rotRow, fillRow, hud);
+    root.append(topBar, studio.stageWrap, rotRow, fillRow);
     const domW = node.addDOMWidget("c2c_crop_pad_studio", "c2c_crop_pad_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(340, w || 360), 368];
+    fillStageWidget(node, domW, root, { minW: 340, minH: 310 });
+    if (!app.configuringGraph && node.size) {
+        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(410, node.size[1] || 0)]);
+    }
+    node.__c2cImageSuiteSync = () => { sync(); studio.draw(); };
 
     for (const k of ["crop_x", "crop_y", "crop_w", "crop_h", "rotate_deg", "pad_left", "pad_right", "pad_top", "pad_bottom", "fill_mode", "divisible_by"]) {
         watchW(node, k, () => { sync(); studio.draw(); });
@@ -1382,8 +1608,8 @@ function attachResizeStudio(node) {
     const domW = node.addDOMWidget("c2c_resize_studio", "c2c_resize_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(310, w || 330), 192];
+    pinCompactWidget(node, domW, root, 310, 188);
+    node.__c2cImageSuiteSync = render;
 
     for (const k of ["mode", "width", "height", "megapixels", "scale_by", "divisible_by"]) {
         watchW(node, k, render);
@@ -1430,7 +1656,7 @@ function attachSaveImageStudio(node) {
     const folderRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
     const folderInp = mkEl("input", "c2c-is__input");
     folderInp.placeholder = "ComfyUI/output (subfolder)";
-    const browseBtn = mkEl("button", "c2c-is__btn", "📁 Browse");
+    const browseBtn = mkEl("button", "c2c-is__btn", "Browse");
     browseBtn.type = "button";
     folderRow.append(folderInp, browseBtn);
 
@@ -1554,8 +1780,8 @@ function attachSaveImageStudio(node) {
     const domW = node.addDOMWidget("c2c_save_image_studio", "c2c_save_image_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(330, w || 350), thumb.hidden ? 215 : 378];
+    const pinned = pinCompactWidget(node, domW, root, 330, 215);
+    node.__c2cImageSuiteSync = () => { sync(); pinned.measure(); };
 
     for (const k of ["subfolder", "filename_prefix", "format", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"]) {
         watchW(node, k, sync);
@@ -1633,7 +1859,7 @@ function attachMaskByTouchStudio(node) {
     undoBtn.type = "button"; undoBtn.title = "Undo last point/box";
     const clearBtn = mkEl("button", "c2c-is__btn c2c-is__btn--danger", "Clear");
     clearBtn.type = "button";
-    const segBtn = mkEl("button", "c2c-is__btn c2c-is__btn--primary", "⚡ SAM3");
+    const segBtn = mkEl("button", "c2c-is__btn c2c-is__btn--primary", "SAM 3");
     segBtn.type = "button"; segBtn.title = "Run live SAM 3 preview now";
     bar.append(toolSeg, undoBtn, clearBtn, segBtn);
 
@@ -1654,9 +1880,8 @@ function attachMaskByTouchStudio(node) {
     autoBtn.onclick = () => { autoSegment = !autoSegment; syncBar(); };
     viewRow.append(viewSeg, autoBtn);
 
-    // Canvas stage
+    // Responsive Canvas stage (fills node height cleanly!)
     const stageWrap = mkEl("div", "c2c-is__stage");
-    stageWrap.style.height = "250px";
     const canvas = document.createElement("canvas");
     stageWrap.appendChild(canvas);
 
@@ -1668,7 +1893,7 @@ function attachMaskByTouchStudio(node) {
         for (const [k, b] of viewBtns) b.classList.toggle("is-on", k === viewMode);
         autoBtn.classList.toggle("is-on", autoSegment);
         segBtn.disabled = busy || !srcRef;
-        segBtn.textContent = busy ? "SAM3…" : "⚡ SAM3";
+        segBtn.textContent = busy ? "SAM 3…" : "SAM 3";
         const pts = readPoints();
         const posN = pts.filter((p) => Number(p.label ?? 1) > 0).length;
         const negN = pts.length - posN;
@@ -1891,8 +2116,11 @@ function attachMaskByTouchStudio(node) {
     const domW = node.addDOMWidget("c2c_mask_touch_studio", "c2c_mask_touch_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(340, w || 360), 344];
+    fillStageWidget(node, domW, root, { minW: 340, minH: 310 });
+    if (!app.configuringGraph && node.size) {
+        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(410, node.size[1] || 0)]);
+    }
+    node.__c2cImageSuiteSync = () => { syncBar(); draw(); };
 
     const origExec = node.onExecuted;
     node.onExecuted = function (msg) {
@@ -1975,8 +2203,8 @@ function attachMaskByNameStudio(node) {
     const domW = node.addDOMWidget("c2c_mask_name_studio", "c2c_mask_name_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(300, w || 320), thumb.hidden ? 84 : 254];
+    const pinned = pinCompactWidget(node, domW, root, 300, 84);
+    node.__c2cImageSuiteSync = () => { sync(); pinned.measure(); };
 
     watchW(node, "prompt", sync);
     const origExec = node.onExecuted;
@@ -2000,23 +2228,6 @@ function attachMaskByNameStudio(node) {
 // ── 7. Wave 2 & 3 VFX Precision Preset Bars ──────────────────────────────────────────────────
 
 const VFX_PRESET_BARS = {
-    ColorMatchC2C: {
-        title: "Grade Presets",
-        presets: [
-            ["MKL Cinema", { method: "mkl", strength: 0.9, preserve_highlights: true }],
-            ["CIE-Lab Grade", { method: "reinhard_lab", strength: 0.95, preserve_highlights: true }],
-            ["HM Skin Match", { method: "hm", strength: 0.85, preserve_highlights: true }],
-            ["Linear Gain", { method: "linear_gain_offset", strength: 0.85, preserve_highlights: true }],
-        ],
-    },
-    KeepDetailC2C: {
-        title: "Frequency Transfer Presets",
-        presets: [
-            ["Skin Pores", { mode: "luma_highpass", radius: 3.0, strength: 0.75, linear_light: false }],
-            ["Hair & Fabric", { mode: "wavelet_2band", radius: 5.0, strength: 0.85, linear_light: false }],
-            ["HDR Linear", { mode: "gaussian_highpass", radius: 4.0, strength: 0.7, linear_light: true }],
-        ],
-    },
     RealignToSourceC2C: {
         title: "Alignment Presets",
         presets: [
@@ -2034,7 +2245,7 @@ const VFX_PRESET_BARS = {
             ["De-Noise Soft", { denoise: 0.35, sharpen: 0.0 }],
             ["Flip H", { flip: "horizontal" }],
             ["Rot 90°", { rotate_90: "90" }],
-            ["↺ Reset", { exposure_ev: 0.0, lift: 0.0, gamma: 1.0, gain: 1.0, contrast: 1.0, saturation: 1.0, sharpen: 0.0, denoise: 0.0, flip: "none", rotate_90: "0" }],
+            ["Reset", { exposure_ev: 0.0, lift: 0.0, gamma: 1.0, gain: 1.0, contrast: 1.0, saturation: 1.0, sharpen: 0.0, denoise: 0.0, flip: "none", rotate_90: "0" }],
         ],
     },
     LaMaInpaintC2C: {
@@ -2067,8 +2278,7 @@ function attachPresetBar(node, spec) {
     const domW = node.addDOMWidget("c2c_vfx_preset_bar", "c2c_vfx_preset_bar", root, {
         serialize: false, hideOnZoom: false,
     });
-    domW.serialize = false;
-    domW.computeSize = (w) => [Math.max(260, w || 280), 56];
+    pinCompactWidget(node, domW, root, 260, 52);
 }
 
 // ── Extension Registration ───────────────────────────────────────────────────────────────────
@@ -2095,6 +2305,15 @@ app.registerExtension({
             const r = origCreated?.apply(this, arguments);
             if (attach) attach(this);
             else if (presetSpec) attachPresetBar(this, presetSpec);
+            return r;
+        };
+
+        const origConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const r = origConfigure?.apply(this, arguments);
+            const run = () => { try { this.__c2cImageSuiteSync?.(); } catch (_e) { /* ignore */ } };
+            queueMicrotask(run);
+            setTimeout(run, 0);
             return r;
         };
     },

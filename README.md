@@ -47,6 +47,8 @@
 
 ## Overview
 
+- **2026-12-22 MaskOps live progress details and track health drift / bleed (L9.587 S7):** while MaskOps runs, its live progress messages now also carry the pass number, the planned number of passes, the model name, the device, GPU memory in use, frames per second, the remaining time and whether a cached result was used. The track health record (`GET /c2c/maskops/track_health`) now also lists, per frame, the matte area as a share of the subject's bounding box and, when Protect ran, the share of the target matte that overlapped the protected area before it was subtracted, with a preview image of the worst frame. These fields also appear in the info output's track health on runs that use anchors. They are diagnostics only: the mask and alpha outputs are unchanged.
+
 - **2026-12-21 Precision Guard repair (L9.605 part 4, experimental, off by default):** a third mode, `repair`, re-runs a few listed nodes (core Sharpen Image and Image Blend for HDR inputs, Constrain Image for Video, KJ Batch Uncrop) on transformed copies of their input to keep more than 8 bits, or HDR values above 1, where the node itself would drop them. Every repair is checked against the plain result and is thrown away if it differs too much. The bits shown are a statistic over test images, not a guarantee. Defaults are unchanged (`off`); details and measurements: [docs/precision-guard.md](docs/precision-guard.md).
 
 - **2026-12-21 Precision Guard (L9.605) subgraph fix:** a warning from a node inside a subgraph now shows on the subgraph node itself, and turning the check off on a subgraph node also turns it off for the nodes inside it.
