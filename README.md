@@ -47,6 +47,9 @@
 
 ## Overview
 
+- **2026-12-22 Video: HDR clip warning on integer saves and opt-in float decode (L9.605 S6):** when the Precision Guard is on (mode detect or repair, I/O advisor on), Save Video (C2C) now logs an `io_hdr_clamp` warning and adds it to the node's warnings if the data that reaches an integer format (anything but EXR or 32-bit float) is HDR: above 1.5 or below -0.5, judged on the range after the output transform and on where the input came from. It is the same rule the Precision Guard advisor uses. The written file is unchanged: values outside 0..1 are still clipped, so save an EXR sequence (float) to keep them. With the guard off (the default), the save result is the same as before. Load Video (C2C) can read planar float streams (for example EXR inside MOV or MKV, also gray and big-endian float formats) without clamping at 1.0, but only when the environment variable `C2C_VIDEO_FLOAT_DECODE=1` is set; by default decoding is unchanged. On a test clip the opt-in path kept the range -0.25..4.0 exactly. Half-float formats are covered by unit tests only, not by a real stream.
+- **2026-12-22 MaskOps live progress details and track health drift / bleed (L9.587 S7):** while MaskOps runs, its live progress messages now also carry the pass number, the planned number of passes, the model name, the device, GPU memory in use, frames per second, the remaining time and whether a cached result was used. The track health record (`GET /c2c/maskops/track_health`) now also lists, per frame, the matte area as a share of the subject's bounding box and, when Protect ran, the share of the target matte that overlapped the protected area before it was subtracted, with a preview image of the worst frame. These fields also appear in the info output's track health on runs that use anchors. They are diagnostics only: the mask and alpha outputs are unchanged.
+
 - **2026-12-21 Precision Guard repair (L9.605 part 4, experimental, off by default):** a third mode, `repair`, re-runs a few listed nodes (core Sharpen Image and Image Blend for HDR inputs, Constrain Image for Video, KJ Batch Uncrop) on transformed copies of their input to keep more than 8 bits, or HDR values above 1, where the node itself would drop them. Every repair is checked against the plain result and is thrown away if it differs too much. The bits shown are a statistic over test images, not a guarantee. Defaults are unchanged (`off`); details and measurements: [docs/precision-guard.md](docs/precision-guard.md).
 
 - **2026-12-21 Precision Guard (L9.605) subgraph fix:** a warning from a node inside a subgraph now shows on the subgraph node itself, and turning the check off on a subgraph node also turns it off for the nodes inside it.
@@ -62,6 +65,14 @@
 - **2026-12-21 Safety and correctness fixes (L9.607):** the Completion FX clip routes accept only plain clip file names inside the clip folder, refuse remote upload/delete, cap upload size, check the file is a video and never overwrite an existing clip; the clip folder is shown as `user/c2c_completion_clips`. Mask by Touch preview clamps expand/feather to the widget ranges and runs one preview at a time; its folder listings no longer block the server. Face Landmarks: the cache key covers every frame and the face mask (old cache entries are ignored once), float64 results stay float64, a broken cache folder counts as a miss, and points drawn are counted even when the overlay is not wired. VFX Clean Plate / Beauty / Despill can be cancelled mid-run and fall back to Python for inputs the native kernel cannot take; the edge-extend fringe no longer turns black. Mask temporal smooth no longer crashes on odd frame sizes. Mask Combine single-mask `screen` matches the old output again. No inputs or outputs changed.
 
 - **2026-12-21 SAM 3 input range (L9.615):** Mask by Name, Mask by Touch and the touch preview gave SAM 3 pixel values 0-255 instead of 0-1, so masks were weaker or had extra detections. Measured on real SAM 3.1 weights (8 images): text masks now match core SAM 3 exactly (IoU 1.000 on 25 cases, was 0.957; teeth 2 detections, was 7); one click case went from IoU 0.15 to 0.99. **Masks in saved workflows using these nodes will change (to match core).**
+
+> **Recent changes (2026-12-22, L9.630).** **SAM 3 (core) no longer crashes when two jobs use it at once with dynamic VRAM**: a viewer action (touch preview, body-mask Find) that ran while a prompt used the same SAM 3 model could fail with a `KeyError` or return a mask computed from weights that were being moved. Now the calls on one SAM 3 model take turns. Measured on an RTX PRO 6000 with sam3.1_multiplex_fp16 and dynamic VRAM, two threads with 8 calls each: before, 6 errors and no result equal to a single-thread run; after, 0 errors and 16 of 16 results identical to a single-thread run. Node inputs, outputs, defaults and ids are unchanged.
+
+> **Recent changes (2026-12-22, L9.628).** **SAM 3 (core) no longer loses its model in the middle of a run**: when the viewer switched to another SAM 3 checkpoint, or the backend asked to free the shared handle, while a viewer track or a matte was still using it, the models were dropped at once and the running call failed reading an empty model. Now a handle that is in use keeps its models until its last user finishes and then frees them; an idle handle is freed at once as before. Node inputs, outputs, defaults and ids are unchanged.
+
+> **Recent changes (2026-12-22, L9.607 Rust core).** **Optional Rust core (`c2c_rust_core`, `PARITY_VERSION` 2) now matches the Python path**: mask morphology, trimap and hole fill/despeckle give bit-identical results, temporal bidirectional median smoothing is bit-identical against the installed OpenCV remap, the guided filter is within float rounding and the despill/edge-extend kernel within 7.2e-7 at 1080p HDR (measured on CPU, OpenCV 5.1). Wheels older than parity version 2 are not used, and without a wheel the Python path runs as before. **VFX Click Clean-Plate Pro and VFX 2D Beauty Skin Prep have a new optional `preserve_hdr` input (default off)**: when on, the beauty node keeps values above 1.0, and clean-plate fills stay inside the value range of the known pixels around the hole and scale with the input (the OpenCV fallback is equivariant to within about 3/65535 of that range in a 720-case sweep, observed, not a proven bound). With `preserve_hdr` off the outputs are bit-identical to before (386 default-setting output hashes compared). Node ids, other inputs, outputs and defaults are unchanged. Details: `rust_core/BUILD.md`.
+
+> **Recent changes (2026-12-22, L9.576 S1).** **SAM 3 (core) runs its image encoder less often within one call**: points, boxes, word prompts with clicks or boxes, Mask By Name / Mask By Touch and the pose built-ins used to run the encoder again for the same image inside one call. Now a call keeps the last encoder result (one slot, about 16 MB of VRAM) and frees it when the call returns. Measured on an RTX PRO 6000: one point 2 encoder runs -> 1 (66.7 -> 39.3 ms on the standard model loader, 115.8 -> 90.3 ms with dynamic VRAM); words with K matches 1+2K -> 1+K. Masks, scores and boxes are bit-identical to before in every tested case. The slot is skipped when the model has patches or hooks, and `C2C_SAM_EMBED_CACHE_MB=0` turns it off. Node inputs, outputs, defaults and ids are unchanged. A cache that persists across calls is not part of this change.
 
 > **Recent changes (2026-12-21, L9.620).** **SAM 3 (core) model no longer turns into None for a node or the viewer still using it**: when the memory guard freed a loaded SAM 3 handle, anyone holding that handle outside a run read `model` / `clip` as None and failed. Now a freed handle reloads itself on the next read, and the guard skips a handle that is busy, pinned to the running prompt, or loading. When nothing holds it, memory is still freed. The viewer Detect cache no longer unloads the handle it just got back. Node inputs, outputs, defaults and ids are unchanged. Known limit (tracked separately): an explicit offload/release of SAM 3 by another node can still unload a handle someone else holds, same as before.
 
@@ -690,6 +701,33 @@ Defaults and saved workflows are unchanged.
   nodes any more.
 - **Render farm**: your own users go into `renderfarm/config/users.local.json` (not in git). The shipped `users.json`
   holds only the example user `farm_admin`. If you used a name from the shipped file, add it to your local file.
+
+## Color Match (C2C) and Keep Detail (C2C): new methods (2026-12-21, L9.627)
+
+Old workflows give the same pixels: every new option is appended and off by default. Numbers below are from
+synthetic tests on CPU (no real footage yet).
+
+- **kept_edit_drift**: undoes an edit's exposure/tint drift, learned from the pixels the edit kept. On SDR it ties
+  AusBoss's kept match for a drift in linear RGB (error 0.0170 vs 0.0171) and loses for a drift in AusBoss's own
+  CIELAB (0.0159 vs 0.0025). It wins clearly only on HDR: values above 1 survive (error on those pixels 0.016-0.018
+  vs AusBoss 0.21, which clips). For a plain per-channel exposure or white-balance drift, mkl or linear_gain_offset
+  fit better.
+- **reinhard_lab** keeps HDR: a frame with values outside 0..1 now takes its statistics from the unclipped
+  picture (HDR -1 EV tests: mean error 0.17-0.40 old, now 2e-5 or less; the largest errors left sit on very dark pixels). Frames inside 0..1 give the old output exactly.
+  The change-over is gradual: one pixel at 1.0001 moves the rest of the frame by at most 0.0005.
+- **guided_relight** (experimental): moves the reference's soft light onto the target and keeps the target's
+  texture (texture strength 0.975-1.008x over 312 mask/radius/strength cases, 0.986-1.006x at default settings, also with the key light on the opposite side, and 1.00x with
+  preserve_highlights on). The light change is smoothed over about spatial_radius_px, so it also spreads that far
+  across silhouettes. With a mask_region the light is learned there and extended smoothly over the whole frame (no
+  seam). A reference that differs only in exposure leaves saturation unchanged (1.00x).
+- **uv_correspondence** (experimental) needs a uv_map (ST map). Without one it passes the target through unchanged
+  (same batch size as the other methods, clamp honoured) and writes a warning to the console.
+- **skin_texture_match** (experimental, Keep Detail): on a video batch the source texture level is smoothed and
+  restarts on a shot change (texture level, colour or layout change); the edit's own jitter is removed every frame
+  (output jitter 0.0015 vs 0.0244 before this fix). The smoothing lags a slow texture change (on a slow
+  ramp the last frame trails the source by about 10-17 % in the direction of the change). For a batch of unrelated stills turn the new `skin_temporal_smooth` off.
+- The three old Keep Detail modes give exactly the old output (also with linear_light on long batches). The new
+  modes pass NaN/Inf pixels through untouched; the old modes keep their old handling.
 
 ## Merged and removed nodes
 

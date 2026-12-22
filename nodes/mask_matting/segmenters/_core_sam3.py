@@ -42,6 +42,7 @@ import logging
 import os
 import sys
 import threading
+import weakref
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -54,6 +55,22 @@ except ImportError:  # imported stand-alone
         return None
 
 logger = logging.getLogger("C2C.CoreSAM3")
+
+try:  # L9.576 S1: the per-call image-embedding scope + one-slot trunk memo
+    from .. import _embed_cache as _ec
+except ImportError:  # loaded by file path (scripts): the sibling module by path, else no cache
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_embed_cache.py")
+        _spec = _ilu.spec_from_file_location("c2c_sam_embed_cache", _p)
+        _ec = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_ec)
+    except Exception:  # noqa: BLE001
+        _ec = None
+
+# what makes a ModelPatcher's output differ from its weights alone (core 0.46.3 model_patcher.py:370-380); the
+# embedding cache runs only for the handle's own _load patcher with all of them empty (design 3.2, R2-4, R3-3)
+_PATCH_ATTRS = ("patches", "object_patches", "weight_wrapper_patches", "injections", "hook_patches")
 
 SIDE = 1008                     # SAM 3's input size (core resizes every frame to it)
 THRESHOLD = 0.5                 # core SAM3_Detect's default
@@ -174,10 +191,20 @@ _busy_lock = threading.Lock()
 
 
 def _at_work(fn):
-    """The handle is busy while this method runs (see CoreSAM3.busy)."""
+    """The handle is busy while this method runs (see CoreSAM3.busy), and it is the handle's only user of the model
+    on the GPU: one thread at a time per handle (L9.630, see CoreSAM3._using)."""
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
-        with self.at_work():
+        with self.at_work(), self._using():
+            return fn(self, *args, **kwargs)
+    return run
+
+
+def _embed_scoped(fn):
+    """L9.576 S1: the call runs inside one image-embedding scope (nested calls share the outermost one)."""
+    @functools.wraps(fn)
+    def run(self, *args, **kwargs):
+        with (_ec.scope() if _ec is not None else contextlib.nullcontext()):
             return fn(self, *args, **kwargs)
     return run
 
@@ -199,10 +226,12 @@ class CoreSAM3:
     _model = _clip = None
     _released = False   # emptied by the memory guard (not by unload()): reading model / clip loads it again (L9.620)
     _reload_scope: Optional[str] = None   # prompt_id in which a holder's read loaded it again (L9.620 pin)
+    _release_pending = False   # release() found it at work: its last user unloads it on leaving at_work (L9.628)
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
         self._load_lock = threading.Lock()             # one load at a time per handle (L9.620 round 3)
+        self._use_lock = threading.RLock()             # one thread on the patcher at a time (L9.630)
         self.model = self.clip = None
         self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
         self._load()
@@ -233,6 +262,20 @@ class CoreSAM3:
         if lock is None:
             with _busy_lock:
                 lock = self.__dict__.setdefault("_load_lock", threading.Lock())
+        return lock
+
+    def _using(self) -> threading.RLock:
+        """L9.630: the per-handle use lock, held from load_model_gpu() to the end of the forward pass. Under dynamic
+        VRAM every load_model_gpu() of the loaded ModelPatcherDynamic runs partially_load() again (unpatch, patch,
+        restore_loaded_backups(), new vbar transfers), which is not thread-safe: two threads on one handle (the
+        touch-preview or body-mask Find route while a prompt runs) crashed with KeyError in restore_loaded_backups /
+        'xfer_dest', or computed from weights the other thread was swapping. Reentrant (detect() inside
+        segment_union()). Taken after at_work() (a waiting caller counts as a user: the guard leaves the handle
+        alone); the guard, release() and the load lock never take it, so it cannot deadlock with them."""
+        lock = self.__dict__.get("_use_lock")
+        if lock is None:
+            with _busy_lock:
+                lock = self.__dict__.setdefault("_use_lock", threading.RLock())
         return lock
 
     @property
@@ -288,6 +331,30 @@ class CoreSAM3:
         finally:
             with _busy_lock:
                 self._busy -= 1
+                drop = self._busy == 0 and self._release_pending
+                if drop:                                  # the last user left a released handle (L9.628)
+                    self._drop()
+            if drop:
+                _soft_empty_cache()
+
+    def release(self) -> None:
+        """release() of the shared handle (another checkpoint asked for, backend unload, ONYX offload): plain
+        unload() when idle; at work, the models stay with the running user and its last at_work exit drops them
+        (L9.628: a viewer-route thread inside track / _prepare / _encode read self.model as None). Never waits."""
+        with _busy_lock:
+            if self._busy > 0:
+                self._release_pending = True
+                return
+            self._drop()
+        _soft_empty_cache()
+
+    def _drop(self, reload_on_read: bool = False) -> None:
+        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
+        self._released = bool(reload_on_read)
+        self._reload_scope = None
+        self._release_pending = False
+        self._model = self._clip = None
+        self._words.clear()
 
     def _load(self):
         import comfy.sd as comfy_sd
@@ -303,6 +370,9 @@ class CoreSAM3:
         if net is None or not hasattr(net, "forward_segment") or clip is None:
             raise RuntimeError(f"{tag} is not a SAM 3 checkpoint (ComfyUI read it as another kind of model). "
                                f"{_hint()}")
+        self._loaded_ref = weakref.ref(model)                       # L9.576: this handle's own patcher (no keepalive)
+        if _ec is not None:
+            _ec.install_on(net)                                      # instance forward on the trunk; off = unchanged
         self.model, self.clip = model, clip
 
     def _ensure(self):
@@ -330,6 +400,22 @@ class CoreSAM3:
             self._words[text] = (out["cond"], out.get("attention_mask"))
         return self._words[text]
 
+    def _embed_cache_ok(self, model) -> bool:
+        """L9.576: cache only for the patcher _load built, with no patches / object patches / weight wrappers /
+        injections / hook patches (design 3.2, R2-4, R3-3). Checked once per scope; False logs once at INFO."""
+        ref = self.__dict__.get("_loaded_ref")
+        if ref is None or ref() is not model:
+            reason = "not the handle's own patcher"
+        else:
+            busy = [n for n in _PATCH_ATTRS if getattr(model, n, None)]
+            if not busy:
+                return True
+            reason = "patched: " + ", ".join(busy)
+        if not getattr(self, "_embed_off_logged", False):
+            self._embed_off_logged = True
+            logger.info("SAM embedding cache off for %s (%s)", self.tag, reason)
+        return False
+
     @_at_work
     def _prepare(self, frame_hwc: np.ndarray):
         import comfy.model_management as mm
@@ -341,10 +427,14 @@ class CoreSAM3:
         device, dtype = mm.get_torch_device(), model.model.get_dtype()
         frame = comfy_utils.common_upscale(img.movedim(-1, 1), self.SIDE, self.SIDE, "bilinear",
                                            crop="disabled").to(device=device, dtype=dtype)
+        if _ec is not None:                                          # L9.576: once per scope, then the frame (weakref)
+            _ec.check_model(lambda: self._embed_cache_ok(model))
+            _ec.record_frame(frame)
         return model.model.diffusion_model, frame, img[0], device, dtype
 
     # ── one frame ──
     @_at_work
+    @_embed_scoped
     def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes,
                threshold: Optional[float] = None) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
@@ -412,6 +502,7 @@ class CoreSAM3:
                         "score": float(torch.sigmoid(logit)[m > 0].mean())})
         return out
 
+    @_embed_scoped
     def mask_from_prompts(self, frame_hwc: np.ndarray, pos, neg, box) -> Tuple[np.ndarray, float]:
         """One seed mask from clicks and / or one box (the SAM decoder). Empty when SAM finds nothing."""
         H, W = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
@@ -438,6 +529,7 @@ class CoreSAM3:
         return {**o, "mask": m, "carved": len(neg)}
 
     @_at_work
+    @_embed_scoped
     def segment_union(self, frame_hwc: np.ndarray, pos, neg, bbox, neg_bbox, text) -> Tuple[np.ndarray, float]:
         """The cascade segmenter's per-frame contract (sam31_backend._seg_one): one HxW mask + a score.
         Words: every match; clicks / a box, when given with words, choose among the matches (a match holding a
@@ -511,16 +603,16 @@ class CoreSAM3:
         """Drop the models (core's model management holds weak refs only, so this frees them once no caller holds
         them). reload_on_read: the memory guard's release; the handle stays the current one, so model / clip load
         again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
-        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
-        self._released = bool(reload_on_read)
-        self._reload_scope = None
-        self._model = self._clip = None
-        self._words.clear()
-        try:
-            import comfy.model_management as mm
-            mm.soft_empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        self._drop(reload_on_read)
+        _soft_empty_cache()
+
+
+def _soft_empty_cache() -> None:
+    try:
+        import comfy.model_management as mm
+        mm.soft_empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ── one checkpoint in memory, shared by the viewer and the matte ──────────────────────────────────────────────────
@@ -595,7 +687,7 @@ def release() -> None:
         _current.clear()
     if h is not None:
         try:
-            h.unload()
+            (getattr(h, "release", None) or h.unload)()   # busy: its last user unloads it (L9.628); idle: unload()
         except Exception:  # noqa: BLE001
             pass
 

@@ -25,7 +25,7 @@
 import { app } from "../../scripts/app.js";
 import { ensureStyles } from "./c2c_ui/theme.js";
 
-const STYLE_ID = "c2c-studio-deck-v1";
+const STYLE_ID = "c2c-studio-deck-v2";
 
 function ensureDeckStyles() {
     ensureStyles();
@@ -33,49 +33,50 @@ function ensureDeckStyles() {
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-dk{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:6px;
-  border-radius:7px;background:#08070f;border:1px solid #261e3d;color:#ece7f8;
-  font:11px/1.3 system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden;user-select:none}
+.c2c-dk{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:5px 7px;
+  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#06050c) 58%,transparent);
+  border:1px solid color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#9b5cff)) 14%,transparent);
+  color:#ece7f8;font:11.5px/1.3 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
 .c2c-dk *{box-sizing:border-box}
-.c2c-dk__cap{font:700 9px/1 system-ui,sans-serif;letter-spacing:.11em;text-transform:uppercase;color:#7e70a3}
+.c2c-dk__cap{font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
+  color:#8478a8;padding:0 1px}
 .c2c-dk__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .c2c-dk__row--nowrap{flex-wrap:nowrap}
-.c2c-dk__seg{display:flex;gap:2px;padding:2px;border-radius:5px;background:#0e0b19;
-  border:1px solid #261e3d;flex:1 1 auto;min-width:0}
-.c2c-dk__seg button{flex:1 1 0;min-width:0;height:21px;padding:0 5px;border:none;border-radius:4px;
-  background:transparent;color:#9d92bf;font:600 10px/1 system-ui,sans-serif;cursor:pointer;
+.c2c-dk__seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;border-radius:5px;
+  background:rgba(16,12,28,.9);border:1px solid transparent;flex:1 1 auto;min-width:0}
+.c2c-dk__seg button{min-width:0;height:21px;padding:0 5px;border:none;border-radius:3px;
+  background:transparent;color:#9d92bf;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
 .c2c-dk__seg button:hover{color:#fff;background:rgba(155,92,255,.16)}
 .c2c-dk__seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
 .c2c-dk__chips{display:flex;flex-wrap:wrap;gap:4px}
-.c2c-dk__chip{height:20px;padding:0 7px;border-radius:5px;border:1px solid #2b2245;
-  background:#110d1e;color:#b2a7d1;font:600 9.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
-  cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:all .12s;white-space:nowrap}
-.c2c-dk__chip:hover{border-color:#9b5cff;color:#fff;background:#1e1638}
-.c2c-dk__chip.is-on{border-color:#a855f7;background:rgba(155,92,255,.28);color:#f3eaff;
-  box-shadow:0 0 8px rgba(155,92,255,.25)}
-.c2c-dk__chip--danger{border-color:rgba(255,42,85,.5);background:rgba(255,42,85,.12);color:#ff7894}
-.c2c-dk__chip--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.28);color:#fff}
-.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid #302552;background:#140f24;
-  color:#d9d0f5;font:600 10px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
-.c2c-dk__btn:hover{border-color:#9b5cff;background:#21173d;color:#fff}
-.c2c-dk__btn--pri{border-color:#9b5cff;background:rgba(155,92,255,.24);color:#f5eeff}
-.c2c-dk__inp{flex:1 1 auto;min-width:0;height:22px;padding:0 6px;border-radius:5px;border:1px solid #2e244c;
-  background:#0b0915;color:#ece7f8;font:10.5px/1 ui-monospace,monospace;outline:none}
+.c2c-dk__chip{height:21px;padding:0 8px;border-radius:5px;border:1px solid transparent;
+  background:rgba(22,17,38,.88);color:#b8add6;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
+  cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:border-color .12s,background .12s,color .12s;white-space:nowrap}
+.c2c-dk__chip:hover{border-color:rgba(155,92,255,.55);color:#fff;background:rgba(36,26,64,.95)}
+.c2c-dk__chip.is-on{border-color:rgba(168,85,247,.72);background:rgba(155,92,255,.26);color:#f5eeff}
+.c2c-dk__chip--danger{border-color:rgba(255,42,85,.35);background:rgba(255,42,85,.1);color:#ff7894}
+.c2c-dk__chip--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.24);color:#fff}
+.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid transparent;background:rgba(24,18,42,.9);
+  color:#d9d0f5;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;white-space:nowrap;transition:all .12s}
+.c2c-dk__btn:hover{border-color:rgba(155,92,255,.6);background:rgba(38,27,68,.95);color:#fff}
+.c2c-dk__btn--pri{border-color:rgba(155,92,255,.45);background:rgba(155,92,255,.22);color:#f5eeff}
+.c2c-dk__inp{flex:1 1 auto;min-width:0;height:23px;padding:0 7px;border-radius:5px;border:1px solid transparent;
+  background:rgba(16,12,28,.94);color:#ece7f8;font:11px/1 var(--cu-font-mono,monospace);outline:none;transition:border-color .12s}
 .c2c-dk__inp:focus{border-color:#9b5cff}
-.c2c-dk__canvas{width:100%;height:112px;display:block;border-radius:6px;border:1px solid #2b2148;
-  background:#05040a;touch-action:none}
-.c2c-dk__hud{display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px/1.2 ui-monospace,monospace;color:#b8aed6}
-.c2c-dk__badge{padding:1px 5px;border-radius:4px;background:#151026;border:1px solid #2c2348;color:#d6ccf2}
-.c2c-dk__badge--v{border-color:rgba(168,85,247,.55);background:rgba(168,85,247,.18);color:#e9d5ff}
-.c2c-dk__list{display:flex;flex-direction:column;gap:3px;max-height:135px;overflow-y:auto;padding-right:2px}
+.c2c-dk__canvas{width:100%;height:118px;display:block;border-radius:6px;border:1px solid rgba(155,92,255,.22);
+  background:#07060c;touch-action:none}
+.c2c-dk__hud{display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px/1.2 var(--cu-font-mono,monospace);color:#b8aed6}
+.c2c-dk__badge{padding:1px 6px;border-radius:4px;background:rgba(24,18,42,.88);border:1px solid rgba(155,92,255,.16);color:#d6ccf2}
+.c2c-dk__badge--v{border-color:rgba(168,85,247,.52);background:rgba(168,85,247,.18);color:#e9d5ff}
+.c2c-dk__list{display:flex;flex-direction:column;gap:3px;max-height:140px;overflow-y:auto;padding-right:2px}
 .c2c-dk__item{display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:5px;
-  border:1px solid #231b3a;background:#100c1c;cursor:pointer;transition:border-color .12s,background .12s}
-.c2c-dk__item:hover{border-color:#7e4fd9;background:#19122e}
-.c2c-dk__item.is-on{border-color:#a855f7;background:rgba(155,92,255,.22)}
-.c2c-dk__item-idx{font:700 9.5px/1 ui-monospace,monospace;color:#9b5cff;flex:none;min-width:18px}
+  border:1px solid transparent;background:rgba(18,14,32,.88);cursor:pointer;transition:border-color .12s,background .12s}
+.c2c-dk__item:hover{border-color:rgba(155,92,255,.45);background:rgba(30,22,54,.95)}
+.c2c-dk__item.is-on{border-color:rgba(168,85,247,.7);background:rgba(155,92,255,.22)}
+.c2c-dk__item-idx{font:700 9.5px/1 var(--cu-font-mono,monospace);color:#9b5cff;flex:none;min-width:18px}
 .c2c-dk__item-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font:10.5px/1.25 system-ui,sans-serif;color:#e4dcf8}
+  font:10.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:#e4dcf8}
 .c2c-dk__item-del{border:none;background:transparent;color:#7d6ea3;cursor:pointer;padding:0 3px;font-size:11px}
 .c2c-dk__item-del:hover{color:#ff2a55}
 `;
@@ -134,9 +135,36 @@ function stopLeak(el) {
 
 function mountDeck(node, id, root, minW, height) {
     stopLeak(root);
-    const w = node.addDOMWidget(id, id, root, { serialize: false, hideOnZoom: false });
+    let measuredH = height;
+    const w = node.addDOMWidget(id, id, root, {
+        serialize: false,
+        hideOnZoom: false,
+        getMinHeight: () => measuredH,
+        getMaxHeight: () => measuredH,
+    });
     w.serialize = false;
-    w.computeSize = (width) => [Math.max(minW, width || minW), height];
+    if (w.options) w.options.serialize = false;
+    w.computeSize = (width) => [Math.max(minW, Number(width) || minW), measuredH];
+    // AusBoss pinVuePanelHeight: Nodes 2.0 NEVER flex-stretches compact decks into empty black voids!
+    w.computeLayoutSize = undefined;
+
+    const measure = () => {
+        const sh = Math.ceil(root.scrollHeight || 0);
+        if (sh > 14) {
+            const next = sh + 16;
+            if (Math.abs(next - measuredH) >= 2) {
+                measuredH = next;
+                node.setDirtyCanvas?.(true, true);
+            }
+        }
+    };
+    if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(measure);
+        ro.observe(root);
+        const origRem = node.onRemoved;
+        node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
+    }
+    requestAnimationFrame(measure);
     return w;
 }
 
@@ -721,14 +749,100 @@ function attachDeclarativeDeck(node, cfg) {
         root.appendChild(mkPresetChips(node, cfg.presets, () => syncers.forEach((fn) => fn())));
     }
     if (cfg.toggles?.length) {
-        const t = mkToggleChips(node, cfg.toggles);
+        const t = mkToggleChips(node, cfg.toggles, () => syncers.forEach((fn) => fn()));
         root.appendChild(t.el);
         syncers.push(t.sync);
+    }
+    if (typeof cfg.onSync === "function") {
+        const runCustom = () => { try { cfg.onSync(node, root); } catch (_) {} };
+        syncers.push(runCustom);
+        registerDeckSync(node, runCustom);
+        runCustom();
     }
     mountDeck(node, `c2c_dk_${cfg.id}`, root, cfg.minW || 280, cfg.height || 88);
 }
 
 const DECK_SPECS = {
+    ColorMatchC2C: {
+        id: "color_match", title: "VFX Lighting, Color, Histogram & STMap", minW: 340, height: 156,
+        segs: [
+            {
+                widget: "method",
+                items: [
+                    ["hm_oklab_hdr", "32f OKLab"],
+                    ["guided_relight", "Relight"],
+                    ["zones_smh", "3-Zone SMH"],
+                    ["uv_correspondence", "UV STMap"],
+                    ["kept_edit_drift", "Edit Drift"],
+                ],
+            },
+            {
+                widget: "method",
+                items: [
+                    ["mkl", "MKL"],
+                    ["reinhard_lab", "LAB"],
+                    ["hm", "RGB HM"],
+                    ["linear_gain_offset", "Linear"],
+                ],
+            },
+        ],
+        presets: [
+            ["Skin Tone Lock", { method: "hm_oklab_hdr", luma_strength: 0.45, chroma_strength: 1.0, preserve_highlights: true, temporal_smooth: 0.35 }],
+            ["Dir Relight", { method: "guided_relight", luma_strength: 1.0, chroma_strength: 0.35, spatial_radius_px: 48.0, preserve_highlights: true }],
+            ["32f Film HM", { method: "hm_oklab_hdr", luma_strength: 1.0, chroma_strength: 1.0, preserve_highlights: true, clamp: false }],
+            ["Edit Drift Undo", { method: "kept_edit_drift", luma_strength: 1.0, chroma_strength: 1.0, apply_to_mask_only: false }],
+            ["Video Anti-Drift", { method: "zones_smh", reference_mode: "first_frame", temporal_smooth: 0.65, preserve_highlights: true }],
+            ["UV STMap", { method: "uv_correspondence", luma_strength: 1.0, chroma_strength: 1.0, spatial_radius_px: 32.0 }],
+        ],
+        toggles: [
+            ["apply_to_mask_only", "Mask Scope"],
+            ["preserve_highlights", "Keep Hi"],
+            ["clamp", "Clamp 0-1"],
+        ],
+    },
+    KeepDetailC2C: {
+        id: "keep_detail", title: "VFX Physical Pores & Skin Texture", minW: 330, height: 148,
+        segs: [
+            {
+                widget: "mode",
+                items: [
+                    ["linear_ratio_luma", "Ratio Luma"],
+                    ["linear_ratio_color", "Ratio Color"],
+                    ["skin_texture_match", "Skin Texture"],
+                ],
+            },
+            {
+                widget: "mode",
+                items: [
+                    ["luma_highpass", "Luma HP"],
+                    ["gaussian_highpass", "Gauss HP"],
+                    ["wavelet_2band", "Wavelet"],
+                ],
+            },
+        ],
+        presets: [
+            ["Zero-Halo Pores", { mode: "linear_ratio_luma", radius: 4.0, strength: 1.0, edge_safe: true, clamp: false }],
+            ["Freckles+Color", { mode: "linear_ratio_color", radius: 4.0, strength: 0.9, edge_safe: true, clamp: false }],
+            ["Skin Match (Vid)", { mode: "skin_texture_match", radius: 4.0, strength: 0.85, edge_safe: true, skin_temporal_smooth: true }],
+            ["Fabric/Groom", { mode: "linear_ratio_luma", radius: 10.0, strength: 1.0, edge_safe: true }],
+        ],
+        toggles: [
+            ["edge_safe", "Edge Safe"],
+            ["linear_light", "Linear"],
+            ["skin_temporal_smooth", "Skin Smooth"],
+        ],
+        onSync(node, root) {
+            const isSkin = String(getW(node, "mode")?.value || "") === "skin_texture_match";
+            const w = getW(node, "skin_temporal_smooth");
+            if (w) {
+                w.hidden = !isSkin;
+                if (w.options) w.options.hidden = !isSkin;
+            }
+            const chip = Array.from(root.querySelectorAll(".c2c-dk__chip"))
+                .find((el) => el.textContent === "Skin Smooth");
+            if (chip) chip.style.display = isSkin ? "" : "none";
+        },
+    },
     MaskCombineMEC: {
         id: "mask_combine", title: "Boolean Mask Ops", minW: 310, height: 102,
         segs: [
@@ -793,7 +907,7 @@ const DECK_SPECS = {
         presets: [["768×320", { scope_width: 768, scope_height: 320 }], ["1024×420", { scope_width: 1024, scope_height: 420 }]],
     },
     VFXCleanPlateProC2C: {
-        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 108,
+        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 132,
         segs: [
             { widget: "selection_mode", items: [["mask_or_click (auto)", "Auto"], ["sam_click_segment (1-click SAM3 -> flood fallback)", "SAM Click"], ["lab_click_flood (instant 1-click color region)", "Lab Flood"]] },
         ],
@@ -802,6 +916,7 @@ const DECK_SPECS = {
             ["Static Video BG", { fill_mode: "temporal_median_bg (video static/stabilized plate)", mask_grow_px: 5 }],
             ["Large Object", { fill_mode: "hybrid_telea_texture (large gaps)", mask_grow_px: 8, smooth_iters: 48, texture_strength: 0.8 }],
         ],
+        toggles: [["preserve_hdr", "HDR 32f"]],
     },
     VFXBeautySkinPrepC2C: {
         id: "beauty_skin", title: "Rust 32f Beauty Presets", minW: 310, height: 90,
@@ -810,7 +925,7 @@ const DECK_SPECS = {
             ["Hero De-Age", { freq_separation_sigma: 4.5, smooth_radius_px: 11, pore_preserve: 0.82, nearby_pixel_blend: 0.35, redness_reduce: 0.2 }],
             ["Editorial", { freq_separation_sigma: 5.5, smooth_radius_px: 13, pore_preserve: 0.72, nearby_pixel_blend: 0.45, micro_pore_sharpen: 0.2 }],
         ],
-        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"]],
+        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"], ["preserve_hdr", "HDR 32f"]],
     },
     VFXElementReplacePrepC2C: {
         id: "elem_prep", title: "Replace Context & Framing", minW: 300, height: 84,
