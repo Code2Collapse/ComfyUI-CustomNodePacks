@@ -638,8 +638,10 @@ function mountSaveWidget(node) {
         if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
         if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
         setAlphaChecker(ui, Boolean(
-            data?.has_alpha || data?.alpha || data?.channels === "RGBA"
+            data?.has_alpha || data?.alpha || /^rgba$/i.test(data?.channels || "")
+            || /yuva|rgba|bgra|argb|abgr|gbra/i.test(data?.pix_fmt || "")
             || /\.webm(\?|$)/i.test(data?.preview?.filename || "")
+            || /\.webm(\?|$)/i.test(data?.source_preview?.filename || "")
             || /\.webm(\?|$)/i.test(data?.saved?.filename || "")
         ));
         renderChips(ui.info, data);

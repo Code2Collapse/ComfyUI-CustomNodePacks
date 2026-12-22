@@ -23,6 +23,19 @@ function ensureStyles() {
 .c2c-cmp { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .c2c-cmp [hidden] { display: none !important; }   /* display: grid / flex below would beat [hidden] */
 .c2c-cmp__view { position: relative; width: 100%; background: var(--cu-sunken, #111); border-radius: 6px; overflow: hidden; }
+.c2c-cmp__view--alpha,
+.c2c-cmp__cell--alpha {
+  background-color: #16141f !important;
+  background-image:
+    linear-gradient(45deg, #272336 25%, transparent 25%),
+    linear-gradient(-45deg, #272336 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #272336 75%),
+    linear-gradient(-45deg, transparent 75%, #272336 75%) !important;
+  background-size: 16px 16px !important;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0 !important;
+}
+.c2c-cmp__view--alpha video,
+.c2c-cmp__cell--alpha video { background: transparent !important; }
 .c2c-cmp__view > video { width: 100%; height: 100%; display: block; object-fit: contain; }
 .c2c-cmp__grid { position: absolute; inset: 0; display: grid; gap: 2px; background: var(--cu-ground, #000); z-index: 6; }
 .c2c-cmp__grid[data-n="2"] { grid-template-columns: 1fr 1fr; }
@@ -245,13 +258,16 @@ export function createComparePlayer(opts = {}) {
         root,
         player,             // the transport (its one-line width keeps the node wide enough, L9.52)
         /** sources: {a, b, c, d} urls (video or still), labels, fps, frames (of A), offset. */
-        setSources({ sources = {}, labels = {}, fps = 24, frames = 0, offset: off = 0, aspect }) {
+        setSources({ sources = {}, labels = {}, fps = 24, frames = 0, offset: off = 0, aspect, hasAlpha = false }) {
             st.sources = sources;
             st.labels = labels;
             st.fps = fps > 0 ? fps : 24;
             st.offset = off | 0;
             offset.value = String(st.offset);
             if (aspect) view.style.aspectRatio = String(aspect);
+            const isAlphaUrl = (u) => /\.webm(\?|$)|alpha=1/i.test(String(u || ""));
+            const anyAlpha = Boolean(hasAlpha || isAlphaUrl(sources.a) || isAlphaUrl(sources.b));
+            view.classList.toggle("c2c-cmp__view--alpha", anyAlpha);
             if (sources.a && vA.src !== sources.a) vA.src = sources.a;
             ab.setFpsA(st.fps);
             ab.setLabels(labels.a || "A", labels.b || "B");
@@ -259,6 +275,7 @@ export function createComparePlayer(opts = {}) {
             for (const k of ["a", "b", "c", "d"]) {
                 const c = cells[k];
                 c.lab.textContent = labels[k] || k.toUpperCase();
+                c.cell.classList.toggle("c2c-cmp__cell--alpha", Boolean(hasAlpha || isAlphaUrl(sources[k])));
                 if (sources[k]) { if (c.v.src !== sources[k]) c.v.src = sources[k]; } else c.v.removeAttribute("src");
             }
             btns.grid.disabled = !(sources.c || sources.d);
