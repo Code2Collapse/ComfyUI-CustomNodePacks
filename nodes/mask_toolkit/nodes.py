@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle py/mask_by_color.py, py/create_gradient_mask.py, py/mask_gradient.py, py/mask_grain.py, py/mask_motion_blur.py, py/pixel_spread.py (MIT)
 # Ported from ComfyUI_LayerStyle by chflame163 (MIT,
 # https://github.com/chflame163/ComfyUI_LayerStyle), the LayerMask family:
 # mask_by_color, create_gradient_mask, mask_gradient, mask_grain,

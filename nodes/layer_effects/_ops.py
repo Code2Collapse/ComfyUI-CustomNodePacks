@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle py/imagefunc.py (MIT)
 # Image ops ported from ComfyUI_LayerStyle by chflame163 (MIT,
 # https://github.com/chflame163/ComfyUI_LayerStyle), py/imagefunc.py:
 # shift_image, expand_mask, gradient and the composite path.
