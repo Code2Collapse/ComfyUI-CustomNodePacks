@@ -140,6 +140,12 @@ function mountDeck(node, id, root, minW, height) {
     return w;
 }
 
+function registerDeckSync(node, fn) {
+    if (!node || typeof fn !== "function") return;
+    if (!node.__c2cDeckSyncers) node.__c2cDeckSyncers = [];
+    node.__c2cDeckSyncers.push(fn);
+}
+
 function mkSegRow(node, widgetName, items, onAfter) {
     // items: [[value, label], ...]
     const seg = mkEl("div", "c2c-dk__seg");
@@ -157,6 +163,7 @@ function mkSegRow(node, widgetName, items, onAfter) {
         for (const [val, b] of btns) b.classList.toggle("is-on", cur === val || String(cur) === String(val));
     };
     watchW(node, widgetName, () => { sync(); onAfter?.(getW(node, widgetName)?.value); });
+    registerDeckSync(node, sync);
     sync();
     return { el: seg, sync };
 }
@@ -176,6 +183,7 @@ function mkToggleChips(node, defs, onAfter) {
     const sync = () => {
         for (const [k, b] of btns) b.classList.toggle("is-on", Boolean(getW(node, k)?.value));
     };
+    registerDeckSync(node, sync);
     sync();
     return { el: wrap, sync };
 }
@@ -1139,6 +1147,20 @@ app.registerExtension({
             if (bespoke) bespoke(this);
             else if (deck) attachDeclarativeDeck(this, deck);
             else if (fallback) queueMicrotask(() => attachUniversalSmartBar(this));
+            return r;
+        };
+
+        // N7: re-sync all studio deck segment/toggle highlights after workflow load & widget_migration
+        const origConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const r = origConfigure?.apply(this, arguments);
+            const runSync = () => {
+                for (const fn of (this.__c2cDeckSyncers || [])) {
+                    try { fn(); } catch (_) {}
+                }
+            };
+            runSync();
+            setTimeout(runSync, 0);
             return r;
         };
     },

@@ -763,10 +763,24 @@ function attachCanvasPointerHook() {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
         const c = app.canvas;
         const g = c?.graph;
-        if (!c || !g || typeof c.convertEventToCanvasOffset !== "function") return;
-        const pos = c.convertEventToCanvasOffset(e);
-        if (!pos) return;
-        const [gx, gy] = pos;
+        if (!c || !g) return;
+        // R7: compute graph coords live from getBoundingClientRect() + ds so the very first click
+        // after entering a subgraph on a fresh page never reads a stale convertEventToCanvasOffset cache.
+        let gx, gy;
+        if (c.ds && typeof el.getBoundingClientRect === "function") {
+            const br = el.getBoundingClientRect();
+            const sc = Number(c.ds.scale) || 1;
+            const ox = Number(c.ds.offset?.[0]) || 0;
+            const oy = Number(c.ds.offset?.[1]) || 0;
+            gx = (e.clientX - br.left) / sc - ox;
+            gy = (e.clientY - br.top) / sc - oy;
+        } else if (typeof c.convertEventToCanvasOffset === "function") {
+            const pos = c.convertEventToCanvasOffset(e);
+            if (!pos) return;
+            [gx, gy] = pos;
+        } else {
+            return;
+        }
         for (const n of g._nodes || []) {
             const rect = _badgeRects.get(n);
             if (!rect) continue;
@@ -991,6 +1005,69 @@ async function hydrateFromLast() {
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
+
+    settings: [
+        {
+            id: "c2c.precision.mode",
+            name: "Precision guard",
+            type: "combo",
+            defaultValue: "off",
+            options: ["off", "detect", "repair"],
+            category: ["C2C", "Colour management", "Precision guard"],
+            tooltip: "Checks every node with an image input and output for lost precision (8-bit snapping, clipped HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair (experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. C2C_PRECISION=0 removes the guard entirely.",
+        },
+        {
+            id: "c2c.precision.repairLevel",
+            name: "Precision guard: repair quality (slower = more bits)",
+            type: "combo",
+            defaultValue: "balanced",
+            options: ["fast", "balanced", "max"],
+            category: ["C2C", "Colour management", "Precision guard: repair quality"],
+            tooltip: "How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+        },
+        {
+            id: "c2c.precision.hdrRescue",
+            name: "Precision guard: keep HDR (values above 1) where possible",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: keep HDR"],
+            tooltip: "Lets repair keep values above 1 on nodes that clip HDR (Sharpen, Blend, Batch Uncrop).",
+        },
+        {
+            id: "c2c.precision.maxCostX",
+            name: "Precision guard: max run-time multiplier",
+            type: "number",
+            defaultValue: 6,
+            attrs: { min: 1, max: 32, step: 1 },
+            category: ["C2C", "Colour management", "Precision guard: max run-time multiplier"],
+            tooltip: "Repair is skipped when it would make a node slower than this many times (predicted from measured costs).",
+        },
+        {
+            id: "c2c.precision.lanczosFloat",
+            name: "Precision guard: float lanczos resize (experimental)",
+            type: "boolean",
+            defaultValue: false,
+            category: ["C2C", "Colour management", "Precision guard: float lanczos"],
+            tooltip: "Replaces core's 8-bit lanczos resize with a float one (not available yet).",
+        },
+        {
+            id: "c2c.precision.ioAdvisor",
+            name: "Precision guard: check loaders and savers",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: check loaders and savers"],
+            tooltip: "Flags loaders and savers that read or write fewer bits than the source has.",
+        },
+        {
+            id: "c2c.precision.badges",
+            name: "Precision guard: badges",
+            type: "combo",
+            defaultValue: "warnings",
+            options: ["off", "warnings", "all"],
+            category: ["C2C", "Colour management", "Precision guard: badges"],
+            tooltip: "Which precision badges the canvas shows: warnings only (default), all, or none. The check itself always records.",
+        },
+    ],
 
     getNodeMenuItems(node) {
         if (!node) return [];

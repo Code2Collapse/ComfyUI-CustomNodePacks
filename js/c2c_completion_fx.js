@@ -66,6 +66,11 @@ async function _fetchClips() {
         const j = await r.json();
         _cachedClips = Array.isArray(j.clips) ? j.clips : [];
         _clipsFolder = j.folder || "";
+        // N6: if the currently selected custom clip was deleted, fall back cleanly to "random"
+        const curStyle = _setting("style", "");
+        if (typeof curStyle === "string" && curStyle.startsWith("clip:") && !_cachedClips.some((c) => c?.id === curStyle)) {
+            try { _put("style", "random"); } catch (_) {}
+        }
     } catch (_) {}
     return _cachedClips;
 }
