@@ -1,5 +1,5 @@
-"""L9.605 S5 - float replacement of core ``comfy.utils.lanczos`` (design section 2.4, owner decision D1: opt-in,
-default off, EXPERIMENTAL).
+"""L9.605 S5 - float replacement of core ``comfy.utils.lanczos`` (design section 2.4, owner decision D1; default
+ON since L9.635, owner 2026-12-22; a saved false / C2C_PRECISION_LANCZOS=0 keeps it off).
 
 Core's lanczos casts to uint8 (truncating), resizes with PIL and divides by 255: every caller (``ImageScale`` lanczos,
 ``FluxKontextImageScale``, ``ImageStitch`` ...) snaps to 256 levels and clips HDR, even at an unchanged size. This

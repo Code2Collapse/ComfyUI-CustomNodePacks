@@ -12,7 +12,7 @@ S3 adds the L3 I/O advisor inside H3 (``advisor.py``: reader probes, writer chec
 S4 adds L2 repair inside H3 (``rescue.py``; EXPERIMENTAL, opt-in: only when the node's effective mode is ``repair``)
 and H5 = ``comfy_execution.caching.CacheKeySetInputSignature.get_immediate_node_signature``: the cache key of a node
 whose output repair may change gets a salt (design 4.1), so toggling repair re-runs only that node and its
-descendants. S5 adds H6 = ``comfy.utils.lanczos`` (``lanczos_float.py``; EXPERIMENTAL, opt-in ``lanczosFloat``):
+descendants. S5 adds H6 = ``comfy.utils.lanczos`` (``lanczos_float.py``; ``lanczosFloat``, on by default since L9.635):
 installed only when its signature is exactly ``(samples, width, height)``; it calls the original unless the prompt's
 snapshot has ``lanczosFloat`` on AND H2 marked the executing node as a registry lanczos caller, and H5 salts the cache
 key of exactly those callers while it is on (an unregistered node keeps core lanczos, so its cache never goes stale).
@@ -369,9 +369,12 @@ def _doc(anchor: str) -> Dict[str, Any]:
     return {"kind": "open_doc", "anchor": anchor}
 
 
-async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_s: float, call_orig):
+async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_s: float, call_orig,
+                  t_det_s: float = 0.0):
     """Run gates 3-5, the strategy passes and the envelope. Returns (result, override or None). On any refusal or
-    failure the ORIGINAL ``res`` object is returned unchanged."""
+    failure the ORIGINAL ``res`` object is returned unchanged. ``t_det_s`` (L9.638): the guard's time before pass 0
+    (input check + repair pre-gates, H3's ``t_in``); it is part of the learned cost."""
+    t_r0 = time.perf_counter()                     # L9.638: from here on everything except pass 0 is guard time
     _, outs, img_in, in_stats, vids, cls = plan
     output = res[0]
     p: Dict[int, Any] = {}
@@ -382,7 +385,9 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     if not p:
         return res, None
     ct = nctx.class_type
+    t_c = time.perf_counter()
     out0 = detect.combine([detect.stats(t, f"{ct}|out:{i}") for i, t in p.items()], "8bit")
+    t_chk = time.perf_counter() - t_c              # L9.638: the output check; H3 runs it once more after the repair
     if out0 is None:
         return res, None
     v0, sev0, _r0 = records.verdict(in_stats, out0, rp.src, rp.in_hdr)
@@ -508,14 +513,21 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     # L9.634 (appended, optional): the gate's estimate and its basis; the measured fields are filled in by _learn
     info.update({"cost_x_gate": rescue.estimate_with(ov_x, int(ncalls)), "cost_basis": basis, "device": dev,
                  "cost_x_measured": None, "cost_note": None})
+    # L9.638 (appended, optional, contract v1.3.4): guard detection time inside cost_x_measured, ms
+    info["cost_detect_ms"] = None
 
     def _learn():
-        """Record the REAL multiplier of the passes that ran (pass 0 + repair + envelope) for the next decision."""
+        """Record the REAL on/off multiplier for the next decision (L9.638): (guard time + pass 0) / pass 0, where the
+        guard time = the input check before pass 0 (``t_det_s``) + the pass-0 output check and gates + the repair
+        passes + the envelope + the final output check of the returned image (H3 ``_analyse``, which runs after this;
+        counted as the measured pass-0 output check ``t_chk``: the same statistics on an output of the same shape)."""
         try:
-            mx = rescue.measured_cost(t0_s, time.perf_counter() - t1)
+            det = max(0.0, float(t_det_s or 0.0)) + (t1 - t_r0) + t_chk
+            mx = rescue.measured_cost(t0_s, det + (time.perf_counter() - t1))
             if mx is None:
                 return
             info["cost_x_measured"] = round(mx, 2)
+            info["cost_detect_ms"] = round(det * 1000.0, 3)
             rescue.learn(ct, sid, dev, int(ncalls), mx)
             if mx > max_x + 1e-9:
                 info["cost_note"] = (f"This repair took {mx:.1f}x this node's time, above the {max_x:g}x limit; "
@@ -857,7 +869,8 @@ def _make_h3(orig):
                     async def call_orig(ida):
                         return await orig(prompt_id, unique_id, obj, ida, *args, **kwargs)
                     try:
-                        res, override = await _repair(pctx, nctx, plan, rplan, res, t_p0, call_orig)
+                        res, override = await _repair(pctx, nctx, plan, rplan, res, t_p0, call_orig,
+                                                      t_det_s=t_in / 1000.0)
                     except _interrupt_types():
                         raise
                     except Exception as exc:  # noqa: BLE001 - the plain result is kept

@@ -17,13 +17,14 @@ PREFIX = "c2c.precision."
 KEYS = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor", "badges")
 POSTABLE = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor")
 DEFAULTS: Dict[str, Any] = {"mode": "off", "repairLevel": "balanced", "hdrRescue": True, "maxCostX": 6,
-                            "lanczosFloat": False, "ioAdvisor": True, "badges": "warnings"}
+                            "lanczosFloat": True, "ioAdvisor": True, "badges": "warnings"}
 KILL_ENV = "C2C_PRECISION"
 # S4 ships the repair recipes (rescue.py; EXPERIMENTAL, owner decision D2). Repair also needs the executor hooks H1 +
 # H3 + H5 (cache-key salt): without them it stays unavailable (design 2, 11) - see repair_available().
 REPAIR_AVAILABLE = True
 REPAIR_REASON = "Repair needs the executor hooks (prompt, node output, cache key); one is missing in this ComfyUI."
-# S5 ships the float lanczos (lanczos_float.py; EXPERIMENTAL, owner decision D1, default off). It also needs H1 (the
+# S5 ships the float lanczos (lanczos_float.py; owner decision D1; default ON since L9.635, owner 2026-12-22: unset =
+# on, an explicitly saved false or C2C_PRECISION_LANCZOS=0 stays off, C2C_PRECISION=0 removes it). It also needs H1 (the
 # per-prompt flag), H5 (cache-key salt of the lanczos callers) and H6 (comfy.utils.lanczos) - see lanczos_available().
 LANCZOS_AVAILABLE = True
 LANCZOS_REASON = "Float lanczos needs the executor hooks (prompt, cache key) and comfy.utils.lanczos(samples, width, " \

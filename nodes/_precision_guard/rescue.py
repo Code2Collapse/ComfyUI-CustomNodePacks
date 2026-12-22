@@ -490,6 +490,9 @@ def estimate_cost(class_type: str, key: str, calls: int, entry: Entry) -> float:
 # Sharpen (5.72 - 1) / 2 = 2.36 -> 2.4, Blend (5.93 - 1) / 1 = 4.93 -> 5.0 (docs/evidence/L9.605/S8/s8_gpu_cuda.json,
 # verify_independent/s8_gpu_cuda_verify.json). The FIRST run of a (class, strategy, device) can still exceed the
 # limit: its record says so (``rescue.cost_note``) and the next run is refused.
+# L9.638 (owner 2026-12-22): the measured multiplier counts the guard's detection too (input check, pass-0 output
+# check, gates, repair passes, envelope, final output check) against the plain pass 0, so ``maxCostX`` compares with
+# the real on/off node-time ratio. Before, fast 1080p GPU nodes learned 2.6-7x while their on/off ratio was 8-15x (S8).
 LEARN_MAX_ENTRIES = 256           # bounded table (LRU)
 LEARN_MAX_X = 64.0                # a measured multiplier above this is a clock glitch (suspend, debugger): not learned
 LEARN_DECAY = 0.25                # a lower sample moves the learned value 25 % of the way down; a higher one replaces
@@ -538,7 +541,8 @@ def estimate_with(overhead: float, calls: int) -> float:
 
 
 def measured_cost(t_plain_s: float, t_extra_s: float) -> Optional[float]:
-    """(plain + repair) / plain, or None when the plain time is unusable."""
+    """(plain + extra) / plain, or None when the plain time is unusable. ``t_extra_s`` = every second the guard adds
+    to the node in repair mode (detection + repair, L9.638)."""
     try:
         t0, t1 = float(t_plain_s), float(t_extra_s)
     except (TypeError, ValueError):

@@ -349,7 +349,8 @@ register(
 
 # L9.605 Precision Guard (docs/design/L9.605/README.md section 3.1, NEON_CONTRACT section 1). Read once per prompt by
 # the guard's snapshot. C2C_PRECISION=0 (or off) is the kill switch: nothing is installed. "repair" (S4) is opt-in and
-# experimental; the float lanczos (S5, lanczosFloat) is opt-in, experimental and changes pixels of existing workflows.
+# experimental; the float lanczos (S5, lanczosFloat) is ON by default since L9.635 (owner 2026-12-22) and changes the
+# pixels of existing resize workflows; a saved false or C2C_PRECISION_LANCZOS=0 keeps it off.
 _PG = ("Colour management",)
 _PG_C = "nodes._precision_guard.config:snapshot"
 register(
@@ -369,11 +370,11 @@ register(
     Setting("c2c.precision.maxCostX", "number", 6, "Precision guard: max run-time multiplier", _PG,
             min=1, max=32, step=1, tooltip="Repair is skipped when it would make a node slower than this many times "
                                            "(predicted from measured costs).", consumer=_PG_C),
-    Setting("c2c.precision.lanczosFloat", "boolean", False, "Precision guard: float lanczos resize (experimental)",
+    Setting("c2c.precision.lanczosFloat", "boolean", True, "Precision guard: float lanczos resize (experimental)",
             _PG, env="C2C_PRECISION_LANCZOS",
             tooltip="Replaces core's 8-bit lanczos resize (Upscale Image lanczos, Flux Kontext scale, Image Stitch ...) "
-                    "with a float one: no 8-bit steps, values above 1 kept; 0-1 images stay in 0-1. Changes the "
-                    "pixels of existing workflows, so it is off by default.", consumer=_PG_C),
+                    "with a float one: no 8-bit steps, values above 1 kept; 0-1 images stay in 0-1. On by default; "
+                    "it changes the pixels of existing resize workflows (switch it off to get core's 8-bit result).", consumer=_PG_C),
     Setting("c2c.precision.ioAdvisor", "boolean", True, "Precision guard: check loaders and savers", _PG,
             tooltip="Flags loaders and savers that read or write fewer bits than the source has.", consumer=_PG_C),
     Setting("c2c.precision.badges", "combo", "warnings", "Precision guard: badges", _PG,

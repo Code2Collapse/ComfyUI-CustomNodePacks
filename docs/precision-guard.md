@@ -21,8 +21,8 @@ All in Settings > C2C > Colour management. Defaults in brackets.
 | Precision guard [`off`] | `C2C_PRECISION` (`0` / `off` = not installed at all) | `off`: no checks. `detect`: check and badge, never changes a pixel. `repair` (experimental): also re-runs listed nodes to recover lost bits |
 | repair quality [`balanced`] | `C2C_PRECISION_LEVEL` | `fast` = 1 run, `balanced` = 4 runs, `max` = 16 runs (recipes that average runs) |
 | keep HDR [on] | | lets repair keep values above 1 on nodes that clip HDR |
-| max run-time multiplier [6] | | repair is skipped when its fixed per-recipe estimate is above this |
-| float lanczos resize [off] | `C2C_PRECISION_LANCZOS` | replaces core's 8-bit lanczos resize with a float one (below) |
+| max run-time multiplier [6] | | repair is skipped when it would make the node this many times slower than with the guard off: node time with repair on (detection + plain run + repair runs + check) / plain run (section "repair", **Cost**) |
+| float lanczos resize [on] | `C2C_PRECISION_LANCZOS` | replaces core's 8-bit lanczos resize with a float one (below); `C2C_PRECISION_LANCZOS=0` or switching it off keeps core's |
 | check loaders and savers [on] | | the reader / writer badges (`io_*`, `fake_highbit`) |
 | badges [`warnings`] | | which badges the canvas shows; the check always records |
 
@@ -34,8 +34,11 @@ Core's `lanczos` resize (Upscale Image, Flux Kontext Image Scale, Image Stitch a
 `comfy.utils.lanczos`) converts the image to 8 bits, resizes it with PIL and converts back: every lanczos resize
 snaps to 256 levels and clips HDR. With "float lanczos resize" on, the same Lanczos-3 filter runs in float (on the
 image's own device, GPU included). Images in 0..1 stay in 0..1 (the small overshoot at hard edges is clipped, as core
-does); HDR values are kept. It works in every mode except the kill switch, and it changes the pixels of existing
-workflows, so it is off by default and marked experimental. Measured results are in the next section.
+does); HDR values are kept. It works in every mode except the kill switch. Since L9.635 (owner decision,
+2026-12-22) it is **on by default**: existing workflows that resize with lanczos give different (finer) pixels than
+before. To get core's 8-bit result back, switch "float lanczos resize" off (that choice is saved and stays off) or set
+`C2C_PRECISION_LANCZOS=0`; `C2C_PRECISION=0` removes the guard and the float lanczos with it. Measured results are in
+the next section.
 
 ## quantised
 
@@ -295,14 +298,18 @@ of one extra run is the larger of two numbers:
 - the **prior**: on the CPU the per-node cost measured once (table below), unchanged since S4; on CUDA the cost
   measured on the GPU machine above (Sharpen Image 2.4, Image Blend 5.0 per extra run, the largest 4K values of two
   runs, rounded up). Nodes without a CUDA number use the CPU one;
-- the **learned** cost: after each repair the guard measures the real time (plain run + repair runs + check) against the
-  plain run and keeps it per node type, recipe and device type (cpu / cuda). A higher measurement replaces the stored
+- the **learned** cost: after each repair the guard measures the real time the node took with the guard on (its
+  detection on the inputs and outputs + plain run + repair runs + check) against the plain run, so the learned number
+  is the node's on/off time ratio (L9.638), and keeps it per node type, recipe and device type (cpu / cuda). A higher measurement replaces the stored
   one; a lower one moves it a quarter of the way down. The table lives in memory only (at most 256 entries, never
   written to disk, cleared on restart). A measurement above 64x (a paused process, a debugger) is ignored. On a GPU
   the first repair of a node type at a new image size pays a one-off warm-up (measured: Image Blend 4K 17.7x on its
   first repair, about 6x after), so there the first measurement of each node type and recipe is only counted and
-  learning starts with the second. The measured cost covers the repair (its runs and its check), not the detection
-  that also runs in `detect` mode, so on very fast nodes it is lower than "node time with repair on / off" above.
+  learning starts with the second. Since L9.638 the measured cost also counts the guard's detection (the input check,
+  the output check of the plain run, and the output check of the returned image, which is counted as the same
+  measured time because it is the same check on an output of the same size), so `maxCostX` compares against "node
+  time with repair on / off". Before L9.638 it counted only the repair, and fast 1080p GPU nodes learned 2.6-7x where
+  their on/off ratio was 8-15x.
 
 So the first repair of a node type on a device decides on the prior alone, exactly as before on the CPU. If it then
 took longer than the limit, the record says so (`rescue.cost_note`), and the next repair of that node type (on a GPU:
@@ -310,7 +317,8 @@ the one after the warm-up) is refused
 with `rescue_skipped` `cost` ("this repair took ~Nx this node's time on an earlier run"); the action offers the limit it
 needs. Very small or very fast nodes measure high (the repair's fixed work is large next to a run of a millisecond),
 so they are often refused after their first repair. The record also carries `cost_x_gate` (the estimate the limit was
-checked against), `cost_basis` (`static`, `device_prior` or `learned`), `device` and `cost_x_measured`.
+checked against), `cost_basis` (`static`, `device_prior` or `learned`), `device`, `cost_x_measured` (the on/off
+ratio of this run) and `cost_detect_ms` (the detection time inside it, L9.638).
 
 The CPU estimates:
 
