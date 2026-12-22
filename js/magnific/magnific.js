@@ -171,8 +171,29 @@ const LIBRARY_SCOPE_BY_CATALOG = { "My Library": "mine", Magnific: "public" };
 const LIBRARY_TYPE_BY_FILTER = { All: null, Characters: "character", Styles: "style", Elements: "product", Locations: "locations" };
 const libraryChoices = { mine: null, public: null };
 
+// Cached auth state from /magnific/status (HTTP 200) so unauthenticated graphs
+// never spam 401/422 errors into the console on node creation (L9.02).
+let _signedInState = null;
+let _signedInInFlight = null;
+const ensureSignedInStatus = async (force = false) => {
+  if (!force && _signedInState !== null) return _signedInState;
+  if (!force && _signedInInFlight) return _signedInInFlight;
+  _signedInInFlight = fetchJson("/magnific/status")
+    .then((s) => {
+      _signedInState = Boolean(s?.signed_in);
+      return _signedInState;
+    })
+    .catch(() => false)
+    .finally(() => { _signedInInFlight = null; });
+  return _signedInInFlight;
+};
+
 const loadLibraryChoices = async (scope, force = false) => {
   try {
+    if (!force && !(await ensureSignedInStatus())) {
+      libraryChoices[scope] = null;
+      return;
+    }
     const data = await fetchJson(`/magnific/library?scope=${scope}${force ? "&force=1" : ""}`);
     libraryChoices[scope] = (data.choices ?? []).map((item) => ({ label: item.label, type: item.type }));
   } catch {
@@ -581,8 +602,14 @@ const formatCost = (estimate) => {
 };
 
 const updateCost = async (node) => {
+  if (!node?.graph) return; // node removed before debounce fired
   const widget = node.widgets?.find((entry) => entry.name === COST_WIDGET);
   if (!widget) return;
+  if (!(await ensureSignedInStatus())) {
+    widget.value = "sign in to estimate";
+    node.setDirtyCanvas?.(true, true);
+    return;
+  }
   const inputs = {};
   for (const entry of node.widgets ?? []) {
     if (entry.name !== COST_WIDGET) inputs[entry.name] = entry.value;
@@ -597,6 +624,7 @@ const updateCost = async (node) => {
     if (response.ok) {
       widget.value = formatCost(payload);
     } else if (response.status === 401) {
+      _signedInState = false;
       widget.value = "sign in to estimate";
     } else {
       // e.g. "The selected scale is invalid." — the config would fail the
@@ -634,7 +662,7 @@ const attachCostEstimate = (node) => {
 const refreshNodeDefs = async () => {
   if (typeof app.refreshComboInNodes !== "function") return false;
   await app.refreshComboInNodes();
-  await Promise.all([loadFolderGroups(), loadVideoModels(), loadImageModels(), loadAllLibraryChoices(true)]);
+  await Promise.all([loadFolderGroups(), loadVideoModels(), loadImageModels(), loadAllLibraryChoices(false)]);
   syncAllSaveToNodes();
   syncAllVideoNodes();
   syncAllImageNodes();
@@ -669,6 +697,7 @@ const waitForApproval = async (timeoutMs = SIGNIN_DEFAULT_MS + SIGNIN_GRACE_MS) 
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
       const status = await fetchJson("/magnific/signin/status");
       if (status.state === "ok") {
+        _signedInState = true;
         const refreshed = await refreshNodeDefs().catch(() => false);
         toast(
           "success",
@@ -701,6 +730,7 @@ const signIn = async () => {
   try {
     const current = await fetchJson("/magnific/status");
     if (current.signed_in) {
+      _signedInState = true;
       toast("info", "Already signed in to Magnific");
       return;
     }
@@ -725,6 +755,7 @@ export const __test__ = { waitForApproval, signInTimeoutMs };
 
 const signOut = async () => {
   await fetchJson("/magnific/signout", { method: "POST" });
+  _signedInState = false;
   await refreshNodeDefs().catch(() => false);
   toast("success", "Signed out of Magnific");
 };
@@ -758,8 +789,8 @@ const checkForUpdate = async () => {
 
 const checkSignedIn = async () => {
   try {
-    const status = await fetchJson("/magnific/status");
-    if (!status.signed_in) {
+    const signed = await ensureSignedInStatus(true);
+    if (!signed) {
       toast(
         "info",
         "Sign in to Magnific",
