@@ -79,7 +79,9 @@ jobs:
           # Look for an explicit "v1.2.3"-style tag in any commit message so
           # manual releases still get tagged.
           # ----------------------------------------------------------------
-          explicit="$(printf '%s\n' "$msgs" | grep -oiE '\bv[0-9]+\.[0-9]+\.[0-9]+\b' | head -n1 | sed 's/^[vV]//' || true)"
+          # L9.639: only a release-style subject counts (release / chore(release) / bump), never any vX.Y.Z mentioned in
+          # passing (commit 36c97cd dropped CNP 2.36.3 -> 1.3.1); the Python step also ignores it when not above current.
+          explicit="$(printf '%s\n' "$msgs" | grep -iE '^((release|bump)\b|chore\(release\))' | grep -oiE '\bv[0-9]+\.[0-9]+\.[0-9]+\b' | head -n1 | sed 's/^[vV]//' || true)"
 
           # ----------------------------------------------------------------
           # Conventional Commits classification.
@@ -139,6 +141,14 @@ jobs:
               print("bumped=false")
               sys.exit(0)
           current = m.group(1)
+          def _semver(v):
+              return tuple(int(x) for x in v.split("."))
+          if explicit:
+              try:
+                  if _semver(explicit) <= _semver(current):
+                      explicit = ""  # L9.639: never go backwards or repeat the current version
+              except Exception:
+                  explicit = ""
           if explicit:
               new = explicit
           else:
