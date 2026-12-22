@@ -35,6 +35,16 @@ def data_hdr(rng: Optional[Tuple[float, float]]) -> bool:
     return bool(rng) and (rng[1] > HDR_HI or rng[0] < HDR_LO)
 
 
+def writer_hdr(src_hdr: Any, data_range: Optional[Tuple[float, float]], transformed: bool = False) -> bool:
+    """L9.605 S6 r4: the one HDR rule at an integer writer, shared by the S3 advisor (``io_hdr_clamp``) and Save Video
+    C2C's own warning. Design 2.6: provenance first, data fallback above HDR_HI / below HDR_LO. When the writer's
+    output transform changed the values (``transformed``), ``data_range`` is the range the encoder received and decides
+    alone: a log encode of linear HDR lands in 0..1 (nothing clipped); SDR pushed out of range by it is clipped."""
+    if transformed:
+        return data_hdr(data_range)
+    return bool(src_hdr) or data_hdr(data_range)
+
+
 def put(uid: str, class_type: str, prov: Dict[str, Any]) -> None:
     with _LOCK:
         _LRU[str(uid)] = dict(prov, class_type=class_type)

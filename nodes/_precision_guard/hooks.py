@@ -48,6 +48,8 @@ EXPECTED = {
 _PROMPT: "contextvars.ContextVar[Optional[PromptCtx]]" = contextvars.ContextVar("c2c_precision_prompt", default=None)
 _NODE: "contextvars.ContextVar[Optional[NodeCtx]]" = contextvars.ContextVar("c2c_precision_node", default=None)
 _IN_H3: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_in_h3", default=False)
+# L9.605 S6 r4: True for the whole of a prompt H1 saw, also when it started with the guard off (``_PROMPT`` is None then)
+IN_PROMPT: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_in_prompt", default=False)
 # S4: >= 1 while a repair pass re-calls get_output_data (Tensor Inspector skips those calls, design 2.2.1)
 PASS_INDEX: "contextvars.ContextVar[int]" = contextvars.ContextVar("c2c_precision_pass", default=0)
 
@@ -66,11 +68,48 @@ class PromptCtx:
 
 
 class NodeCtx:
-    __slots__ = ("uid", "class_type", "display", "dynprompt", "reached")
+    __slots__ = ("uid", "class_type", "display", "dynprompt", "reached", "src_hdr", "writer_note")
 
     def __init__(self, uid, class_type, display, dynprompt):
         self.uid, self.class_type, self.display, self.dynprompt = uid, class_type, display, dynprompt
         self.reached = False
+        self.src_hdr = None        # L9.605 S6 r4: writer input provenance HDR (set in H3 before the node runs)
+        self.writer_note = None    # L9.605 S6 r4: (encoded range, transformed) the writer reported (note_writer)
+
+
+def node_reports(snap_mode: str) -> bool:
+    """L9.605 S6 r4 (P5): whether the guard checks the node running now. Inside a prompt the H1 snapshot and the
+    node's own mode decide - a prompt that started with the guard off stays off even if a config POST lands
+    mid-prompt. ``snap_mode`` (the live snapshot's mode) is used only outside any prompt (a direct call)."""
+    pctx = _PROMPT.get()
+    if pctx is None:
+        return False if IN_PROMPT.get() else snap_mode != "off"
+    if not pctx.snap.get("ioAdvisor", True):
+        return False
+    nctx = _NODE.get()
+    if nctx is not None:
+        return _node_mode(pctx, nctx.uid) != "off"
+    if HOOKS["execute"]:
+        return False               # H2 is installed and gave this node no context: its mode is off
+    return pctx.snap.get("effective_mode", "off") != "off"
+
+
+def writer_src_hdr() -> Optional[bool]:
+    """Provenance HDR of the writer running now (design 2.6: provenance first), or None: no guard context, or the
+    node already reported its master encode (a second encode, e.g. the review copy, is judged on its data only)."""
+    nctx = _NODE.get()
+    if nctx is None or nctx.writer_note is not None or nctx.src_hdr is None:
+        return None
+    return bool(nctx.src_hdr)
+
+
+def note_writer(rng, transformed: bool) -> None:
+    """L9.605 S6 r4: the writer (Save Video C2C) hands the guard the range its encoder received and whether its own
+    output transform changed the values; the S3 advisor judges ``io_hdr_clamp`` from it with the same helper
+    (``provenance.writer_hdr``). The first call per node wins (the master file, not the review copy)."""
+    nctx = _NODE.get()
+    if nctx is not None and nctx.writer_note is None:
+        nctx.writer_note = (tuple(rng) if rng is not None else None, bool(transformed))
 
 
 def _log_once(key: str, exc: BaseException) -> None:
@@ -181,7 +220,7 @@ def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, sr
         return advisor.reader_verdict(nctx.class_type, src, nctx.uid)
     if advisor.is_writer(nctx.class_type):
         return advisor.writer_verdict(nctx.class_type, cls, prompt_inputs, in_stats, src, in_hdr, nctx.uid,
-                                      info_out=info_out)
+                                      info_out=info_out, enc=getattr(nctx, "writer_note", None))
     return None
 
 
@@ -606,9 +645,11 @@ def _make_h1(orig):
             _log_once("H1", exc)
             pctx = None
         tok = _PROMPT.set(pctx)
+        tok_in = IN_PROMPT.set(True)
         try:
             return await orig(*args, **kwargs)
         finally:
+            IN_PROMPT.reset(tok_in)
             _PROMPT.reset(tok)
             if pctx is not None:
                 try:
@@ -733,6 +774,8 @@ def _make_h3(orig):
                 else:
                     in_stats, vids = _input_side(nctx.class_type, img_in, vid_in, input_data_all)
                     plan = ("detect", outs, img_in, in_stats, vids, cls)
+                    if io_writer and not advisor.is_reader(nctx.class_type):
+                        _writer_provenance(nctx, img_in, vids)
                     if outs and HOOKS["cache_salt"] and _node_mode(pctx, nctx.uid) == "repair":
                         rplan = _repair_pre(pctx, nctx, cls, obj, input_data_all, img_in, in_stats, vids)
             t_in = (time.perf_counter() - t0) * 1000.0
@@ -778,6 +821,16 @@ def _make_h3(orig):
         return res
     setattr(get_output_data, MARK, True)
     return get_output_data
+
+
+def _writer_provenance(nctx: NodeCtx, img_in, vids) -> None:
+    """L9.605 S6 r4: a writer's input provenance before it runs, so its own save warning can apply design 2.6
+    (provenance first) like the advisor does after it (same ``provenance.for_node`` call as ``_analyse``)."""
+    try:
+        pi = nctx.dynprompt.get_node(nctx.uid).get("inputs") or {} if nctx.dynprompt is not None else {}
+        nctx.src_hdr = bool(provenance.for_node(nctx.class_type, pi, img_in, vids).get("hdr"))
+    except Exception as exc:  # noqa: BLE001
+        _log_once(f"writer-prov:{nctx.class_type}", exc)
 
 
 def _make_h4(orig):
