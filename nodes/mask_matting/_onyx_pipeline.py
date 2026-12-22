@@ -1885,7 +1885,12 @@ def run_onyx_pipeline(
     hard_edge_band: bool = False,
     colour_band_matte: bool = False,
     colour_band_opts: Optional[Dict[str, Any]] = None,
+    stage_cache_track_only: bool = False,
 ) -> OnyxResult:
+    """The ONYX run: TRACK (seed, propagate, merge) then EDGE (trimap + matter) then finish.
+
+    L9.587 S6: ``stage_cache_track_only`` (a plain run's pass-1 cache): only the TRACK stage is looked up and kept;
+    the edge stage always runs. A TRACK hit sets the live HUD's cache_hit."""
     B, H, W, _ = img_bhwc.shape
     legacy_prompts = legacy
     scene = resolve_scene(
@@ -1910,7 +1915,10 @@ def run_onyx_pipeline(
             str(sam31_model_name or ""), _sc.installed("sam3.1"), str(device), str(precision), str(attention),
             str(offload), f"injected:{id(video_model)}" if video_model is not None else "",
             f"seg_one:{id(seg_one_fn)}" if seg_one_fn is not None else "",
-            *([f"edits:{_seed_edits_fp(seed_edits)}"] if seed_edits else []))
+            *([f"edits:{_seed_edits_fp(seed_edits)}"] if seed_edits else []),
+            # L9.587 S6: the Sapiens2 fusion rewrites the coarse target (a key part only when set: keys unchanged)
+            *([f"sapiens:{_sapiens_key(sapiens_pre_matte)}"] if sapiens_pre_matte and sapiens_pre_matte.get("model")
+              else []))
         mat_tag = (matter_key or "none").split("  [")[0].strip()
         edge_key = _sc.make_key(
             "onyx.edge", track_key, mat_tag, str(matter_model or ""),
@@ -1922,7 +1930,7 @@ def run_onyx_pipeline(
             *(["colour_band_matte"] if colour_band_matte else []),
             *([f"colour_band_opts:{_colour_opts_key(colour_band_opts)}"]          # L9.602: only when not default
               if colour_band_matte and _colour_opts_key(colour_band_opts) else []))
-        cached_edge = stage_cache.get(edge_key)
+        cached_edge = None if stage_cache_track_only else stage_cache.get(edge_key)
         if cached_edge is not None:
             pipeline_info.update(cached_edge["info"])
             pipeline_info["stage_cache"] = {"track": "reused", "edge": "reused"}
@@ -1932,7 +1940,13 @@ def run_onyx_pipeline(
         cached_track = stage_cache.get(track_key)
         if cached_track is not None:
             pipeline_info.update(cached_track["info"])
-            pipeline_info["stage_cache"] = {"track": "reused", "edge": "ran"}
+            if not stage_cache_track_only:                 # a plain run's info stays as it was (S6: HUD only)
+                pipeline_info["stage_cache"] = {"track": "reused", "edge": "ran"}
+            try:                                           # L9.587 S6: the HUD's cache_hit
+                from . import _live_preview
+                _live_preview.set_cache_hit(True)
+            except Exception:  # noqa: BLE001
+                pass
             alpha_o, trimaps, edge_info = _onyx_edge(
                 img_bhwc, cached_track["coarse"], B=B, matter_key=matter_key, matter_model=matter_model,
                 matter_cls=matter_cls, device=device, precision=precision, attention=attention, offload=offload,
@@ -1945,10 +1959,11 @@ def run_onyx_pipeline(
             if qc:
                 edge_info["qc"] = qc
             pipeline_info.update(edge_info)
-            stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
-                                       "trimaps": trimaps, "alpha_o": alpha_o,
-                                       "cut_mask": cached_track.get("cut_mask"),
-                                       "info": {**cached_track["info"], **edge_info}})
+            if not stage_cache_track_only:
+                stage_cache.put(edge_key, {"coarse": cached_track["coarse"], "obj_scores": cached_track["obj_scores"],
+                                           "trimaps": trimaps, "alpha_o": alpha_o,
+                                           "cut_mask": cached_track.get("cut_mask"),
+                                           "info": {**cached_track["info"], **edge_info}})
             return _onyx_finish(img_bhwc, scene, cached_track["coarse"], cached_track["obj_scores"], trimaps,
                                 alpha_o, band_scale, external_trimap, pipeline_info, object_order=object_order,
                                 cut_mask=cached_track.get("cut_mask"))
@@ -2122,7 +2137,9 @@ def run_onyx_pipeline(
     track_info = {k: pipeline_info[k] for k in ("approximate", "tracker", "fallback_from", "seed_calls",
                                                 "core_tracking", "bidirectional_merge", "seed_edits", "cut_tracking",
                                                 "seed_edits_skipped", "seed_cuts_skipped", "start_frame_window",
-                                                "cut_tracking_rejected_at_seed")
+                                                "cut_tracking_rejected_at_seed",
+                                                # L9.587 S6: also written by the TRACK stage (a hit keeps them)
+                                                "sapiens_pre_matte", "keyframes_widened", "take_away_cuts")
                   if k in pipeline_info}
 
     alpha_o, trimaps, edge_info = _onyx_edge(
@@ -2144,14 +2161,16 @@ def run_onyx_pipeline(
         alpha_o = (alpha_o * (1.0 - (_cu[None] * _c_off))).clamp(0.0, 1.0)
     pipeline_info.update(edge_info)
     if stage_cache is not None:
-        pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
+        if not stage_cache_track_only:
+            pipeline_info["stage_cache"] = {"track": "ran", "edge": "ran"}
         stage_cache.put(track_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "info": track_info,
                                     **({"cut_mask": cut_union} if cut_union is not None else {}),
                                     **({"gate": gate_masks} if gate_masks else {})})
-        stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
-                                   "alpha_o": alpha_o,
-                                   **({"cut_mask": cut_union} if cut_union is not None else {}),
-                                   "info": {**track_info, **edge_info}})
+        if not stage_cache_track_only:
+            stage_cache.put(edge_key, {"coarse": coarse, "obj_scores": dict(obj_scores), "trimaps": trimaps,
+                                       "alpha_o": alpha_o,
+                                       **({"cut_mask": cut_union} if cut_union is not None else {}),
+                                       "info": {**track_info, **edge_info}})
     return _onyx_finish(img_bhwc, scene, coarse, obj_scores, trimaps, alpha_o, band_scale, external_trimap,
                         pipeline_info, object_order=object_order, cut_mask=cut_union)
 
@@ -2165,6 +2184,12 @@ def _colour_opts_key(opts: Optional[Dict[str, Any]]) -> str:
     if not parts and st == 1.0:
         return ""
     return f"s={st!r};" + ",".join(f"{k}:{v!r}" for k, v in sorted(parts.items()))
+
+
+def _sapiens_key(opts: Optional[Dict[str, Any]]) -> str:
+    """L9.587 S6: the Sapiens2 pre-matte fusion as a TRACK key part (it rewrites the coarse target)."""
+    o = opts or {}
+    return json.dumps([str(o.get("model") or ""), str(o.get("select") or ""), str(o.get("op") or "keep_only")])
 
 
 def _scene_key(scene: SceneSpec) -> List[Any]:
