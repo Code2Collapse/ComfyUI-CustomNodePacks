@@ -357,7 +357,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[C2C] CustomNodePacks: 107 nodes loaded (...)` in the console to confirm (the number changes between versions).
+Look for the `[C2C] CustomNodePacks: ... nodes loaded (...)` line in the console to confirm (the number varies by version).
 
 ---
 
