@@ -8,6 +8,13 @@ Event ``c2c.mask_matting.live`` (PromptServer.send_sync, to the client that queu
      "label": "classic", "frame": 41, "done": 42, "total": 120, "source_width": 1920, "source_height": 1080,
      "width": 640, "height": 360, "image": "data:image/jpeg;base64,..."}
 "image"/"width"/"height" are absent on a count-only event (a backend whose per-frame matte is not reachable).
+L9.587 S7 (Live Pipeline HUD, CONTRACT v1 2026-12-15) appends, on every event (existing keys unchanged):
+    "pass_idx": 1-based index of the pass in this run (a pass = one (stage, label) run of frames; the protect
+    re-segmentation after matting is a new pass), "pass_total": the planned pass count (never below pass_idx),
+    "model_name": str, "device": str ("cpu", "cuda", "cuda:0", "" when unknown), "vram_gb": float | null (null
+    without CUDA), "fps": float (EMA of frames/sec of this pass, 0.0 until measured), "eta_sec": float | null (null
+    until 2 frames of the pass are done), "cache_hit": bool (pass-1 cache hit; False until S6 lands).
+The bookkeeping is O(1) per frame (one clock read, a few float operations); vram_gb is read only when an event is sent.
 
 Budgets: at most one event per MIN_INTERVAL_S (fake-clock tested) - except the pass's last frame ("N / N"), which is
 always sent (L9.562: the viewer used to stop on an older frame and count), at most one frame per event (the newest finished),
@@ -51,6 +58,7 @@ JPEG_QUALITY = 82
 MAX_SIDE = 640
 
 _RUN: Dict[str, Any] = {"key": None, "live": None}     # the current run's state (one node executes at a time)
+FPS_EMA = 0.3                                           # L9.587 S7: weight of the newest frame rate in "fps"
 
 
 def enabled() -> bool:
@@ -107,39 +115,81 @@ class LivePreview:
         self.broken = False
         self.sent = 0
         self._prev_done: Dict[Any, int] = {}           # (stage, label) -> the last reported done count
+        # L9.587 S7: HUD bookkeeping (O(1) per report)
+        self.pass_idx = 0
+        self.pass_plan = 0                               # set by plan(); pass_total = max(pass_plan, pass_idx)
+        self.cache_hit = False
+        self._pass_key: Any = None
+        self.fps = 0.0
+        self._rate_n = 0                                 # frame-rate samples in this pass
+        self._rate_t: Optional[float] = None
+        self._rate_done = 0
 
     def fail(self, where: str, exc: BaseException) -> None:
         if not self.broken:
             self.broken = True
             log.warning("[C2C] Mask + Matting live preview stopped for this run (%s): %s", where, exc)
 
-    def due(self) -> bool:
-        return not self.broken and self.clock() - self.last_sent >= MIN_INTERVAL_S
+    def due(self, now: Optional[float] = None) -> bool:
+        return not self.broken and (self.clock() if now is None else now) - self.last_sent >= MIN_INTERVAL_S
+
+    def _track(self, key, done: int, now: float) -> None:
+        """L9.587 S7: pass index + frame-rate EMA (O(1))."""
+        if key != self._pass_key:
+            self._pass_key = key
+            self.pass_idx += 1
+            self.fps, self._rate_n, self._rate_t, self._rate_done = 0.0, 0, None, 0
+        if self._rate_t is not None and done > self._rate_done and now > self._rate_t:
+            inst = (done - self._rate_done) / (now - self._rate_t)
+            self.fps = inst if self._rate_n == 0 else FPS_EMA * inst + (1.0 - FPS_EMA) * self.fps
+            self._rate_n += 1
+        if self._rate_t is None or done != self._rate_done:
+            self._rate_t, self._rate_done = now, done
+
+    def hud(self, done: int, total: int, model_name: str = "", device: Any = None) -> Dict[str, Any]:
+        """L9.587 S7: the HUD keys appended to every event (CONTRACT v1)."""
+        dev = "" if device is None else str(device)
+        vram = None
+        if dev.startswith("cuda"):
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    vram = round(float(torch.cuda.memory_allocated()) / 1e9, 3)
+            except Exception:  # noqa: BLE001
+                vram = None
+        eta = None
+        if self._rate_n >= 1 and self.fps > 0:
+            eta = round(max(0, int(total) - int(done)) / self.fps, 2)
+        return {"pass_idx": int(self.pass_idx), "pass_total": int(max(self.pass_plan, self.pass_idx)),
+                "model_name": str(model_name or ""), "device": dev, "vram_gb": vram,
+                "fps": round(float(self.fps), 3), "eta_sec": eta, "cache_hit": bool(self.cache_hit)}
 
     def report(self, stage: str, done: int, total: int, *, frame_index: Optional[int] = None, frame: Any = None,
-               label: str = "") -> bool:
+               label: str = "", model_name: str = "", device: Any = None) -> bool:
         """O(1) unless an event is due. ``frame``: the newest finished frame's matte ([H,W] or [O,H,W], tensor or
         numpy, any device) or a zero-argument callable returning it. Returns True when an event was sent. The last
         frame of a pass (the call where done first reaches total) is sent even inside the throttle window (L9.562);
         later calls at done >= total (a loop that runs again over seen frames) are throttled as before."""
         if self.broken:
             return False
+        now = self.clock()
         try:
             key = (str(stage), str(label or ""))
             prev = self._prev_done.get(key, 0)
             self._prev_done[key] = int(done)
             final = int(total) > 0 and int(done) >= int(total) > prev
+            self._track(key, int(done), now)
         except Exception:  # noqa: BLE001
             final = False
-        if not final and not self.due():
+        if not final and not self.due(now):
             return False
         try:
-            now = self.clock()
             payload: Dict[str, Any] = {
                 "node": self.node, "display_node": self.display_node, "prompt_id": self.prompt_id,
                 "stage": str(stage), "label": str(label or ""), "done": int(done), "total": int(total),
                 "frame": int(frame_index) if frame_index is not None else max(0, int(done) - 1),
             }
+            payload.update(self.hud(done, total, model_name, device))
             if callable(frame):
                 frame = frame()
             if frame is not None:
@@ -171,6 +221,33 @@ def current() -> Optional[LivePreview]:
     except Exception as exc:  # noqa: BLE001
         log.debug("live preview context: %s", exc)
         return None
+
+
+def plan(passes: int) -> None:
+    """L9.587 S7: the planned pass count of the executing node's run (pass_total). No-op outside the executor."""
+    live = current()
+    if live is not None:
+        live.pass_plan = max(0, int(passes))
+
+
+def set_cache_hit(hit: bool) -> None:
+    """L9.587 S7: the pass-1 cache answered this run (S6 sets it). No-op outside the executor."""
+    live = current()
+    if live is not None:
+        live.cache_hit = bool(hit)
+
+
+def _model_name(inst) -> str:
+    for attr in ("model_name", "MODEL_NAME"):
+        v = getattr(inst, attr, None) if inst is not None else None
+        if isinstance(v, str) and v:
+            return v
+    return _label(inst) if inst is not None else ""
+
+
+def _device(inst):
+    d = getattr(inst, "device", None) if inst is not None else None
+    return None if d is None else str(d)
 
 
 # ── one frame -> a small grey JPEG ────────────────────────────────────────────────────────────────────────────────
@@ -230,8 +307,9 @@ class _Patches:
 class _Tap:
     """One pass: the newest finished frame and the count."""
 
-    def __init__(self, live: LivePreview, stage: str, total: int, label: str):
+    def __init__(self, live: LivePreview, stage: str, total: int, label: str, inst=None):
         self.live, self.stage, self.total, self.label = live, stage, max(1, int(total)), label
+        self.model_name, self.device = _model_name(inst), _device(inst)      # L9.587 S7: HUD
         self.latest = None          # (frame index or None, matte reference)
         self.seen = set()
 
@@ -242,7 +320,7 @@ class _Tap:
                     self.seen.add(int(index))
                 done = len(self.seen)
             self.live.report(self.stage, min(done, self.total), self.total, frame_index=index, frame=matte,
-                             label=self.label)
+                             label=self.label, model_name=self.model_name, device=self.device)
         except Exception as exc:  # noqa: BLE001
             self.live.fail(self.stage, exc)
 
@@ -323,7 +401,7 @@ def segmentation(seg_inst, total: int):
         live = current()
         if live is None or live.broken:
             return
-        tap = _Tap(live, "segmentation", total, _label(seg_inst))
+        tap = _Tap(live, "segmentation", total, _label(seg_inst), seg_inst)
         mod = _range_module(seg_inst)
         if mod is not None:
             p.set(mod, "interruptible_range", tap.wrap_range(mod.interruptible_range))
@@ -349,7 +427,7 @@ def matting(mat_inst, total: int):
         live = current()
         if live is None or live.broken or mat_inst is None:
             return
-        tap = _Tap(live, "matting", total, _label(mat_inst))
+        tap = _Tap(live, "matting", total, _label(mat_inst), mat_inst)
         state["tap"] = tap
         mod = _range_module(mat_inst)
         if mod is not None:
@@ -396,6 +474,7 @@ def onyx(total: int):
 
         def propagate_objects(model, *a, **k):
             seg.label = _label(model)
+            seg.model_name, seg.device = _model_name(model), _device(model)   # L9.587 S7
             return orig_prop(_TrackerTap(model, seg), *a, **k)
         p.set(op, "propagate_objects", propagate_objects)
 
@@ -407,6 +486,7 @@ def onyx(total: int):
             try:
                 shape.update(O=int(trimap_obhw.shape[0]), B=int(trimap_obhw.shape[1]), k=0)
                 mat.label = _label(matter)
+                mat.model_name, mat.device = _model_name(matter), _device(matter)   # L9.587 S7
                 mat.total = max(1, shape["B"])
             except Exception:  # noqa: BLE001
                 pass

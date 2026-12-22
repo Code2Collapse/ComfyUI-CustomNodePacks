@@ -18,6 +18,7 @@ served at ``GET /c2c/maskops/track_health?id=<node id>`` (pure read; never chang
 """
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import threading
@@ -227,6 +228,127 @@ def track_health(alpha: Any, thresh: float = 0.5) -> Dict[str, List[float]]:
         union = float((b[i] | b[i - 1]).sum())
         iou.append(1.0 if union == 0 else min(max(inter / union, 0.0), 1.0))
     return {"area_per_frame": [round(float(x), 6) for x in area], "iou_to_prev": [round(x, 6) for x in iou]}
+
+
+_PREVIEW_SEQ = itertools.count(1)
+#: L9.587 S7: frames per chunk of hud_stats (bounds the bool temporaries to CHUNK x H x W)
+HUD_CHUNK = 32
+
+
+def _counts(b: torch.Tensor):
+    """[n, H, W] bool -> ([n] int pixel count, [n, H] bool row-occupied). Row sums over a uint8 view: about 5x faster
+    than a bool .sum on CPU (measured 1080p, torch 2.9)."""
+    rows = b.view(torch.uint8).sum(2, dtype=torch.int32)                 # [n, H]
+    return rows.sum(1), rows > 0
+
+
+def _bbox_px(rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
+    """Row / column occupancy ([n, H], [n, W] bool) -> [n] float pixel area of each frame's bounding box (0 when
+    empty)."""
+    H, W = int(rows.shape[1]), int(cols.shape[1])
+    ar_h = torch.arange(H, device=rows.device)
+    ar_w = torch.arange(W, device=cols.device)
+    y0 = torch.where(rows, ar_h, torch.full_like(ar_h, H)).amin(1)
+    y1 = torch.where(rows, ar_h, torch.full_like(ar_h, -1)).amax(1)
+    x0 = torch.where(cols, ar_w, torch.full_like(ar_w, W)).amin(1)
+    x1 = torch.where(cols, ar_w, torch.full_like(ar_w, -1)).amax(1)
+    return ((y1 - y0 + 1).clamp(min=0) * (x1 - x0 + 1).clamp(min=0)).float()
+
+
+def hud_stats(alpha: Any, pre: Any = None, protect: Any = None, thresh: float = 0.5,
+              chunk: int = HUD_CHUNK) -> Dict[str, Any]:
+    """L9.587 S7 (CONTRACT v1 2026-12-15): per-frame drift and bleed numbers for GET /c2c/maskops/track_health.
+
+    * ``bbox_ratio_per_frame`` (float[B] >= 0): target area / subject bbox area. Target = the final alpha > thresh;
+      subject = the pre-subtraction target (pass-1 alpha) when the Protect pass ran, else the final alpha itself.
+      0.0 for a frame with an empty subject.
+    * ``bleed_pct_per_frame`` (float[B] 0..1, or None when the Protect pass did not run): |pre AND protect| / |pre|
+      (pre = the target before the subtraction). 0.0 for an empty target.
+    * ``_bleed_worst`` (internal, popped by the caller): (frame, [H, W] bool CPU) of the frame with the largest
+      bleed > 0, or None.
+    Uses the tensors the run already holds; works in chunks of ``chunk`` frames (bool temporaries only)."""
+    out: Dict[str, Any] = {"bbox_ratio_per_frame": [], "bleed_pct_per_frame": None, "_bleed_worst": None}
+    if not isinstance(alpha, torch.Tensor) or alpha.ndim < 2:
+        return out
+    a = alpha if alpha.ndim == 3 else alpha.reshape(-1, *alpha.shape[-2:])
+    B, H, W = int(a.shape[0]), int(a.shape[-2]), int(a.shape[-1])
+
+    def _same(t):
+        if not isinstance(t, torch.Tensor) or t.ndim < 2:
+            return None
+        t = t if t.ndim == 3 else t.reshape(-1, *t.shape[-2:])
+        return t if tuple(t.shape) == (B, H, W) else None
+
+    pre_t, prot_t = _same(pre), _same(protect)
+    if pre_t is None or prot_t is None:
+        pre_t = prot_t = None
+    ratio: List[float] = []
+    bleed: Optional[List[float]] = [] if prot_t is not None else None
+    worst = (0.0, -1)
+    step = max(1, int(chunk))
+    with torch.no_grad():
+        for s in range(0, B, step):
+            e = min(B, s + step)
+            tb = a[s:e].detach() > thresh
+            area, rows = _counts(tb)
+            if pre_t is not None:
+                pb = pre_t[s:e].detach().to(tb.device) > thresh
+                pa, prows = _counts(pb)
+                sb = _bbox_px(prows, pb.any(1))
+                xa, _ = _counts(pb & (prot_t[s:e].detach().to(tb.device) > thresh))
+                paf = pa.float()
+                bl = torch.where(pa > 0, xa.float() / paf.clamp(min=1), torch.zeros_like(paf))
+                bl_l = bl.clamp(0, 1).tolist()
+                bleed.extend(round(float(x), 6) for x in bl_l)
+                k = int(torch.argmax(bl)) if len(bl_l) else 0
+                if bl_l and bl_l[k] > worst[0]:
+                    worst = (bl_l[k], s + k)
+            else:
+                sb = _bbox_px(rows, tb.any(1))
+            af = area.float()
+            r = torch.where(sb > 0, af / sb.clamp(min=1), torch.zeros_like(af))
+            ratio.extend(round(float(x), 6) for x in r.tolist())
+        if worst[1] >= 0 and pre_t is not None:
+            f = worst[1]
+            out["_bleed_worst"] = (f, ((pre_t[f].detach() > thresh) & (prot_t[f].detach().to(pre_t.device) > thresh)).cpu())
+    out["bbox_ratio_per_frame"] = ratio
+    out["bleed_pct_per_frame"] = bleed
+    return out
+
+
+def save_bleed_preview(node_id: Any, worst: Any) -> Optional[Dict[str, Any]]:
+    """L9.587 S7: the worst bleed frame as one PNG like the viewer's alpha PNGs (white, the bleed = target pixels the
+    Protect mask covered in the ALPHA channel), proxy size
+    (long side <= the viewer's 960), in ComfyUI's temp folder -> {filename, subfolder, type: "temp", frame}. None
+    when there is no bleed or no temp folder (never inlined in JSON)."""
+    if worst is None:
+        return None
+    try:
+        import os
+        import numpy as np
+        from ..c2c_viewer import _common as C
+        f, m = worst
+        h, w = int(m.shape[-2]), int(m.shape[-1])
+        size = C.proxy_size(w, h)
+        u8 = C.resize_mask(m.float(), size)
+        import time
+        tag = "maskops_bleed"
+        safe = "".join(ch if ch.isalnum() else "_" for ch in str(node_id)) or "node"
+        d = C.out_dir(tag)
+        for old in os.listdir(d):                       # one file per node: the previous run's preview goes
+            if old.startswith(f"bleed_{safe}_") and old.endswith(".png"):
+                try:
+                    os.remove(os.path.join(d, old))
+                except OSError:
+                    pass
+        name = f"bleed_{safe}_{int(time.time() * 1000)}_{next(_PREVIEW_SEQ)}.png"   # new name per run: no stale cache
+        C.save_alpha_png(np.asarray(u8), os.path.join(d, name))
+        ref = C.file_ref(tag, name)
+        ref["frame"] = int(f)
+        return ref
+    except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
+        log.debug("bleed preview not saved: %s", exc)
+        return None
 
 
 _LOCK = threading.Lock()
