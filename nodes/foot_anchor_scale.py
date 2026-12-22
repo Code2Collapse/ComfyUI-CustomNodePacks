@@ -24,6 +24,12 @@ Reviewed adversarially by agy (Neon) 2026-11-30; every finding fixed and covered
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import copy
 import json
 import math
@@ -609,6 +615,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
 
         out_frames, images = [], []
         for t, f in enumerate(frames):
+            _ic_check()  # L9.525: Stop button
             nf = copy.deepcopy(f) if isinstance(f, dict) else {}
             if picks[t] is not None and has_pose:
                 nf["people"][picks[t]] = scale_person(nf["people"][picks[t]], track[t], float(scale))
@@ -861,6 +868,7 @@ class FootAnchoredPoseAndMaskScaleMEC:
         skip = [p is None for p in picks]
         out_frames, images = [], []
         for t, f in enumerate(frames):
+            _ic_check()  # L9.525: Stop button
             nf = copy.deepcopy(f) if isinstance(f, dict) else {}
             people = nf.get("people") or []
             if not skip[t] and people and move_pose:

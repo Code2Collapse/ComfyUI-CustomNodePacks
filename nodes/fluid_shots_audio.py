@@ -1069,6 +1069,7 @@ class FluidShotEncoderMEC:
                     if int(a_t.shape[-1]) != 3:
                         raise ValueError(f"RIFE needs 3 channels, the images have {int(a_t.shape[-1])}")
                     for t in ts:
+                        _ic_check()  # L9.525: Stop button
                         mids.append(_rife_mid(rife_model, a_t, b_t, t).to(images.dtype))
                         if mask_b is not None:
                             m3a = mask_b[i][..., None].expand(-1, -1, 3)
@@ -1080,6 +1081,7 @@ class FluidShotEncoderMEC:
                     s = max(1.0, max(int(a.shape[0]), int(a.shape[1])) / float(_FLOW_HQ_LONG_SIDE))
                     va, vb = _consistency(fwd, bwd, _CONSISTENCY_PX * s), _consistency(bwd, fwd, _CONSISTENCY_PX * s)
                     for t in ts:
+                        _ic_check()  # L9.525: Stop button
                         mids.append(_bidir_mid(a, b, fwd, bwd, va, vb, t).to(images.dtype))
                         if mask_b is not None:
                             ma = mask_b[i].detach().float().cpu()[..., None]

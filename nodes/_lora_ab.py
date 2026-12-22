@@ -677,6 +677,7 @@ def score(pairs: List[Pair], references: Optional[Sequence] = None, embedders: O
     # diversity: one value per prompt (needs >= 2 seeds)
     div_src = None
     for pid in per_prompt_emb if lp is None else per_prompt_frames:
+        _ic_check()  # L9.525: Stop button
         if lp is not None:
             w, o = per_prompt_frames[pid]["w"], per_prompt_frames[pid]["o"]
             dist = lambda xs: np.mean([lp(xs[i], xs[j]) for i in range(len(xs)) for j in range(i + 1, len(xs))])

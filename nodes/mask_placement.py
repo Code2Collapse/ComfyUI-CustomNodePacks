@@ -184,9 +184,11 @@ def landmark_transforms(frames, anchor: int, quad: np.ndarray) -> Tuple[List[np.
         return mat, f"locked ({kind}, {len(near)} pts)", pts[both].mean(0)
 
     for direction in (1, -1):                         # walk out from the anchor both ways, holding on failures
+        _ic_check()  # L9.525: Stop button
         prev, hint = eye, a_pts[a_conf > LOCK_MIN_CONF].mean(0)
         t = anchor + direction
         while 0 <= t < n:
+            _ic_check()  # L9.525: Stop button
             prev, status[t], hint = fit(t, prev, hint)
             mats[t] = prev
             t += direction
@@ -376,11 +378,13 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
         return kf_cache[f]
 
     for direction in (1, -1):                         # walk out from the anchor both ways, as landmark_lock does
+        _ic_check()  # L9.525: Stop button
         prev_mat, prev_gray = eye, a_gray
         anc, cur = a_pts.copy(), a_pts.copy()          # anchor-frame position of each point / its position now
         acc = 0.0                                      # L9.450: summed median FB error since the last lock
         t = anchor + direction
         while 0 <= t < n:
+            _ic_check()  # L9.525: Stop button
             gray = _gray_u8(frames[t])
             if len(cur):
                 nxt, st, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, cur.reshape(-1, 1, 2), None, **lk)
@@ -1222,7 +1226,9 @@ class MaskPlacementMEC:
         elif objs is not None:
             # scalar mode: masks / occluder exactly as before; contact_region still reported
             for k in range(objs.shape[0]):
+                _ic_check()  # L9.525: Stop button
                 for i in range(B):
+                    _ic_check()  # L9.525: Stop button
                     contact[i] = np.maximum(contact[i], contact_band(np.asarray(masks[i]), objs[k, i],
                                                                      int(zcfg["band"])).astype(np.float32))
         if zmode == Z_ORDER_MODES[0] and (occlusion_mask is not None or depth_map is not None):

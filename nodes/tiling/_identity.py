@@ -210,6 +210,7 @@ def identity_lock(original: torch.Tensor, refined: torch.Tensor, *,
     # the single split leaves a residual because a Gaussian is not brick-wall,
     # and without this a moved face is only ~71% held rather than ~94%.
     for _ in range(int(corrections)):
+        _ic_check()  # L9.525: Stop button
         locked = locked + (low_original - low_pass(locked, radius))
 
     out = torch.lerp(refined.float(), locked, strength)

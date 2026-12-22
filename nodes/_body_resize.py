@@ -1024,6 +1024,7 @@ def reveal(images: np.ndarray, masks: np.ndarray, t: int, need: np.ndarray, cam:
     crop = np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1.0]])
     total = max(1, int(todo.sum()))
     for off in _OFFS:
+        _ic_check()  # L9.525: Stop button
         if off >= n or todo.sum() <= 0.0005 * total:
             break
         for s in (t - off, t + off):

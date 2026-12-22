@@ -220,6 +220,7 @@ class LayerEffectDropShadowMEC:
         out_frames = []
         effect_frames = []
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             n: list[str] = []
             m = masks[i : i + 1]
             shifted = shift_mask(m, int(distance_x), int(distance_y))
@@ -271,6 +272,7 @@ class LayerEffectInnerShadowMEC(LayerEffectDropShadowMEC):
         out_frames = []
         effect_frames = []
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             n: list[str] = []
             m = masks[i : i + 1]
             # audit 2026-11-27: shift the INVERTED matte (LayerStyle / Photoshop) - shifting the matte itself shaded

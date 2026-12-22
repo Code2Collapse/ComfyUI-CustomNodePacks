@@ -681,6 +681,7 @@ class VFXElementReplacePrepC2C:
         ctrl_guides: List[torch.Tensor] = []
 
         for i, (mx0, my0, mx1, my1) in enumerate(boxes):
+            _ic_check()  # L9.525: Stop button
             mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
             mw, mh = max(32.0, mx1 - mx0), max(32.0, my1 - my0)
             # Bias slightly upward so eyes + forehead sit inside context when masking mouth/muzzle

@@ -261,6 +261,7 @@ def _as_stitch_data(sd):
     canvas_mask = torch.zeros(n, Hc, Wc)
     raw_masks = sd.get("cropped_mask_for_blend") or []
     for j, (x, y) in enumerate(offsets):
+        _ic_check()  # L9.525: Stop button
         if raw_masks:
             m = raw_masks[min(j, len(raw_masks) - 1)].float()
             while m.dim() > 2:

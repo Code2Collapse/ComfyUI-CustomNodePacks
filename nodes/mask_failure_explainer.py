@@ -1146,6 +1146,7 @@ def _fill_holes_frame(b):
         reach = torch.zeros_like(t)
         reach[0, :], reach[-1, :], reach[:, 0], reach[:, -1] = t[0, :], t[-1, :], t[:, 0], t[:, -1]
         for _ in range(t.shape[0] + t.shape[1]):
+            _IC.check()  # L9.525: Stop button
             nxt = _dilate(reach.unsqueeze(0), 1).squeeze(0) * t
             if torch.equal(nxt, reach):
                 break
