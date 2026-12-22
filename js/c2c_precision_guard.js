@@ -763,10 +763,24 @@ function attachCanvasPointerHook() {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
         const c = app.canvas;
         const g = c?.graph;
-        if (!c || !g || typeof c.convertEventToCanvasOffset !== "function") return;
-        const pos = c.convertEventToCanvasOffset(e);
-        if (!pos) return;
-        const [gx, gy] = pos;
+        if (!c || !g) return;
+        // R7: compute graph coords live from getBoundingClientRect() + ds so the very first click
+        // after entering a subgraph on a fresh page never reads a stale convertEventToCanvasOffset cache.
+        let gx, gy;
+        if (c.ds && typeof el.getBoundingClientRect === "function") {
+            const br = el.getBoundingClientRect();
+            const sc = Number(c.ds.scale) || 1;
+            const ox = Number(c.ds.offset?.[0]) || 0;
+            const oy = Number(c.ds.offset?.[1]) || 0;
+            gx = (e.clientX - br.left) / sc - ox;
+            gy = (e.clientY - br.top) / sc - oy;
+        } else if (typeof c.convertEventToCanvasOffset === "function") {
+            const pos = c.convertEventToCanvasOffset(e);
+            if (!pos) return;
+            [gx, gy] = pos;
+        } else {
+            return;
+        }
         for (const n of g._nodes || []) {
             const rect = _badgeRects.get(n);
             if (!rect) continue;

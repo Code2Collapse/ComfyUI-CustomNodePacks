@@ -920,6 +920,23 @@ if (!globalThis.__c2cSaveVideoExt) {
                 this._c2cSaveShowResult?.(message?.c2c_save_video?.[0]);
                 return r;
             };
+            // N2: in fe 1.61+ Classic, switching back to a cached workflow tab reuses the node without
+            // onConfigure, and ComfyNode._arrangeWidgets <- arrange <- drawNode can overshoot computeSize()
+            // by ~271px on the first draw. Clamp spurious arrange-only jumps while preserving manual resizes.
+            const origArrange = nodeType.prototype.arrange;
+            if (typeof origArrange === "function") {
+                nodeType.prototype.arrange = function (...args) {
+                    const prevH = this.size?.[1] || 0;
+                    const r = origArrange.apply(this, args);
+                    if (!window.LiteGraph?.vueNodesMode && this.size) {
+                        const sz = this.computeSize?.();
+                        if (sz && this.size[1] > sz[1] + 24 && prevH > 0 && prevH <= sz[1] + 24) {
+                            this.size[1] = sz[1];
+                        }
+                    }
+                    return r;
+                };
+            }
             installPreviewRestore(nodeType, { type: nodeData?.name });   // L9.282 P1.4: preview back after a tab switch
         },
     });
