@@ -54,6 +54,9 @@ def _native_hdr_ok() -> bool:
 
 _PRESERVE_HDR_TIP = ("Keep HDR values above 1.0 inside the processed area (only the lower bound is clamped) and run the "
                      "OpenCV fallback in float. Off (default) = the [0, 1] result it always gave.")
+_PRESERVE_HDR_TIP_PLATE = ("Keep HDR values above 1.0 in the filled area: the fill stays inside the value range of the "
+                           "known pixels around the hole (per channel) and scales with the input. Off (default) = the [0, 1] "
+                           "result it always gave.")
 
 
 def _native_shapes_ok(im_np: np.ndarray, m_np: np.ndarray) -> bool:
@@ -336,7 +339,7 @@ class VFXCleanPlateProC2C:
                     "default": 0, "min": 0, "max": 64, "step": 1,
                     "tooltip": "Optional strictly inward EDT feather (0 = crisp full fill, 4-16 = soft organic blend on textured skin/cloth).",
                 }),
-                "preserve_hdr": ("BOOLEAN", {"default": False, "tooltip": _PRESERVE_HDR_TIP}),
+                "preserve_hdr": ("BOOLEAN", {"default": False, "tooltip": _PRESERVE_HDR_TIP_PLATE}),
             },
         }
 
