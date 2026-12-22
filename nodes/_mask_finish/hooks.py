@@ -85,10 +85,18 @@ def _warn_once(key: str, msg: str, *a) -> None:
 
 # ── config ────────────────────────────────────────────────────────────────────────────────────────────────────
 def _num(v, name, default):
-    if v is None:
+    """Read a number the way the front end's ``readMaskFinish`` does (``Number(x)``), so the badge and the run agree:
+    a numeric string such as ``"0.5"`` counts (hand-edited / foreign workflows); anything not a finite number falls
+    back to ``default`` (the front end shows the default too). ``name`` is kept for callers."""
+    if v is None or isinstance(v, bool):
         return default
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
-        raise ValueError(f"{name} must be a finite number, got {v!r}")
+    if isinstance(v, str):
+        try:
+            v = float(v.strip())
+        except ValueError:
+            return default
+    if not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        return default
     return float(v)
 
 
