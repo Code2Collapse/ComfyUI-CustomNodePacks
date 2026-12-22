@@ -11,7 +11,9 @@ What ``estimate`` does on a locked-off shot (section 5.2), reading the clip only
       (affine / translation / not measurable) with the noise floor max(sigma_n, 0.5/255) (review 3, R3-1); robust
       (round 2, R3-2 a): the reference frames are gain-normalised (round 3), registered to it and only the densest
       camera position is kept (radius 1.0 -> 0.5 -> 0.25 px, tie: the first frame's position; rebuild, up to 5
-      rounds, round 3); ECC noise-floor self-check.
+      rounds, round 3); round 4: when no majority holds at a tighter radius, a TIGHT minority (a quarter of the
+      reference frames, all within the radius of each other) wins (1-in-2 jitter), and reports reference_weak;
+      ECC noise-floor self-check.
   A   every frame: coarse phase correlation (320 px, init only) -> masked ECC (affine or translation) -> Gauss-
       Newton refinement with the reference sampled at exact positions by a cubic B-spline (round 2: removes the
       bilinear-warp bias of ECC; round 3: no 1/32 px warp quantisation) against the reference; the rotation / zoom
@@ -21,6 +23,11 @@ What ``estimate`` does on a locked-off shot (section 5.2), reading the clip only
       misaligned and warned frames; skew is significant only with texture in the
       top and the bottom third AND above the clip's own
       spread (median + 4 MAD of unwarned frames) (review 3, R3-2 b).
+  X   (round 4) texture-free cut check on every valid frame (``lowfreq_cuts``: 128 px band-passed background,
+      frame-to-frame correlation, a cut must persist). A confirmed cut is refused as "not one shot" before any
+      "the camera moves" reason. Frames whose misalignment pass A could not check (``frames_unmeasurable_pct``;
+      all frames when the background is not measurable) are warned above 50 %; without measurable evidence they are
+      not refused (O12, provisional).
   S   K evenly spaced eligible samples; auto margin from the edge motion.
   E+B (static + exposure match) two-pass per-channel gains on 320 px proxies, then every frame's gain, residual
       and row banding; plain static with an unmeasurable gate runs the residual check only (O12, provisional).
@@ -35,6 +42,7 @@ from __future__ import annotations
 import base64
 import logging
 import math
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -99,6 +107,13 @@ TOTAL_BUDGET = 470 * _MIB
 CUDA_BAND_BUDGET = 96 * _MIB
 GATE_RESIDUE_BPP = 128         # round 2 (T11): resident RSS after the gate passes, bytes per gate-proxy pixel
 LIST_CAP = 64
+REF_MINORITY_SHARE = 4        # round 4 (R4-1): a tight minority needs max(3, ceil(n / 4)) of the n reference frames
+LF_PROXY = 128                # round 4 (R4-2): long side (px) of the texture-free frame-to-frame cut check
+LF_HP_SIGMA = 12.0            # ... its high-pass (normalised Gaussian, LF px): removes lighting ramps and the DC level
+LF_SNR = 4.0                  # ... a frame is compared only when its band-passed std is >= 4 x the noise there
+LF_MIN_SHARE = 0.03           # ... a pair is compared only when >= 3 % of the LF proxy is background in both frames
+LF_TYPICAL_MIN = 0.5          # ... the check runs only when the clip's median frame-to-frame correlation is >= 0.5
+UNMEASURABLE_WARN = 0.50      # round 4 (R4-2 / R4-4): warn when more than half the frames' misalignment is unchecked
 
 
 def appended_inputs() -> Dict[str, Any]:
@@ -259,15 +274,30 @@ def _rss() -> Optional[int]:
         return None
 
 
+def _mem() -> Tuple[Optional[int], Optional[str]]:
+    """(bytes, what) of this process's own memory. Round 4 (R4-5): on Windows the private bytes (commit charge),
+    not the RSS: the working set also counts pages Windows trimmed and the process touched again, so a trim / re-load
+    read as an allocation (MEASURED: R2-5 once read 978.8 MiB against 180-292 MiB on reruns). Elsewhere the RSS."""
+    try:
+        import psutil
+        mi = psutil.Process().memory_info()
+    except Exception:  # noqa: BLE001
+        return None, None
+    if sys.platform == "win32" and getattr(mi, "private", None) is not None:
+        return int(mi.private), "private bytes"
+    return int(mi.rss), "rss"
+
+
 class _Peak:
-    """Sampled RSS above the start (checked at every pass / band boundary: a lower bound, not the OS peak)."""
+    """Sampled private bytes (Windows) or RSS above the start (checked at every pass / band boundary: a lower bound,
+    not the OS peak). ``what`` names the measure (info ``peak_extra_mb_measure``)."""
 
     def __init__(self):
-        self.base = _rss()
+        self.base, self.what = _mem()
         self.peak = 0
 
     def tick(self):
-        r = _rss()
+        r = _mem()[0]
         if r is not None and self.base is not None:
             self.peak = max(self.peak, r - self.base)
 
@@ -467,7 +497,16 @@ def cc_cut(ccs: Sequence[float]) -> float:
     return min(CC_SCENE, CC_REL * float(np.median(ccs))) if len(ccs) else CC_SCENE
 
 
-def ref_cluster(D: np.ndarray, P: np.ndarray, ids: Sequence[int], radius: float, nr: int) -> Optional[List[int]]:
+def ref_min_members(nr: int, minority: bool = False) -> int:
+    """Members a reference cluster needs: max(3, half the ``nr`` reference frames) (the majority rule), or with
+    ``minority`` (round 4, R4-1) max(3, ceil(nr / REF_MINORITY_SHARE)) - a quarter."""
+    if minority:
+        return max(3, (int(nr) + REF_MINORITY_SHARE - 1) // REF_MINORITY_SHARE)
+    return max(3, (int(nr) + 1) // 2)
+
+
+def ref_cluster(D: np.ndarray, P: np.ndarray, ids: Sequence[int], radius: float, nr: int,
+                min_members: Optional[int] = None) -> Optional[List[int]]:
     """Round 3: the densest camera position among the reference frames at ``radius`` (full-res px at every corner).
     ``D`` [n, 4, 2] corner displacements of the frames ``ids`` against the current reference, ``P`` [n, n] their
     pairwise largest corner distance. The anchor is the frame with the most others within ``radius`` (a plurality,
@@ -475,7 +514,8 @@ def ref_cluster(D: np.ndarray, P: np.ndarray, ids: Sequence[int], radius: float,
     deterministic): among equally dense anchors the one whose neighbourhood holds the EARLIEST reference frame wins
     (so on a clip split evenly between two camera positions the reference takes the position of the clip's start),
     then the most central one. Members = frames within ``radius`` of the anchor neighbourhood's median position.
-    None when the members are fewer than max(3, half the reference frames)."""
+    None when the members are fewer than ``min_members`` (default ``ref_min_members(nr)``: max(3, half the reference
+    frames))."""
     cnt = (P <= radius).sum(1)
     best = np.flatnonzero(cnt == cnt.max())
     first = np.array([int(np.flatnonzero(P[b] <= radius).min()) for b in best])
@@ -484,7 +524,112 @@ def ref_cluster(D: np.ndarray, P: np.ndarray, ids: Sequence[int], radius: float,
     med = np.median(D[P[anchor] <= radius], axis=0)
     d = np.linalg.norm(D - med[None], axis=2).max(axis=1)
     cand = [int(i) for i, di in zip(ids, d) if di <= radius]
-    return cand if len(cand) >= max(3, (nr + 1) // 2) else None
+    need = ref_min_members(nr) if min_members is None else int(min_members)
+    return cand if len(cand) >= need else None
+
+
+def _lf_frame(img: torch.Tensor, matte, t: int, lh: int, lw: int, sl: float,
+              m: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Round 4 (R4-2): one frame for the texture-free cut check - luma at LF_PROXY px (area average), band-passed by a
+    normalised Gaussian high-pass over the background only, and the background mask (matte grown by the margin)."""
+    cv2 = _cv2()
+    small = _resize_area(_frame_np(img, t), lh, lw)
+    lum = _luma(np.ascontiguousarray(small, dtype=np.float32))
+    ex = _dilate(_proxy_mask(_mask_np(matte, t), lh, lw), int(math.ceil(m * sl)) + 1)
+    v = ~ex
+    vf = v.astype(np.float32)
+    num = cv2.GaussianBlur(lum * vf, (0, 0), LF_HP_SIGMA)
+    den = cv2.GaussianBlur(vf, (0, 0), LF_HP_SIGMA)
+    hp = (lum - num / np.maximum(den, 1e-3)).astype(np.float32)
+    v = v & (den > 0.2)
+    hp[~v] = 0.0
+    return hp, v
+
+
+def _lf_cc(a: Tuple[np.ndarray, np.ndarray], b: Tuple[np.ndarray, np.ndarray], n_min: int) -> Optional[float]:
+    """Zero-mean normalised correlation of two LF frames on the pixels both see; None below ``n_min`` of them."""
+    vv = a[1] & b[1]
+    if int(vv.sum()) < n_min:
+        return None
+    x, y = a[0][vv], b[0][vv]
+    x = x - x.mean()
+    y = y - y.mean()
+    den = float(np.sqrt(float(np.dot(x, x)) * float(np.dot(y, y))))
+    return float(np.dot(x, y)) / den if den > 0 else None
+
+
+def lowfreq_cuts(img: torch.Tensor, matte, frames: Sequence[int], margin: Callable[[int], int], sigma_n: float,
+                 sigma_scale: float = 1.0) -> Tuple[List[int], Dict[str, Any]]:
+    """Round 4 (R4-2): a scene-cut check that needs no measurable texture, on every frame of ``frames``.
+
+    Pass A registers only the frames that leave TEX_MIN_BLOCKS textured blocks uncovered; on a sparse wall behind a
+    large subject most frames are skipped there, and a cut between two such walls went through (MEASURED: 34 of 41
+    frames unmeasurable, status ok, the plate a mix of two walls). Here each frame's background is compared with the
+    neighbouring frames at LF_PROXY px: luma, area-averaged (grain averages out), high-passed over the background
+    only (lighting ramps out), zero-mean normalised correlation on the pixels both frames see (gain-invariant: a
+    flash or an exposure ramp does not change it; at this scale a 1-2 px camera step is 0.07-0.13 px).
+
+    A cut at frame t (u = the compared frame before t, n = after t, p = before u) needs cc(u, t) below
+    min(CC_SCENE, CC_REL x the clip's median frame-to-frame correlation) AND the change to persist: cc(u, n) and
+    cc(p, t) low too, cc(t, n) and cc(p, u) not low (a single odd frame is not a cut). A frame is compared only when
+    its band-passed background std is LF_SNR x the noise expected there (``sigma_n`` per pixel measured at
+    ``sigma_scale`` of the full resolution, divided by the area-averaging factor); the check runs (``ran``) only with
+    at least two compared pairs and a median correlation >= LF_TYPICAL_MIN.
+
+    Returns ``(cuts, info)``: the cut frames (sorted) and {'ran', 'frames_compared', 'pairs', 'cc_median',
+    'cc_cut', 'cuts', 'why'}."""
+    frames = [int(t) for t in frames]
+    B, H, W = int(img.shape[0]), int(img.shape[1]), int(img.shape[2])
+    lh, lw, sl = _proxy_dims(H, W, LF_PROXY)
+    noise = float(sigma_n) * min(1.0, sl / max(float(sigma_scale), 1e-6))
+    n_min = max(16, int(LF_MIN_SHARE * lh * lw))
+    lf: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+    for t in frames:
+        _ic_check()
+        hp, v = _lf_frame(img, matte, t, lh, lw, sl, int(margin(t)))
+        if int(v.sum()) < n_min:
+            continue
+        if float(hp[v].std()) < LF_SNR * max(noise, 1e-6):
+            continue
+        lf[t] = (hp, v)
+    seq = [t for t in frames if t in lf]
+    info: Dict[str, Any] = {"ran": False, "proxy_px": int(max(lh, lw)), "frames_compared": len(seq), "pairs": 0,
+                            "cc_median": None, "cc_cut": None, "cuts": []}
+    cons: Dict[int, float] = {}
+    for i in range(1, len(seq)):
+        c = _lf_cc(lf[seq[i - 1]], lf[seq[i]], n_min)
+        if c is not None:
+            cons[i] = c
+    info["pairs"] = len(cons)
+    if len(cons) < 2:
+        info["why"] = "too few frames with a visible, structured background"
+        return [], info
+    med = float(np.median(list(cons.values())))
+    info["cc_median"] = round(med, 4)
+    if med < LF_TYPICAL_MIN:
+        info["why"] = "the frames do not correlate with each other (noise-like background)"
+        return [], info
+    thr = cc_cut(list(cons.values()))
+    info.update(ran=True, cc_cut=round(thr, 4))
+
+    def low(i: int, j: int) -> Optional[bool]:
+        if i < 0 or j >= len(seq):
+            return None
+        c = cons.get(j) if j == i + 1 else _lf_cc(lf[seq[i]], lf[seq[j]], n_min)
+        return None if c is None else c < thr
+
+    cuts = []
+    for i in sorted(cons):
+        if cons[i] >= thr:
+            continue
+        # u = i - 1, t = i, n = i + 1, p = i - 2
+        checks = [low(i - 1, i + 1), low(i - 2, i)]               # the change persists: both must not be False
+        same = [low(i, i + 1), low(i - 2, i - 1)]                 # each side is one shot: both must not be True
+        if all(c is None for c in checks) or any(c is False for c in checks) or any(c is True for c in same):
+            continue
+        cuts.append(int(seq[i]))
+    info["cuts"] = _cap(cuts)
+    return cuts, info
 
 
 def _znorm(p: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -953,9 +1098,12 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     }
 
     dbg: Dict[str, Any] = {}
+    warnings: List[str] = []
 
     def _refuse(why: str, fix: str) -> PlateResult:
         info.update(status="refused", why=why, fix=fix, holes_filled="none", cached=False)
+        if warnings:                                  # round 4: a refusal keeps what the gate could not check
+            info["warnings"] = list(warnings)
         if gate_only and dbg:                         # test hook: per-frame gate values
             info.update(dbg)
         info["time_s"] = round(time.perf_counter() - t_all, 3)
@@ -1065,6 +1213,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         return r_, ok_
 
     inl = list(range(nr))
+    minority = False                                 # round 4 (R4-1): the reference is a tight minority position
     ref, ref_valid = build_ref(inl)
     tg = texture_gate(ref, ref_valid, sigma_n)
     model = tg["model"]
@@ -1088,8 +1237,21 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
                 D = np.stack([meas[i]["corners"] for i in ok_i])           # [n, 4, 2] full-res px
                 P = np.linalg.norm(D[:, None] - D[None, :], axis=3).max(axis=2)
                 while ri < len(REF_RADII):           # tighten while the set at this radius is the current one
-                    c_ = ref_cluster(D, P, ok_i, REF_RADII[ri], nr)
-                    if c_ is None:                   # no majority at this radius: a smaller one has none either
+                    c_ = None if minority else ref_cluster(D, P, ok_i, REF_RADII[ri], nr)
+                    if c_ is None and ri > 0:
+                        # round 4 (R4-1): no majority at this tighter radius. With 1-in-2 jitter most reference
+                        # frames are jittered and the static ones are a minority (MEASURED: 6 of 16): the majority
+                        # rule kept the 1.0 px set, 6 jittered frames stayed in the median and static frames read
+                        # 0.13-0.45 px. A minority (a quarter) wins when it is TIGHT: all its members within the
+                        # radius of each other (pairwise), which an off-position jittered group is not.
+                        c_ = ref_cluster(D, P, ok_i, REF_RADII[ri], nr, ref_min_members(nr, True))
+                        if c_ is not None:
+                            pos_ = [ok_i.index(i) for i in c_]
+                            if float(P[np.ix_(pos_, pos_)].max()) > REF_RADII[ri]:
+                                c_ = None
+                            else:
+                                minority = True
+                    if c_ is None:                   # no (tight) cluster at this radius: a smaller one has none
                         ri = len(REF_RADII)
                         break
                     if c_ != inl:
@@ -1132,6 +1294,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
                           "not measured (texture in < 4 quadrants)" if model == "translation" else "not measured"),
         "proxy_scale": round(s, 4), "reference_frames": _cap(ref_idx), "reference_weak": False,
         "reference_rejected": _cap(ref_rejected), "reference_iterations": ref_iters,
+        "reference_minority": bool(minority and ref_rejected),
         "texture_blocks": tg["texture_blocks"], "texture_share": tg["texture_share"],
         "texture_quadrants": tg["texture_quadrants"], "aperture_ratio": tg["aperture_ratio"],
         "sigma_n_255": tg["sigma_n_255"], "sigma_floor": tg["sigma_floor_255"],
@@ -1239,6 +1402,12 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     split["pass_a"] = time.perf_counter() - t0
     peak.tick()
 
+    # ── round 4 (R4-2): the texture-free cut check, every valid frame (also when the gate is not measurable) ──
+    t0 = time.perf_counter()
+    lf_cuts, lf_info = lowfreq_cuts(img_bhwc, matte_bhw, valid, margin, sigma_n, s)
+    lf_cuts = [t for t in lf_cuts if t not in cut_pairs]
+    split["cut_check"] = time.perf_counter() - t0
+
     dbg.update(_motion={int(k): float(v) for k, v in motion.items()},
                _skew={int(k): float(v) for k, v in skew.items()})
     warned = sorted(t for t, mv in motion.items() if mv > WARN_PX)
@@ -1253,10 +1422,15 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         skew_rule=("texture in the top and bottom third and above max(0.5 px, median + 4 MAD of unwarned frames)"
                    if skew_ok_texture else "not measured (no texture in the top or the bottom third)"),
         cc_min=round(min(ccs.values()), 4) if ccs else None, cc_scene=gate_cc_thr,
-        cut_pairs={int(k): v for k, v in cut_pairs.items()})
+        cut_pairs={int(k): v for k, v in cut_pairs.items()}, cut_check=lf_info)
     ref_warned = [t for t in ref_idx if t in set(warned)]
-    if ref_idx and len(ref_warned) > 0.25 * len(ref_idx):
+    if ref_idx and (len(ref_warned) > 0.25 * len(ref_idx) or gate_info["reference_minority"]):
         gate_info["reference_weak"] = True
+    # round 4 (R4-2 / R4-4, O12): frames whose misalignment pass A could not check (too little texture uncovered;
+    # every frame when the background is not measurable). No refusal without measurable evidence (documented, O12);
+    # the cut check above still ran on them.
+    n_unchecked = B if model == "not measurable" else len(unmeasurable)
+    unchecked_pct = round(100.0 * n_unchecked / B, 1)
     info.update(
         margin_px=margin(valid[0]) if int(margin_px) > 0 else m_base,
         edge_motion_px_max=round(float(e_full.max()), 2),
@@ -1264,8 +1438,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         camera_motion=camera_motion, motion_limit_px=MOTION_LIMIT_PX, gate=gate_info,
         frames_misaligned=_cap(misaligned), frames_misaligned_warn=_cap([t for t in warned if t not in misaligned]),
         frames_skew=_cap(skewed), frames_scene_change=_cap(scene), frames_unmeasurable=_cap(unmeasurable),
-        frames_ungated=_cap(ungated))
-    warnings: List[str] = []
+        frames_ungated=_cap(ungated), frames_unmeasurable_pct=unchecked_pct)
     if model == "not measurable":
         _why_nm = camera_motion[len("not measurable"):].strip().strip("()")     # round 2: no "(...)" after ":"
         warnings.append(f"camera motion not measurable: {_why_nm}; the plate is "
@@ -1273,6 +1446,26 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
                         "synthesis (O12, provisional)")
     if gate_info["reference_weak"]:
         warnings.append("no single camera position holds most of the clip")
+    if n_unchecked > UNMEASURABLE_WARN * B:
+        warnings.append(f"camera misalignment could not be checked on {n_unchecked} of {B} frames "
+                        f"({unchecked_pct:g} %): too little background texture is visible there, so the plate "
+                        "assumes the camera did not move on those frames (the scene-cut check "
+                        f"{'ran' if lf_info.get('ran') else 'could not run either'})")
+    # round 4 (R4-3): a confirmed cut is reported as a cut, before "the camera moves" (the reference frames of a
+    # two-shot clip do not line up with a consensus that mixes both shots)
+    if cut_pairs or lf_cuts:
+        if cut_pairs:                                # round 3: confirmed frame-to-frame cut(s)
+            cut = min(cut_pairs, key=lambda k: cons.get(k, 1.0))
+        else:                                        # round 4: the texture-free check
+            cut = lf_cuts[0]
+            for t in lf_cuts:
+                if t not in scene:
+                    scene.append(t)
+            scene.sort()
+            info["frames_scene_change"] = _cap(scene)
+        gate_info["cut_frame"] = int(cut)
+        return _refuse(f"the clip is not one shot: frame {cut} does not match the rest (scene changes at frame "
+                       f"{cut})", "split the clip at the cut, or wire background_plate")
     # R3-3: a pan makes the consensus reference fail on its own frames -> "the camera moves", not a scene cut
     ref_bad = [t for t in ref_idx if t in set(scene) or t in set(misaligned)]
     mv_max = max(motion.values()) if motion else float("nan")
@@ -1283,10 +1476,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     if scene:
         # the cut frame: the lowest correlation with the frame before it (the consensus of a clip cut near its middle
         # is a mix of both shots, so the first frame that fails it need not be the cut)
-        if cut_pairs:                                # round 3: confirmed frame-to-frame cut(s)
-            cut = min(cut_pairs, key=lambda k: cons.get(k, 1.0))
-        else:
-            cut = min(cons, key=cons.get) if cons and min(cons.values()) < gate_info["cc_scene"] else scene[0]
+        cut = min(cons, key=cons.get) if cons and min(cons.values()) < gate_info["cc_scene"] else scene[0]
         gate_info["cut_frame"] = int(cut)
         return _refuse(f"the clip is not one shot: frame {cut} does not match the rest (scene changes at frame "
                        f"{cut})", "split the clip at the cut, or wire background_plate")
@@ -1495,7 +1685,8 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         margin_px=(int(margin_px) if int(margin_px) > 0 else m_base), margin_px_max=int(max(margins)),
         coverage_pct=round(100.0 - holes_pct, 2), low_conf_pct=round(float(low.mean()) * 100.0, 2),
         holes_pct=round(holes_pct, 2), holes_filled=holes_filled, cached=False,
-        band_rows=R, peak_extra_mb=peak.mb(), peak_extra_mb_predicted=plan["peak_mib"], experimental=True)
+        band_rows=R, peak_extra_mb=peak.mb(), peak_extra_mb_measure=peak.what,
+        peak_extra_mb_predicted=plan["peak_mib"], experimental=True)
     if warnings:
         info["warnings"] = warnings
         if status == "ok":
