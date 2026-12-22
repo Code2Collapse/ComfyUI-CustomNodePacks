@@ -191,10 +191,11 @@ _busy_lock = threading.Lock()
 
 
 def _at_work(fn):
-    """The handle is busy while this method runs (see CoreSAM3.busy)."""
+    """The handle is busy while this method runs (see CoreSAM3.busy), and it is the handle's only user of the model
+    on the GPU: one thread at a time per handle (L9.630, see CoreSAM3._using)."""
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
-        with self.at_work():
+        with self.at_work(), self._using():
             return fn(self, *args, **kwargs)
     return run
 
@@ -230,6 +231,7 @@ class CoreSAM3:
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
         self._load_lock = threading.Lock()             # one load at a time per handle (L9.620 round 3)
+        self._use_lock = threading.RLock()             # one thread on the patcher at a time (L9.630)
         self.model = self.clip = None
         self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
         self._load()
@@ -260,6 +262,20 @@ class CoreSAM3:
         if lock is None:
             with _busy_lock:
                 lock = self.__dict__.setdefault("_load_lock", threading.Lock())
+        return lock
+
+    def _using(self) -> threading.RLock:
+        """L9.630: the per-handle use lock, held from load_model_gpu() to the end of the forward pass. Under dynamic
+        VRAM every load_model_gpu() of the loaded ModelPatcherDynamic runs partially_load() again (unpatch, patch,
+        restore_loaded_backups(), new vbar transfers), which is not thread-safe: two threads on one handle (the
+        touch-preview or body-mask Find route while a prompt runs) crashed with KeyError in restore_loaded_backups /
+        'xfer_dest', or computed from weights the other thread was swapping. Reentrant (detect() inside
+        segment_union()). Taken after at_work() (a waiting caller counts as a user: the guard leaves the handle
+        alone); the guard, release() and the load lock never take it, so it cannot deadlock with them."""
+        lock = self.__dict__.get("_use_lock")
+        if lock is None:
+            with _busy_lock:
+                lock = self.__dict__.setdefault("_use_lock", threading.RLock())
         return lock
 
     @property
