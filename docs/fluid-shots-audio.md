@@ -123,6 +123,52 @@ Always after Fluid Shot Encoder, with the same `time_map`.
 | `info` starts with `APPROXIMATE` | Timing is only close; check `integrity` for repeated frames |
 | `audio must be an AUDIO dict with a 'waveform' tensor` | Wire a ComfyUI AUDIO output |
 
+## Speed-ramp round trip (L9.631)
+
+Both nodes gained appended, optional controls for a production speed-ramp round trip: slow a shot down for
+analysis, tracking or a video model, then restore the original timing. At their defaults both nodes behave exactly as
+before (checked bit for bit against the previous version).
+
+Encoder (inputs after `motion_metric`, in order):
+
+| Input | Default | What it does |
+|---|---|---|
+| `mode` | `auto_flow` | `auto_flow` = in-betweens where measured motion exceeds `max_px_per_frame` (as before); `uniform` = every pair slowed by `slow_factor`; `manual_curve` = `ramp_curve_json`; `external_curve` = `external_curve_text` |
+| `slow_factor` | 2.0 | `uniform`: how many times slower (1-16). Fractional factors put each source frame on the nearest output frame |
+| `interp_engine` | `farneback` | `farneback` (as before), `auto (RIFE -> RAFT -> DIS -> Farneback)`, `rife`, `raft_bidirectional`, `opencv_dis`, `duplicate (analysis only)` |
+| `frame_grid` | `none` | Pad (last frame held) to `MiniMax H3` 17n+5, `Wan` 4n+1 or `LTX` 8n+1 |
+| `max_out_factor` | 4.0 | The slowed clip may have at most this many times the source frames (+16) |
+| `ramp_curve_json` | "" | `[{"frame": f, "speed": s}]` knots (speed 0.25 = 4x slower, linear between knots, 0-based source frames) and/or `[{"start": a, "end": b, "factor": k}]` ranges |
+| `external_curve_text` | "" | A Nuke curve (`{curve x1 1 x50 25}`; TimeWarp `lookup` = output -> source frame, a text with `speed` and no `lookup` = OFlow speed), a CSV with header `frame,speed` (`speed%` for percent) or `out_frame,src_frame` (no header = `frame,speed`), or JSON. Frames are relative to the first key |
+| `mask` | - | Retimed in lockstep with the images (same schedule, same warp) |
+| `roi_mask` | - | `auto_flow` only: motion is measured inside the mask, so a background pan adds no in-betweens |
+| `audio` | - | Stretched onto the slowed timeline (resampled, so pitch drops with the slowdown; the decoder undoes it). Grid-pad frames are silent |
+| `video_info` | - | Passed on with the slowed frame count (fps unchanged); the original is stored in the TIMEMAP |
+
+New outputs after `time_map`: `normalized_mask`, `normalized_audio`, `video_info`, `motion_report_json` (motion and
+in-betweens per pair, scene cuts, the engine that ran, notes, and the TIMEMAP). The node also sends
+`ui.c2c_fluid_enc = [{src_count, out_count, unpadded_out_count, grid_pad, pair_motion, inserts, scene_cuts,
+engine_used, mode, frame_grid}]` for the node's curve display.
+
+Engines: every engine works on the raw float32 plate, so values above 1 and below 0 pass through. `raft_bidirectional`
+and `opencv_dis` estimate forward and backward flow (RAFT needs the user's ProPainter weights) and weight each frame by
+a forward/backward consistency (occlusion) mask. `rife` uses a RIFE file in `models/frame_interpolation` through
+ComfyUI's own loader; nothing is downloaded. A missing engine falls back along the chain and `motion_report_json` says
+which one ran. `duplicate` repeats the nearest source frame and makes no synthetic pixels.
+
+Every mode keeps each source frame unchanged on its own output frame. In-betweens inside one source pair are spaced
+evenly; a curve sets how many there are per pair. A scene cut (`scene_cut_threshold`) gets no in-betweens in every
+mode. A curve that freezes or plays backwards, or text that cannot be read, stops the run with a plain message.
+
+Decoder (inputs after `audio`): `restore_mode` (`exact_pick` = as before; `shutter_blend` = the processed frames in a
+`shutter_angle` exposure around each original frame averaged in float32, so unslowed frames stay exact;
+`flow_motion_blur` = each picked frame smeared along its DIS flow to the neighbouring picks, scaled by
+`shutter_angle` and by `1 - 1/slowdown`), `shutter_angle` (180), `mask`, `video_info`, `time_map_json` (TIMEMAP or
+`motion_report_json` text, or a `.json` file inside ComfyUI's input/output/temp folder; a wired `time_map` wins).
+`time_map` is optional now (same name, type and slot). When the TIMEMAP has `unpadded_out_count`, a batch at least
+that long is trimmed to it first (audio too), so the timing stays exact after a grid-padded model run. New outputs:
+`mask`, `video_info` (the original), `time_map_json`.
+
 ## Audio Reverser (`AudioReverserMEC`)
 
 **Menu:** 🐺 C2C/🧰 Core/Audio, shown as "Audio Reverser" ·
