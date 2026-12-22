@@ -370,7 +370,7 @@ register(
     Setting("c2c.precision.maxCostX", "number", 6, "Precision guard: max run-time multiplier", _PG,
             min=1, max=32, step=1, tooltip="Repair is skipped when it would make a node slower than this many times "
                                            "(predicted from measured costs).", consumer=_PG_C),
-    Setting("c2c.precision.lanczosFloat", "boolean", True, "Precision guard: float lanczos resize (experimental)",
+    Setting("c2c.precision.lanczosFloat", "boolean", True, "Precision guard: float lanczos resize",
             _PG, env="C2C_PRECISION_LANCZOS",
             tooltip="Replaces core's 8-bit lanczos resize (Upscale Image lanczos, Flux Kontext scale, Image Stitch ...) "
                     "with a float one: no 8-bit steps, values above 1 kept; 0-1 images stay in 0-1. On by default; "
