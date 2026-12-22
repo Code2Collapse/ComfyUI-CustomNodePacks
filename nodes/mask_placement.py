@@ -303,6 +303,7 @@ def _register_to_keyframe(kf, gray: np.ndarray, mat: np.ndarray, lk: Dict[str, A
 SAM_BOX_GROW = 0.1            # L9.637: the box prompt = the last good quad's bounding box grown 10 % per side
 SAM_MIN_PX = 16               # L9.637: a SAM mask (or its prediction) smaller than this is no evidence
 SAM_SCALE_RANGE = (0.5, 2.0)  # L9.637: a re-lock that rescales the object more than this is rejected
+SAM_MIN_NCC = 0.6             # L9.637 heuristic: the re-locked quad must look like the anchor's (normalised correlation)
 _SAM_EXPECTED_ERRORS = (ImportError, OSError, RuntimeError, MemoryError, ValueError)
 
 
@@ -380,23 +381,55 @@ def _centroid_area(m: np.ndarray):
     return np.asarray([xs.mean(), ys.mean()], np.float64), int(len(xs))
 
 
+def _in_box(m: np.ndarray, box: List[int]) -> np.ndarray:
+    """The part of a SAM mask inside its own prompt box (a box prompt can spill past the box onto a larger object;
+    clipping keeps the reference and the re-prompt comparable)."""
+    out = np.zeros_like(np.asarray(m, np.float32))
+    x0, y0, x1, y1 = box
+    out[y0:y1, x0:x1] = np.asarray(m, np.float32)[y0:y1, x0:x1]
+    return out
+
+
+def _quad_ncc(a_gray: np.ndarray, gray: np.ndarray, quad: np.ndarray, mat: np.ndarray) -> float:
+    """Normalised cross-correlation between the anchor frame inside the quad and frame t pulled back by `mat` (how
+    much the re-locked quad looks like the anchor's). -1 when under half of the quad stays inside frame t."""
+    H, W = gray.shape[:2]
+    inv = np.linalg.inv(np.asarray(mat, np.float64))
+    back = cv2.warpPerspective(gray.astype(np.float32), inv, (W, H), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    valid = cv2.warpPerspective(np.ones((H, W), np.float32), inv, (W, H), flags=cv2.INTER_NEAREST,
+                                borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) > 0.5
+    region = _quad_region(quad, H, W, grow=0.0) > 0
+    sel = region & valid
+    if sel.sum() < max(16, 0.5 * region.sum()):
+        return -1.0
+    a, b = a_gray.astype(np.float32)[sel], back[sel]
+    a, b = a - a.mean(), b - b.mean()
+    den = float(np.sqrt((a * a).sum() * (b * b).sum()))
+    return float((a * b).sum() / den) if den > 1e-6 else -1.0
+
+
 def _sam_relock(sam: Dict[str, Any], frames: np.ndarray, t: int, anchor: int, quad: np.ndarray, mat: np.ndarray,
-                last_good: Tuple[int, np.ndarray], gray: np.ndarray):
+                last_good: Tuple[int, np.ndarray], gray: np.ndarray, verify):
     """L9.637 (experimental): re-prompt SAM on frame t with the last good quad's box and re-lock the placement.
-    The anchor frame is segmented once with the anchor quad's box (the reference); its mask carried by the drifted
-    matrix is compared with the new mask: centroid shift + uniform scale (sqrt of the area ratio) give a similarity
-    correction applied on top of the drifted matrix (rotation is not re-estimated). Corners are then re-seeded inside
-    the corrected quad. -> (matrix, anchor pts, frame pts, record) or a plain reason string."""
+    The anchor frame is segmented once with the anchor quad's box (the reference); both masks are clipped to their own
+    prompt box. The reference carried by the drifted matrix is compared with the new mask: centroid shift + uniform
+    scale (sqrt of the area ratio) give a similarity correction on top of the drifted matrix (rotation is not
+    re-estimated). SAM only re-locates: `verify(matrix)` then matches the anchor frame's own corners into frame t from
+    that start (Lucas-Kanade, forward-backward checked, RANSAC refit, as the keyframe re-anchor does); no match = the
+    SAM answer is rejected, and so is a re-lock whose quad correlates below SAM_MIN_NCC with the anchor's.
+    -> (matrix, anchor pts, frame pts, record) or a plain reason string."""
     H, W = int(frames.shape[1]), int(frames.shape[2])
     seg = sam["segment"]
     q = np.asarray(quad, np.float64)[None]
     if "ref" not in sam:
         _ic_check()
-        sam["ref"] = np.asarray(seg(frames[anchor], _box_of(q[0], H, W)), np.float32)
+        ref_box = _box_of(q[0], H, W)
+        sam["ref"] = _in_box(seg(frames[anchor], ref_box), ref_box)
     lg_frame, lg_mat = last_good
     box = _box_of(cv2.perspectiveTransform(q, np.asarray(lg_mat, np.float64))[0], H, W)
     _ic_check()
-    m = np.asarray(seg(frames[t], box), np.float32)
+    m = _in_box(seg(frames[t], box), box)
     pred = cv2.warpPerspective(sam["ref"], np.asarray(mat, np.float64), (W, H), flags=cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
     c_ref, _ = _centroid_area(sam["ref"])
@@ -414,14 +447,19 @@ def _sam_relock(sam: Dict[str, Any], frames: np.ndarray, t: int, anchor: int, qu
     C = (np.asarray([[1, 0, c_m[0]], [0, 1, c_m[1]], [0, 0, 1]], np.float64)
          @ np.diag([s, s, 1.0])
          @ np.asarray([[1, 0, -c_p[0]], [0, 1, -c_p[1]], [0, 0, 1]], np.float64))
-    new_mat = C @ np.asarray(mat, np.float64)
-    new = _corners_in(gray, _quad_region(cv2.perspectiveTransform(q, new_mat)[0], H, W))
-    if new is None or len(new) < TRACK_MIN_POINTS:
-        return "too few corners inside the re-locked quad"
-    anc = cv2.perspectiveTransform(new[None].astype(np.float64), np.linalg.inv(new_mat))[0].astype(np.float32)
+    r = verify(C @ np.asarray(mat, np.float64))
+    if r is None:
+        return (f"the anchor's detail did not match inside the SAM-located quad (SAM shift "
+                f"{float(np.linalg.norm(c_m - c_p)):.2f} px, scale {s:.3f}): not trusted")
+    new_mat, anc, cur, vshift = r
+    ncc = _quad_ncc(_gray_u8(frames[anchor]), gray, quad, new_mat)
+    if ncc < SAM_MIN_NCC:
+        return (f"the SAM re-lock does not look like the anchor (correlation {ncc:.3f} < {SAM_MIN_NCC}; SAM shift "
+                f"{float(np.linalg.norm(c_m - c_p)):.2f} px): not trusted")
     rec = {"frame": int(t), "box": box, "box_from_frame": int(lg_frame),
-           "shift_px": round(float(np.linalg.norm(c_m - c_p)), 3), "scale": round(s, 4), "points": int(len(new))}
-    return new_mat, anc, new.astype(np.float32), rec
+           "shift_px": round(float(np.linalg.norm(c_m - c_p)), 3), "scale": round(s, 4),
+           "verify_shift_px": round(float(vshift), 3), "correlation": round(ncc, 4), "points": int(len(cur))}
+    return new_mat, anc, cur, rec
 
 
 def _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats, keyframe, lk, sam_relock=None):
@@ -533,7 +571,8 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
             if sam["segment"] is None:
                 return sam["note"]
             try:
-                return _sam_relock(sam, frames, t, anchor, quad, mat, last_good[0], gray)
+                return _sam_relock(sam, frames, t, anchor, quad, mat, last_good[0], gray,
+                                   lambda m0: _register_to_keyframe(keyframe(anchor), gray, m0, lk))
             except _SAM_EXPECTED_ERRORS as exc:
                 return f"SAM re-prompt failed ({type(exc).__name__}: {exc})"
 
@@ -989,8 +1028,8 @@ class MaskPlacementMEC:
                                "object_track only. When the drift threshold is reached (or the track is lost) and "
                                "no keyframe (the anchor or reanchor_keyframes_json) lies within "
                                "drift_sam_keyframe_near frames, ComfyUI core SAM 3 is prompted with the last good "
-                               "quad's box on that frame and the placement re-locks to the mask (position + scale; "
-                               "rotation is not re-estimated). Uses an installed SAM 3 / 3.1 checkpoint "
+                               "quad's box on that frame; the mask moves the placement (position + scale) and "
+                               "the anchor frame's detail must then match there (else SAM's answer is rejected). Uses an installed SAM 3 / 3.1 checkpoint "
                                "(models/sam3.1, models/sam3 or models/checkpoints) and never downloads; none installed = the keyframe "
                                "re-anchor as before, and `info` says so. One SAM pass per re-prompt (slow on CPU)."}),
                 "drift_sam_keyframe_near": ("INT", {"default": 5, "min": 0, "max": 99999,
