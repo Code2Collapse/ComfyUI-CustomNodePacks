@@ -2751,7 +2751,7 @@ This project builds on or references the following open-source work:
 
 ## License
 
-MIT
+Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Third-party code keeps its own licence: see [CREDITS.md](CREDITS.md) and [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).
 
 ---
 
