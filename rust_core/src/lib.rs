@@ -105,43 +105,41 @@ fn morph_2d_plane(src: &[f32], h: usize, w: usize, radius: usize, is_max: bool) 
     out
 }
 
-/// Separable O(1) reflect-padded 2D box blur (mean filter) on a single [H, W] plane.
-fn box_blur_2d_plane(src: &[f32], h: usize, w: usize, radius: usize) -> Vec<f32> {
-    if radius == 0 || h == 0 || w == 0 {
+/// Reflect-padded k x k box mean written as torch's conv2d with a 1/k^2 kernel computes it: the sum of the f32
+/// products x * kw. The sum runs in f64 (a sliding window, O(1) per pixel), so it is the exactly rounded value of
+/// that sum; torch adds the same products in f32 in its own order, so the two differ only by torch's rounding.
+fn box_mean_products_2d(src: &[f32], h: usize, w: usize, radius: usize, kw: f32) -> Vec<f32> {
+    if h == 0 || w == 0 {
         return src.to_vec();
     }
-    let win = (2 * radius + 1) as f32;
-    let inv = 1.0 / win;
+    let prod: Vec<f64> = src.iter().map(|&v| (v * kw) as f64).collect();
     let r = radius as isize;
-    let mut tmp = vec![0.0f32; h * w];
-    for y in 0..h {
+    let mut tmp = vec![0.0f64; h * w];
+    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let roff = y * w;
-        let mut acc = 0.0f64;
-        for k in -r..=r {
-            acc += src[roff + reflect_idx(k, w)] as f64;
+        for x in 0..w {
+            let mut acc = 0.0f64;
+            if x == 0 {
+                for k in -r..=r {
+                    acc += prod[roff + reflect_idx(k, w)];
+                }
+            } else {
+                acc = row[x - 1] + prod[roff + reflect_idx(x as isize + r, w)]
+                    - prod[roff + reflect_idx(x as isize - 1 - r, w)];
+            }
+            row[x] = acc;
         }
-        tmp[roff] = (acc as f32) * inv;
-        for x in 1..w {
-            let add_i = reflect_idx(x as isize + r, w);
-            let sub_i = reflect_idx(x as isize - 1 - r, w);
-            acc += src[roff + add_i] as f64 - src[roff + sub_i] as f64;
-            tmp[roff + x] = (acc as f32) * inv;
-        }
-    }
+    });
     let mut out = vec![0.0f32; h * w];
-    for x in 0..w {
-        let mut acc = 0.0f64;
-        for k in -r..=r {
-            acc += tmp[reflect_idx(k, h) * w + x] as f64;
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let mut acc = 0.0f64;
+            for k in -r..=r {
+                acc += tmp[reflect_idx(y as isize + k, h) * w + x];
+            }
+            row[x] = acc as f32;
         }
-        out[x] = (acc as f32) * inv;
-        for y in 1..h {
-            let add_i = reflect_idx(y as isize + r, h);
-            let sub_i = reflect_idx(y as isize - 1 - r, h);
-            acc += tmp[add_i * w + x] as f64 - tmp[sub_i * w + x] as f64;
-            out[y * w + x] = (acc as f32) * inv;
-        }
-    }
+    });
     out
 }
 
@@ -318,7 +316,12 @@ fn morph_batch_rs<'py>(
             let pl = &src[i * plane_sz..(i + 1) * plane_sz];
             let r = match mode_s.as_str() {
                 "dilate" | "max" => morph_2d_plane(pl, h, w, radius, true),
-                "erode" | "min" => morph_2d_plane(pl, h, w, radius, false),
+                // L9.607 X12: the Python reference (utils._morph_pool) erodes as 1 - maxpool(1 - x); the same float
+                // steps here give the same bits (a plain min differs by 1 ulp after the two subtractions).
+                "erode" | "min" => {
+                    let inv: Vec<f32> = pl.iter().map(|&v| 1.0f32 - v).collect();
+                    morph_2d_plane(&inv, h, w, radius, true).into_iter().map(|v| 1.0f32 - v).collect()
+                }
                 "open" => {
                     let e = morph_2d_plane(pl, h, w, radius, false);
                     morph_2d_plane(&e, h, w, radius, true)
@@ -329,9 +332,8 @@ fn morph_batch_rs<'py>(
                 }
                 _ => pl.to_vec(),
             };
-            for (d_v, s_v) in dst.iter_mut().zip(r.iter()) {
-                *d_v = s_v.clamp(0.0, 1.0);
-            }
+            // L9.607 X12: no clamp - the Python reference returns the pooled values as they are (its callers clamp).
+            dst.copy_from_slice(&r);
         });
         res
     });
@@ -407,32 +409,38 @@ fn guided_filter_batch_rs<'py>(
         res.par_chunks_mut(plane_sz).enumerate().for_each(|(i, dst)| {
             let im = &isrc[i * img_sz..(i + 1) * img_sz];
             let p = &msrc[i * plane_sz..(i + 1) * plane_sz];
+            // L9.607 X12: same float steps as refine_node._guided_filter_torch (luma weights rounded like torch's
+            // python-float scalars, box = sum of x * (1/k^2) products), and no variance / output clamp (Python has
+            // neither; every caller clamps afterwards).
+            let (c_r, c_g, c_b) = (0.2126f64 as f32, 0.7152f64 as f32, 0.0722f64 as f32);
+            let kk = (2 * radius + 1) * (2 * radius + 1);
+            let kw = 1.0f32 / (kk as f32);
             let mut luma = vec![0.0f32; plane_sz];
             let mut luma2 = vec![0.0f32; plane_sz];
             let mut ip = vec![0.0f32; plane_sz];
             for idx in 0..plane_sz {
-                let g = 0.2126 * im[idx * ic] + 0.7152 * im[idx * ic + 1] + 0.0722 * im[idx * ic + 2];
+                let g = c_r * im[idx * ic] + c_g * im[idx * ic + 1] + c_b * im[idx * ic + 2];
                 luma[idx] = g;
                 luma2[idx] = g * g;
                 ip[idx] = g * p[idx];
             }
-            let mi = box_blur_2d_plane(&luma, h, w, radius);
-            let mp = box_blur_2d_plane(p, h, w, radius);
-            let ci = box_blur_2d_plane(&luma2, h, w, radius);
-            let cip = box_blur_2d_plane(&ip, h, w, radius);
+            let mi = box_mean_products_2d(&luma, h, w, radius, kw);
+            let mp = box_mean_products_2d(p, h, w, radius, kw);
+            let ci = box_mean_products_2d(&luma2, h, w, radius, kw);
+            let cip = box_mean_products_2d(&ip, h, w, radius, kw);
             let mut a_buf = vec![0.0f32; plane_sz];
             let mut b_buf = vec![0.0f32; plane_sz];
             for idx in 0..plane_sz {
-                let vi = (ci[idx] - mi[idx] * mi[idx]).max(0.0);
+                let vi = ci[idx] - mi[idx] * mi[idx];
                 let cov = cip[idx] - mi[idx] * mp[idx];
                 let a = cov / (vi + eps);
                 a_buf[idx] = a;
                 b_buf[idx] = mp[idx] - a * mi[idx];
             }
-            let ma = box_blur_2d_plane(&a_buf, h, w, radius);
-            let mb = box_blur_2d_plane(&b_buf, h, w, radius);
+            let ma = box_mean_products_2d(&a_buf, h, w, radius, kw);
+            let mb = box_mean_products_2d(&b_buf, h, w, radius, kw);
             for idx in 0..plane_sz {
-                dst[idx] = (ma[idx] * luma[idx] + mb[idx]).clamp(0.0, 1.0);
+                dst[idx] = ma[idx] * luma[idx] + mb[idx];
             }
         });
         res
@@ -585,6 +593,10 @@ fn hole_fill_despeckle_batch_rs<'py>(
                         }
                     }
                 }
+            }
+            // L9.607 X12: the Python reference (refine_node._hole_fill) returns out.clip(0, 1).
+            for v in dst.iter_mut() {
+                *v = v.clamp(0.0, 1.0);
             }
         });
         res
@@ -807,7 +819,7 @@ fn inward_edt_feather_batch_rs<'py>(
 /// Harmonic Diffusion + Nearby Clean Patch Texture Synthesis + Outer-Ring Grain Restore).
 /// Guarantees 0.00000000 pixel diff outside mask <= 0.5!
 #[pyfunction]
-#[pyo3(signature = (img, mask, smooth_iters=24, texture_strength=0.65, grain_strength=0.85, seed=1009))]
+#[pyo3(signature = (img, mask, smooth_iters=24, texture_strength=0.65, grain_strength=0.85, seed=1009, preserve_hdr=false))]
 fn clean_plate_fill_rs<'py>(
     py: Python<'py>,
     img: PyReadonlyArray3<'py, f32>,
@@ -816,6 +828,7 @@ fn clean_plate_fill_rs<'py>(
     texture_strength: f32,
     grain_strength: f32,
     seed: u64,
+    preserve_hdr: bool,
 ) -> PyResult<Bound<'py, PyArray3<f32>>> {
     let sh = img.shape();
     let (h, w) = (sh[0], sh[1]);
@@ -823,6 +836,9 @@ fn clean_plate_fill_rs<'py>(
     let msrc = mask.as_slice()?;
     let n = h * w;
 
+    // L9.607 X13: preserve_hdr=false keeps the [0, 1] clamp (old behaviour, bit-identical); true clamps only the
+    // lower bound so HDR values above 1.0 survive inside the cleaned area.
+    let clip = move |v: f32| -> f32 { if preserve_hdr { v.max(0.0) } else { v.clamp(0.0, 1.0) } };
     let out = py.allow_threads(|| {
         let hole: Vec<bool> = msrc.iter().map(|&v| v > 0.5).collect();
         if !hole.iter().any(|&v| v) {
@@ -955,7 +971,7 @@ fn clean_plate_fill_rs<'py>(
                 if hole[i] {
                     for c in 0..3 {
                         let hf = tex_src[i * 3 + c] - tex_low[i * 3 + c];
-                        px[c] = (px[c] + hf * tex_s).clamp(0.0, 1.0);
+                        px[c] = clip(px[c] + hf * tex_s);
                     }
                 }
             });
@@ -995,7 +1011,7 @@ fn clean_plate_fill_rs<'py>(
                         for c in 0..3 {
                             let cn = rand_normal(seed.wrapping_add((c as u64 + 1) * 7919), i);
                             let g = (0.72 * ln + 0.28 * cn) * target_std[c];
-                            px[c] = (px[c] + g).clamp(0.0, 1.0);
+                            px[c] = clip(px[c] + g);
                         }
                     }
                 });
@@ -1009,9 +1025,9 @@ fn clean_plate_fill_rs<'py>(
                 px[1] = src[i * 3 + 1];
                 px[2] = src[i * 3 + 2];
             } else {
-                px[0] = px[0].clamp(0.0, 1.0);
-                px[1] = px[1].clamp(0.0, 1.0);
-                px[2] = px[2].clamp(0.0, 1.0);
+                px[0] = clip(px[0]);
+                px[1] = clip(px[1]);
+                px[2] = clip(px[2]);
             }
         });
         cur_buf
@@ -1025,7 +1041,7 @@ fn clean_plate_fill_rs<'py>(
 /// Preserves real skin pores via frequency separation + edge-preserving bilateral low-frequency smoothing
 /// + optional nearby-pixel clean surface blending + strictly inward EDT zero-bleed masking!
 #[pyfunction]
-#[pyo3(signature = (img, mask, freq_sigma=3.5, smooth_radius=9, range_sigma=0.08, pore_preserve=0.82, nearby_blend=0.25, inward_feather_px=12))]
+#[pyo3(signature = (img, mask, freq_sigma=3.5, smooth_radius=9, range_sigma=0.08, pore_preserve=0.82, nearby_blend=0.25, inward_feather_px=12, preserve_hdr=false))]
 fn beauty_skin_soften_rs<'py>(
     py: Python<'py>,
     img: PyReadonlyArray3<'py, f32>,
@@ -1036,6 +1052,7 @@ fn beauty_skin_soften_rs<'py>(
     pore_preserve: f32,
     nearby_blend: f32,
     inward_feather_px: usize,
+    preserve_hdr: bool,
 ) -> PyResult<Bound<'py, PyArray3<f32>>> {
     let sh = img.shape();
     let (h, w) = (sh[0], sh[1]);
@@ -1137,7 +1154,8 @@ fn beauty_skin_soften_rs<'py>(
                 if nb_s > 1e-4 {
                     base = base * (1.0 - nb_s * 0.55) + broad[o + c] * (nb_s * 0.55);
                 }
-                let beautified = (base + hi * pp).clamp(0.0, 1.0);
+                // L9.607 X13: preserve_hdr clamps only the lower bound (a 1.8 highlight stays 1.8).
+                let beautified = if preserve_hdr { (base + hi * pp).max(0.0) } else { (base + hi * pp).clamp(0.0, 1.0) };
                 px[c] = src[o + c] * (1.0 - a) + beautified * a;
             }
         });
@@ -1368,6 +1386,442 @@ fn qc_edge_metrics_batch_rs<'py>(
     Ok((areas, ious, detail))
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. L9.607 parity kernels: the Python reference, step for step
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// X9  bidir_flow_median_fuse_v2_rs      = _temporal_smooth.smooth_alpha_bidir_median (Python path)
+// X10 edge_despill_extend_iter_batch_rs = AlphaDespillEdgeProC2C Python despill + iterative 3x3 edge extend
+//
+// OpenCV pieces are reproduced as the installed OpenCV computes them (measured 2026-12-21 on OpenCV 4.11.0 Windows
+// and 5.1.0 Linux; a numpy emulation of each was exact on random data):
+// - cv2.resize INTER_LINEAR on float: fx = (float)((dx + 0.5) * (1 / (dst / src)) - 0.5); the x index is clamped
+//   with its weight forced to 0 at both ends; the y weight is NOT forced, only the row index is clipped.
+// - cv2.blur 3x3 on float: BORDER_REFLECT_101, sums in double, (sum * (1.0 / 9.0)) rounded to float.
+// - cv2.remap INTER_LINEAR + BORDER_REPLICATE with float maps differs between OpenCV versions:
+//   variant 0 (OpenCV 4.x): map rounded to 1/32 px (cvRound, ties to even), table weights (1-ay)(1-ax) ... summed
+//   left to right; variant 1 (OpenCV 5.x): exact float fraction, three fused multiply-adds (x lerp, x lerp, y lerp).
+//   The caller picks the variant that reproduces its cv2.remap (remap_linear_replicate_rs probe) or stays in Python.
+
+/// Python checks this before it routes a primitive to the native core: kernels older than 2 do not match the
+/// Python reference (clamps, other algorithms), so the Python path is used with them.
+pub const PARITY_VERSION: i32 = 2;
+
+#[inline]
+fn clip_idx(i: i64, n: usize) -> usize {
+    if i < 0 {
+        0
+    } else if i as usize >= n {
+        n - 1
+    } else {
+        i as usize
+    }
+}
+
+/// One bilinear BORDER_REPLICATE sample of a [H, W, C] float buffer at (mx, my), written to out[0..c].
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn cv_remap_px(src: &[f32], h: usize, w: usize, c: usize, mx: f32, my: f32, variant: u8, out: &mut [f32]) {
+    if variant == 0 {
+        let xq = (mx * 32.0f32).round_ties_even() as i32;
+        let yq = (my * 32.0f32).round_ties_even() as i32;
+        let sx = (xq >> 5).clamp(i16::MIN as i32, i16::MAX as i32) as i64;
+        let sy = (yq >> 5).clamp(i16::MIN as i32, i16::MAX as i32) as i64;
+        let ax = ((xq & 31) as f32) * (1.0f32 / 32.0f32);
+        let ay = ((yq & 31) as f32) * (1.0f32 / 32.0f32);
+        let w0 = (1.0f32 - ay) * (1.0f32 - ax);
+        let w1 = (1.0f32 - ay) * ax;
+        let w2 = ay * (1.0f32 - ax);
+        let w3 = ay * ax;
+        let (x0, x1) = (clip_idx(sx, w), clip_idx(sx + 1, w));
+        let (y0, y1) = (clip_idx(sy, h), clip_idx(sy + 1, h));
+        let (i00, i01, i10, i11) = ((y0 * w + x0) * c, (y0 * w + x1) * c, (y1 * w + x0) * c, (y1 * w + x1) * c);
+        for ch in 0..c {
+            out[ch] = src[i00 + ch] * w0 + src[i01 + ch] * w1 + src[i10 + ch] * w2 + src[i11 + ch] * w3;
+        }
+    } else {
+        let fx = mx.floor();
+        let fy = my.floor();
+        let bx = mx - fx;
+        let by = my - fy;
+        let sx = fx as i64;
+        let sy = fy as i64;
+        let (x0, x1) = (clip_idx(sx, w), clip_idx(sx.saturating_add(1), w));
+        let (y0, y1) = (clip_idx(sy, h), clip_idx(sy.saturating_add(1), h));
+        let (i00, i01, i10, i11) = ((y0 * w + x0) * c, (y0 * w + x1) * c, (y1 * w + x0) * c, (y1 * w + x1) * c);
+        for ch in 0..c {
+            let v00 = src[i00 + ch];
+            let v01 = src[i01 + ch];
+            let v10 = src[i10 + ch];
+            let v11 = src[i11 + ch];
+            let l0 = bx.mul_add(v01 - v00, v00);
+            let l1 = bx.mul_add(v11 - v10, v10);
+            out[ch] = by.mul_add(l1 - l0, l0);
+        }
+    }
+}
+
+/// cv2.remap(src, mx, my, INTER_LINEAR, borderMode=BORDER_REPLICATE) for a float [H, W, C] source and [Hd, Wd] maps.
+#[pyfunction]
+fn remap_linear_replicate_rs<'py>(
+    py: Python<'py>,
+    src: PyReadonlyArray3<'py, f32>,
+    map_x: PyReadonlyArray2<'py, f32>,
+    map_y: PyReadonlyArray2<'py, f32>,
+    variant: u8,
+) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    let sh = src.shape();
+    let (h, w, c) = (sh[0], sh[1], sh[2]);
+    let msh = map_x.shape();
+    let (hd, wd) = (msh[0], msh[1]);
+    if map_y.shape() != msh || h == 0 || w == 0 || c == 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err("remap: map_x/map_y shapes differ or empty source"));
+    }
+    let s = src.as_slice()?;
+    let mx = map_x.as_slice()?;
+    let my = map_y.as_slice()?;
+    let out = py.allow_threads(|| {
+        let mut res = vec![0.0f32; hd * wd * c];
+        if wd > 0 {
+            res.par_chunks_mut(wd * c).enumerate().for_each(|(y, row)| {
+                for x in 0..wd {
+                    let i = y * wd + x;
+                    cv_remap_px(s, h, w, c, mx[i], my[i], variant, &mut row[x * c..(x + 1) * c]);
+                }
+            });
+        }
+        res
+    });
+    let arr = numpy::ndarray::Array3::from_shape_vec((hd, wd, c), out)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(arr.into_pyarray(py))
+}
+
+/// cv2.resize INTER_LINEAR coefficient table for one axis (src n_src -> dst n_dst):
+/// (i0, i1, w0, w1) per destination index. `clamp_weight` = x-axis behaviour (weight forced to 0 at the ends).
+fn cv_resize_axis(n_dst: usize, n_src: usize, clamp_weight: bool) -> Vec<(usize, usize, f32, f32)> {
+    let scale = 1.0f64 / (n_dst as f64 / n_src as f64);
+    (0..n_dst)
+        .map(|d| {
+            let f = ((d as f64 + 0.5) * scale - 0.5) as f32;
+            let s = f.floor();
+            let mut fr = f - s;
+            let mut si = s as i64;
+            if clamp_weight {
+                if si < 0 {
+                    fr = 0.0;
+                    si = 0;
+                }
+                if si >= n_src as i64 - 1 {
+                    fr = 0.0;
+                    si = n_src as i64 - 1;
+                }
+            }
+            (clip_idx(si, n_src), clip_idx(si + 1, n_src), 1.0f32 - fr, fr)
+        })
+        .collect()
+}
+
+/// Motion-compensated bidirectional 3-frame median, the algorithm of the Python path of
+/// _temporal_smooth.smooth_alpha_bidir_median (L9.607 X9): zone = soft trimap band OR disagreement > 0.04 with either
+/// warp, weight = strength * min(trust_prev, trust_next), median of the RAW warped alphas, 3x3-blurred photometric
+/// error, and a frame is rewritten (and counted) only when some weight is > 0.
+/// flows: [B-2, fh, fw, 2] DIS flows t -> t-1 and t -> t+1 for t = 1..B-2. With flow_resize they are resized to
+/// [H, W] like cv2.resize INTER_LINEAR and scaled by (scale_x, scale_y); otherwise fh, fw must be H, W.
+/// Returns (alpha [B, H, W], frames_blended).
+#[pyfunction]
+#[pyo3(signature = (imgs, alphas, trimaps, flow_prev, flow_next, strength, photo_tol, flow_resize, scale_x, scale_y, remap_variant))]
+#[allow(clippy::too_many_arguments)]
+fn bidir_flow_median_fuse_v2_rs<'py>(
+    py: Python<'py>,
+    imgs: PyReadonlyArray4<'py, f32>,
+    alphas: PyReadonlyArray3<'py, f32>,
+    trimaps: PyReadonlyArray3<'py, f32>,
+    flow_prev: PyReadonlyArray4<'py, f32>,
+    flow_next: PyReadonlyArray4<'py, f32>,
+    strength: f32,
+    photo_tol: f32,
+    flow_resize: bool,
+    scale_x: f32,
+    scale_y: f32,
+    remap_variant: u8,
+) -> PyResult<(Bound<'py, PyArray3<f32>>, usize)> {
+    let ash = alphas.shape().to_vec();
+    let (b, h, w) = (ash[0], ash[1], ash[2]);
+    let ish = imgs.shape();
+    let fsh = flow_prev.shape().to_vec();
+    let (fh, fw) = (fsh[1], fsh[2]);
+    let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("bidir_flow_median_fuse_v2_rs: {m}"));
+    if ish[0] != b || ish[1] != h || ish[2] != w || ish[3] != 3 {
+        return Err(bad("imgs must be [B, H, W, 3] matching alphas [B, H, W]"));
+    }
+    if trimaps.shape() != ash.as_slice() {
+        return Err(bad("trimaps must match alphas"));
+    }
+    if b >= 3 && (fsh[0] != b - 2 || fsh[3] != 2 || flow_next.shape() != fsh.as_slice() || fh == 0 || fw == 0) {
+        return Err(bad("flows must be [B-2, fh, fw, 2] (both directions)"));
+    }
+    if !flow_resize && b >= 3 && (fh != h || fw != w) {
+        return Err(bad("flow_resize=false needs full-size flows"));
+    }
+    let isrc = imgs.as_slice()?;
+    let asrc = alphas.as_slice()?;
+    let tsrc = trimaps.as_slice()?;
+    let fp_src = flow_prev.as_slice()?;
+    let fn_src = flow_next.as_slice()?;
+    let plane = h * w;
+    let img_sz = plane * 3;
+    let f_sz = fh * fw * 2;
+    let s = strength;
+
+    let (out, blended) = py.allow_threads(|| {
+        let mut res = asrc.to_vec();
+        if b < 3 || !(s > 0.0) || h == 0 || w == 0 {
+            return (res, 0usize);
+        }
+        let xco = if flow_resize { cv_resize_axis(w, fw, true) } else { Vec::new() };
+        let yco = if flow_resize { cv_resize_axis(h, fh, false) } else { Vec::new() };
+        let c001 = 0.01f64 as f32;
+        let c099 = 0.99f64 as f32;
+        let c004 = 0.04f64 as f32;
+        let mut blended = 0usize;
+        for i in 1..b - 1 {
+            let k = i - 1;
+            let a_cur = &asrc[i * plane..(i + 1) * plane];
+            let i_cur = &isrc[i * img_sz..(i + 1) * img_sz];
+            let tri = &tsrc[i * plane..(i + 1) * plane];
+            // per row: [wa_p | wa_n | err_p | err_n], each w long
+            let mut planes = vec![0.0f32; 4 * plane];
+            planes.par_chunks_mut(4 * w).enumerate().for_each(|(y, row)| {
+                let mut flow_row = vec![0.0f32; 2 * w];
+                for dir in 0..2usize {
+                    let (src_i, fl) = if dir == 0 {
+                        (i - 1, &fp_src[k * f_sz..(k + 1) * f_sz])
+                    } else {
+                        (i + 1, &fn_src[k * f_sz..(k + 1) * f_sz])
+                    };
+                    if flow_resize {
+                        let (y0, y1, b0, b1) = yco[y];
+                        for x in 0..w {
+                            let (x0, x1, a0, a1) = xco[x];
+                            for ch in 0..2 {
+                                let h0 = fl[(y0 * fw + x0) * 2 + ch] * a0 + fl[(y0 * fw + x1) * 2 + ch] * a1;
+                                let h1 = fl[(y1 * fw + x0) * 2 + ch] * a0 + fl[(y1 * fw + x1) * 2 + ch] * a1;
+                                let v = h0 * b0 + h1 * b1;
+                                flow_row[x * 2 + ch] = v * if ch == 0 { scale_x } else { scale_y };
+                            }
+                        }
+                    } else {
+                        flow_row.copy_from_slice(&fl[y * w * 2..(y + 1) * w * 2]);
+                    }
+                    let a_src = &asrc[src_i * plane..(src_i + 1) * plane];
+                    let i_src = &isrc[src_i * img_sz..(src_i + 1) * img_sz];
+                    let mut wa = [0.0f32; 1];
+                    let mut wi = [0.0f32; 3];
+                    for x in 0..w {
+                        let mx = x as f32 + flow_row[x * 2];
+                        let my = y as f32 + flow_row[x * 2 + 1];
+                        cv_remap_px(a_src, h, w, 1, mx, my, remap_variant, &mut wa);
+                        cv_remap_px(i_src, h, w, 3, mx, my, remap_variant, &mut wi);
+                        let ci = (y * w + x) * 3;
+                        let e = (((wi[0] - i_cur[ci]).abs() + (wi[1] - i_cur[ci + 1]).abs())
+                            + (wi[2] - i_cur[ci + 2]).abs())
+                            / 3.0f32;
+                        row[dir * w + x] = wa[0];
+                        row[(2 + dir) * w + x] = e;
+                    }
+                }
+            });
+            // 3x3 box blur of the error (BORDER_REFLECT_101, double sums) -> trust; then the blend weight
+            let mut wbuf = vec![0.0f32; plane];
+            let mut med = vec![0.0f32; plane];
+            wbuf.par_chunks_mut(w)
+                .zip(med.par_chunks_mut(w))
+                .enumerate()
+                .for_each(|(y, (wrow, mrow))| {
+                    let mut tr = [0.0f32; 2];
+                    for x in 0..w {
+                        for (dir, t) in tr.iter_mut().enumerate() {
+                            let mut acc = 0.0f64;
+                            for dy in -1isize..=1 {
+                                let yy = reflect_idx(y as isize + dy, h);
+                                for dx in -1isize..=1 {
+                                    let xx = reflect_idx(x as isize + dx, w);
+                                    acc += planes[yy * 4 * w + (2 + dir) * w + xx] as f64;
+                                }
+                            }
+                            let err = (acc * (1.0f64 / 9.0f64)) as f32;
+                            *t = (1.0f32 - err / photo_tol).clamp(0.0, 1.0);
+                        }
+                        let idx = y * w + x;
+                        let ac = a_cur[idx];
+                        let wa_p = planes[y * 4 * w + x];
+                        let wa_n = planes[y * 4 * w + w + x];
+                        mrow[x] = median3(wa_p, ac, wa_n);
+                        let disagree = (wa_p - ac).abs().max((wa_n - ac).abs()) > c004;
+                        let tv = tri[idx];
+                        let zone = (tv > c001 && tv < c099) || disagree;
+                        let trust = tr[0].min(tr[1]);
+                        wrow[x] = (s * trust) * if zone { 1.0f32 } else { 0.0f32 };
+                    }
+                });
+            if wbuf.iter().any(|&v| v > 0.0) {
+                let dst = &mut res[i * plane..(i + 1) * plane];
+                dst.par_iter_mut().enumerate().for_each(|(idx, d)| {
+                    let wv = wbuf[idx];
+                    *d = (1.0f32 - wv) * a_cur[idx] + wv * med[idx];
+                });
+                blended += 1;
+            }
+        }
+        (res, blended)
+    });
+    let arr = numpy::ndarray::Array3::from_shape_vec((b, h, w), out)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok((arr.into_pyarray(py), blended))
+}
+
+/// AlphaDespillEdgeProC2C Python path, step for step (L9.607 X10): luma-preserving despill, then `extend_iters`
+/// rounds of a replicate-padded 3x3 normalised push from the solid core (alpha >= core_thresh) into the fringe; only
+/// fringe pixels the push reached take the extended colour. imgs [B, H, W, 3], alphas [B, H, W] (after the choke).
+/// despill_mode: 0 = off, 1 = green, 2 = blue, 3 = red (the caller passes 0 when the strength is <= 1e-4).
+#[pyfunction]
+#[pyo3(signature = (imgs, alphas, despill_mode, despill_strength, luma_preserve, use_luma, extend_iters, core_thresh))]
+#[allow(clippy::too_many_arguments)]
+fn edge_despill_extend_iter_batch_rs<'py>(
+    py: Python<'py>,
+    imgs: PyReadonlyArray4<'py, f32>,
+    alphas: PyReadonlyArray3<'py, f32>,
+    despill_mode: i32,
+    despill_strength: f32,
+    luma_preserve: f32,
+    use_luma: bool,
+    extend_iters: usize,
+    core_thresh: f32,
+) -> PyResult<Bound<'py, PyArray4<f32>>> {
+    let ish = imgs.shape();
+    let (b, h, w) = (ish[0], ish[1], ish[2]);
+    let ash = alphas.shape();
+    if ish[3] != 3 || ash[0] != b || ash[1] != h || ash[2] != w {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "edge_despill_extend_iter_batch_rs: imgs [B,H,W,3] and alphas [B,H,W] must match",
+        ));
+    }
+    let isrc = imgs.as_slice()?;
+    let asrc = alphas.as_slice()?;
+    let plane = h * w;
+    let (c_r, c_g, c_b) = (0.2126f64 as f32, 0.7152f64 as f32, 0.0722f64 as f32);
+    let c_1e4 = 1e-4f64 as f32;
+    let c_1e5 = 1e-5f64 as f32;
+    let k9 = 1.0f32 / 9.0f32;
+    let ds = despill_strength;
+    let lp = luma_preserve;
+    let ct = core_thresh;
+
+    let out = py.allow_threads(|| {
+        let mut res = isrc.to_vec();
+        if plane == 0 {
+            return res;
+        }
+        for bi in 0..b {
+            let x = &mut res[bi * plane * 3..(bi + 1) * plane * 3];
+            let al = &asrc[bi * plane..(bi + 1) * plane];
+            if despill_mode > 0 {
+                x.par_chunks_mut(3).for_each(|px| {
+                    let (r, g, bl) = (px[0], px[1], px[2]);
+                    let lum0 = c_r * r + c_g * g + c_b * bl;
+                    let (mut r2, mut g2, mut b2) = (r, g, bl);
+                    if despill_mode == 1 {
+                        let lim = 0.5f32 * (r + bl);
+                        g2 = g - (g - lim).max(0.0) * ds;
+                    } else if despill_mode == 2 {
+                        let lim = 0.5f32 * (r + g);
+                        b2 = bl - (bl - lim).max(0.0) * ds;
+                    } else {
+                        let lim = 0.5f32 * (g + bl);
+                        r2 = r - (r - lim).max(0.0) * ds;
+                    }
+                    if use_luma {
+                        let lum1 = c_r * r2 + c_g * g2 + c_b * b2;
+                        let dl = (lum0 - lum1) * lp;
+                        r2 = (r2 + dl).max(0.0);
+                        g2 = (g2 + dl).max(0.0);
+                        b2 = (b2 + dl).max(0.0);
+                    }
+                    px[0] = r2;
+                    px[1] = g2;
+                    px[2] = b2;
+                });
+            }
+            if extend_iters == 0 {
+                continue;
+            }
+            // rgb_w = x * core, w_acc = core (float 0/1)
+            let mut rgb_w = vec![0.0f32; plane * 3];
+            let mut w_acc = vec![0.0f32; plane];
+            for i in 0..plane {
+                let core = if al[i] >= ct { 1.0f32 } else { 0.0f32 };
+                w_acc[i] = core;
+                for ch in 0..3 {
+                    rgb_w[i * 3 + ch] = x[i * 3 + ch] * core;
+                }
+            }
+            let mut rgb_n = vec![0.0f32; plane * 3];
+            let mut w_n = vec![0.0f32; plane];
+            for _ in 0..extend_iters {
+                rgb_n
+                    .par_chunks_mut(w * 3)
+                    .zip(w_n.par_chunks_mut(w))
+                    .enumerate()
+                    .for_each(|(y, (rrow, wrow))| {
+                        for xx in 0..w {
+                            let idx = y * w + xx;
+                            if w_acc[idx] > 0.5 {
+                                rrow[xx * 3..xx * 3 + 3].copy_from_slice(&rgb_w[idx * 3..idx * 3 + 3]);
+                                wrow[xx] = w_acc[idx];
+                                continue;
+                            }
+                            let mut acc = [0.0f32; 3];
+                            let mut wb = 0.0f32;
+                            for dy in -1isize..=1 {
+                                let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                                for dx in -1isize..=1 {
+                                    let sx = (xx as isize + dx).clamp(0, w as isize - 1) as usize;
+                                    let j = sy * w + sx;
+                                    for ch in 0..3 {
+                                        acc[ch] += rgb_w[j * 3 + ch] * k9;
+                                    }
+                                    wb += w_acc[j] * k9;
+                                }
+                            }
+                            let has_new = if wb > c_1e4 { 1.0f32 } else { 0.0f32 };
+                            let den = wb.max(c_1e5);
+                            for ch in 0..3 {
+                                rrow[xx * 3 + ch] = (acc[ch] / den) * has_new;
+                            }
+                            wrow[xx] = has_new;
+                        }
+                    });
+                std::mem::swap(&mut rgb_w, &mut rgb_n);
+                std::mem::swap(&mut w_acc, &mut w_n);
+            }
+            x.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
+                let a = al[i];
+                let band = if a > c_1e4 && a < ct { 1.0f32 } else { 0.0f32 };
+                let reached = if w_acc[i] > 0.5 { 1.0f32 } else { 0.0f32 };
+                let eb = band * reached;
+                for ch in 0..3 {
+                    px[ch] = px[ch] * (1.0f32 - eb) + rgb_w[i * 3 + ch] * eb;
+                }
+            });
+        }
+        res
+    });
+    let arr = numpy::ndarray::Array4::from_shape_vec((b, h, w, 3), out)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(arr.into_pyarray(py))
+}
+
 #[pymodule]
 fn c2c_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(morph_batch_rs, m)?)?;
@@ -1380,5 +1834,9 @@ fn c2c_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(beauty_skin_soften_rs, m)?)?;
     m.add_function(wrap_pyfunction!(edge_despill_extend_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(qc_edge_metrics_batch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(remap_linear_replicate_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(bidir_flow_median_fuse_v2_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(edge_despill_extend_iter_batch_rs, m)?)?;
+    m.add("PARITY_VERSION", PARITY_VERSION)?;
     Ok(())
 }

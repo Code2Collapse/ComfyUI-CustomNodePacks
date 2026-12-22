@@ -185,7 +185,11 @@ def _guard_loaded() -> bool:
 def _release() -> None:
     """For the memory guard. A CoreSAM3 entry is the SAME handle the matte holds (_default_factory returns
     _core.get(...)): a plain unload() here would undo the guard's reload-on-read and unload a pinned handle
-    (L9.620 round 3), so it goes through _core.guard_release_handle instead."""
+    (L9.620 round 3), so it goes through _core.guard_release_handle instead.
+
+    The registry is cleared even when guard_release_handle refused (at work / pinned / loading). That drops only the
+    viewer's reference, never models: the handle stays with its users and frees with them; when it is the current
+    one, _core_sam3's own guard entry retries it, and get_detector gets the same handle back from _core.get (L9.628)."""
     if _busy():
         return
     with _lock:
@@ -213,7 +217,13 @@ def get_detector(tag: str, path: str):
             if old is det:                              # the shared core handle came back: keep it (L9.620)
                 continue
             try:
-                old.unload()
+                # a CoreSAM3 handle may be at work on another viewer-route thread (track / _prepare after _ensure):
+                # release() leaves its models to that user and its last at_work exit drops them (L9.628); a plain
+                # unload() here made that thread read self.model as None
+                if isinstance(old, _core.CoreSAM3):
+                    old.release()
+                else:
+                    old.unload()
             except Exception:  # noqa: BLE001
                 pass
         _loaded[path] = det
