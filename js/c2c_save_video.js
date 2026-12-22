@@ -35,7 +35,7 @@ import {
 } from "./c2c_video_player_ui.js";
 import { attachPlayer, holdPlayerWidth, playerButton } from "./c2c_video_player.js";
 import { attachABView, WIPE_SHAPES } from "./_c2c_ab_view.js";
-import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./_c2c_load_trace.js";
+import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./lib/c2c_load_trace.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 const NODE = "SaveVideoC2C";

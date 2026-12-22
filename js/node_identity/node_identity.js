@@ -9,7 +9,7 @@ import { propose, resolvePasteCollisions, checkManualAlias, DEFAULT_RULES } from
 import { snapshot, selectedKeys, groupKeys, setAlias, restore, setTitleOverride, identityOf, oneStep, walk }
     from "./adapter.js";
 import { createTitleController, overrideOf } from "./titles.js";
-import { mountIdentityPanel } from "./panel.js";
+import { mountIdentityPanel } from "../lib/node_identity_panel.mjs";
 
 const SET_HIDE = "c2c.nodeIdentity.hideTitles";
 const SET_HOVER = "c2c.nodeIdentity.hoverReveal";

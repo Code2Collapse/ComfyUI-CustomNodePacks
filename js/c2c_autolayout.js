@@ -14,8 +14,8 @@
 
 import { app } from "../../scripts/app.js";
 import { legacyCanvasMenu } from "./_c2c_compat.js";
-import { c2cConfirm } from "./_c2c_dialog.js";
-import { asOneUndoStep } from "./_c2c_undo_scope.js";
+import { c2cConfirm } from "./lib/c2c_dialog.mjs";
+import { asOneUndoStep } from "./lib/c2c_undo_scope.mjs";
 
 function _settingsEnabled() {
     try { return app.ui.settings.getSettingValue("mec.autolayout.enabled", true); }

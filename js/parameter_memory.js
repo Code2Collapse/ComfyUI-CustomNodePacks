@@ -2,7 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { findNodeAnywhere, forAllNodes } from "./_subgraph_walk.js";
 import { C } from './_c2c_theme.js';
-import { c2cPrompt } from "./_c2c_dialog.js";
+import { c2cPrompt } from "./lib/c2c_dialog.mjs";
 
 /**
  * Parameter Memory v2 — Compact parameter tracking + named presets.

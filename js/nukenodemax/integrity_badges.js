@@ -18,7 +18,7 @@ import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { reportFailure as __c2cReport } from "../_c2c_report.js";
 import { getRuntime } from "../_c2c_runtime.js";
-import { c2cConfirm } from "../_c2c_dialog.js";
+import { c2cConfirm } from "../lib/c2c_dialog.mjs";
 // Side-effect import: _c2c_lite.js installs the LITE registerExtension filter at
 // module-eval time. ComfyUI discovers extensions with a plain glob, whose order
 // is filesystem-dependent and NOT guaranteed, so relying on this file loading

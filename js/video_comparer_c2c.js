@@ -20,7 +20,7 @@ import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { C } from './_c2c_theme.js';
-import { wdEnsureProxy } from './_wan_director_ui.js';
+import { wdEnsureProxy } from './lib/wan_director_ui.mjs';
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { createComparePlayer } from "./_c2c_compare_player.js";
 import { holdPlayerWidth } from "./c2c_video_player.js";

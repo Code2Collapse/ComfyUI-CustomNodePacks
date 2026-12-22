@@ -3,7 +3,7 @@
 // muted -> normal; "mixed" goes to normal). A filter by type / title / pattern, "restore all", and named sets saved
 // in the workflow (graph.extra.c2c_bypass_sets). Every change is one undo step; pinned / locked nodes are kept.
 import { app } from "../../scripts/app.js";
-import { mountOmniTool } from "./_c2c_omni_tool.js";
+import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
 import { MODE, walk, match, apply, summary, nextMode, saveSet, applySet } from "./c2c_bypass/engine.js";
 
 const STATE_STYLE = {

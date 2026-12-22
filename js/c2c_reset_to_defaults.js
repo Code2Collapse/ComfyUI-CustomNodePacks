@@ -40,8 +40,8 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { legacyCanvasMenu } from "./_c2c_compat.js";
-import { c2cConfirm } from "./_c2c_dialog.js";
-import { asOneUndoStep } from "./_c2c_undo_scope.js";
+import { c2cConfirm } from "./lib/c2c_dialog.mjs";
+import { asOneUndoStep } from "./lib/c2c_undo_scope.mjs";
 
 const LOG = (...a) => console.debug("[c2c-reset]", ...a);
 

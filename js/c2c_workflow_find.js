@@ -28,7 +28,7 @@ import { forAllNodes } from "./_subgraph_walk.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { C } from './_c2c_theme.js';
 import Fuse from "./_fuse.mjs";
-import { capabilityFor } from "./c2c_node_taxonomy.js";
+import { capabilityFor } from "./lib/c2c_node_taxonomy.mjs";
 import { legacyNodeMenu } from "./_c2c_compat.js";
 
 const STYLE_ID = "c2c-workflow-find-style";

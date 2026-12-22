@@ -7,7 +7,6 @@
 import { app } from "../../scripts/app.js";
 import { reportFailure } from "./_c2c_report.js";
 import { addOpenEditorButton, registerWindowEditor } from "./c2c_ui/editor.js";
-import { openBodyResizeWindow } from "./body_resize_window.js";
 
 const TYPE = "FootAnchoredPoseAndMaskScaleMEC";
 const wOf = (node, name) => node.widgets?.find((w) => w.name === name);
@@ -30,7 +29,9 @@ function install(node) {
     queueMicrotask(() => showState(node));
 }
 
-registerWindowEditor(TYPE, (node) => openBodyResizeWindow(node, {
+registerWindowEditor(TYPE, async (node) => {
+    const { openBodyResizeWindow } = await import("./lib/body_resize_window.mjs");
+    return openBodyResizeWindow(node, {
     editText: String(wOf(node, "edit_json")?.value || ""),
     scale: Number(wOf(node, "scale")?.value ?? 1),
     /** text = the edit as JSON, "" = no edit (the node goes back to its plain scale). */
@@ -42,7 +43,8 @@ registerWindowEditor(TYPE, (node) => openBodyResizeWindow(node, {
         showState(live);
     },
     restored: showState,
-}));
+});
+});
 
 if (!(app.extensions || []).some((e) => e?.name === "C2C.BodyResize")) {
     app.registerExtension({

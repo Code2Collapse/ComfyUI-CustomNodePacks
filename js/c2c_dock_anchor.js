@@ -141,7 +141,7 @@ function register(el, opts = {}) {
     _anchors.set(el, { baseBottom, side });
     const occupiedPush = side === "left" ? 0 : (_lastOccupied > 0 ? _lastOccupied : 0);
     el.style.bottom = `${baseBottom + occupiedPush}px`;
-    if (_lastOccupied < 0) recompute();
+    if (_lastOccupied < 0) _scheduleRecompute();
 }
 
 function unregister(el) {
@@ -198,8 +198,8 @@ function _boot() {
     // when something actually changed.
     try { _occRO = new ResizeObserver(() => _scheduleRecompute()); } catch { _occRO = null; }
     getRuntime().every("dock.occluders", POLL_MS, () => _discoverOccluders(), { ambient: true });
-    _discoverOccluders();
-    recompute();
+    _scheduleRecompute();
+    setTimeout(() => _discoverOccluders(), 250);
 }
 
 let _occRO = null;

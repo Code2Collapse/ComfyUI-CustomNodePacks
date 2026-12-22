@@ -32,9 +32,9 @@
  */
 import { app } from "../../scripts/app.js";
 import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
-import { openFixFlow, doctorRequestBody } from "./_c2c_doctor_fix_flow.js";
+import { openFixFlow, doctorRequestBody } from "./lib/c2c_doctor_fix_flow.mjs";
 import { api } from "../../scripts/api.js";
-import { attachWindowChrome } from "./_c2c_window.js";
+import { attachWindowChrome } from "./lib/c2c_window.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.

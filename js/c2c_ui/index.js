@@ -5,7 +5,7 @@
  */
 
 export { ensureStyles } from "./theme.js";
-export { wolfMark } from "./wolf.js";
+export { wolfMark } from "../lib/c2c_ui_wolf.mjs";
 export {
     pillBar,
     actionRow,
@@ -48,11 +48,11 @@ export { attachCrop } from "./crop.js";
 export { attachABView } from "./ab_view.js";
 export { statusPill, depStatusList } from "./status.js";
 export { tintCanvas, rgbOf, objectList } from "./overlay.js";
-export { attachPromptKeys } from "./prompt.js";
+export { attachPromptKeys } from "../lib/c2c_ui_prompt.mjs";
 export { explainError, EXCEPTION_TEXT } from "./errors_core.js";
 export { SnapshotHistory } from "./history_core.js";
 export { attachPlayer, playerButton, holdPlayerWidth } from "./video_player.js";
-export { createComparePlayer } from "./compare_player.js";
+export { createComparePlayer } from "../lib/c2c_ui_compare_player.mjs";
 export { splitPositiveNegative, tagList, dedupeTags, adjustWeight, roughTokens } from "./prompt_core.js";
 export { maskFromRGBA, countOf, containment, hitTest, coverage } from "./overlay_core.js";
 export { worstState, pipFixCommand, missingModelHint, PIP_HEAD } from "./status_core.js";
@@ -61,7 +61,7 @@ export {
     xOfFrame, frameAtX, markerFrames, markerRuns, nextMarker, navKey, rulerTicks, parseFrameInput, timecode,
     dragRect, fitAspect, cropPixels, presetRatio, nudgeRect, CROP_PRESETS,
 } from "./media_core.js";
-export { collapsible, modeToggle, loadingState, errorState, toast, undoStep, pointerDrag, hotkeyOverlay } from "./kit.js";
+export { collapsible, modeToggle, loadingState, errorState, toast, undoStep, pointerDrag, hotkeyOverlay } from "../lib/c2c_ui_kit.mjs";
 export {
     FrameCache, DEFAULT_FRAME_BUDGET_BYTES, frameBytes, cacheCapacity, cacheWindow, indexRuns,
 } from "./frame_cache.js";

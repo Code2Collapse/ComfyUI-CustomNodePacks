@@ -16,9 +16,9 @@
 import { app } from "../../../scripts/app.js";
 import { reportFailure as __c2cReport } from "../_c2c_report.js";
 import { forAllNodes } from "../_subgraph_walk.js";
-import { c2cConfirm, c2cPrompt } from "../_c2c_dialog.js";
-import { capabilityFor, nodeColorCss } from "../c2c_node_taxonomy.js";
-import { renderGraphPreview, legendHTML } from "../c2c_graph_preview.js";
+import { c2cConfirm, c2cPrompt } from "../lib/c2c_dialog.mjs";
+import { capabilityFor, nodeColorCss } from "../lib/c2c_node_taxonomy.mjs";
+import { renderGraphPreview, legendHTML } from "../lib/c2c_graph_preview.mjs";
 import { scoreLocal } from "../c2c_workflow_library.js";
 
 const MODAL_ID = "c2c-preset-hub-modal";

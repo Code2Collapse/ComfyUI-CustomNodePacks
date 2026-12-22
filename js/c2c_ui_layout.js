@@ -35,7 +35,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { mountOmniTool } from "./_c2c_omni_tool.js";
+import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
 // Side-effect import: _c2c_lite.js installs the LITE registerExtension filter at
 // module-eval time. ComfyUI discovers extensions with a plain glob, whose order
 // is filesystem-dependent and NOT guaranteed, so relying on this file loading

@@ -5,7 +5,7 @@
 // Nothing runs until the panel opens; no polling.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { mountOmniTool } from "./_c2c_omni_tool.js";
+import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
 
 const fmtGB = (b) => (typeof b === "number" ? `${(b / 1024 ** 3).toFixed(1)} GB` : "?");
 

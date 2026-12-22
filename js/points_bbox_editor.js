@@ -23,13 +23,13 @@
  *   + / -                    zoom in/out
  */
 import { app } from "../../scripts/app.js";
-import { installModeGated } from "./_mode_gate.js";
+import { installModeGated } from "./lib/mode_gate.mjs";
 import { findWidget, IME, imeMode, isIME } from "./_ime_names.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { C } from './_c2c_theme.js';
-import { drawEditorEmptyState } from "./_editor_empty_state.js";
+import { drawEditorEmptyState } from "./lib/editor_empty_state.mjs";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
-import { claimUndo } from "./_c2c_undo_scope.js";
+import { claimUndo } from "./lib/c2c_undo_scope.mjs";
 import { fillVueRow } from "./c2c_ui/node_panel.js";
 import { vueNodesActive } from "./_widget_visibility.js";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";

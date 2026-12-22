@@ -9,9 +9,9 @@
  *   - Token counter in the footer.
  */
 import { app } from "../../scripts/app.js";
-import { streamAI } from "./_c2c_ai_client.js";
-import { buildPanel, esc, nodeAnchor, clearConnector } from "./_c2c_window.js";
-import { getPrompt } from "./_c2c_prompts.js";
+import { streamAI } from "./lib/c2c_ai_client.mjs";
+import { buildPanel, esc, nodeAnchor, clearConnector } from "./lib/c2c_window.mjs";
+import { getPrompt } from "./lib/c2c_prompts.mjs";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { legacyNodeMenu } from "./_c2c_compat.js";
 

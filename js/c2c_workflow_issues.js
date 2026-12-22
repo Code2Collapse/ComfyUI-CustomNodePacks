@@ -15,7 +15,7 @@ import { app } from "../../scripts/app.js";
 import { forAllNodes } from "./_subgraph_walk.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { getRuntime } from "./_c2c_runtime.js";
-import { TOOLBAR_GUTTER } from "./_c2c_window.js";
+import { TOOLBAR_GUTTER } from "./lib/c2c_window.mjs";
 import { avoidRects, clampRect, fromFraction, snapToEdges, toFraction } from "./_c2c_float_place.js";
 
 const PILL_ID = "c2c-wizard-validator-pill";             // ids unchanged: scripts and user CSS find them

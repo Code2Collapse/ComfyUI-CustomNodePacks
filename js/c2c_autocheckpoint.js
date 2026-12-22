@@ -22,7 +22,7 @@
  * also accessible via command "C2C: Open auto-checkpoint history".
  */
 import { app } from "../../scripts/app.js";
-import { c2cConfirm, c2cAlert } from "./_c2c_dialog.js";
+import { c2cConfirm, c2cAlert } from "./lib/c2c_dialog.mjs";
 const DB_NAME = "c2c_autocheckpoint";
 const STORE = "snapshots";
 const DB_VERSION = 1;

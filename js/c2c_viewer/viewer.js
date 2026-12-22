@@ -45,7 +45,7 @@ import {
     removeNearestMark, removeObject, resizeBox, sampleBezierSpline, serialisePicks, setActive, setBox, strokeRadius, togglePolarity,
     toolKey, viewRect, withMarks, zoomAt, keyframeNote, keyframesOutside, scanCandidates, scanSummary, scanText,
 } from "./tools_core.js";
-import { claimUndo } from "../_c2c_undo_scope.js";
+import { claimUndo } from "../lib/c2c_undo_scope.mjs";
 import { HELPERS, createRunner, executionIdOf, findNodeId, helperPrompt, viewUrl } from "./transport.js";
 
 export const MATTE_CLASS = "MaskOpsMEC";

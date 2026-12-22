@@ -5,7 +5,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { attachWindowChrome } from "./_c2c_window.js";
+import { attachWindowChrome } from "./lib/c2c_window.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 let _panel  = null;
