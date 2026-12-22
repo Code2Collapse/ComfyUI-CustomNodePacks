@@ -42,6 +42,7 @@ import logging
 import os
 import sys
 import threading
+import weakref
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -54,6 +55,22 @@ except ImportError:  # imported stand-alone
         return None
 
 logger = logging.getLogger("C2C.CoreSAM3")
+
+try:  # L9.576 S1: the per-call image-embedding scope + one-slot trunk memo
+    from .. import _embed_cache as _ec
+except ImportError:  # loaded by file path (scripts): the sibling module by path, else no cache
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_embed_cache.py")
+        _spec = _ilu.spec_from_file_location("c2c_sam_embed_cache", _p)
+        _ec = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_ec)
+    except Exception:  # noqa: BLE001
+        _ec = None
+
+# what makes a ModelPatcher's output differ from its weights alone (core 0.46.3 model_patcher.py:370-380); the
+# embedding cache runs only for the handle's own _load patcher with all of them empty (design 3.2, R2-4, R3-3)
+_PATCH_ATTRS = ("patches", "object_patches", "weight_wrapper_patches", "injections", "hook_patches")
 
 SIDE = 1008                     # SAM 3's input size (core resizes every frame to it)
 THRESHOLD = 0.5                 # core SAM3_Detect's default
@@ -178,6 +195,15 @@ def _at_work(fn):
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
         with self.at_work():
+            return fn(self, *args, **kwargs)
+    return run
+
+
+def _embed_scoped(fn):
+    """L9.576 S1: the call runs inside one image-embedding scope (nested calls share the outermost one)."""
+    @functools.wraps(fn)
+    def run(self, *args, **kwargs):
+        with (_ec.scope() if _ec is not None else contextlib.nullcontext()):
             return fn(self, *args, **kwargs)
     return run
 
@@ -328,6 +354,9 @@ class CoreSAM3:
         if net is None or not hasattr(net, "forward_segment") or clip is None:
             raise RuntimeError(f"{tag} is not a SAM 3 checkpoint (ComfyUI read it as another kind of model). "
                                f"{_hint()}")
+        self._loaded_ref = weakref.ref(model)                       # L9.576: this handle's own patcher (no keepalive)
+        if _ec is not None:
+            _ec.install_on(net)                                      # instance forward on the trunk; off = unchanged
         self.model, self.clip = model, clip
 
     def _ensure(self):
@@ -355,6 +384,22 @@ class CoreSAM3:
             self._words[text] = (out["cond"], out.get("attention_mask"))
         return self._words[text]
 
+    def _embed_cache_ok(self, model) -> bool:
+        """L9.576: cache only for the patcher _load built, with no patches / object patches / weight wrappers /
+        injections / hook patches (design 3.2, R2-4, R3-3). Checked once per scope; False logs once at INFO."""
+        ref = self.__dict__.get("_loaded_ref")
+        if ref is None or ref() is not model:
+            reason = "not the handle's own patcher"
+        else:
+            busy = [n for n in _PATCH_ATTRS if getattr(model, n, None)]
+            if not busy:
+                return True
+            reason = "patched: " + ", ".join(busy)
+        if not getattr(self, "_embed_off_logged", False):
+            self._embed_off_logged = True
+            logger.info("SAM embedding cache off for %s (%s)", self.tag, reason)
+        return False
+
     @_at_work
     def _prepare(self, frame_hwc: np.ndarray):
         import comfy.model_management as mm
@@ -366,10 +411,14 @@ class CoreSAM3:
         device, dtype = mm.get_torch_device(), model.model.get_dtype()
         frame = comfy_utils.common_upscale(img.movedim(-1, 1), self.SIDE, self.SIDE, "bilinear",
                                            crop="disabled").to(device=device, dtype=dtype)
+        if _ec is not None:                                          # L9.576: once per scope, then the frame (weakref)
+            _ec.check_model(lambda: self._embed_cache_ok(model))
+            _ec.record_frame(frame)
         return model.model.diffusion_model, frame, img[0], device, dtype
 
     # ── one frame ──
     @_at_work
+    @_embed_scoped
     def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes,
                threshold: Optional[float] = None) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
@@ -437,6 +486,7 @@ class CoreSAM3:
                         "score": float(torch.sigmoid(logit)[m > 0].mean())})
         return out
 
+    @_embed_scoped
     def mask_from_prompts(self, frame_hwc: np.ndarray, pos, neg, box) -> Tuple[np.ndarray, float]:
         """One seed mask from clicks and / or one box (the SAM decoder). Empty when SAM finds nothing."""
         H, W = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
@@ -463,6 +513,7 @@ class CoreSAM3:
         return {**o, "mask": m, "carved": len(neg)}
 
     @_at_work
+    @_embed_scoped
     def segment_union(self, frame_hwc: np.ndarray, pos, neg, bbox, neg_bbox, text) -> Tuple[np.ndarray, float]:
         """The cascade segmenter's per-frame contract (sam31_backend._seg_one): one HxW mask + a score.
         Words: every match; clicks / a box, when given with words, choose among the matches (a match holding a
