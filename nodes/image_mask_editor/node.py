@@ -1,6 +1,12 @@
 """ImageMaskEditorC2C — native-resolution mask editor node."""
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 from typing import Optional, Tuple
 
@@ -68,6 +74,7 @@ def _load_painted_batch(
 
     shared = frame_mode == "shared"
     for i in range(batch):
+        _ic_check()  # L9.525: Stop button
         src_frame = 0 if shared else i
         arr = store.get_frame(eid, src_frame)
         if arr is None:

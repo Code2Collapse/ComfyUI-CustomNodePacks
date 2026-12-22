@@ -21,6 +21,12 @@ asked for lately (``touch``) goes last. Only files with the names above are ever
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import contextlib
 import hashlib
 import json
@@ -547,6 +553,7 @@ def save_masks(name: str, masks: dict, root: Optional[str] = None, cap: int = MA
         _used[part] = 1
     try:
         for obj, m in masks.items():
+            _ic_check()  # L9.525: Stop button
             if isinstance(m, Masks):
                 shape, frame = (m.n, m.h, m.w), m.read
             else:

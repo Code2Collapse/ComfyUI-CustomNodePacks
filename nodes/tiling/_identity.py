@@ -51,6 +51,12 @@ change" from a hope into something checkable.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 from contextlib import contextmanager
 
@@ -439,6 +445,7 @@ def track_protect_mask(original: torch.Tensor, protect: torch.Tensor):
     offs = [(0, 0)]
     masks = [m0]
     for t in range(1, B):
+        _ic_check()  # L9.525: Stop button
         oy, ox = int(round(cum_y)), int(round(cum_x))
         ry0, ry1 = max(0, y0 + oy), min(H, y1 + oy)
         rx0, rx1 = max(0, x0 + ox), min(W, x1 + ox)
@@ -479,6 +486,7 @@ def drift_report(original: torch.Tensor, result: torch.Tensor, *, radius: float,
         m = m.to(d.device).clamp(0.0, 1.0)
     rows = []
     for t in range(B):
+        _ic_check()  # L9.525: Stop button
         mt = None if m is None else m[min(t, int(m.shape[0]) - 1)]
         frame = original[t].float()
         spread = float(frame.max() - frame.min())

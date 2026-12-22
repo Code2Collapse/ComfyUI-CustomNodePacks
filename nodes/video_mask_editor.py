@@ -44,6 +44,12 @@ VRAM tier: 0 (CPU-only).
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import hashlib
 import io
 import json
@@ -757,6 +763,7 @@ def _gaussian_feather(mask: np.ndarray, sigma: float) -> np.ndarray:
     if mask.ndim == 3:
         out = np.empty(mask.shape, dtype=np.float32)
         for i in range(mask.shape[0]):
+            _ic_check()  # L9.525: Stop button
             out[i] = cv2.GaussianBlur(mask[i], (k, k), sigma).astype(np.float32) / 255.0
         return out
     return cv2.GaussianBlur(mask, (k, k), sigma).astype(np.float32) / 255.0

@@ -36,6 +36,12 @@ No stubs. Every branch is fully implemented.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 import os
@@ -900,6 +906,7 @@ def _change_report(image_a, image_b, file_a, file_b, b_offset: int, diff_thresho
             H, W = int(a.shape[1]), int(a.shape[2])
             share, mean_d, maps = [None] * int(a.shape[0]), [None] * int(a.shape[0]), {}
             for s0 in range(lo, hi, 16):
+                _ic_check()  # L9.525: Stop button
                 s1 = min(hi, s0 + 16)
                 sa = _small(a[s0:s1, ..., :3])
                 sb = b[s0 - b_offset:s1 - b_offset, ..., :3].float()

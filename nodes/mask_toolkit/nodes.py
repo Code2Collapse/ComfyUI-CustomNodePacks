@@ -11,6 +11,12 @@
 """MEC Mask toolkit nodes — torch-native, batch-correct."""
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import numpy as np
 import torch
 
@@ -393,6 +399,7 @@ class EdgeSpreadMEC:
         rgb = image[..., :3]
         outs = []
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             outs.append(edge_spread_image(rgb[i:i + 1], matte[i:i + 1], spread, notes))
         out = clone_output(torch.cat(outs, dim=0))
         rep = build_report("EdgeSpreadMEC", b, notes)
@@ -608,6 +615,7 @@ def _directional_ext(m, a: dict, extra: dict):
             notes.append(f"% units: the matte size changes over the clip; the median box ({sx * 100:.0f} x "
                          f"{sy * 100:.0f} px) is used on every frame so the grow does not pump")
     for i in range(m.shape[0]):
+        _ic_check()  # L9.525: Stop button
         f = m[i].detach().float().cpu().numpy()
         ang = float(extra["grow_angle"])
         if pose is not None and extra["grow_follow_face"]:

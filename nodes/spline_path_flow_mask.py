@@ -26,6 +26,12 @@ Files MODIFIED: __init__.py
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import math
@@ -709,6 +715,7 @@ class SplinePathFlowMaskMEC:
 
         out_frames = []
         for f in range(max(1, int(frames))):
+            _ic_check()  # L9.525: Stop button
             phase = float(animation_speed) * f * 2.0 * math.pi
             m = _generate_pattern(
                 pattern,

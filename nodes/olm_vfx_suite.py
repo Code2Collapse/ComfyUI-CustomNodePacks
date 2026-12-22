@@ -14,6 +14,12 @@ production VFX pipelines:
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 import os
@@ -184,6 +190,7 @@ class OlmImageAdjustC2C:
         out_chunks: List[torch.Tensor] = []
 
         for s in range(0, b_total, chunk):
+            _ic_check()  # L9.525: Stop button
             e = min(b_total, s + chunk)
             src = image[s:e, ..., :3].detach().to(device=dev, dtype=torch.float32)
             x = src
@@ -403,6 +410,7 @@ class OlmCurveEditorC2C:
         b_total = int(image.shape[0])
         out_chunks: List[torch.Tensor] = []
         for s in range(0, b_total, 16):
+            _ic_check()  # L9.525: Stop button
             e = min(b_total, s + 16)
             src = image[s:e, ..., :3].detach().to(device=dev, dtype=torch.float32)
             hdr_res = (src - 1.0).clamp(min=0.0) if preserve_hdr else None
@@ -560,6 +568,7 @@ class OlmLUTProC2C:
         b_total = int(image.shape[0])
         out_chunks: List[torch.Tensor] = []
         for s in range(0, b_total, 16):
+            _ic_check()  # L9.525: Stop button
             e = min(b_total, s + 16)
             src = image[s:e, ..., :3].detach().to(device=dev, dtype=torch.float32)
             hdr_res = (src - dmax).clamp(min=0.0) if preserve_hdr else None

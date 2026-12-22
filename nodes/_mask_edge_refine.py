@@ -6,6 +6,12 @@ Pure torch (+ a lazy matte-backend delegate); never raises on the fallback path.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 
@@ -62,6 +68,7 @@ def refine_edges(masks, image, mode="guided", radius=8):
         r = max(1, int(radius)) * (2 if mode == "guided_strong" else 1)
         out = torch.empty((Bm, H, W), dtype=torch.float32, device=m.device)
         for i in range(Bm):
+            _ic_check()  # L9.525: Stop button
             gi = min(i, guide_all.shape[0] - 1)
             guide = guide_all[gi].to(m.device, torch.float32)
             if guide.shape != (H, W):

@@ -379,6 +379,7 @@ def _fill_holes_torch(mask: torch.Tensor) -> torch.Tensor:
     if HAS_CV2:
         results = []
         for b in range(B):
+            _ic_check()  # L9.525: Stop button
             mask_np = binary[b].cpu().numpy().astype(np.uint8) * 255
             contours, hierarchy = cv2.findContours(
                 mask_np, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
@@ -415,6 +416,7 @@ def _remove_small_regions_torch(mask: torch.Tensor, min_area: int) -> torch.Tens
     if HAS_CV2:
         results = []
         for b in range(B):
+            _ic_check()  # L9.525: Stop button
             binary = (mask[b].cpu().numpy() > 0.5).astype(np.uint8)
             n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
             filtered = np.zeros_like(binary)
@@ -1760,6 +1762,7 @@ class InpaintCropProMEC:
             ref_h, ref_w = result_image_list[0].shape[0], result_image_list[0].shape[1]
             tmp_img, tmp_msk, tmp_bs = [], [], []
             for im, mk, bs in zip(result_image_list, result_mask_list, result_blend_src_list):
+                _ic_check()  # L9.525: Stop button
                 if im.shape[0] != ref_h or im.shape[1] != ref_w:
                     im = _resize_image_alg(im.unsqueeze(0), ref_h, ref_w, upscale_algorithm).squeeze(0)
                     mk = _resize_mask_alg(mk.unsqueeze(0), ref_h, ref_w, upscale_algorithm).squeeze(0)
@@ -2472,6 +2475,7 @@ def _smart_stitch_alpha(original_image, processed_image, stitcher: dict, feather
     if not sx or processed.shape[0] == 0:
         return out
     for b in range(min(B_base, len(sx))):
+        _ic_check()  # L9.525: Stop button
         x, y, w, h = sx[b], sy[b], sw[b], sh[b]
         if w <= 0 or h <= 0:
             continue

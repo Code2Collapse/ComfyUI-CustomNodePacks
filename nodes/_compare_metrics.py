@@ -9,6 +9,12 @@ Implementation Notes, Supplementary Test Data, and Mathematical Observations" (2
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 
 import torch
@@ -127,6 +133,7 @@ def frame_metrics(a: torch.Tensor, b: torch.Tensor, chunk: int = 16) -> dict:
                           align_corners=False).permute(0, 2, 3, 1)
     out = {"psnr": [], "ssim": [], "delta_e": []}
     for s in range(0, n, chunk):
+        _ic_check()  # L9.525: Stop button
         ca, cb = a[s:s + chunk].float(), b[s:s + chunk].float()
         out["psnr"] += psnr(ca, cb).tolist()
         out["ssim"] += ssim(ca, cb).tolist()

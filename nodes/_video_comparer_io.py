@@ -23,6 +23,12 @@ No stub paths. Each codec branch is fully wired and returns real tensors.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import os
 from typing import Optional
 
@@ -364,6 +370,7 @@ def _to_uint8_frames(images: torch.Tensor, max_frames: int, max_long: int) -> np
     nw, nh = _even_scale(w, h, max_long)
     out = np.empty((n, nh, nw, 3), np.uint8)                  # filled a few frames at a time: one copy, not two
     for s0 in range(0, n, 8):
+        _ic_check()  # L9.525: Stop button
         frames, why = preview_frames(images[s0:min(n, s0 + 8), ..., :3], size=(nw, nh))
         if frames is None:
             raise RuntimeError(why)
@@ -423,6 +430,7 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
                 if codec == "libx264":
                     stream.options = {"crf": "18", "preset": "veryfast"}
                 for i, row in iter_preview_frames(rgb, chunk=8, size=(nw, nh)):
+                    _ic_check()  # L9.525: Stop button
                     vf = _rgb_to_yuv(np.ascontiguousarray(row), "yuv420p")
                     vf.pts = i
                     for packet in stream.encode(vf):

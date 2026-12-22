@@ -674,6 +674,7 @@ class UnifiedSegmentation:
             eps = 1e-4
             out = torch.empty((Bm, H, W), dtype=torch.float32, device=m.device)
             for i in range(Bm):
+                _ic_check()  # L9.525: Stop button
                 gi = min(i, guide_all.shape[0] - 1)
                 guide = guide_all[gi].to(m.device, torch.float32)
                 if guide.shape != (H, W):

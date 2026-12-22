@@ -33,6 +33,12 @@ Sparse keyframes are interpolated with Catmull-Rom on every numeric field
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 from typing import Dict, List, Tuple
@@ -244,6 +250,7 @@ class VectorRotoMEC:
 
         n_splines_total = 0
         for f in range(frame_count):
+            _ic_check()  # L9.525: Stop button
             splines = _evaluate_at_frame(roto, f)
             for spline in splines:
                 if len(spline) < 2:
