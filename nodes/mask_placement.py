@@ -300,7 +300,131 @@ def _register_to_keyframe(kf, gray: np.ndarray, mat: np.ndarray, lk: Dict[str, A
     return m, a[keep], c[keep], shift
 
 
-def _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats, keyframe, lk):
+SAM_BOX_GROW = 0.1            # L9.637: the box prompt = the last good quad's bounding box grown 10 % per side
+SAM_MIN_PX = 16               # L9.637: a SAM mask (or its prediction) smaller than this is no evidence
+SAM_SCALE_RANGE = (0.5, 2.0)  # L9.637: a re-lock that rescales the object more than this is rejected
+_SAM_EXPECTED_ERRORS = (ImportError, OSError, RuntimeError, MemoryError, ValueError)
+
+
+def _resolve_core_sam3():
+    """L9.637: ComfyUI core SAM 3 through the pack's CoreSAM3 helper (mask_matting/segmenters/_core_sam3.py) ->
+    (segment(frame_hwc 0..1 float, box [x0, y0, x1, y1]) -> HxW float mask, tag) or (None, plain reason).
+    Uses the handle already loaded, else an INSTALLED sam3.1 / sam3 checkpoint (the same lookup as
+    _pose_detect_builtin); never downloads."""
+    try:
+        try:
+            from .mask_matting.segmenters import _core_sam3
+            from .mask_matting import utils as MMU
+        except ImportError:  # pragma: no cover - loaded outside the pack
+            from mask_matting.segmenters import _core_sam3  # type: ignore
+            from mask_matting import utils as MMU  # type: ignore
+        if not _core_sam3.available():
+            return None, ("ComfyUI core SAM 3 is not available (core older than 0.39, or C2C_SAM_CORE=0); fell back "
+                          "to the keyframe re-anchor")
+        core, tag = None, ""
+        h = getattr(_core_sam3, "_current", {}).get("handle")
+        if h is not None and getattr(h, "loaded", False):
+            core, tag = h, str(getattr(h, "tag", "loaded SAM 3"))
+        if core is None:
+            import os
+            for key in ("sam3.1", "sam3"):
+                for fname in MMU.rank_sam31_candidates(MMU.list_backend_files(key)):
+                    path = MMU.resolve_backend_weight(key, fname)
+                    if path and os.path.isfile(path):
+                        tag = f"mask_placement/{os.path.basename(path)}"
+                        core = _core_sam3.get(tag, path)
+                        break
+                if core is not None:
+                    break
+        if core is None:                               # Comfy-Org's file often sits in models/checkpoints
+            import os
+            import folder_paths
+            try:
+                names = [f for f in folder_paths.get_filename_list("checkpoints")
+                         if "sam3" in os.path.basename(str(f)).lower()]
+            except Exception:  # noqa: BLE001 - no checkpoints folder registered
+                names = []
+            for fname in MMU.rank_sam31_candidates(names):
+                path = folder_paths.get_full_path("checkpoints", fname)
+                if path and os.path.isfile(path):
+                    tag = f"mask_placement/{os.path.basename(path)}"
+                    core = _core_sam3.get(tag, path)
+                    break
+        if core is None:
+            return None, ("no SAM 3 / 3.1 checkpoint is installed (models/sam3.1, models/sam3, or a sam3 file in "
+                          "models/checkpoints; nothing is downloaded); fell back to the keyframe re-anchor")
+    except _SAM_EXPECTED_ERRORS as exc:
+        return None, f"core SAM 3 could not load ({type(exc).__name__}: {exc}); fell back to the keyframe re-anchor"
+
+    def segment(frame: np.ndarray, box) -> np.ndarray:
+        with torch.no_grad():
+            m, _score = core.mask_from_prompts(np.ascontiguousarray(frame, np.float32), [], [], tuple(box))
+        return np.asarray(m, np.float32)
+    return segment, tag
+
+
+def _box_of(q: np.ndarray, H: int, W: int, grow: float = SAM_BOX_GROW) -> List[int]:
+    """Bounding box [x0, y0, x1, y1] of the quad `q`, grown by `grow` of its size per side, clipped to the frame."""
+    q = np.asarray(q, np.float64)
+    x0, y0 = q.min(0)
+    x1, y1 = q.max(0)
+    gx, gy = (x1 - x0) * grow, (y1 - y0) * grow
+    return [int(np.clip(np.floor(x0 - gx), 0, W - 1)), int(np.clip(np.floor(y0 - gy), 0, H - 1)),
+            int(np.clip(np.ceil(x1 + gx), 1, W)), int(np.clip(np.ceil(y1 + gy), 1, H))]
+
+
+def _centroid_area(m: np.ndarray):
+    ys, xs = np.nonzero(np.asarray(m) > 0.5)
+    if len(xs) < SAM_MIN_PX:
+        return None, 0
+    return np.asarray([xs.mean(), ys.mean()], np.float64), int(len(xs))
+
+
+def _sam_relock(sam: Dict[str, Any], frames: np.ndarray, t: int, anchor: int, quad: np.ndarray, mat: np.ndarray,
+                last_good: Tuple[int, np.ndarray], gray: np.ndarray):
+    """L9.637 (experimental): re-prompt SAM on frame t with the last good quad's box and re-lock the placement.
+    The anchor frame is segmented once with the anchor quad's box (the reference); its mask carried by the drifted
+    matrix is compared with the new mask: centroid shift + uniform scale (sqrt of the area ratio) give a similarity
+    correction applied on top of the drifted matrix (rotation is not re-estimated). Corners are then re-seeded inside
+    the corrected quad. -> (matrix, anchor pts, frame pts, record) or a plain reason string."""
+    H, W = int(frames.shape[1]), int(frames.shape[2])
+    seg = sam["segment"]
+    q = np.asarray(quad, np.float64)[None]
+    if "ref" not in sam:
+        _ic_check()
+        sam["ref"] = np.asarray(seg(frames[anchor], _box_of(q[0], H, W)), np.float32)
+    lg_frame, lg_mat = last_good
+    box = _box_of(cv2.perspectiveTransform(q, np.asarray(lg_mat, np.float64))[0], H, W)
+    _ic_check()
+    m = np.asarray(seg(frames[t], box), np.float32)
+    pred = cv2.warpPerspective(sam["ref"], np.asarray(mat, np.float64), (W, H), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    c_ref, _ = _centroid_area(sam["ref"])
+    c_m, a_m = _centroid_area(m)
+    c_p, a_p = _centroid_area(pred)
+    if c_ref is None:
+        return "SAM found nothing inside the anchor quad's box (no reference mask)"
+    if c_m is None:
+        return f"SAM found nothing in the box {box}"
+    if c_p is None:
+        return "the reference mask leaves the frame under the drifted track"
+    s = float(np.sqrt(a_m / a_p))
+    if not SAM_SCALE_RANGE[0] <= s <= SAM_SCALE_RANGE[1]:
+        return f"SAM mask scale {s:.3f} vs the tracked object is outside {list(SAM_SCALE_RANGE)}: not trusted"
+    C = (np.asarray([[1, 0, c_m[0]], [0, 1, c_m[1]], [0, 0, 1]], np.float64)
+         @ np.diag([s, s, 1.0])
+         @ np.asarray([[1, 0, -c_p[0]], [0, 1, -c_p[1]], [0, 0, 1]], np.float64))
+    new_mat = C @ np.asarray(mat, np.float64)
+    new = _corners_in(gray, _quad_region(cv2.perspectiveTransform(q, new_mat)[0], H, W))
+    if new is None or len(new) < TRACK_MIN_POINTS:
+        return "too few corners inside the re-locked quad"
+    anc = cv2.perspectiveTransform(new[None].astype(np.float64), np.linalg.inv(new_mat))[0].astype(np.float32)
+    rec = {"frame": int(t), "box": box, "box_from_frame": int(lg_frame),
+           "shift_px": round(float(np.linalg.norm(c_m - c_p)), 3), "scale": round(s, 4), "points": int(len(new))}
+    return new_mat, anc, new.astype(np.float32), rec
+
+
+def _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats, keyframe, lk, sam_relock=None):
     """L9.450 #13: one frame of the drift monitor. At a user keyframe: measure the tracked quad against the user's
     corners (report), and in re-anchor mode lock to them. Elsewhere, in re-anchor mode, once the summed FB error since
     the last lock reaches the threshold (or the frame lost its track and holds), match the nearest keyframe straight
@@ -320,6 +444,21 @@ def _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats, keyfram
             acc = 0.0
     elif drift["reanchor"] and (acc >= drift["threshold"] or note.startswith("held")):   # drifted, or lost
         k = min(kf_mats, key=lambda f: (abs(f - t), f))
+        if sam_relock is not None and abs(k - t) > drift["sam"]["near"]:   # L9.637: no keyframe near -> ask SAM
+            s = sam_relock(t, mat, gray)
+            if isinstance(s, str):
+                drift["sam_failed"].append({"frame": int(t), "reason": s})
+            else:
+                mat, anc, cur, rec = s
+                rec["drift_est_before_px"] = round(acc, 3)
+                drift["sam_reprompts"].append(rec)
+                drift["reanchored"].append({"frame": int(t), "keyframe": None, "sam": True,
+                                            "shift_px": rec["shift_px"], "points": rec["points"],
+                                            "drift_est_before_px": round(acc, 3)})
+                note = (f"sam re-anchored (box from frame {rec['box_from_frame']}, {rec['points']} pts, shift "
+                        f"{rec['shift_px']:.2f} px, scale {rec['scale']:.3f})")
+                drift["drift_est_px"][t] = 0.0
+                return mat, note, anc, cur, 0.0
         r = _register_to_keyframe(keyframe(k), gray, mat, lk)
         if r is None:
             drift["reanchor_failed_frames"].append(int(t))
@@ -341,7 +480,9 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
     OpenCV, no model weights. Frames where too few points survive hold the last transform and say so.
 
     L9.450 #13 (experimental, opt-in): `drift` = {"reanchor": bool, "threshold": px, "keys": {frame: corners}} turns
-    on the drift monitor; it is filled in place with per-frame telemetry. None = exactly the old path."""
+    on the drift monitor; it is filled in place with per-frame telemetry. None = exactly the old path.
+    L9.637 (experimental, opt-in): drift["sam"] = {"near": frames, "resolve": _resolve_core_sam3} adds a core SAM 3
+    re-prompt (box = the last good quad) at drift events with no keyframe within `near` frames; absent = as before."""
     n, H, W = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
     anchor = min(max(int(anchor), 0), n - 1)
     eye = np.eye(3)
@@ -352,6 +493,8 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
     if drift is not None:
         drift.update(fb_median_px=[None] * n, drift_est_px=[None] * n, keyframe_error_px={}, reanchored=[],
                      reanchor_failed_frames=[])
+        if drift.get("sam") is not None:               # L9.637: only when the SAM re-prompt is on
+            drift.update(sam_reprompts=[], sam_failed=[])
     if a_pts is None or len(a_pts) < TRACK_MIN_POINTS:
         return mats, ["held (no trackable detail inside the quad on the anchor frame)"] * n
     status[anchor] = "anchor"
@@ -375,7 +518,27 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
             kf_cache[f] = (g, p, a)
         return kf_cache[f]
 
+    sam_relock = None
+    last_good: List[Tuple[int, np.ndarray]] = [(anchor, eye)]
+    if drift is not None and drift.get("sam") is not None:     # L9.637 (experimental): SAM re-prompt on drift
+        sam = drift["sam"]
+
+        def sam_relock(t: int, mat: np.ndarray, gray: np.ndarray):
+            if "segment" not in sam:                   # resolved at the first drift event only (never otherwise)
+                seg, tag = sam["resolve"]()
+                sam["segment"] = seg
+                sam["backend"] = tag if seg is not None else None
+                sam["note"] = ("core SAM 3 re-prompts with the last good quad's box when no keyframe is within "
+                               f"{sam['near']} frames" if seg is not None else tag)
+            if sam["segment"] is None:
+                return sam["note"]
+            try:
+                return _sam_relock(sam, frames, t, anchor, quad, mat, last_good[0], gray)
+            except _SAM_EXPECTED_ERRORS as exc:
+                return f"SAM re-prompt failed ({type(exc).__name__}: {exc})"
+
     for direction in (1, -1):                         # walk out from the anchor both ways, as landmark_lock does
+        last_good[0] = (anchor, eye)
         prev_mat, prev_gray = eye, a_gray
         anc, cur = a_pts.copy(), a_pts.copy()          # anchor-frame position of each point / its position now
         acc = 0.0                                      # L9.450: summed median FB error since the last lock
@@ -408,7 +571,9 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
                     mat, note = m, f"tracked ({kind}, {int(keep.sum())} pts)"
             if drift is not None:
                 mat, note, anc, cur, acc = _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats,
-                                                       keyframe, lk)
+                                                       keyframe, lk, sam_relock)
+                if sam_relock is not None and (acc == 0.0 or acc < drift["threshold"]) and not note.startswith("held"):
+                    last_good[0] = (t, mat)            # L9.637: the box for the next SAM re-prompt comes from here
             mats[t], status[t] = mat, note
             if len(cur) < TRACK_RESEED_BELOW and note.startswith("tracked"):
                 region = _quad_region(cv2.perspectiveTransform(q32, mat)[0], H, W)
@@ -818,6 +983,19 @@ class MaskPlacementMEC:
                     "tooltip": "Extra user keyframes for the drift monitor: [{\"frame\": f, \"corners\": [[x, y] x4 "
                                "TL, TR, BR, BL]}] in that frame's pixels (the anchor frame is placement_json's). "
                                "Empty = the anchor frame only."}),
+                # L9.637: appended last; drift_sam_reprompt False = exactly as before
+                "drift_sam_reprompt": ("BOOLEAN", {"default": False,
+                    "tooltip": "EXPERIMENTAL (no quality claim), drift_monitor 'report + re-anchor' with track_mode "
+                               "object_track only. When the drift threshold is reached (or the track is lost) and "
+                               "no keyframe (the anchor or reanchor_keyframes_json) lies within "
+                               "drift_sam_keyframe_near frames, ComfyUI core SAM 3 is prompted with the last good "
+                               "quad's box on that frame and the placement re-locks to the mask (position + scale; "
+                               "rotation is not re-estimated). Uses an installed SAM 3 / 3.1 checkpoint "
+                               "(models/sam3.1, models/sam3 or models/checkpoints) and never downloads; none installed = the keyframe "
+                               "re-anchor as before, and `info` says so. One SAM pass per re-prompt (slow on CPU)."}),
+                "drift_sam_keyframe_near": ("INT", {"default": 5, "min": 0, "max": 99999,
+                    "tooltip": "drift_sam_reprompt: a keyframe within this many frames of the drifted frame is "
+                               "re-matched as before instead of asking SAM."}),
             },
         }
 
@@ -899,7 +1077,7 @@ class MaskPlacementMEC:
                 object_masks=None, z_order_mode="scalar (as before)", z_keys_json="", contact_band_px=12,
                 z_hysteresis_frames=3, track_points=TRACK_POINT_MODES[0], track_points_json="",
                 track_window_px=31, animation_keys_json="", drift_monitor=DRIFT_MODES[0], drift_threshold_px=2.0,
-                reanchor_keyframes_json=""):
+                reanchor_keyframes_json="", drift_sam_reprompt=False, drift_sam_keyframe_near=5):
         scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
                  "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated,
                  # L9.463 P2 rides along in the same dict (no positional signature change)
@@ -909,7 +1087,9 @@ class MaskPlacementMEC:
                  "p2": {"points": track_points, "points_json": track_points_json, "window": track_window_px,
                         "anim": animation_keys_json},
                  # L9.450 #13 rides along too
-                 "drift": {"mode": drift_monitor, "threshold": drift_threshold_px, "keys": reanchor_keyframes_json}}
+                 "drift": {"mode": drift_monitor, "threshold": drift_threshold_px, "keys": reanchor_keyframes_json,
+                           # L9.637 rides along too
+                           "sam": drift_sam_reprompt, "sam_near": drift_sam_keyframe_near}}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
@@ -968,6 +1148,20 @@ class MaskPlacementMEC:
                      "keys": parse_reanchor_keyframes(dcfg["keys"], B, min(max(int(anchor_frame), 0), B - 1))}
         elif str(dcfg["keys"] or "").strip():
             drift_info = {"mode": "off", "note": "reanchor_keyframes_json is set but drift_monitor is off: not used."}
+        sam_unused: Optional[Dict[str, Any]] = None
+        if dcfg.get("sam", False):                    # L9.637: malformed -> ValueError before any work
+            near = dcfg.get("sam_near", 5)
+            if isinstance(near, bool) or not isinstance(near, (int, float, np.integer, np.floating)) or \
+                    not np.isfinite(float(near)) or float(near) < 0 or float(near) != int(near):
+                raise ValueError(f"MaskPlacementMEC: drift_sam_keyframe_near must be a whole number, 0 or more, got "
+                                 f"{near!r}.")
+            if drift is not None and drift["reanchor"]:
+                drift["sam"] = {"near": int(near), "resolve": _resolve_core_sam3}
+            else:
+                sam_unused = {"enabled": False, "note": "drift_sam_reprompt needs drift_monitor 'report + re-anchor' "
+                                                        f"(this run: '{dcfg['mode']}'): not used."}
+                if drift is None:
+                    drift_info = {**(drift_info or {"mode": "off"}), "sam_reprompt": sam_unused}
 
         alpha_src, rgb_src, source_mode = self._source_alpha(
             images_np, prompt, grounding_model, anchor_frame,
@@ -1083,6 +1277,19 @@ class MaskPlacementMEC:
             else:
                 drift_info["note"] = (f"drift_monitor runs with track_mode object_track only (this run: {effective}); "
                                       "nothing was measured.")
+            if sam_unused is not None:                # L9.637: new key only when drift_sam_reprompt is on
+                drift_info["sam_reprompt"] = sam_unused
+            elif drift.get("sam") is not None:
+                sam = drift["sam"]
+                if effective == "object_track":
+                    drift_info["sam_reprompt"] = {
+                        "enabled": True, "experimental": True, "keyframe_near_frames": sam["near"],
+                        "backend": sam.get("backend"),
+                        "note": sam.get("note", "no drift event far from a keyframe: SAM was not asked (not loaded)"),
+                        "reprompts": drift.get("sam_reprompts", []), "failed": drift.get("sam_failed", [])}
+                else:
+                    drift_info["sam_reprompt"] = {"enabled": False, "note": "drift_sam_reprompt runs with track_mode "
+                                                                            "object_track only: not used."}
         if note:
             log.info("MaskPlacementMEC: %s", note)
         use_mats = effective != "static"
@@ -1402,6 +1609,11 @@ if declare_layout is not None:
                                "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
         "reanchor_keyframes_json": {"c2c_section": "Drift monitor (experimental)",
                                     "c2c_show_if": {"drift_monitor": {"not": ["off"]}}},
+        # L9.637
+        "drift_sam_reprompt": {"c2c_section": "Drift monitor (experimental)",
+                               "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
+        "drift_sam_keyframe_near": {"c2c_section": "Drift monitor (experimental)",
+                                    "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
@@ -1415,4 +1627,6 @@ APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "pla
                       # L9.537 Phase 2
                       "track_points", "track_points_json", "track_window_px", "animation_keys_json",
                       # L9.450 #13
-                      "drift_monitor", "drift_threshold_px", "reanchor_keyframes_json")
+                      "drift_monitor", "drift_threshold_px", "reanchor_keyframes_json",
+                      # L9.637
+                      "drift_sam_reprompt", "drift_sam_keyframe_near")
