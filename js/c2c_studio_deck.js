@@ -793,7 +793,7 @@ const DECK_SPECS = {
         presets: [["768×320", { scope_width: 768, scope_height: 320 }], ["1024×420", { scope_width: 1024, scope_height: 420 }]],
     },
     VFXCleanPlateProC2C: {
-        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 108,
+        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 132,
         segs: [
             { widget: "selection_mode", items: [["mask_or_click (auto)", "Auto"], ["sam_click_segment (1-click SAM3 -> flood fallback)", "SAM Click"], ["lab_click_flood (instant 1-click color region)", "Lab Flood"]] },
         ],
@@ -802,6 +802,7 @@ const DECK_SPECS = {
             ["Static Video BG", { fill_mode: "temporal_median_bg (video static/stabilized plate)", mask_grow_px: 5 }],
             ["Large Object", { fill_mode: "hybrid_telea_texture (large gaps)", mask_grow_px: 8, smooth_iters: 48, texture_strength: 0.8 }],
         ],
+        toggles: [["preserve_hdr", "HDR 32f"]],
     },
     VFXBeautySkinPrepC2C: {
         id: "beauty_skin", title: "Rust 32f Beauty Presets", minW: 310, height: 90,
@@ -810,7 +811,7 @@ const DECK_SPECS = {
             ["Hero De-Age", { freq_separation_sigma: 4.5, smooth_radius_px: 11, pore_preserve: 0.82, nearby_pixel_blend: 0.35, redness_reduce: 0.2 }],
             ["Editorial", { freq_separation_sigma: 5.5, smooth_radius_px: 13, pore_preserve: 0.72, nearby_pixel_blend: 0.45, micro_pore_sharpen: 0.2 }],
         ],
-        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"]],
+        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"], ["preserve_hdr", "HDR 32f"]],
     },
     VFXElementReplacePrepC2C: {
         id: "elem_prep", title: "Replace Context & Framing", minW: 300, height: 84,
