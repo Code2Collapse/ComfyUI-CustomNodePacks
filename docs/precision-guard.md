@@ -12,6 +12,31 @@ saved as 8-bit. The guard measures each node's input and output and tells you wh
 Badges appear only where it matters: when the source is deeper than 8 bits or holds HDR values. An 8-bit or
 generated image that goes through an 8-bit node loses almost nothing, so it is recorded as info only.
 
+## switches
+
+All in Settings > C2C > Colour management. Defaults in brackets.
+
+| Setting | Environment | What it does |
+|---|---|---|
+| Precision guard [`off`] | `C2C_PRECISION` (`0` / `off` = not installed at all) | `off`: no checks. `detect`: check and badge, never changes a pixel. `repair` (experimental): also re-runs listed nodes to recover lost bits |
+| repair quality [`balanced`] | `C2C_PRECISION_LEVEL` | `fast` = 1 run, `balanced` = 4 runs, `max` = 16 runs (recipes that average runs) |
+| keep HDR [on] | | lets repair keep values above 1 on nodes that clip HDR |
+| max run-time multiplier [6] | | repair is skipped when its fixed per-recipe estimate is above this |
+| float lanczos resize [off] | `C2C_PRECISION_LANCZOS` | replaces core's 8-bit lanczos resize with a float one (below) |
+| check loaders and savers [on] | | the reader / writer badges (`io_*`, `fake_highbit`) |
+| badges [`warnings`] | | which badges the canvas shows; the check always records |
+
+Per node: right-click > Precision > Off / Detect / Repair. The choice is saved in the workflow.
+
+## float lanczos
+
+Core's `lanczos` resize (Upscale Image, Flux Kontext Image Scale, Image Stitch and other callers of
+`comfy.utils.lanczos`) converts the image to 8 bits, resizes it with PIL and converts back: every lanczos resize
+snaps to 256 levels and clips HDR. With "float lanczos resize" on, the same Lanczos-3 filter runs in float (on the
+image's own device, GPU included). Images in 0..1 stay in 0..1 (the small overshoot at hard edges is clipped, as core
+does); HDR values are kept. It works in every mode except the kill switch, and it changes the pixels of existing
+workflows, so it is off by default and marked experimental. Measured results are in the next section.
+
 ## quantised
 
 The node's output sits on the 8-bit grid (256 levels per channel) although its input had finer levels. Smooth
@@ -101,8 +126,85 @@ appears a moment later.
 - Only outputs declared as `IMAGE` are checked (also "image or mask" inputs and outputs, as core 0.47 Sharpen and
   Blur declare them; a mask passing through is not checked), plus the loaders and savers the guard knows ("Precision guard: check
   loaders and savers" turns that part off).
-- Repair (below) is opt-in and **experimental**: it is measured on CPU only, not yet A/B-tested on real GPU
-  workflows. A float lanczos resize is planned and not in this version.
+- Repair (below) is opt-in and **experimental**. Measured on CPU (S4-S7) and on one GPU machine (section "measured
+  on GPU"); only the affine recipe (core Sharpen Image, HDR) has run in a real GPU workflow A/B so far.
+- On GPU the repair's real run time is higher than its fixed estimate (measured 5.4x to 9.3x where the estimate says
+  4.1x to 4.2x, see below), so "max run-time multiplier" lets through repairs that take longer than the limit says.
+- Not measured: repair inside a subgraph on GPU, video batches on GPU, any GPU other than the one below, the curve
+  recipe with the real LayerStyle nodes on GPU, Batch Uncrop and Constrain Image for Video on GPU.
+
+## measured on GPU
+
+Machine: NVIDIA RTX PRO 6000 Blackwell Max-Q (96 GB), Linux, torch 2.14.1+cu130, ComfyUI core 0.47.0, this pack at
+1eb56c1 (the Precision Guard code is unchanged since then apart from the device fix of this release). Every node ran
+through the real core executor with the guard's hooks; timings are warm medians of 20 runs (detect: 50), with CUDA
+synchronised around each node. Raw data: `docs/evidence/L9.605/S8/` in the workspace (`s8_gpu_cuda.json`,
+`ab/ab_metrics.json`, `s6_levels_gpu96.json`, harness scripts in `harness/`).
+
+**Detection cost** (design budget: at most 2.5 ms per image output at 1080p):
+
+| Image | One image check, CUDA tensor | Same, CPU tensor | Whole node (input + output + record), CUDA |
+|---|---|---|---|
+| 1080p, float32 | 0.16 ms | 0.12 ms | +0.82 ms |
+| 4K, float32 | 0.16 ms | 0.15 ms | +0.47 ms |
+| 1080p / 4K, float16 | 0.16 / 0.17 ms | 0.12 / 0.15 ms | |
+| 97 frames 720p (expanded, no copy) | 0.38 ms | | |
+
+**Repair and float lanczos cost on GPU** (node time with the feature on / off):
+
+| Node, input | Recipe | 1080p | 4K | Fixed estimate |
+|---|---|---|---|---|
+| Sharpen Image, HDR (max 3.6), CUDA input | affine range (3 runs: the retry ran) | 7.1x | 5.6x | 4.2x |
+| Sharpen Image, HDR, CPU input (the node computes on the GPU) | affine range | 5.4x | 5.7x | 4.2x |
+| Image Blend `normal`, HDR, CUDA input | affine range | 9.3x (0.25 -> 2.4 ms) | 5.9x | 4.1x |
+| Upscale Image lanczos 1080p -> 4K / 4K -> 1080p, CUDA input | float lanczos | 0.01x (117 -> 1.2 ms) | 0.01x (132 -> 1.3 ms) | |
+| same, CPU input | float lanczos | 0.23x (112 -> 25 ms) | 0.30x (101 -> 31 ms) | |
+
+Core's lanczos always goes through PIL on the CPU, so the float one is faster, most of all on GPU tensors.
+
+**Run-to-run repeatability.** A GPU node whose float sums run in a different order every time (atomic adds) and then
+truncate to 8 bits gave a different 8-bit result on every run (up to 1 LSB, ~660 values per 1080p frame). Averaging
+runs did not make this worse: over 10 runs the largest difference was 0.25 LSB with `balanced` and 0.0625 LSB with `max`
+(more values differ, by smaller amounts), every run passed the check. This was a test-only node, not a shipped recipe.
+
+**Memory refusal.** With the memory limit forced down (the code's `MEM_HEADROOM` constant; there is no setting for
+it), a 4K HDR Sharpen Image gave `rescue_skipped` `vram` ("Not repaired: not enough free GPU memory for the repair
+passes."), returned the plain result unchanged, and no out-of-memory error happened; a CPU input gives `ram`.
+
+**12/16-bit clips on the GPU.** Clips decoded by Load Video (C2C) keep their levels after moving to the GPU and after a
+float grade there (distinct levels of one channel, 1024 x 128 ramp): FFV1 16-bit RGB 65536, PNG-in-MOV 16-bit 65536,
+FFV1 16-bit 4:4:4 56280, FFV1 / CineForm 12-bit RGB 4096, HEVC 12-bit lossless 3519, VP9 12-bit 3519, ProRes 4444 XQ
+2327, DNxHR 444 880 (it is a 10-bit format; the 12-bit request is written as 10-bit). The detector reads all of them as
+deeper than 8 bits on the GPU.
+
+**A/B on real workflows** (core and C2C nodes only, guard off = `C2C_PRECISION=0`, guard on = `repair` + float
+lanczos; error against a float reference of the same chain; "levels" = distinct values of one channel in the saved
+file):
+
+| Workflow | Guard | Saved file vs reference | Levels in file | Wall time | Peak VRAM |
+|---|---|---|---|---|---|
+| 1. ProRes 422 HQ 10-bit (4 frames 1080p) > Load Video (C2C) > Upscale Image lanczos to 4K > Sharpen Image > Save Image (Advanced) 16-bit PNG | off | 5.2 bits, 41.9 dB | 49574 | 8.40 s | 1521 MB |
+| | on | 15.0 bits, 101.2 dB | 60986 | 5.24 s | 1521 MB |
+| 2. 16-bit PNG 1080p > Load Image > Upscale Image lanczos to 960x540 > RealESRGAN x2 > Save Image (Advanced) 16-bit PNG | off | 5.5 bits, 44.1 dB, max 50 LSB (8-bit) | 50783 | 0.75 s | 1225 MB |
+| | on | 10.3 bits, 72.6 dB, max 1.7 LSB | 50748 | 0.75 s | 1225 MB |
+| 3. HDR EXR (max 3.6) > Load Image > Sharpen Image > Save Image (Advanced) EXR 32-bit | off | clipped at 1.0 (-1.9 bits) | 230680 | 0.43 s | 159 MB |
+| | on (`rescued`, affine range) | 17.0 bits, HDR kept | 1631353 | 0.59 s | 159 MB |
+
+In workflow 2 the resized image before the model had 247 levels per channel with the guard off and kept the source's
+detail with it on; the model smooths most of that, so the file's level count barely changes while the error drops
+from 1.6 to 0.06 LSB (8-bit) RMS. The reference there is a float resize fed to the same model (the model gave
+bit-identical output on repeat). In workflow 3 the repaired image keeps the sharpening overshoot outside 0..1 (here
+-2.1 to 5.4), as a float Sharpen would; values below 0 reach the EXR.
+
+What this shows: the float lanczos gives a large, measured gain on both resize workflows and costs less time than core.
+The repair's affine recipe works in a real HDR workflow on the GPU. The other recipes need nodes that were not
+installed on the test machine (KJNodes, custom-scripts, LayerStyle), so they have no GPU workflow A/B, and the repair's
+cost estimate is low on GPU. Both features stay opt-in and experimental in this version.
+
+**Fixed by this measurement.** The curve recipe interpolates on the input's device. A node that takes a GPU image and
+returns a CPU image (LayerStyle nodes do this, e.g. when ComfyUI runs with `--gpu-only`) made the check fail with a
+device error, and the repair was dropped without a record. The repaired image is now moved to the device of the
+plain result first (measured with a test-only per-channel node: 6.7 -> 8.1 bits, as with a CPU input).
 
 ## repair
 

@@ -69,6 +69,10 @@ def register_routes(server) -> None:
         if wid is not None and len(wid) > records.MAX_WORKFLOW_ID:
             return web.json_response({"error": "workflow_id too long", "field": "workflow_id"}, status=400)
         data = records.last(pid, wid)
+        if data is None and pid is None and wid is not None:
+            # L9.633 (contract v1.3.2): a fresh graph asks by workflow_id before its first run - nothing to show yet,
+            # not an error (the 404 logged a console error on every new workflow). prompt_id lookups keep the 404.
+            return web.json_response({"last": None, "workflow_id": wid})
         if data is None:
             return web.json_response({"error": "unknown_prompt"}, status=404)
         return web.json_response(data)

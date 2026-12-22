@@ -309,9 +309,11 @@ def register(routes: web.RouteTableDef) -> None:
             elif node == "MagnificSkinEnhancer":
                 tool = "images_skin_enhancer"
                 optimized = inputs.get("optimized_for")
+                version = inputs.get("version") or "faithful"
                 args = {
-                    "version": inputs.get("version") or "faithful",
-                    **({"optimizedFor": optimized} if optimized not in (None, "", "default") else {}),
+                    "version": version,
+                    # L9.415: optimized_for is a flexible-version control (the node sends it only there)
+                    **({"optimizedFor": optimized} if version == "flexible" and optimized not in (None, "", "default") else {}),
                 }
             elif node == "MagnificRemoveBackground":
                 tool = "images_remove_background"
