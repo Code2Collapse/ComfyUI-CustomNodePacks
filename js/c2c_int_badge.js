@@ -1134,18 +1134,19 @@ app.registerExtension({
             onChange: () => _startPolling(),
         },
     ],
-    async setup() {
-        // Wait briefly for C2COmniBar to be defined — its module may load
-        // a tick later than ours depending on file ordering.
-        for (let i = 0; i < 40; i++) {
-            if (_registerChip()) break;
-            await new Promise((r) => setTimeout(r, 100));
-        }
-        _wireBackgroundEvents();
-        _wireGraphRefresh();
-        _startPolling();
-        // First refresh in a moment so other extensions have time to mount.
-        setTimeout(_refreshNow, 600);
+    setup() {
+        // Non-blocking: OmniBar loads alphabetically after C2C.IntBadge; do not stall boot setup().
+        void (async () => {
+            for (let i = 0; i < 40; i++) {
+                if (_registerChip()) break;
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            _wireBackgroundEvents();
+            _wireGraphRefresh();
+            _startPolling();
+            // First refresh in a moment so other extensions have time to mount.
+            setTimeout(_refreshNow, 600);
+        })();
         if (typeof window !== "undefined") {
             window.__C2C_INT__ = {
                 refresh: _refreshNow,

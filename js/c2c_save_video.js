@@ -35,7 +35,7 @@ import {
 } from "./c2c_video_player_ui.js";
 import { attachPlayer, holdPlayerWidth, playerButton } from "./c2c_video_player.js";
 import { attachABView, WIPE_SHAPES } from "./_c2c_ab_view.js";
-import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./_c2c_load_trace.js";
+import { followed, loadFromVideoInfo, nodeExecId, traceLoads } from "./lazy/c2c_load_trace.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 const NODE = "SaveVideoC2C";
@@ -638,8 +638,10 @@ function mountSaveWidget(node) {
         if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
         if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
         setAlphaChecker(ui, Boolean(
-            data?.has_alpha || data?.alpha || data?.channels === "RGBA"
+            data?.has_alpha || data?.alpha || /^rgba$/i.test(data?.channels || "")
+            || /yuva|rgba|bgra|argb|abgr|gbra/i.test(data?.pix_fmt || "")
             || /\.webm(\?|$)/i.test(data?.preview?.filename || "")
+            || /\.webm(\?|$)/i.test(data?.source_preview?.filename || "")
             || /\.webm(\?|$)/i.test(data?.saved?.filename || "")
         ));
         renderChips(ui.info, data);

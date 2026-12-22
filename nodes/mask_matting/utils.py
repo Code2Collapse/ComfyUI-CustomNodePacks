@@ -748,6 +748,12 @@ def interruptible_range(n: int, label: str = "frame"):
 # ──────────────────────────────────────────────────────────────────────
 def free_vram(unload_models: bool = False) -> None:
     import gc
+    if unload_models:                           # L9.587 S6: a full unload also drops the pass-1 target cache
+        try:
+            from ._stage_cache import release_pass1
+            release_pass1("free_vram(unload_models=True)")
+        except Exception:  # noqa: BLE001
+            pass
     try:
         import comfy.model_management as mm
         if unload_models:

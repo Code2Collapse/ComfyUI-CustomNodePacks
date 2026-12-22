@@ -13,8 +13,8 @@
  *      .txt file.
  */
 import { app } from "../../../scripts/app.js";
-import { buildPanel } from "../_c2c_window.js";
-import { c2cAlert } from "../_c2c_dialog.js";
+import { buildPanel } from "../lazy/c2c_window.mjs";
+import { c2cAlert } from "../lazy/c2c_dialog.mjs";
 import { getRuntime } from "../_c2c_runtime.js";
 
 const TAB_ID = "c2c.ai";
