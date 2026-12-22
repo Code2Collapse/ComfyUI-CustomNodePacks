@@ -324,7 +324,7 @@ app.registerExtension({
   name: "C2C.AppPublish",
   commands: [{ id: "C2C.App.Publish", label: "C2C: Publish this workflow as an App…", icon: "pi pi-send",
     function: () => publishDialog().catch((e) => toast(`Publishing failed: ${e?.message || e}`, true)) }],
-  async setup() { await gatewayMe(); },
+  setup() { void gatewayMe().catch(() => {}); },
   getCanvasMenuItems() {
     if (!GW.me) return [];
     return [null, { content: "📤 Publish as C2C App…", callback: () => publishDialog().catch((e) =>

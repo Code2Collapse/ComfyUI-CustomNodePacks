@@ -22,7 +22,7 @@
 import { app } from "../../scripts/app.js";
 import { forAllNodes } from "./_subgraph_walk.js";
 import { LITE } from "./_c2c_lite.js";
-import { streamAI } from "./_c2c_ai_client.js";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
 
 const BTN_ID    = "mec-surprise-btn";
 const POP_ID    = "mec-surprise-pop";
