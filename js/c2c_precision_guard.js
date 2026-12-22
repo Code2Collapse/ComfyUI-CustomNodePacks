@@ -127,7 +127,15 @@ function ensureStyles() {
 .c2c-pg-pop__why{padding:6px 8px;border-radius:5px;background:#120d21;border:1px solid #2a1e47;
   color:#c8bce6;font-size:11px;margin-bottom:8px}
 .c2c-pg-pop__meta{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;font:600 10px/1 ui-monospace,monospace;color:#a598c9}
-.c2c-pg-pop__meta span{padding:2px 5px;border-radius:4px;background:#151026;border:1px solid #2b2049}
+.c2c-pg-pop__meta>span{display:inline-flex;align-items:center;gap:4px;padding:2px 5px;border-radius:4px;background:#151026;border:1px solid #2b2049}
+.c2c-pg-pop__meta>span.c2c-pg-pop__cost--warn{border-color:rgba(245,194,107,.55);color:#ffdca0}
+.c2c-pg-pop__basis{display:inline-flex;align-items:center;gap:3px;padding:1px 4px;border-radius:3px;
+  font:700 9px/1.1 ui-monospace,monospace;letter-spacing:.03em;text-transform:lowercase;
+  background:rgba(155,92,255,.14);border:1px solid rgba(155,92,255,.35);color:#cfc0f5}
+.c2c-pg-pop__basis--learned{background:rgba(168,85,247,.26);border-color:#a855f7;color:#f2e6ff}
+.c2c-pg-pop__basis--prior{background:rgba(110,96,158,.18);border-color:#4b3d75;color:#c3b6e8}
+.c2c-pg-pop__basis--static{background:rgba(255,255,255,.04);border-color:#2e244a;color:#9a8ec0}
+.c2c-pg-pop__basis svg{width:9px;height:9px;flex:0 0 auto;display:block}
 .c2c-pg-pop__acts{display:flex;flex-wrap:wrap;gap:5px}
 .c2c-pg-btn{height:24px;padding:0 9px;border-radius:5px;border:1px solid #3c2966;background:#18102d;
   color:#e9dfff;font:600 11px/1 system-ui,sans-serif;cursor:pointer;transition:all .12s}
@@ -312,9 +320,11 @@ function tooltipFor(ev, node) {
     if (ev.rescue) {
         const env = ev.rescue.envelope_check ? `, check: ${ev.rescue.envelope_check}` : "";
         const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x ?? "?";
+        const basis = ev.rescue.cost_basis ? ` [${ev.rescue.cost_basis}]` : "";
         const meas = ev.rescue.cost_x_measured != null ? `, measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
-        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${gateX}×${meas}${env})`);
-        if (ev.rescue.cost_note) parts.push(`⚠ ${ev.rescue.cost_note}`);
+        const ceil = ev.rescue.ceiling_bits != null ? `~${Math.round(Number(ev.rescue.ceiling_bits))}-bit, ` : "";
+        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (${ceil}${gateX}×${basis}${meas}${env})`);
+        if (ev.rescue.cost_note) parts.push(ev.rescue.cost_note);
     }
     if (ev.source?.kind === "unknown") parts.push("source depth unknown");
     const ov = node?.properties?.c2c_precision;
@@ -549,10 +559,34 @@ function openPopover(ev, node, clientX, clientY) {
     }
     if (ev.rescue) {
         const sp = document.createElement("span");
+        if (ev.rescue.cost_note) {
+            sp.className = "c2c-pg-pop__cost--warn";
+            sp.title = ev.rescue.cost_note;
+        }
         const env = ev.rescue.envelope_check ? ` · ${ev.rescue.envelope_check}` : "";
         const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x;
         const meas = ev.rescue.cost_x_measured != null ? ` · measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
-        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${gateX}×${meas}${env})`;
+        const ceil = ev.rescue.ceiling_bits != null ? ` ~${Math.round(Number(ev.rescue.ceiling_bits))}b` : "";
+        const head = document.createTextNode(`${ev.rescue.strategy || "?"}${ceil} (${gateX}×`);
+        sp.appendChild(head);
+        const basis = ev.rescue.cost_basis;
+        if (basis) {
+            const bTag = document.createElement("span");
+            const bMod = basis === "learned" ? "learned" : (basis === "device_prior" ? "prior" : "static");
+            bTag.className = `c2c-pg-pop__basis c2c-pg-pop__basis--${bMod}`;
+            const devHint = ev.rescue.device ? ` on ${ev.rescue.device}` : "";
+            const basisDesc = basis === "learned"
+                ? `Learned from prior repair timing${devHint}`
+                : (basis === "device_prior" ? `Device prior estimate${devHint}` : "Static baseline estimate");
+            bTag.title = ev.rescue.cost_note ? `${basisDesc} — ${ev.rescue.cost_note}` : basisDesc;
+            if (basis === "learned") {
+                bTag.innerHTML = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="4.6"/><path d="M6 3.4V6l1.8 1.1"/></svg>`;
+            }
+            const lbl = document.createTextNode(basis === "device_prior" ? "device prior" : basis);
+            bTag.appendChild(lbl);
+            sp.appendChild(bTag);
+        }
+        sp.appendChild(document.createTextNode(`${meas}${env})`));
         meta.appendChild(sp);
     }
     const ov = node?.properties?.c2c_precision;
