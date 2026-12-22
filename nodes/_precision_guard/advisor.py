@@ -704,9 +704,12 @@ def file_side(in_stats: Optional[Dict[str, Any]], info: Dict[str, Any]) -> Optio
 
 
 def writer_verdict(class_type: str, cls, prompt_inputs: Dict[str, Any], in_stats: Optional[Dict[str, Any]],
-                   src: Dict[str, Any], in_hdr: bool, uid: str, info_out: Optional[Dict[str, Any]] = None):
+                   src: Dict[str, Any], in_hdr: bool, uid: str, info_out: Optional[Dict[str, Any]] = None,
+                   enc: Optional[Tuple[Optional[Tuple[float, float]], bool]] = None):
     """(verdict, severity, reason, message, actions) for a writer on the table, or None (not a writer / unknown
-    format / a linked widget). ``info_out`` (L9.618) receives the format facts (bits / float / clamps / fake)."""
+    format / a linked widget). ``info_out`` (L9.618) receives the format facts (bits / float / clamps / fake).
+    ``enc`` (L9.605 S6 r4): ``(range the encoder received, output transform applied)`` reported by the writer
+    (``hooks.note_writer``); HDR is then ``provenance.writer_hdr`` on it - the rule the writer's own warning uses."""
     e = WRITERS.get(class_type)
     if e is None:
         return None
@@ -718,6 +721,8 @@ def writer_verdict(class_type: str, cls, prompt_inputs: Dict[str, Any], in_stats
         return None
     if info_out is not None:
         info_out.update({k: info.get(k) for k in ("bits", "float", "clamps", "fake")})
+    if enc is not None:
+        in_hdr = provenance.writer_hdr(src.get("hdr"), enc[0], enc[1])
     bits = src.get("bits") or 0
     deep_bits = bits > 8
     fine_file = bool(in_stats) and in_stats.get("grid") == "fine" and src.get("kind") == "file"

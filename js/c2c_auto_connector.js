@@ -12,7 +12,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { asOneUndoStep } from "./_c2c_undo_scope.js";
+import { asOneUndoStep } from "./lazy/c2c_undo_scope.mjs";
 
 const SETTING_ID = "c2c.autoConnector.enabled";
 let _lastAddTs = 0;             // dedupe rapid double-add.

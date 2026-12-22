@@ -17,7 +17,7 @@
 // ---------------------------------------------------------------------
 
 import { app } from "../../scripts/app.js";
-import { readPngTextChunks, assessWorkflowMetadata } from "./c2c_png_metadata.js";
+import { readPngTextChunks, assessWorkflowMetadata } from "./lazy/c2c_png_metadata.mjs";
 // Side-effect import: _c2c_lite.js installs the LITE registerExtension filter at
 // module-eval time. ComfyUI discovers extensions with a plain glob, whose order
 // is filesystem-dependent and NOT guaranteed, so relying on this file loading

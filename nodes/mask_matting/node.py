@@ -791,9 +791,24 @@ def _remember_colour_parts(unique_id, out) -> None:
         logger.debug("[MaskOps] colour parts not recorded: %s", exc)
 
 
-def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None):
+def _hud_pass_plan(pipeline, matter, four) -> int:
+    """L9.587 S7: planned live passes of one run (pass_total of c2c.mask_matting.live): segmentation, matting (ONYX,
+    or a matter other than "none") and the Protect re-segmentation (exclude_text set, exclude_mask not wired)."""
+    n = 1
+    if str(pipeline or "").strip().lower() == "onyx" or str(matter or "none").strip().lower() != "none":
+        n += 1
+    if str((four or {}).get("exclude_text") or "").strip() and (four or {}).get("exclude_mask") is None:
+        n += 1
+    return n
+
+
+def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None, protect_pair=None):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
-    to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
+    to info (output 7) only when anchors were used, so a run without anchors is byte-identical.
+    L9.587 S7: the route record also gets bbox_ratio_per_frame, bleed_pct_per_frame and bleed_preview
+    (``protect_pair`` = (pre-subtraction target alpha, protect mask) of the Protect pass, None when it did not run);
+    like the rest of the record they reach info.track_health only on an anchors run (no anchors: info unchanged)."""
+    extra: Dict[str, Any] = {}
     try:
         health = _anchors.track_health(out[1] if len(out) > 1 else None)
         if anchors_used:
@@ -818,6 +833,17 @@ def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_f
                 health["colour_sep"] = _quality.colour_separation(out[1] if len(out) > 1 else None, image)
             except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
                 logger.warning("[MaskOps] quality measures not computed: %s", exc)
+        try:                                          # L9.587 S7: drift + bleed (route only)
+            pre, prot = (protect_pair[0], protect_pair[1]) if isinstance(protect_pair, tuple) \
+                and len(protect_pair) >= 2 else (None, None)
+            extra = _anchors.hud_stats(out[1] if len(out) > 1 else None, pre, prot)
+            worst = extra.pop("_bleed_worst", None)
+            extra["bleed_preview"] = (_anchors.save_bleed_preview(unique_id, worst)
+                                      if unique_id is not None else None)
+        except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
+            logger.warning("[MaskOps] drift / bleed stats not computed: %s", exc)
+            extra = {}
+        health.update(extra)
         _anchors.remember(unique_id, health)
     except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
         logger.warning("[MaskOps] track health not computed: %s", exc)
@@ -2236,6 +2262,7 @@ class MaskOpsMEC:
         _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
         image_run = image                                 # L9.547 S1 / L9.585: what every post-pass reads
         self._run_rng = None
+        _live.plan(_hud_pass_plan(kw.get("pipeline", pipeline), kw.get("matter", matter), four))   # L9.587 S7
         try:
             out = self._execute_main(**kw)
             if (_plate_run is not image and isinstance(out[1], torch.Tensor)
@@ -2300,7 +2327,8 @@ class MaskOpsMEC:
         _clip_n = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else None
         _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
         _start = _run_window(_sel, _clip_n)[0] if _sel is not None else 0
-        out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n)
+        out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n,
+                                 protect_pair=getattr(self, "_protect_pair", None))
         out, clean_fg = _fg_decontam.append_output(out, image_run, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate
@@ -2974,6 +3002,17 @@ class MaskOpsMEC:
         if _plate_fp and getattr(self, "_pre_grade_sig", None):    # L9.535: a graded run never reuses ungraded stages
             _plate_fp = f"{_plate_fp}|pre_grade:{self._pre_grade_sig}"
         _vstage: Dict[str, str] = {}
+        # L9.587 S6: the TRACK (pass-1) stage's cache. Viewer runs keep theirs; a plain run gets the small pass-1
+        # cache (C2C_MASKOPS_CACHE_MB, 2 entries, RAM floor + memory guard) for the TRACK stage only, keyed by the
+        # exact plate content - a matting / refine / finishing change then reuses the segmentation.
+        _tcache, _tplate_fp = _cache, _plate_fp
+        if _viewer is None:
+            from . import _stage_cache as _sc6
+            _tcache = _sc6.get_pass1_cache()
+            if _tcache is not None:
+                _tplate_fp = "p1:" + _sc6.fast_fingerprint(image)
+                if getattr(self, "_pre_grade_sig", None):
+                    _tplate_fp = f"{_tplate_fp}|pre_grade:{self._pre_grade_sig}"
 
         # ── auto_route: pick best segmenter/matter from image stats ────
         # Triggered when user picks "auto" (added to the choices list)
@@ -3215,8 +3254,9 @@ class MaskOpsMEC:
                     refine_iterations=int(refine_iterations),
                     external_mask=external_mask,
                     external_trimap=external_trimap,
-                    stage_cache=_cache,
-                    plate_fp=_plate_fp,
+                    stage_cache=_tcache,
+                    plate_fp=_tplate_fp,
+                    stage_cache_track_only=_viewer is None,     # L9.587 S6: a plain run caches pass 1 only
                 )
                 _vstage.update(onyx.pipeline_info.get("stage_cache", {}))
                 key_bhwc = None              # L9.553: the graded copy is only read by the cascade branch below
@@ -3282,6 +3322,8 @@ class MaskOpsMEC:
                 # L7.114: TRACK stage behind the stage cache (viewer-driven runs; _cache is None otherwise)
                 _s1 = _s2 = _k1 = _k2 = None
                 _n_reasons, _n_trail = len(_auto_route_reasons), len(_cascade_trail)
+                _n_notes = len(_mask_notes)
+                _n_w2 = len((getattr(self, "_w2", None) or {}).get("notes") or [])   # L9.587 S6: wave-2 notes of pass 1
                 if seg_cls is None and seg_key == "none" and external_mask is not None:
                     # Direct pre-tracked external mask bypass (cotracker3_patch / sapiens_direct)
                     mask_t = _fit_mask(to_mask(external_mask), (H, W), "external_mask").float().clamp(0, 1)
@@ -3299,10 +3341,15 @@ class MaskOpsMEC:
                     robust_info = {"enabled": False, "skipped": "external_mask_direct"}
                     _vstage["track"] = "external"
                     _s1 = {"_bypass": True}
-                if _s1 is None and _cache is not None:
+                if _s1 is None and _tcache is not None:
                     from . import _stage_cache as _sc
-                    _k1 = _sc.make_key("cascade.track", _plate_fp, seg_key, model, precision, attention, offload,
+                    _k1 = _sc.make_key("cascade.track", _tplate_fp, seg_key, model, precision, attention, offload,
                                        _sc.installed(getattr(seg_cls, "MODELS_KEY", "") or ""),
+                                       # L9.587 S6: the segmenter's code (a reload / patch is another model) and
+                                       # the SeC x SAM 3 cross-check, which rewrites mask_t inside this stage
+                                       f"{getattr(seg_cls, '__qualname__', seg_cls)}:"
+                                       f"{id(getattr(seg_cls, 'segment', None))}",
+                                       f"xcheck:{getattr(self, '_xcheck', 'off')}",
                                        {k: _sc.value_key(v) for k, v in dict(
                         input_mode=input_mode, cascade=_cascade_mode, auto_quality=auto_quality,
                         quality_mode=quality_mode, auto_disambiguate=auto_disambiguate,
@@ -3318,7 +3365,7 @@ class MaskOpsMEC:
                         external_mask=external_mask, auto_download=auto_download,
                         w2_crop=(getattr(self, "_w2", None) or {}).get("crop", False),
                         w2_pad=(getattr(self, "_w2", None) or {}).get("pad", 0.15)).items()})
-                    _s1 = _cache.get(_k1)
+                    _s1 = _tcache.get(_k1)
                 if _s1 is None:
                     # ── Auto-Quality: detect hard-case issues + preprocess ─────
                     # Original `img_bhwc` is preserved for matting + preview;
@@ -3800,15 +3847,19 @@ class MaskOpsMEC:
                                 # logical AND: refine the user's hint
                                 mask_t = torch.minimum(mask_t, em.to(mask_t.device, mask_t.dtype))
 
-                    if _cache is not None:
+                    if _tcache is not None:
                         _vstage["track"] = "ran"
-                        _cache.put(_k1, {
+                        _tcache.put(_k1, {
                             "mask_t": mask_t, "score": score, "mode": mode, "seg_key": seg_key,
                             "seg_out": {k: seg_out[k] for k in ("object_masks", "object_boxes", "info") if k in seg_out},
                             "auto_q_info": auto_q_info, "luma_mask_t": luma_mask_t, "robust_info": robust_info,
                             "reasons": list(_auto_route_reasons[_n_reasons:]),
                             "trail": list(_cascade_trail[_n_trail:]),
-                            "model_free": _model_free.get("segmenter")})
+                            "model_free": _model_free.get("segmenter"),
+                            # L9.587 S6: the rest this stage writes for info (a hit gives the same info)
+                            "text_grounding": dict(_text_grounding), "mask_notes": list(_mask_notes[_n_notes:]),
+                            "w2_notes": list(((getattr(self, "_w2", None) or {}).get("notes") or [])[_n_w2:]),
+                            "xcheck_report": getattr(self, "_xcheck_report", None)})
                     # Honor offload != "none": free segmenter weights before loading the matte stage
                     if str(offload or "none").lower() != "none":
                         try:
@@ -3827,6 +3878,14 @@ class MaskOpsMEC:
                     _cascade_trail.extend(_s1["trail"])
                     if _s1["model_free"]:
                         _model_free["segmenter"] = _s1["model_free"]
+                    if _s1.get("text_grounding"):
+                        _text_grounding = dict(_s1["text_grounding"])
+                    _mask_notes.extend(_s1.get("mask_notes") or [])
+                    if _s1.get("w2_notes") and isinstance(getattr(self, "_w2", None), dict):
+                        self._w2.setdefault("notes", []).extend(_s1["w2_notes"])
+                    if _s1.get("xcheck_report") is not None:
+                        self._xcheck_report = _s1["xcheck_report"]
+                    _live.set_cache_hit(True)                    # L9.587 S6: the HUD's cache_hit
 
                 # L7.114: EDGE stage (trimap + matter) behind the stage cache
                 if _cache is not None:

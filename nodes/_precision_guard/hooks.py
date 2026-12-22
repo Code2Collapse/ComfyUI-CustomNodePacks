@@ -12,7 +12,10 @@ S3 adds the L3 I/O advisor inside H3 (``advisor.py``: reader probes, writer chec
 S4 adds L2 repair inside H3 (``rescue.py``; EXPERIMENTAL, opt-in: only when the node's effective mode is ``repair``)
 and H5 = ``comfy_execution.caching.CacheKeySetInputSignature.get_immediate_node_signature``: the cache key of a node
 whose output repair may change gets a salt (design 4.1), so toggling repair re-runs only that node and its
-descendants. H6 (lanczos) belongs to S5 and is not installed here.
+descendants. S5 adds H6 = ``comfy.utils.lanczos`` (``lanczos_float.py``; EXPERIMENTAL, opt-in ``lanczosFloat``):
+installed only when its signature is exactly ``(samples, width, height)``; it calls the original unless the prompt's
+snapshot has ``lanczosFloat`` on AND H2 marked the executing node as a registry lanczos caller, and H5 salts the cache
+key of exactly those callers while it is on (an unregistered node keeps core lanczos, so its cache never goes stale).
 Each hook is installed only if ``inspect.signature`` of the current target (following ``__wrapped__``) starts with the
 parameter names the guard uses; otherwise it is skipped and ``hooks`` reports it. Every guard exception is caught,
 logged once per class, and the executor sees the original result.
@@ -28,7 +31,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import advisor, config, detect, provenance, records, registry, rescue
+from . import advisor, config, detect, lanczos_float, provenance, records, registry, rescue
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
@@ -43,11 +46,16 @@ EXPECTED = {
     "get_output_data": ("prompt_id", "unique_id", "obj", "input_data_all"),
     "get_output_from_returns": ("return_values", "obj"),
     "cache_salt": ("self", "dynprompt", "node_id", "ancestor_order_mapping"),
+    "lanczos": ("samples", "width", "height"),          # EXACT match (design 2.4), not a prefix
 }
+EXACT = frozenset({"lanczos"})
+SYNC = frozenset({"get_output_from_returns", "lanczos"})
 
 _PROMPT: "contextvars.ContextVar[Optional[PromptCtx]]" = contextvars.ContextVar("c2c_precision_prompt", default=None)
 _NODE: "contextvars.ContextVar[Optional[NodeCtx]]" = contextvars.ContextVar("c2c_precision_node", default=None)
 _IN_H3: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_in_h3", default=False)
+# L9.605 S6 r4: True for the whole of a prompt H1 saw, also when it started with the guard off (``_PROMPT`` is None then)
+IN_PROMPT: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_in_prompt", default=False)
 # S4: >= 1 while a repair pass re-calls get_output_data (Tensor Inspector skips those calls, design 2.2.1)
 PASS_INDEX: "contextvars.ContextVar[int]" = contextvars.ContextVar("c2c_precision_pass", default=0)
 
@@ -66,11 +74,48 @@ class PromptCtx:
 
 
 class NodeCtx:
-    __slots__ = ("uid", "class_type", "display", "dynprompt", "reached")
+    __slots__ = ("uid", "class_type", "display", "dynprompt", "reached", "src_hdr", "writer_note")
 
     def __init__(self, uid, class_type, display, dynprompt):
         self.uid, self.class_type, self.display, self.dynprompt = uid, class_type, display, dynprompt
         self.reached = False
+        self.src_hdr = None        # L9.605 S6 r4: writer input provenance HDR (set in H3 before the node runs)
+        self.writer_note = None    # L9.605 S6 r4: (encoded range, transformed) the writer reported (note_writer)
+
+
+def node_reports(snap_mode: str) -> bool:
+    """L9.605 S6 r4 (P5): whether the guard checks the node running now. Inside a prompt the H1 snapshot and the
+    node's own mode decide - a prompt that started with the guard off stays off even if a config POST lands
+    mid-prompt. ``snap_mode`` (the live snapshot's mode) is used only outside any prompt (a direct call)."""
+    pctx = _PROMPT.get()
+    if pctx is None:
+        return False if IN_PROMPT.get() else snap_mode != "off"
+    if not pctx.snap.get("ioAdvisor", True):
+        return False
+    nctx = _NODE.get()
+    if nctx is not None:
+        return _node_mode(pctx, nctx.uid) != "off"
+    if HOOKS["execute"]:
+        return False               # H2 is installed and gave this node no context: its mode is off
+    return pctx.snap.get("effective_mode", "off") != "off"
+
+
+def writer_src_hdr() -> Optional[bool]:
+    """Provenance HDR of the writer running now (design 2.6: provenance first), or None: no guard context, or the
+    node already reported its master encode (a second encode, e.g. the review copy, is judged on its data only)."""
+    nctx = _NODE.get()
+    if nctx is None or nctx.writer_note is not None or nctx.src_hdr is None:
+        return None
+    return bool(nctx.src_hdr)
+
+
+def note_writer(rng, transformed: bool) -> None:
+    """L9.605 S6 r4: the writer (Save Video C2C) hands the guard the range its encoder received and whether its own
+    output transform changed the values; the S3 advisor judges ``io_hdr_clamp`` from it with the same helper
+    (``provenance.writer_hdr``). The first call per node wins (the master file, not the review copy)."""
+    nctx = _NODE.get()
+    if nctx is not None and nctx.writer_note is None:
+        nctx.writer_note = (tuple(rng) if rng is not None else None, bool(transformed))
 
 
 def _log_once(key: str, exc: BaseException) -> None:
@@ -181,7 +226,7 @@ def _io_verdict(pctx: PromptCtx, nctx: NodeCtx, cls, prompt_inputs, in_stats, sr
         return advisor.reader_verdict(nctx.class_type, src, nctx.uid)
     if advisor.is_writer(nctx.class_type):
         return advisor.writer_verdict(nctx.class_type, cls, prompt_inputs, in_stats, src, in_hdr, nctx.uid,
-                                      info_out=info_out)
+                                      info_out=info_out, enc=getattr(nctx, "writer_note", None))
     return None
 
 
@@ -370,12 +415,12 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
     if rescue.is_vetoed(ct, sid):                  # r2 M-1: only THIS strategy failed earlier; the others still run
         return skip("vetoed")
-    if sid in ("R1", "R2", "R3") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
+    if sid in ("R1", "R2", "R3", "R5") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
         # r1 M1: the image data is ON the 8-bit grid (whatever the provenance or a per-node override says): measured,
         # no shipped level beats plain on such a source, so nothing is changed
         return skip("input_8bit")
     out_dt = {p[i].dtype for i in p}
-    if sid in ("R1", "R2", "R3") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
+    if sid in ("R1", "R2", "R3", "R5") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
         return skip("carrier")                     # r1 L1: a bf16 output cannot hold the recovered bits
     n_slices = 0
     if sid == "R4":
@@ -422,7 +467,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     t1 = time.perf_counter()
     failed = None
     try:
-        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget)
+        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget,
+                                       r5_key=rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
@@ -591,6 +637,7 @@ def _make_h1(orig):
     @functools.wraps(orig, updated=())
     async def execute_async(*args, **kwargs):
         pctx = None
+        lz = False
         try:
             b = sig.bind_partial(*args, **kwargs)
             self_ = b.arguments.get("self")
@@ -598,6 +645,7 @@ def _make_h1(orig):
             prompt_id = b.arguments.get("prompt_id")
             extra = b.arguments.get("extra_data") or {}
             snap = config.snapshot()
+            lz = bool(snap.get("lanczosFloat")) and HOOKS["lanczos"]   # S5: per-prompt, independent of mode
             ov = parse_overrides(extra)
             if snap["effective_mode"] != "off" or any(v != "off" for v in ov.values()):
                 pctx = PromptCtx(str(prompt_id), snap, ov, getattr(self_, "server", None))
@@ -606,9 +654,13 @@ def _make_h1(orig):
             _log_once("H1", exc)
             pctx = None
         tok = _PROMPT.set(pctx)
+        tok_lz = lanczos_float.ACTIVE.set(lz)
+        tok_in = IN_PROMPT.set(True)
         try:
             return await orig(*args, **kwargs)
         finally:
+            IN_PROMPT.reset(tok_in)
+            lanczos_float.ACTIVE.reset(tok_lz)
             _PROMPT.reset(tok)
             if pctx is not None:
                 try:
@@ -656,9 +708,30 @@ def _arg(args, kwargs, i, name):
     return args[i] if len(args) > i else None
 
 
+def _lanczos_allow(args, kwargs) -> bool:
+    """S5 round 2: the executing node may get float lanczos only when H5 salts it (registry.lanczos_salt, the same
+    static test on the same dynprompt node), so no unsalted node's cached output can depend on the flag."""
+    try:
+        dynprompt = _arg(args, kwargs, 1, "dynprompt")
+        uid = _arg(args, kwargs, 3, "current_item")
+        node = dynprompt.get_node(uid)
+        return bool(registry.lanczos_salt(node.get("class_type"), node.get("inputs") or {}))
+    except Exception as exc:  # noqa: BLE001
+        _log_once("H2-lanczos", exc)
+        return False
+
+
 def _make_h2(orig):
     @functools.wraps(orig, updated=())
     async def execute(*args, **kwargs):
+        tok_lz = lanczos_float.NODE_ALLOW.set(_lanczos_allow(args, kwargs)) if lanczos_float.ACTIVE.get() else None
+        try:
+            return await _execute(*args, **kwargs)
+        finally:
+            if tok_lz is not None:
+                lanczos_float.NODE_ALLOW.reset(tok_lz)
+
+    async def _execute(*args, **kwargs):
         pctx = _PROMPT.get()
         if pctx is None:
             return await orig(*args, **kwargs)
@@ -733,6 +806,8 @@ def _make_h3(orig):
                 else:
                     in_stats, vids = _input_side(nctx.class_type, img_in, vid_in, input_data_all)
                     plan = ("detect", outs, img_in, in_stats, vids, cls)
+                    if io_writer and not advisor.is_reader(nctx.class_type):
+                        _writer_provenance(nctx, img_in, vids)
                     if outs and HOOKS["cache_salt"] and _node_mode(pctx, nctx.uid) == "repair":
                         rplan = _repair_pre(pctx, nctx, cls, obj, input_data_all, img_in, in_stats, vids)
             t_in = (time.perf_counter() - t0) * 1000.0
@@ -780,6 +855,16 @@ def _make_h3(orig):
     return get_output_data
 
 
+def _writer_provenance(nctx: NodeCtx, img_in, vids) -> None:
+    """L9.605 S6 r4: a writer's input provenance before it runs, so its own save warning can apply design 2.6
+    (provenance first) like the advisor does after it (same ``provenance.for_node`` call as ``_analyse``)."""
+    try:
+        pi = nctx.dynprompt.get_node(nctx.uid).get("inputs") or {} if nctx.dynprompt is not None else {}
+        nctx.src_hdr = bool(provenance.for_node(nctx.class_type, pi, img_in, vids).get("hdr"))
+    except Exception as exc:  # noqa: BLE001
+        _log_once(f"writer-prov:{nctx.class_type}", exc)
+
+
 def _make_h4(orig):
     @functools.wraps(orig, updated=())
     def get_output_from_returns(return_values, obj, *args, **kwargs):
@@ -821,31 +906,58 @@ def _salt(pctx: PromptCtx, dynprompt, node_id):
             float(s.get("maxCostX") or 0), registry.REGISTRY_VERSION)
 
 
+def _lanczos_salt(dynprompt, node_id):
+    """S5 (design 2.4 / 4.1): ``("__c2c_precision__", "lanczosFloat", version)`` for a lanczos caller of the registry
+    while this prompt runs with ``lanczosFloat`` on; None otherwise."""
+    if not lanczos_float.ACTIVE.get() or not dynprompt.has_node(node_id):
+        return None
+    node = dynprompt.get_node(node_id)
+    if not registry.lanczos_salt(node.get("class_type"), node.get("inputs") or {}):
+        return None
+    return ("__c2c_precision__", "lanczosFloat", lanczos_float.VERSION)
+
+
 def _make_h5(orig):
     @functools.wraps(orig, updated=())
     async def get_immediate_node_signature(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs):
         sig = await orig(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs)
         pctx = _PROMPT.get()
-        if pctx is None:
+        if pctx is None and not lanczos_float.ACTIVE.get():
             return sig
+        if not isinstance(sig, list):
+            return sig
+        add = []
         try:
-            salt = _salt(pctx, dynprompt, node_id)
-            if salt is not None and isinstance(sig, list):
-                return sig + [salt]
+            if pctx is not None:
+                salt = _salt(pctx, dynprompt, node_id)
+                if salt is not None:
+                    add.append(salt)
         except Exception as exc:  # noqa: BLE001
             _log_once("H5", exc)
-        return sig
+        try:
+            lz = _lanczos_salt(dynprompt, node_id)
+            if lz is not None:
+                add.append(lz)
+        except Exception as exc:  # noqa: BLE001
+            _log_once("H5-lanczos", exc)
+        return sig + add if add else sig
     setattr(get_immediate_node_signature, MARK, True)
     return get_immediate_node_signature
 
 
 # ── install / uninstall ───────────────────────────────────────────────────────────────────────────────────────
-def signature_ok(fn, expected) -> bool:
+def signature_ok(fn, expected, exact: bool = False) -> bool:
     try:
         names = tuple(inspect.signature(inspect.unwrap(fn)).parameters)
     except (TypeError, ValueError):
         return False
+    if exact:
+        return names == tuple(expected)
     return names[:len(expected)] == tuple(expected)
+
+
+def _make_h6(orig):
+    return lanczos_float.make_wrapper(orig, MARK)
 
 
 def _targets():
@@ -856,22 +968,29 @@ def _targets():
         ck = getattr(_caching, "CacheKeySetInputSignature", None)
     except Exception:  # noqa: BLE001
         ck = None
+    try:
+        import comfy.utils as _cu  # type: ignore
+    except Exception:  # noqa: BLE001
+        _cu = None
     return {
         "execute_async": (pe, "execute_async", _make_h1),
         "execute": (ex, "execute", _make_h2),
         "get_output_data": (ex, "get_output_data", _make_h3),
         "get_output_from_returns": (ex, "get_output_from_returns", _make_h4),
         "cache_salt": (ck, "get_immediate_node_signature", _make_h5),
+        "lanczos": (_cu, "lanczos", _make_h6),
     }
 
 
 def _sync_repair_flag() -> None:
     need = ("execute_async", "get_output_data", "cache_salt")
     config.set_repair_hooks(all(HOOKS[k] for k in need), missing=[k for k in need if not HOOKS[k]])
+    need_lz = ("execute_async", "execute", "cache_salt", "lanczos")   # H2 sets the per-node gate
+    config.set_lanczos_hooks(all(HOOKS[k] for k in need_lz), missing=[k for k in need_lz if not HOOKS[k]])
 
 
 def install() -> Dict[str, bool]:
-    """Install H1-H4 where the signature matches. No-op under the kill switch. Idempotent."""
+    """Install H1-H6 where the signature matches (H6 lanczos: exact signature). No-op under the kill switch. Idempotent."""
     if config.killed():
         log.info("[precision] C2C_PRECISION=0: Precision Guard not installed")
         return dict(HOOKS)
@@ -891,9 +1010,9 @@ def install() -> Dict[str, bool]:
             if getattr(cur, MARK, False):
                 HOOKS[key] = True
                 continue
-            want_async = key != "get_output_from_returns"
+            want_async = key not in SYNC
             if want_async != inspect.iscoroutinefunction(inspect.unwrap(cur)) \
-                    or not signature_ok(cur, EXPECTED[key]):
+                    or not signature_ok(cur, EXPECTED[key], exact=key in EXACT):
                 log.warning("[precision] core %s signature changed: hook %s skipped", attr, key)
                 continue
             _ORIG[key] = (owner, attr, cur)

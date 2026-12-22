@@ -46,6 +46,19 @@ def _interrupt_check() -> None:
     mm.throw_exception_if_processing_interrupted()
 
 
+def _native_hdr_ok() -> bool:
+    """L9.607 X13: native kernels take preserve_hdr only from PARITY_VERSION 2 on; older wheels clamp to [0, 1], so
+    with them a preserve_hdr run uses the float OpenCV path instead."""
+    return bool(_HAS_C2C_RUST) and int(getattr(_c2c_rs, "PARITY_VERSION", 0) or 0) >= 2
+
+
+_PRESERVE_HDR_TIP = ("Keep HDR values above 1.0 inside the processed area (only the lower bound is clamped) and run the "
+                     "OpenCV fallback in float. Off (default) = the [0, 1] result it always gave.")
+_PRESERVE_HDR_TIP_PLATE = ("Keep HDR values above 1.0 in the filled area: the fill stays inside the value range of the "
+                           "known pixels around the hole (per channel) and scales with the input. Off (default) = the [0, 1] "
+                           "result it always gave.")
+
+
 def _native_shapes_ok(im_np: np.ndarray, m_np: np.ndarray) -> bool:
     """L9.607 X15: the native kernels index 3 channels and a mask of the image's H,W without checking; a Rust
     panic is a BaseException no node error handler catches, so any other shape takes the OpenCV path."""
@@ -169,11 +182,92 @@ def _auto_protect_eyes_brows_lips(img_f32: np.ndarray) -> np.ndarray:
     return prot.clip(0.0, 1.0)
 
 
-def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smooth_iters: int) -> np.ndarray:
-    u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
+def _known_ring(m8: np.ndarray, r: int) -> np.ndarray:
+    """L9.607 X13: the unmasked ring of radius r + 2 around the hole - the known pixels Telea (radius r) reads."""
+    k = 2 * (int(r) + 2) + 1
+    ring = cv2.dilate(m8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
+    return ring & ~(m8 > 0)
+
+
+def _native_clean_plate_hdr(im_np: np.ndarray, m_np: np.ndarray, smooth_iters: int, texture_strength: float,
+                            grain_strength: float, seed: int) -> np.ndarray:
+    """L9.607 X13 round 3 (preserve_hdr only): the native clean-plate kernel on a plate normalised per channel to
+    the known ring's [min, max] (the ring _python_clean_plate_fallback uses), mapped back and clamped to that range.
+    The kernel's texture / grain amplitudes and its 0.06 grain cap are absolute, so on the raw plate they overshoot
+    the known range (0.4 / 1.8 plate: 0.22 .. 1.97) and do not scale with the input; on the normalised plate they
+    are relative to the ring range (cap = 0.06 x range) and the fill is scale- and offset-equivariant. The Rust ABI
+    and the preserve_hdr=False path are unchanged."""
+    hole = m_np > 0.5
+    m8 = hole.astype(np.uint8) * 255
+    r = max(3, min(15, int(smooth_iters) // 3))
+    ring = _known_ring(m8, r)
+    nch = int(im_np.shape[-1])
+    lo = np.zeros(nch, np.float64)
+    hi = np.zeros(nch, np.float64)
+    for c in range(nch):
+        ch = im_np[..., c]
+        sel = ring & np.isfinite(ch)
+        if not sel.any():
+            sel = ~hole & np.isfinite(ch)
+        if not sel.any():
+            return im_np.copy()
+        vals = ch[sel].astype(np.float64)
+        lo[c], hi[c] = float(vals.min()), float(vals.max())
+    span = hi - lo
+    safe = np.where(span > 0.0, span, 1.0)
+    src = np.where(np.isfinite(im_np), im_np.astype(np.float64), lo)     # non-finite pixels read as the ring min
+    norm = np.ascontiguousarray((src - lo) / safe, dtype=np.float32)
+    rs = _c2c_rs.clean_plate_fill_rs(norm, m_np, int(smooth_iters), float(texture_strength), float(grain_strength),
+                                     int(seed), preserve_hdr=True)
+    back = np.clip(np.asarray(rs, dtype=np.float64) * safe + lo, lo, hi)
+    out = im_np.copy()
+    out[hole] = back[hole].astype(np.float32)
+    return out
+
+
+def _telea_hdr_channel(ch: np.ndarray, m8: np.ndarray, r: int) -> np.ndarray:
+    """L9.607 X13 round 2: Telea fill of one float channel without the float32 Telea path (that one overshoots:
+    plate 0.4 / 1.8 gave fills from -1.0 to 3.1 on OpenCV 4.11 and 5.1, and it is not proportional to scale).
+    The channel is mapped affinely onto [0, 65535] by the min/max of the known pixels Telea can read (the unmasked
+    ring of radius r + 2 around the mask), filled on 16-bit unsigned (supported for 1 channel), mapped back and
+    clamped to that ring's [min, max]. The map is affine, so the fill is approximately scale- and offset-equivariant: float32
+    rounding of a scaled plate can move a known pixel to the neighbouring 16-bit code, and Telea's gradient term
+    extrapolates that into the hole. Observed, not a proven bound: up to 3 codes (3/65535 of the ring's range) over a
+    720-case sweep (worst 3.03), 2 codes on a 1 px line through a 0..50 gradient, smooth_iters 45, scale 0.01."""
+    hole = m8 > 0
+    ring = _known_ring(m8, r) & np.isfinite(ch)
+    if not ring.any():
+        ring = ~hole & np.isfinite(ch)
+        if not ring.any():
+            return ch.astype(np.float32, copy=True)
+    vals = ch[ring].astype(np.float64)
+    lo, hi = float(vals.min()), float(vals.max())
+    span = hi - lo
+    out = ch.astype(np.float32, copy=True)
+    if not span > 0.0:
+        out[hole] = np.float32(lo)
+        return out
+    norm = np.clip((np.nan_to_num(ch.astype(np.float64), nan=lo, posinf=hi, neginf=lo) - lo) / span, 0.0, 1.0)
+    u16 = np.round(norm * 65535.0).astype(np.uint16)
+    filled = cv2.inpaint(u16, m8, int(r), cv2.INPAINT_TELEA).astype(np.float64) / 65535.0
+    out[hole] = np.clip(filled[hole] * span + lo, lo, hi).astype(np.float32)
+    return out
+
+
+def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smooth_iters: int,
+                                 preserve_hdr: bool = False) -> np.ndarray:
+    """OpenCV Telea fill inside the mask. Default: the 8-bit fill it always was (values quantised to 1/255 and
+    clipped to [0, 1] inside the mask). preserve_hdr (L9.607 X13): Telea per channel on a 16-bit affine map of the
+    float plate (_telea_hdr_channel), so HDR values above 1.0, values below 0 and sub-1/255 detail survive and the
+    fill stays inside the range of the surrounding known pixels."""
     m8 = (mask_f32 > 0.5).astype(np.uint8) * 255
     r = max(3, min(15, int(smooth_iters // 3)))
-    inp = cv2.inpaint(u8, m8, r, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
+    if preserve_hdr:
+        inp = np.stack([_telea_hdr_channel(np.ascontiguousarray(img_f32[..., c], dtype=np.float32), m8, r)
+                        for c in range(img_f32.shape[-1])], axis=-1).astype(np.float32)
+    else:
+        u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
+        inp = cv2.inpaint(u8, m8, r, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
     out = img_f32.copy()
     out[mask_f32 > 0.5] = inp[mask_f32 > 0.5]
     return out
@@ -245,6 +339,7 @@ class VFXCleanPlateProC2C:
                     "default": 0, "min": 0, "max": 64, "step": 1,
                     "tooltip": "Optional strictly inward EDT feather (0 = crisp full fill, 4-16 = soft organic blend on textured skin/cloth).",
                 }),
+                "preserve_hdr": ("BOOLEAN", {"default": False, "tooltip": _PRESERVE_HDR_TIP_PLATE}),
             },
         }
 
@@ -263,7 +358,10 @@ class VFXCleanPlateProC2C:
         mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
         inward_feather_px: int = 0,
+        preserve_hdr: bool = False,
     ):
+        hdr = bool(preserve_hdr)
+        native = _HAS_C2C_RUST and (not hdr or _native_hdr_ok())
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         pts = _parse_click_points(click_points_json, w, h)
         out = image[..., :3].detach().clone().float()
@@ -323,22 +421,31 @@ class VFXCleanPlateProC2C:
                 res_np = im_np * (1.0 - f3) + temporal_bg * f3
                 res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
             elif str(fill_mode).startswith("hybrid_telea"):
-                base_t = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
-                if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
-                    rs_np = _c2c_rs.clean_plate_fill_rs(
-                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
-                    )
-                    res_np = np.clip(base_t * 0.45 + rs_np * 0.55, 0.0, 1.0)
+                base_t = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)
+                if native and _native_shapes_ok(im_np, m_np):
+                    if hdr:
+                        # both halves are clamped to the known ring's range per channel, so is their mix
+                        rs_np = _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
+                                                        float(grain_strength), 1009 + i)
+                        res_np = (base_t * 0.45 + rs_np * 0.55).astype(np.float32)
+                    else:
+                        rs_np = _c2c_rs.clean_plate_fill_rs(
+                            im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
+                        )
+                        res_np = np.clip(base_t * 0.45 + rs_np * 0.55, 0.0, 1.0)
                     res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
                 else:
                     res_np = base_t
             else:
-                if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
+                if native and _native_shapes_ok(im_np, m_np) and hdr:
+                    res_np = _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
+                                                     float(grain_strength), 1009 + i)
+                elif native and _native_shapes_ok(im_np, m_np):
                     res_np = _c2c_rs.clean_plate_fill_rs(
-                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i
+                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
                     )
                 else:
-                    res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters))
+                    res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)
 
             if int(inward_feather_px) > 0 and temporal_bg is None:
                 if _HAS_C2C_RUST:
@@ -357,13 +464,14 @@ class VFXCleanPlateProC2C:
 
         report = json.dumps({
             "node": "VFXCleanPlateProC2C",
-            "backend": "c2c_rust_core_f32" if _HAS_C2C_RUST else "opencv_fallback",
+            "backend": "c2c_rust_core_f32" if native else ("opencv_fallback_f32" if hdr else "opencv_fallback"),
             "frames": b,
             "resolution": [w, h],
             "fill_mode": fill_mode,
             "selection_used": seg_used,
             "click_points": pts,
             "mask_coverage_pct": round(float((masks_out > 0.5).float().mean().item()) * 100.0, 3),
+            **({"preserve_hdr": True} if hdr else {}),
         }, indent=2)
         return (out, masks_out, diffs_out, report)
 
@@ -433,6 +541,7 @@ class VFXBeautySkinPrepC2C:
                     "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "Subtle dermal micro-pore crispness boost on high-frequency skin layer.",
                 }),
+                "preserve_hdr": ("BOOLEAN", {"default": False, "tooltip": _PRESERVE_HDR_TIP}),
             },
         }
 
@@ -451,7 +560,11 @@ class VFXBeautySkinPrepC2C:
         protect_mask: Optional[torch.Tensor] = None,
         redness_reduce: float = 0.0,
         micro_pore_sharpen: float = 0.0,
+        preserve_hdr: bool = False,
     ):
+        hdr = bool(preserve_hdr)
+        native = _HAS_C2C_RUST and (not hdr or _native_hdr_ok())
+        hi_clip = None if hdr else 1.0
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         out = image[..., :3].detach().clone().float()
         masks_out = torch.zeros((b, h, w), dtype=torch.float32)
@@ -494,20 +607,22 @@ class VFXBeautySkinPrepC2C:
             if float(m_np.max()) <= 0.5:
                 continue
 
-            if _HAS_C2C_RUST and _native_shapes_ok(im_np, m_np):
+            if native and _native_shapes_ok(im_np, m_np):
                 res_np = _c2c_rs.beauty_skin_soften_rs(
                     im_np, m_np,
                     float(freq_separation_sigma), int(smooth_radius_px),
                     float(edge_preserve_range), float(pore_preserve),
                     float(nearby_pixel_blend), int(inward_feather_px),
+                    **({"preserve_hdr": True} if hdr else {}),
                 )
             else:
-                # Exact OpenCV 32-bit float fallback
+                # OpenCV 32-bit float fallback. Not the native algorithm (other bilateral sigmas, cv2 mask-5 distance
+                # transform), so the two backends give similar, not identical, results (L9.607 X13 note).
                 low_sm = cv2.bilateralFilter(low_vis, int(smooth_radius_px) * 2 + 1, float(edge_preserve_range) * 2.0, float(smooth_radius_px))
                 if float(nearby_pixel_blend) > 1e-4:
                     broad = cv2.GaussianBlur(low_sm, (0, 0), max(4.0, float(freq_separation_sigma) * 3.0))
                     low_sm = low_sm * (1.0 - float(nearby_pixel_blend) * 0.55) + broad * (float(nearby_pixel_blend) * 0.55)
-                beaut = np.clip(low_sm + (im_np - low_vis) * float(pore_preserve), 0.0, 1.0)
+                beaut = np.clip(low_sm + (im_np - low_vis) * float(pore_preserve), 0.0, hi_clip)
                 bm = (m_np > 0.5).astype(np.uint8)
                 dist = cv2.distanceTransform(bm, cv2.DIST_L2, 5)
                 tt = np.clip(dist / float(max(1, int(inward_feather_px))), 0.0, 1.0)
@@ -524,18 +639,20 @@ class VFXBeautySkinPrepC2C:
                     excess = np.maximum(0.0, a_ch - a_med)
                     lab[..., 1] = a_ch - excess * float(redness_reduce) * 0.65 * (m_np > 0.5).astype(np.float32)
                     red_fix = cv2.cvtColor(lab, cv2.COLOR_Lab2RGB).clip(0.0, 1.0).astype(np.float32)
+                    if hdr:  # L9.607 X13: Lab works on [0, 1]; add back what the clip removed so HDR stays HDR
+                        red_fix = red_fix + (res_np - np.clip(res_np, 0.0, 1.0)).astype(np.float32)
                     res_np = np.where((m_np > 0.5)[..., None], red_fix, im_np)
 
             if float(micro_pore_sharpen) > 1e-4:
                 hi_p = im_np - low_vis
-                res_np = np.clip(res_np + hi_p * (float(micro_pore_sharpen) * 0.35) * (m_np > 0.5).astype(np.float32)[..., None], 0.0, 1.0)
+                res_np = np.clip(res_np + hi_p * (float(micro_pore_sharpen) * 0.35) * (m_np > 0.5).astype(np.float32)[..., None], 0.0, hi_clip)
                 res_np[m_np <= 0.5] = im_np[m_np <= 0.5]
 
             out[i] = torch.from_numpy(res_np)
 
         report = json.dumps({
             "node": "VFXBeautySkinPrepC2C",
-            "backend": "c2c_rust_core_f32" if _HAS_C2C_RUST else "opencv_fallback",
+            "backend": "c2c_rust_core_f32" if native else "opencv_fallback",
             "frames": b,
             "resolution": [w, h],
             "mask_source": mask_source,
@@ -543,6 +660,7 @@ class VFXBeautySkinPrepC2C:
             "pore_preserve": pore_preserve,
             "nearby_pixel_blend": nearby_pixel_blend,
             "mask_coverage_pct": round(float((masks_out > 0.5).float().mean().item()) * 100.0, 3),
+            **({"preserve_hdr": True} if hdr else {}),
         }, indent=2)
         return (out, masks_out, hf_out, report)
 

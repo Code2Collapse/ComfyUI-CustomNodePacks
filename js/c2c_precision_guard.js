@@ -763,10 +763,24 @@ function attachCanvasPointerHook() {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
         const c = app.canvas;
         const g = c?.graph;
-        if (!c || !g || typeof c.convertEventToCanvasOffset !== "function") return;
-        const pos = c.convertEventToCanvasOffset(e);
-        if (!pos) return;
-        const [gx, gy] = pos;
+        if (!c || !g) return;
+        // R7: compute graph coords live from getBoundingClientRect() + ds so the very first click
+        // after entering a subgraph on a fresh page never reads a stale convertEventToCanvasOffset cache.
+        let gx, gy;
+        if (c.ds && typeof el.getBoundingClientRect === "function") {
+            const br = el.getBoundingClientRect();
+            const sc = Number(c.ds.scale) || 1;
+            const ox = Number(c.ds.offset?.[0]) || 0;
+            const oy = Number(c.ds.offset?.[1]) || 0;
+            gx = (e.clientX - br.left) / sc - ox;
+            gy = (e.clientY - br.top) / sc - oy;
+        } else if (typeof c.convertEventToCanvasOffset === "function") {
+            const pos = c.convertEventToCanvasOffset(e);
+            if (!pos) return;
+            [gx, gy] = pos;
+        } else {
+            return;
+        }
         for (const n of g._nodes || []) {
             const rect = _badgeRects.get(n);
             if (!rect) continue;
@@ -789,6 +803,7 @@ function scheduleNodes20Sync() {
 }
 
 let _initialConfigureDone = false;
+let _lastActiveGraph = null;
 
 function patchLiteGraphDraw() {
     const rt = getRuntime();
@@ -809,6 +824,7 @@ function patchLiteGraphDraw() {
             "setGraph",
             (orig) => function () {
                 const r = orig.apply(this, arguments);
+                _lastActiveGraph = app.canvas?.graph || app.graph || null;
                 closePopover();
                 scheduleNodes20Sync();
                 return r;
@@ -820,7 +836,13 @@ function patchLiteGraphDraw() {
     if (typeof rt.onGraphChange === "function") {
         rt.onGraphChange(() => {
             attachCanvasPointerHook();
-            closePopover();
+            const cur = app.canvas?.graph || app.graph || null;
+            // R7: rt.onGraphChange fires on debounced pointer/mutation ticks too (~250ms after
+            // entering a subgraph). Only dismiss the popover when the active graph actually changed.
+            if (cur !== _lastActiveGraph) {
+                _lastActiveGraph = cur;
+                closePopover();
+            }
             scheduleNodes20Sync();
         });
     }
@@ -948,24 +970,28 @@ async function pushConfigChange(settingId, value) {
     } catch (_e) { /* offline */ }
 }
 
+function handleSettingChange(id, newVal, oldVal) {
+    if (id === "c2c.precision.badges") {
+        _badgesPref = String(newVal || "warnings");
+        app.graph?.setDirtyCanvas?.(true, true);
+        syncAllNodes20Badges();
+    } else if (newVal !== oldVal && !_syncingFromServer) {
+        pushConfigChange(id, newVal);
+    }
+}
+
 function hookSettingsChanges() {
     const settingsObj = app.extensionManager?.setting?.settings;
     if (!settingsObj) return;
     const allIds = [...Object.keys(CONFIG_FIELD_BY_SETTING), "c2c.precision.badges"];
     for (const id of allIds) {
         const def = settingsObj[id];
-        if (!def || def.__c2cPgHooked) continue;
+        if (!def || def.__c2cPgHooked || typeof def.onChange === "function") continue;
         def.__c2cPgHooked = true;
         const prev = def.onChange;
         def.onChange = function (newVal, oldVal) {
             const r = prev?.apply(this, arguments);
-            if (id === "c2c.precision.badges") {
-                _badgesPref = String(newVal || "warnings");
-                app.graph?.setDirtyCanvas?.(true, true);
-                syncAllNodes20Badges();
-            } else if (newVal !== oldVal && !_syncingFromServer) {
-                pushConfigChange(id, newVal);
-            }
+            handleSettingChange(id, newVal, oldVal);
             return r;
         };
     }
@@ -991,6 +1017,76 @@ async function hydrateFromLast() {
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
+
+    settings: [
+        {
+            id: "c2c.precision.mode",
+            name: "Precision guard",
+            type: "combo",
+            defaultValue: "off",
+            options: ["off", "detect", "repair"],
+            category: ["C2C", "Colour management", "Precision guard"],
+            tooltip: "Checks every node with an image input and output for lost precision (8-bit snapping, clipped HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair (experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. C2C_PRECISION=0 removes the guard entirely.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.mode", v, prev),
+        },
+        {
+            id: "c2c.precision.repairLevel",
+            name: "Precision guard: repair quality (slower = more bits)",
+            type: "combo",
+            defaultValue: "balanced",
+            options: ["fast", "balanced", "max"],
+            category: ["C2C", "Colour management", "Precision guard: repair quality"],
+            tooltip: "How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.repairLevel", v, prev),
+        },
+        {
+            id: "c2c.precision.hdrRescue",
+            name: "Precision guard: keep HDR (values above 1) where possible",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: keep HDR"],
+            tooltip: "Lets repair keep values above 1 on nodes that clip HDR (Sharpen, Blend, Batch Uncrop).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.hdrRescue", v, prev),
+        },
+        {
+            id: "c2c.precision.maxCostX",
+            name: "Precision guard: max run-time multiplier",
+            type: "number",
+            defaultValue: 6,
+            attrs: { min: 1, max: 32, step: 1 },
+            category: ["C2C", "Colour management", "Precision guard: max run-time multiplier"],
+            tooltip: "Repair is skipped when it would make a node slower than this many times (predicted from measured costs).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.maxCostX", v, prev),
+        },
+        {
+            id: "c2c.precision.lanczosFloat",
+            name: "Precision guard: float lanczos resize (experimental)",
+            type: "boolean",
+            defaultValue: false,
+            category: ["C2C", "Colour management", "Precision guard: float lanczos"],
+            tooltip: "Replaces core's 8-bit lanczos resize with a float one (not available yet).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.lanczosFloat", v, prev),
+        },
+        {
+            id: "c2c.precision.ioAdvisor",
+            name: "Precision guard: check loaders and savers",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: check loaders and savers"],
+            tooltip: "Flags loaders and savers that read or write fewer bits than the source has.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.ioAdvisor", v, prev),
+        },
+        {
+            id: "c2c.precision.badges",
+            name: "Precision guard: badges",
+            type: "combo",
+            defaultValue: "warnings",
+            options: ["off", "warnings", "all"],
+            category: ["C2C", "Colour management", "Precision guard: badges"],
+            tooltip: "Which precision badges the canvas shows: warnings only (default), all, or none. The check itself always records.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.badges", v, prev),
+        },
+    ],
 
     getNodeMenuItems(node) {
         if (!node) return [];

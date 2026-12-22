@@ -7,8 +7,8 @@
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { attachWindowChrome } from "../_c2c_window.js";
-import { undoStep } from "../c2c_ui/kit.js";
+import { attachWindowChrome } from "../lazy/c2c_window.mjs";
+import { undoStep } from "../lazy/c2c_ui_kit.mjs";
 
 const SEARCH_DEBOUNCE_MS = 400;
 // "local" is FIRST so it's the default — it lists on-disk models and never
