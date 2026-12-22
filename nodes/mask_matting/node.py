@@ -1707,8 +1707,9 @@ class MaskOpsMEC:
                 "background_plate": ("IMAGE", {"tooltip":
                     "matter = bgmattingv2 only: the same shot WITHOUT the subject (a clean plate). One frame serves "
                     "every frame; a plate batch as long as the clip is used frame by frame; a different size is "
-                    "resized to the image. Not connected: a plate is synthesised from the coarse mask, which is "
-                    "much less accurate."}),
+                    "resized to the image. Not connected: a rough plate is synthesised from the coarse mask and its "
+                    "eroded core is kept as subject while the model only refines the narrow edge band (adds little "
+                    "over the coarse mask — connect a real static clean plate for full BackgroundMattingV2 quality)."}),
                 # L7.114: the viewer's selection, APPENDED last (old saves keep their widget order). Empty = the
                 # node runs as it always did. The viewer hides this row; with C2C_VIEWER=0 it is a plain text box.
                 "picks": ("STRING", {

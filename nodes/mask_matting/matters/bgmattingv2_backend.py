@@ -86,21 +86,35 @@ def _pad_to_multiple(t: torch.Tensor, mult: int = _SIZE_MULTIPLE) -> torch.Tenso
 
 
 def _refine_overrides(model, H: int, W: int) -> dict:
-    """Attribute values that keep sampling refinement inside the refine grid of an HxW (already /4) frame.
+    """Attribute values that keep sampling refinement inside the refine grid and keep the backbone
+    input in its effective ~256-512 px short-side band on sub-HD frames (L9.625 r3).
 
-    Empty when the model has no such attributes or the defaults already fit, so valid frames run untouched.
+    Empty when the model has no such attributes or the defaults already fit, so HD/4K frames run untouched.
     """
+    overrides = {}
     try:
         mode = getattr(model, "refine_mode")
         pixels = int(getattr(model, "refine_sample_pixels"))
+        if mode == "sampling":
+            grid = (H // 4) * (W // 4)
+            if pixels // 16 > grid:
+                overrides["refine_sample_pixels"] = 16 * grid
     except Exception:
-        return {}
-    if mode != "sampling":
-        return {}
-    grid = (H // 4) * (W // 4)
-    if pixels // 16 <= grid:
-        return {}
-    return {"refine_sample_pixels": 16 * grid}
+        pass
+    try:
+        orig_scale = float(getattr(model, "backbone_scale"))
+        short = min(H, W)
+        if short <= 512:
+            want_scale = 1.0
+        elif short <= 1024:
+            want_scale = 0.5
+        else:
+            want_scale = orig_scale
+        if want_scale > orig_scale + 1e-6:
+            overrides["backbone_scale"] = want_scale
+    except Exception:
+        pass
+    return overrides
 
 
 def _call_with_overrides(model, overrides: dict, *args):
@@ -263,7 +277,19 @@ class BGMattingV2Matter(BaseMatter):
         """``background`` (B,H,W,C) is the clean plate when available."""
         try:
             self.load()
-            img = to_bhwc(image_bhwc)
+            raw_img = torch.as_tensor(image_bhwc) if not isinstance(image_bhwc, torch.Tensor) else image_bhwc
+            if raw_img.ndim not in (3, 4):
+                raise ValueError(
+                    f"BackgroundMattingV2: image must be 3D (H,W,C) or 4D (B,H,W,C), got shape {tuple(raw_img.shape)}.")
+            ch_img = int(raw_img.shape[-1])
+            if ch_img not in (3, 4):
+                raise ValueError(
+                    f"BackgroundMattingV2: image has {ch_img} channel(s) (shape {tuple(raw_img.shape)}); "
+                    f"expected 3 (RGB) or 4 (RGBA).")
+            if not torch.isfinite(raw_img.float()).all():
+                raise ValueError(
+                    "BackgroundMattingV2: image contains NaN or Inf values. Clean or clamp the input before matting.")
+            img = to_bhwc(raw_img)[..., :3]
             B, H, W, _ = img.shape
             x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
 
@@ -271,7 +297,21 @@ class BGMattingV2Matter(BaseMatter):
             extra_info = {}
             core = None
             if background is not None:
-                bg = to_bhwc(background)[..., :3]
+                raw_bg = torch.as_tensor(background) if not isinstance(background, torch.Tensor) else background
+                if raw_bg.ndim not in (3, 4):
+                    raise ValueError(
+                        f"BackgroundMattingV2: background plate must be 3D (H,W,C) or 4D (B,H,W,C), "
+                        f"got shape {tuple(raw_bg.shape)}.")
+                ch_bg = int(raw_bg.shape[-1])
+                if ch_bg not in (3, 4):
+                    raise ValueError(
+                        f"BackgroundMattingV2: background plate has {ch_bg} channel(s) (shape {tuple(raw_bg.shape)}); "
+                        f"expected 3 (RGB) or 4 (RGBA).")
+                if not torch.isfinite(raw_bg.float()).all():
+                    raise ValueError(
+                        "BackgroundMattingV2: background plate contains NaN or Inf values. "
+                        "Clean or clamp the plate before matting.")
+                bg = to_bhwc(raw_bg)[..., :3]
                 if bg.shape[0] not in (1, B):
                     raise ValueError(
                         f"BackgroundMattingV2: the background plate has {int(bg.shape[0])} frames but the image has "
@@ -286,7 +326,12 @@ class BGMattingV2Matter(BaseMatter):
                 plate_source = "user_plate"
             elif coarse_mask is not None:
                 # Synthesise a plate: the masked subject inpainted from the background around it.
-                a = coarse_mask.to(self.device, dtype=self._dtype)
+                raw_m = torch.as_tensor(coarse_mask) if not isinstance(coarse_mask, torch.Tensor) else coarse_mask
+                if not torch.isfinite(raw_m.float()).all():
+                    raise ValueError(
+                        "BackgroundMattingV2: coarse_mask contains NaN or Inf values. "
+                        "Clean or clamp the mask before matting.")
+                a = raw_m.to(self.device, dtype=self._dtype)
                 if a.ndim == 2:
                     a = a.unsqueeze(0)
                 if a.ndim == 3:
@@ -300,12 +345,14 @@ class BGMattingV2Matter(BaseMatter):
                 if a.shape[0] == 1 and B > 1:
                     a = a.expand(B, -1, -1, -1)
                 bgr = _synth_bgr_plate(x, a)
-                # BGMv2 mattes the frame-vs-plate difference; on flat, untextured subjects it leaves holes inside
-                # the subject even with the TRUE plate (measured: IoU 0.86 at 512x512). With a guessed plate the
-                # coarse mask's eroded core is kept as subject and the model decides the edge band, as a trimap
-                # matter would.
+                # BGMv2 mattes the frame-vs-plate difference; without a real static clean plate, the synthesised
+                # plate keeps the eroded coarse mask core as subject and only refines the narrow edge band
+                # (adding little over the eroded core). Connect a real background plate for full BGMv2 quality.
                 core = _mask_core(a).float().cpu()
-                extra_info["coarse_mask_core"] = "kept as subject; the model mattes the edge band"
+                extra_info["coarse_mask_core"] = (
+                    "no real plate connected: eroded coarse mask core kept as subject, model only refines the narrow "
+                    "edge band (adds little over the coarse mask; connect a real static background_plate for full quality)"
+                )
                 plate_source = "synthesised_from_mask"
             else:
                 raise RuntimeError(
@@ -323,6 +370,8 @@ class BGMattingV2Matter(BaseMatter):
                     bg = _pad_to_multiple(bgr[i:i + 1])
                     Hp, Wp = int(src.shape[-2]), int(src.shape[-1])
                     overrides = _refine_overrides(self._model, Hp, Wp)
+                    if "backbone_scale" in overrides:
+                        extra_info["backbone_scale"] = overrides["backbone_scale"]
                     try:
                         res = _call_with_overrides(self._model, overrides, src, bg)
                     except Exception as exc:
