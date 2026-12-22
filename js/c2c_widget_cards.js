@@ -133,15 +133,23 @@ export const CARDS = {
     SaveVideoC2C: (d) => autoRows(d, {
         units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", review_slate_frames: "f", tile_size: "px" },
     }),
-    // L9.589 C2C Image & Fast-Mask Suite — Wave 1
+    // L9.589 C2C Image & Fast-Mask Suite — Wave 1 (image-first compact cards, exact params 1 click away)
     LoadImageC2C: (d) => autoRows(d, {
         units: { crop_x: "px", crop_y: "px", crop_w: "px", crop_h: "px", rotate_deg: "°", pad_left: "px", pad_right: "px", pad_top: "px", pad_bottom: "px" },
+        more: ["transform_mode", "crop_x", "crop_y", "crop_w", "crop_h", "rotate_deg",
+            "pad_left", "pad_right", "pad_top", "pad_bottom", "pad_mode", "pad_color", "divisible_by", "preserve_hdr"],
+        moreLabel: "Transform & Pad",
     }),
     SaveImageC2C: (d) => autoRows(d, {
         units: { quality: "%" },
+        more: ["subfolder", "filename_prefix", "format", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"],
+        moreLabel: "All Fields",
     }),
     ImageCropRotatePadC2C: (d) => autoRows(d, {
         units: { crop_x: "px", crop_y: "px", crop_w: "px", crop_h: "px", rotate_deg: "°", pad_left: "px", pad_right: "px", pad_top: "px", pad_bottom: "px" },
+        more: ["crop_x", "crop_y", "crop_w", "crop_h", "rotate_deg",
+            "pad_left", "pad_right", "pad_top", "pad_bottom", "fill_mode", "pad_color", "divisible_by", "preserve_hdr"],
+        moreLabel: "Exact Coordinates",
     }),
     ImageResizeC2C: (d) => autoRows(d, {
         units: { width: "px", height: "px", megapixels: "MP", scale_by: "×" },
@@ -153,7 +161,9 @@ export const CARDS = {
     KeepDetailC2C: (d) => autoRows(d, {
         units: { radius: "px" },
     }),
-    ColorMatchC2C: (d) => autoRows(d, {}),
+    ColorMatchC2C: (d) => autoRows(d, {
+        units: { spatial_radius_px: "px" },
+    }),
     ImageToolboxC2C: (d) => autoRows(d, {
         units: { exposure_ev: "EV", rotate_90: "°", batch_split_at: "f" },
     }),
