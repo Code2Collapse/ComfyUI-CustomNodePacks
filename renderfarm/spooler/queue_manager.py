@@ -323,6 +323,10 @@ class QueueManager:
             # thread and one permanently-occupied concurrency slot per event.
             deadline = time.time() + self._job_timeout
             while True:
+                if job.done.is_set():
+                    # L9.450 #16: cancelled elsewhere (user cancel, SLA): stop polling, and never overwrite the
+                    # "cancelled" status with the backend's later "interrupted" error.
+                    return
                 if time.time() > deadline:
                     self._done(job, "failed",
                                f"timed out after {self._job_timeout / 3600:.1f}h with no "

@@ -183,6 +183,19 @@ class ComfyUINativeAdapter(BackendAdapter):
             return None
         return tap.previews.get(job_id) or tap.latest_preview
 
+    # ── L9.450 #16: telemetry reads (used only when C2C Farm Submit has telemetry_jsonl set) ─────────────
+    def history_entry(self, job_id: str) -> dict | None:
+        """The backend's /history entry of a prompt (status messages carry ComfyUI's own ms timestamps)."""
+        return self._history(job_id)
+
+    def node_timeline(self, job_id: str) -> list | None:
+        """[(node_id or None, client time s), ...] of the prompt's 'executing' events as this client received them;
+        None without the websocket tap (websocket-client not installed)."""
+        tap = self._ws_tap
+        if not tap:
+            return None
+        return list(tap.timeline.get(job_id) or [])
+
     # ── capability probes ────────────────────────────────────────────
     def installed_node_classes(self) -> set[str] | None:
         now = time.time()
@@ -261,6 +274,7 @@ class _WsTap:
     def __init__(self, base_url: str, client_id: str, headers: dict):
         self.progress: dict[str, float] = {}
         self.previews: dict[str, str] = {}
+        self.timeline: dict[str, list] = {}       # L9.450 #16: prompt id -> [(node id | None, t)], bounded
         self.latest_preview: str | None = None
         self._current_prompt: str | None = None
         self.alive = True
@@ -292,6 +306,13 @@ class _WsTap:
         t, d = msg.get("type"), msg.get("data", {})
         if t == "executing":
             self._current_prompt = d.get("prompt_id") or self._current_prompt
+            pid = d.get("prompt_id") or self._current_prompt
+            if pid:
+                tl = self.timeline.setdefault(pid, [])
+                if len(tl) < 4096:
+                    tl.append((d.get("node"), time.time()))
+                if len(self.timeline) > 64:
+                    self.timeline.pop(next(iter(self.timeline)))
         elif t == "progress":
             pid = d.get("prompt_id") or self._current_prompt
             if pid and d.get("max"):
