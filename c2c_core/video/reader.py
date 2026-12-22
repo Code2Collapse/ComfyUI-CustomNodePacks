@@ -291,7 +291,11 @@ def _write(raw: np.ndarray, level: np.ndarray, fmt: OutputFmt, out: np.ndarray, 
 # OPT-IN (design section 7: only opt-in features change pixels; saved workflows keep their output): the direct path
 # runs only with env C2C_VIDEO_FLOAT_DECODE=1 and never under the Precision Guard kill switch C2C_PRECISION=0.
 # Non-finite samples are made finite like the old route did: NaN -> 0, +-inf and |x| > 65504 -> +-65504 (half max).
-_FLOAT_PIX = {"gbrpf32le": "<f4", "gbrapf32le": "<f4", "gbrpf16le": "<f2", "gbrapf16le": "<f2"}
+# r3 P4: single-channel float (EXR Y-only in MOV decodes as grayf32le) and the big-endian twins go the same way;
+# a gray plane fills R, G and B.
+_FLOAT_PIX = {"gbrpf32le": "<f4", "gbrapf32le": "<f4", "gbrpf16le": "<f2", "gbrapf16le": "<f2",
+              "gbrpf32be": ">f4", "gbrapf32be": ">f4", "gbrpf16be": ">f2", "gbrapf16be": ">f2",
+              "grayf32le": "<f4", "grayf32be": ">f4", "grayf16le": "<f2", "grayf16be": ">f2"}
 FLOAT_DECODE_ENV = "C2C_VIDEO_FLOAT_DECODE"
 _FLOAT_LIMIT = 65504.0
 
@@ -315,7 +319,10 @@ def _float_planes(frame, channels: int) -> np.ndarray:
     for p in frame.planes:
         a = np.frombuffer(memoryview(p), dtype=dt)
         planes.append(a[: h * (p.line_size // dt.itemsize)].reshape(h, p.line_size // dt.itemsize)[:, :w])
-    order = [planes[2], planes[0], planes[1]]            # G, B, R -> R, G, B
+    if len(planes) == 1:                                 # gray: Y fills R, G, B
+        order = [planes[0]] * 3
+    else:
+        order = [planes[2], planes[0], planes[1]]        # G, B, R -> R, G, B
     out = np.empty((h, w, channels), dtype=np.float32)
     for c in range(3):
         out[..., c] = order[c]

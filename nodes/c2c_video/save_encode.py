@@ -8,6 +8,7 @@ except ImportError:  # imported stand-alone
     def _ic_check() -> None:
         return None
 
+import contextvars
 import json
 import logging
 from dataclasses import dataclass
@@ -224,10 +225,15 @@ def _convert(arr: np.ndarray, colorspace_in: str, colorspace_out: str, cm=None) 
     of what Load Video did; otherwise the conversion the two widgets name, as before."""
     if cm is not None:
         from .colour_cm import apply
-        return apply(np.ascontiguousarray(arr, dtype=np.float32), cm[0], inverse=cm[1])
-    if colorspace_out and colorspace_out != "same as input":
-        return transform_chunk(arr, colorspace_in, colorspace_out)
-    return arr
+        out = apply(np.ascontiguousarray(arr, dtype=np.float32), cm[0], inverse=cm[1])
+    elif colorspace_out and colorspace_out != "same as input":
+        out = transform_chunk(arr, colorspace_in, colorspace_out)
+    else:
+        out = arr
+    tracker = _HDR_TRACK.get()
+    if tracker is not None:              # L9.605 S6 (V2): the range of what the encoder really gets (after OCIO)
+        tracker.add(out)
+    return out
 
 
 def colour_tags(spec: FormatSpec, has_alpha: bool, colorspace_out: str) -> dict[str, str] | None:
@@ -987,24 +993,76 @@ def _clamps_hdr(spec: FormatSpec) -> bool:
     return not (str(spec.codec).startswith("oiio_exr") or int(spec.bit_depth or 0) >= 32)
 
 
-def _hdr_range(images) -> tuple[float, float] | None:
-    """(min, max) of the finite values of an IMAGE tensor, 16 frames at a time (no full-size temporary); NaN is
-    ignored (it must not hide HDR), +-inf counts. None for streamed input or when nothing is finite or infinite."""
-    if not torch.is_tensor(images) or images.numel() == 0 or not images.is_floating_point():
-        return None
+# Blocks of at most ~64 MB (or one frame) per reduction: no chunk-size temporary, and the NaN fallback copies one block.
+_SCAN_BLOCK_ELEMS = 16 * 1024 * 1024
+
+
+def _minmax_nan_skip(t: torch.Tensor) -> tuple[float, float] | None:
+    """(min, max) of ``t`` ignoring NaN (+-inf count), by frame blocks along dim 0. A block costs one aminmax; only a
+    block whose aminmax is NaN is reduced again with NaN mapped to +inf / -inf (a block-size temporary). None when
+    nothing is non-NaN."""
+    if t.ndim == 0:
+        t = t.reshape(1)
+    per = max(1, int(t[0].numel()) if t.shape[0] else 1)
+    step = max(1, _SCAN_BLOCK_ELEMS // per)
     lo, hi = float("inf"), float("-inf")
-    for s in range(0, int(images.shape[0]), 16):
-        c = images[s:s + 16]
-        nan = torch.isnan(c)
-        if bool(nan.any()):
-            c = c[~nan]
-            if c.numel() == 0:
-                continue
+    found = False
+    for s in range(0, int(t.shape[0]), step):
+        c = t[s:s + step]
+        if c.numel() == 0:
+            continue
         a, b = torch.aminmax(c)
-        lo, hi = min(lo, float(a)), max(hi, float(b))
-    if lo > hi:
+        a, b = float(a), float(b)
+        if a != a or b != b:                              # NaN in this block: skip it (it must not hide HDR)
+            inf = float("inf")
+            a = float(torch.nan_to_num(c, nan=inf, posinf=inf, neginf=-inf).amin())
+            b = float(torch.nan_to_num(c, nan=-inf, posinf=inf, neginf=-inf).amax())
+            if a > b:                                     # all NaN
+                continue
+        found = True
+        lo, hi = min(lo, a), max(hi, b)
+    return (lo, hi) if found else None
+
+
+def _hdr_range(images) -> tuple[float, float] | None:
+    """(min, max) of an IMAGE tensor ignoring NaN (+-inf count); about the cost of one aminmax pass (r3 P1). Advisory:
+    never raises (None on any error, for streamed input, or when everything is NaN)."""
+    try:
+        if not torch.is_tensor(images) or images.numel() == 0 or not images.is_floating_point():
+            return None
+        return _minmax_nan_skip(images)
+    except Exception:  # noqa: BLE001 - an advisory scan must never fail a save
         return None
-    return lo, hi
+
+
+class _RangeTracker:
+    """Running (min, max) of the float chunks ``_convert`` hands to the encoder (r3 P2: the range AFTER the output
+    transform, so a log encode of HDR is not called clipped and SDR pushed out of range is). Never raises."""
+    __slots__ = ("lo", "hi")
+
+    def __init__(self) -> None:
+        self.lo, self.hi = float("inf"), float("-inf")
+
+    def add(self, arr) -> None:
+        try:
+            a = np.asarray(arr)
+            if a.size == 0 or a.dtype.kind != "f":
+                return
+            a = np.ascontiguousarray(a)
+            if not a.flags.writeable:                     # torch.from_numpy warns on read-only arrays
+                a = a.copy()
+            r = _minmax_nan_skip(torch.from_numpy(a))
+            if r is not None:
+                self.lo, self.hi = min(self.lo, r[0]), max(self.hi, r[1])
+        except Exception:  # noqa: BLE001 - advisory
+            pass
+
+    def range(self) -> tuple[float, float] | None:
+        return (self.lo, self.hi) if self.lo <= self.hi else None
+
+
+_HDR_TRACK: "contextvars.ContextVar[_RangeTracker | None]" = contextvars.ContextVar("c2c_save_hdr_track",
+                                                                                     default=None)
 
 
 # Design 2.6: data-HDR only above 1.5 or below -0.5 ("never max > 1 alone": bicubic/lanczos overshoot on SDR stays
@@ -1029,8 +1087,17 @@ def _guard_reports() -> bool:
     try:
         if _pg.killed():
             return False
-        v = _pg.values()
-        return v.get("mode", "off") != "off" and bool(v.get("ioAdvisor", True))
+        snap = None
+        try:                              # r3 P5: the prompt's snapshot (H1), so a POST mid-prompt changes nothing
+            from .._precision_guard import hooks as _hooks
+            pctx = _hooks._PROMPT.get()
+            snap = getattr(pctx, "snap", None) if pctx is not None else None
+        except Exception:  # noqa: BLE001
+            snap = None
+        if snap is None:                  # no prompt context (direct call): what a new prompt would see
+            snap = _pg.snapshot()
+        mode = snap.get("effective_mode", snap.get("mode", "off"))
+        return mode != "off" and bool(snap.get("ioAdvisor", True))
     except Exception:  # noqa: BLE001
         return False
 
@@ -1100,39 +1167,43 @@ def _encode_video(
         raise SaveVideoError(f"DNxHR needs frames of at least {_DNXHR_MIN[0]}x{_DNXHR_MIN[1]}; these are {w}x{h}. "
                              f"Pick ProRes or FFV1 for smaller frames.")
 
-    # L9.605 S6 (V2): an integer format clips HDR; say so (data unchanged). Streamed input is not scanned.
-    # Reported only while the Precision Guard is on; HDR per design 2.6 (max > 1.5 or min < -0.5).
+    # L9.605 S6 (V2): an integer format clips HDR; say so (data unchanged). Reported only while the Precision Guard is
+    # on; HDR per design 2.6 (max > 1.5 or min < -0.5). r3 P2: the range is taken from the chunks the encoder gets,
+    # i.e. AFTER the output colour transform (_convert), as they stream through - no extra pass, streamed input too.
     precision = None
-    if _clamps_hdr(spec) and _guard_reports():
-        rng = _hdr_range(images)
-        if _data_hdr(rng):
-            msg = (f"io_hdr_clamp: input range {rng[0]:.3f}..{rng[1]:.3f} is HDR and {spec.label} is an integer "
-                   f"format - values above 1 and below 0 are clipped. Save an EXR sequence (float) to keep them.")
-            logger.warning("[Save Video C2C] %s", msg)
-            warnings.append(msg)
-            precision = {"verdict": "io_hdr_clamp", "range": [_json_num(rng[0]), _json_num(rng[1])]}
-
-    if spec.sequence:
-        paths = _encode_sequence_oiio(
-            images, spec, full_path, filename, fps,
-            colorspace_in, out_cs, audio, alpha_out,
-            clamp_hdr=spec.codec in ("oiio_png16", "oiio_png", "oiio_dpx", "oiio_jpeg")
-            or (spec.codec == "oiio_tiff" and spec.bit_depth < 32),
-            quality=quality,
-            extras=x,
-            cm=cm,
-            interop_id=interop_id,
-            carry=carry,
-        )
-    elif spec.codec == "pil_gif":
-        paths = _encode_gif(images, full_path, fps, quality, colorspace_in, out_cs, cm)
-    elif spec.codec == "pil_webp":
-        paths = _encode_webp(images, full_path, fps, quality, colorspace_in, out_cs, alpha_out, cm)
-    else:
-        paths = _encode_av_stream(
-            images, spec, full_path, fps, quality,
-            colorspace_in, out_cs, audio, alpha_out, metadata, colour, extras=x, cm=cm, carry=carry,
-        )
+    tracker = _RangeTracker() if (_clamps_hdr(spec) and _guard_reports()) else None
+    track_tok = _HDR_TRACK.set(tracker)
+    try:
+        if spec.sequence:
+            paths = _encode_sequence_oiio(
+                images, spec, full_path, filename, fps,
+                colorspace_in, out_cs, audio, alpha_out,
+                clamp_hdr=spec.codec in ("oiio_png16", "oiio_png", "oiio_dpx", "oiio_jpeg")
+                or (spec.codec == "oiio_tiff" and spec.bit_depth < 32),
+                quality=quality,
+                extras=x,
+                cm=cm,
+                interop_id=interop_id,
+                carry=carry,
+            )
+        elif spec.codec == "pil_gif":
+            paths = _encode_gif(images, full_path, fps, quality, colorspace_in, out_cs, cm)
+        elif spec.codec == "pil_webp":
+            paths = _encode_webp(images, full_path, fps, quality, colorspace_in, out_cs, alpha_out, cm)
+        else:
+            paths = _encode_av_stream(
+                images, spec, full_path, fps, quality,
+                colorspace_in, out_cs, audio, alpha_out, metadata, colour, extras=x, cm=cm, carry=carry,
+            )
+    finally:
+        _HDR_TRACK.reset(track_tok)
+    rng = tracker.range() if tracker is not None else None
+    if _data_hdr(rng):
+        msg = (f"io_hdr_clamp: encoded range {rng[0]:.3f}..{rng[1]:.3f} is HDR and {spec.label} is an integer "
+               f"format - values above 1 and below 0 are clipped. Save an EXR sequence (float) to keep them.")
+        logger.warning("[Save Video C2C] %s", msg)
+        warnings.append(msg)
+        precision = {"verdict": "io_hdr_clamp", "range": [_json_num(rng[0]), _json_num(rng[1])]}
 
     if pad_note:
         warnings.append(f"Padded to even size for 4:2:0 encoding: {pad_note}.")
