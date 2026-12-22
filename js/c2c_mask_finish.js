@@ -16,29 +16,35 @@
 import { app } from "../../scripts/app.js";
 import { getRuntime } from "./_c2c_runtime.js";
 
-const STYLE_ID = "c2c-mask-finish-v1";
-const BADGE_FONT = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+const STYLE_ID = "c2c-mask-finish-v2";
+const BADGE_FONT = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
 const PROP_KEY = "c2c_mask_finish";
 
 let _badgesPref = "all"; // "all" | "active" | "off"
 const _badgeRects = new WeakMap();
 const _widthCache = new Map();
+let _hoveredNodeId = null;
 let _canvasHooked = false;
 let _lastActiveGraph = null;
 let _popMod = null;
 
 function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    const old = document.getElementById("c2c-mask-finish-v1");
+    if (old) old.remove();
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-mf-v2{position:absolute;top:-19px;left:50%;transform:translateX(-50%);z-index:24;padding:1px 6px;border-radius:4px;cursor:pointer;
-  font:700 9.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
-  border:1px solid #352c54;background:rgba(12,10,22,.94);color:#a69ec9;transition:border-color .12s,color .12s}
-.c2c-mf-v2:hover{border-color:#9b5cff;color:#fff}
-.c2c-mf-v2--hard{border-color:#ff2a55;background:rgba(22,8,18,.96);color:#ff8ba3}
-.c2c-mf-v2--soft{border-color:#9b5cff;background:rgba(14,9,27,.96);color:#e2c6ff}
-.c2c-mf-v2--core{border-color:#d946ef;background:rgba(20,9,28,.96);color:#f5b8ff}
+.c2c-mf-v2{position:absolute;top:-27px;left:50%;transform:translateX(-50%);z-index:24;height:22px;padding:0 10px;border-radius:6px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;
+  font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
+  border:1.5px solid #7c4dff;background:rgba(16,11,30,.97);color:#e8dcff;
+  box-shadow:0 2px 10px rgba(0,0,0,.6),0 0 10px rgba(155,92,255,.22);
+  transition:border-color .12s,background .12s,color .12s,transform .1s}
+.c2c-mf-v2:hover{border-color:#c084fc;background:rgba(36,20,66,.98);color:#fff;transform:translateX(-50%) translateY(-1px)}
+.c2c-mf-v2--hard{border-color:#ff2a55;background:rgba(34,9,22,.98);color:#ffb0c0;box-shadow:0 2px 10px rgba(0,0,0,.65),0 0 12px rgba(255,42,85,.35)}
+.c2c-mf-v2--soft{border-color:#a855f7;background:rgba(24,13,48,.98);color:#f0e0ff;box-shadow:0 2px 10px rgba(0,0,0,.65),0 0 12px rgba(168,85,247,.38)}
+.c2c-mf-v2--core{border-color:#e879f9;background:rgba(32,12,46,.98);color:#fae0ff;box-shadow:0 2px 10px rgba(0,0,0,.65),0 0 12px rgba(232,121,249,.38)}
 `;
     document.head.appendChild(s);
 }
@@ -115,17 +121,17 @@ function badgeSpecFor(node) {
     const cfg = readMaskFinish(node);
     if (!cfg.active && _badgesPref !== "all") return null;
     if (!cfg.active) {
-        return { text: "MASK", tone: "idle", cfg };
+        return { text: "MASK: Original ▾", tone: "idle", cfg };
     }
     const parts = [];
-    if (cfg.mode === "hard_binary") parts.push(`HARD ≥${cfg.threshold.toFixed(2)}`);
-    else if (cfg.mode === "soft") parts.push(cfg.feather_px > 0 ? `SOFT ${cfg.feather_px}px` : "SOFT");
-    else if (cfg.mode === "core_hard_edge_soft") parts.push(`CORE+${cfg.feather_px}px`);
+    if (cfg.mode === "hard_binary") parts.push(`MASK: HARD ≥${cfg.threshold.toFixed(2)}`);
+    else if (cfg.mode === "soft") parts.push(cfg.feather_px > 0 ? `MASK: SOFT ${cfg.feather_px}px` : "MASK: SOFT");
+    else if (cfg.mode === "core_hard_edge_soft") parts.push(`MASK: CORE+${cfg.feather_px}px`);
     else parts.push("MASK");
     if (cfg.expand_px !== 0) parts.push(`${cfg.expand_px > 0 ? "+" : ""}${cfg.expand_px}px`);
     if (cfg.invert) parts.push("INV");
     const tone = cfg.mode === "hard_binary" ? "hard" : (cfg.mode === "core_hard_edge_soft" ? "core" : "soft");
-    return { text: parts.join(" "), tone, cfg };
+    return { text: `${parts.join(" ")} ▾`, tone, cfg };
 }
 
 async function openEditor(node, clientX, clientY) {
@@ -154,45 +160,91 @@ function drawLiteGraphBadge(node, ctx) {
     ctx.font = BADGE_FONT;
     let boxW = _widthCache.get(spec.text);
     if (boxW === undefined) {
-        boxW = Math.ceil(ctx.measureText(spec.text).width) + 12;
+        boxW = Math.ceil(ctx.measureText(spec.text).width) + 24;
         _widthCache.set(spec.text, boxW);
     }
     const titleH = window.LiteGraph?.NODE_TITLE_HEIGHT || 30;
-    const boxH = 15;
+    const boxH = 22;
     const nodeW = Number(node.size?.[0]) || 200;
-    // Sit top-center above title bar: zero collision with Precision Guard (top-left) and ComfyUI pack badge (top-right)
-    const x = Math.max(6, Math.round((nodeW - boxW) / 2));
-    const y = -titleH - boxH - 3;
+    // Sit top-center above title bar: clearly legible & easy to click at any zoom, zero overlap with title or pack badges
+    const x = Math.round((nodeW - boxW) / 2);
+    const y = -titleH - boxH - 4;
+    const isHover = _hoveredNodeId !== null && String(_hoveredNodeId) === String(node.id);
 
-    let fill = "rgba(12, 10, 22, 0.90)";
-    let stroke = "#3a3159";
-    let ink = "#a69ec9";
+    let fill = isHover ? "rgba(34, 20, 62, 0.98)" : "rgba(16, 11, 30, 0.96)";
+    let stroke = isHover ? "#c084fc" : "#7c4dff";
+    let dot = "#9b5cff";
+    let ink = isHover ? "#ffffff" : "#e8dcff";
     if (spec.tone === "hard") {
-        fill = "rgba(22, 8, 18, 0.96)"; stroke = "#ff2a55"; ink = "#ff93a9";
+        fill = isHover ? "rgba(52, 12, 30, 0.98)" : "rgba(32, 9, 20, 0.97)";
+        stroke = "#ff2a55"; dot = "#ff2a55"; ink = "#ffb8c7";
     } else if (spec.tone === "soft") {
-        fill = "rgba(14, 9, 27, 0.96)"; stroke = "#9b5cff"; ink = "#e6d0ff";
+        fill = isHover ? "rgba(38, 18, 74, 0.98)" : "rgba(24, 13, 48, 0.97)";
+        stroke = "#a855f7"; dot = "#c084fc"; ink = "#f2e4ff";
     } else if (spec.tone === "core") {
-        fill = "rgba(20, 9, 28, 0.96)"; stroke = "#d946ef"; ink = "#f5c2ff";
+        fill = isHover ? "rgba(48, 16, 68, 0.98)" : "rgba(32, 12, 46, 0.97)";
+        stroke = "#e879f9"; dot = "#e879f9"; ink = "#fae2ff";
     }
 
+    ctx.shadowColor = spec.tone === "hard" ? "rgba(255, 42, 85, 0.35)" : "rgba(155, 92, 255, 0.32)";
+    ctx.shadowBlur = isHover ? 12 : 7;
     ctx.fillStyle = fill;
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = isHover ? 1.8 : 1.4;
     if (ctx.roundRect) {
         ctx.beginPath();
-        ctx.roundRect(x, y, boxW, boxH, 4);
+        ctx.roundRect(x, y, boxW, boxH, 6);
         ctx.fill();
+        ctx.shadowBlur = 0;
         ctx.stroke();
     } else {
         ctx.fillRect(x, y, boxW, boxH);
+        ctx.shadowBlur = 0;
         ctx.strokeRect(x, y, boxW, boxH);
     }
+
+    // Accent dot
+    ctx.beginPath();
+    ctx.arc(x + 9, y + boxH / 2, 3, 0, Math.PI * 2);
+    ctx.fillStyle = dot;
+    ctx.fill();
+
     ctx.fillStyle = ink;
     ctx.textBaseline = "middle";
-    ctx.fillText(spec.text, x + 6, y + boxH / 2 + 0.5);
+    ctx.fillText(spec.text, x + 16, y + boxH / 2 + 0.5);
     ctx.restore();
 
     _badgeRects.set(node, { x, y, w: boxW, h: boxH });
+}
+
+function hitBadgeAt(e, el) {
+    const c = app.canvas;
+    const g = c?.graph;
+    if (!c || !g) return null;
+    let gx, gy;
+    if (c.ds && typeof el.getBoundingClientRect === "function") {
+        const br = el.getBoundingClientRect();
+        const sc = Number(c.ds.scale) || 1;
+        const ox = Number(c.ds.offset?.[0]) || 0;
+        const oy = Number(c.ds.offset?.[1]) || 0;
+        gx = (e.clientX - br.left) / sc - ox;
+        gy = (e.clientY - br.top) / sc - oy;
+    } else if (typeof c.convertEventToCanvasOffset === "function") {
+        const pos = c.convertEventToCanvasOffset(e);
+        if (!pos) return null;
+        [gx, gy] = pos;
+    } else {
+        return null;
+    }
+    for (const n of g._nodes || []) {
+        const rect = _badgeRects.get(n);
+        if (!rect) continue;
+        const lx = gx - n.pos[0], ly = gy - n.pos[1];
+        if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
+            return n;
+        }
+    }
+    return null;
 }
 
 function attachCanvasPointerHook() {
@@ -202,34 +254,21 @@ function attachCanvasPointerHook() {
     _canvasHooked = true;
     el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
-        const c = app.canvas;
-        const g = c?.graph;
-        if (!c || !g) return;
-        let gx, gy;
-        if (c.ds && typeof el.getBoundingClientRect === "function") {
-            const br = el.getBoundingClientRect();
-            const sc = Number(c.ds.scale) || 1;
-            const ox = Number(c.ds.offset?.[0]) || 0;
-            const oy = Number(c.ds.offset?.[1]) || 0;
-            gx = (e.clientX - br.left) / sc - ox;
-            gy = (e.clientY - br.top) / sc - oy;
-        } else if (typeof c.convertEventToCanvasOffset === "function") {
-            const pos = c.convertEventToCanvasOffset(e);
-            if (!pos) return;
-            [gx, gy] = pos;
-        } else {
-            return;
+        const hit = hitBadgeAt(e, el);
+        if (hit) {
+            e.stopPropagation();
+            e.preventDefault();
+            openEditor(hit, e.clientX, e.clientY);
         }
-        for (const n of g._nodes || []) {
-            const rect = _badgeRects.get(n);
-            if (!rect) continue;
-            const lx = gx - n.pos[0], ly = gy - n.pos[1];
-            if (lx >= rect.x && lx <= rect.x + rect.w && ly >= rect.y && ly <= rect.y + rect.h) {
-                e.stopPropagation();
-                e.preventDefault();
-                openEditor(n, e.clientX, e.clientY);
-                return;
-            }
+    }, true);
+    el.addEventListener("pointermove", (e) => {
+        if (window.LiteGraph?.vueNodesMode) return;
+        const hit = hitBadgeAt(e, el);
+        const nextId = hit ? hit.id : null;
+        if (nextId !== _hoveredNodeId) {
+            _hoveredNodeId = nextId;
+            el.style.cursor = hit ? "pointer" : "";
+            app.canvas?.setDirty?.(true, false);
         }
     }, true);
 }
