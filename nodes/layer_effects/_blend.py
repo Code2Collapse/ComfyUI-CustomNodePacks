@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle py/blendmodes.py (MIT)
 # Blend-mode table ported from ComfyUI_LayerStyle by chflame163 (MIT,
 # https://github.com/chflame163/ComfyUI_LayerStyle), py/blendmodes.py.
 # LayerStyle in turn took that table from the Virtuoso Pack by Chris
