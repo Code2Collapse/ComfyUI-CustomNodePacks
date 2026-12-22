@@ -699,16 +699,22 @@ synthetic tests on CPU (no real footage yet).
   CIELAB (0.0159 vs 0.0025). It wins clearly only on HDR: values above 1 survive (error on those pixels 0.016-0.018
   vs AusBoss 0.21, which clips). For a plain per-channel exposure or white-balance drift, mkl or linear_gain_offset
   fit better.
-- **reinhard_lab** keeps HDR: a frame with any value outside 0..1 now takes its statistics from the unclipped
+- **reinhard_lab** keeps HDR: a frame with values outside 0..1 now takes its statistics from the unclipped
   picture (an HDR -1 EV test: error 0.166 old, now below 1e-6). Frames inside 0..1 give the old output exactly.
+  The change-over is gradual: one pixel at 1.0001 moves the rest of the frame by at most 0.0005.
 - **guided_relight** (experimental): moves the reference's soft light onto the target and keeps the target's
-  texture (texture strength 0.99-1.01x, also with the key light on the opposite side). The light change is smoothed
-  over about spatial_radius_px, so it also spreads that far across silhouettes.
+  texture (texture strength 0.99-1.01x, also with the key light on the opposite side, and 1.00x with
+  preserve_highlights on). The light change is smoothed over about spatial_radius_px, so it also spreads that far
+  across silhouettes. With a mask_region the light is learned there and extended smoothly over the whole frame (no
+  seam). A reference that differs only in exposure leaves saturation unchanged (1.00x).
 - **uv_correspondence** (experimental) needs a uv_map (ST map). Without one it passes the target through unchanged
-  and writes a warning to the console.
+  (same batch size as the other methods, clamp honoured) and writes a warning to the console.
 - **skin_texture_match** (experimental, Keep Detail): on a video batch the source texture level is smoothed and
-  restarts on a scene change; the edit's own jitter is removed every frame (output jitter 0.0015 vs 0.0244 before
-  this fix).
+  restarts on a shot change (texture level, colour or layout change); the edit's own jitter is removed every frame
+  (output jitter 0.0015 vs 0.0244 before this fix). The smoothing lags a slow texture change (last frame of a slow
+  ramp 17 % above the source). For a batch of unrelated stills turn the new `skin_temporal_smooth` off.
+- The three old Keep Detail modes give exactly the old output (also with linear_light on long batches). The new
+  modes pass NaN/Inf pixels through untouched; the old modes keep their old handling.
 
 ## Merged and removed nodes
 
