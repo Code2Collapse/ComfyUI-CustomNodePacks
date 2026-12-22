@@ -217,11 +217,131 @@ def _corners_in(gray: np.ndarray, region: np.ndarray) -> Optional[np.ndarray]:
     return None if pts is None else pts.reshape(-1, 2).astype(np.float32)
 
 
-def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray) -> Tuple[List[np.ndarray], List[str]]:
+DRIFT_MODES = ("off", "report", "report + re-anchor")    # L9.450 #13 (experimental); "off" = exactly as before
+_KF_FORMAT = '[{"frame": f, "corners": [[x, y], [x, y], [x, y], [x, y]]}, ...] (TL, TR, BR, BL frame pixels)'
+
+
+def parse_reanchor_keyframes(blob: str, n_frames: int, anchor: int) -> Dict[int, np.ndarray]:
+    """L9.450 #13: reanchor_keyframes_json -> {frame: (4,2) float64 corners}. Empty -> {}. Anything malformed raises
+    ValueError naming what is wrong (frames are output-frame indices, the anchor frame is placement_json's)."""
+    if not blob or not str(blob).strip():
+        return {}
+    try:
+        data = json.loads(blob)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ValueError(f"reanchor_keyframes_json is not valid JSON ({exc}). Expected format: {_KF_FORMAT}. "
+                         "Clear the field to use only the anchor frame.") from exc
+    if not isinstance(data, list):
+        raise ValueError(f"reanchor_keyframes_json must be a JSON list. Expected format: {_KF_FORMAT}.")
+    out: Dict[int, np.ndarray] = {}
+    for i, key in enumerate(data):
+        if not isinstance(key, dict) or "frame" not in key or "corners" not in key:
+            raise ValueError(f"reanchor_keyframes_json: entry #{i} must be an object with 'frame' and 'corners'. "
+                             f"Expected format: {_KF_FORMAT}.")
+        f = key["frame"]
+        if isinstance(f, bool) or not isinstance(f, (int, float)) or not np.isfinite(f) or float(f) != int(f):
+            raise ValueError(f"reanchor_keyframes_json: entry #{i} 'frame' must be a whole number, got {f!r}.")
+        f = int(f)
+        if not 0 <= f < n_frames:
+            raise ValueError(f"reanchor_keyframes_json: frame {f} is outside the clip (frames 0-{n_frames - 1}).")
+        if f == int(anchor):
+            raise ValueError(f"reanchor_keyframes_json: frame {f} is the anchor_frame, which placement_json already "
+                             "places; remove that entry.")
+        if f in out:
+            raise ValueError(f"reanchor_keyframes_json: frame {f} has more than one entry; give each frame one.")
+        c = key["corners"]
+        try:
+            if not isinstance(c, list) or len(c) != 4 or any(len(p) != 2 or isinstance(p[0], bool)
+                                                              or isinstance(p[1], bool) for p in c):
+                raise TypeError("need 4 points [x, y]")
+            arr = np.asarray([[float(p[0]), float(p[1])] for p in c], np.float64)
+        except (TypeError, ValueError, IndexError, KeyError) as exc:
+            raise ValueError(f"reanchor_keyframes_json: frame {f} 'corners' must be 4 points [x, y] (TL, TR, BR, "
+                             f"BL) ({exc}).") from exc
+        if not np.isfinite(arr).all():
+            raise ValueError(f"reanchor_keyframes_json: frame {f} has a non-finite corner.")
+        out[f] = arr
+    return out
+
+
+def _fit_track(anc: np.ndarray, cur: np.ndarray):
+    """The tracker's fit (homography from 12 points, else affine; RANSAC 3 px) -> (3x3 or None, inlier bool mask)."""
+    if len(cur) >= 12:
+        m, inl = cv2.findHomography(anc, cur, cv2.RANSAC, 3.0)
+    else:
+        m, inl = cv2.estimateAffine2D(anc, cur, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+        m = None if m is None else np.vstack([m, [0.0, 0.0, 1.0]])
+    if m is None or inl is None or int(inl.sum()) < TRACK_MIN_POINTS:
+        return None, None
+    return m, inl.ravel().astype(bool)
+
+
+def _register_to_keyframe(kf, gray: np.ndarray, mat: np.ndarray, lk: Dict[str, Any]):
+    """L9.450 #13: match the keyframe's own corners straight into `gray` (Lucas-Kanade started at the positions the
+    current track predicts, forward-backward checked) and refit. Returns (matrix, anchor pts, frame pts, median
+    shift px between predicted and matched) or None when too few points match."""
+    gray_k, pts_k, anc_k = kf
+    if pts_k is None or len(pts_k) < TRACK_MIN_POINTS:
+        return None
+    pred = cv2.perspectiveTransform(anc_k[None].astype(np.float64), np.asarray(mat, np.float64))[0].astype(np.float32)
+    p0 = pts_k.reshape(-1, 1, 2)
+    nxt, st, _ = cv2.calcOpticalFlowPyrLK(gray_k, gray, p0, pred.reshape(-1, 1, 2).copy(),
+                                          flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk)
+    back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, gray_k, nxt, p0.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk)
+    nxt, back = nxt.reshape(-1, 2), back.reshape(-1, 2)
+    ok = (st.ravel() == 1) & (st2.ravel() == 1) & (np.linalg.norm(back - pts_k, axis=1) < TRACK_FB_MAX_PX)
+    if int(ok.sum()) < TRACK_MIN_POINTS:
+        return None
+    a, c, p = anc_k[ok], nxt[ok], pred[ok]
+    m, keep = _fit_track(a, c)
+    if m is None:
+        return None
+    shift = float(np.median(np.linalg.norm(c[keep] - p[keep], axis=1)))
+    return m, a[keep], c[keep], shift
+
+
+def _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats, keyframe, lk):
+    """L9.450 #13: one frame of the drift monitor. At a user keyframe: measure the tracked quad against the user's
+    corners (report), and in re-anchor mode lock to them. Elsewhere, in re-anchor mode, once the summed FB error since
+    the last lock reaches the threshold (or the frame lost its track and holds), match the nearest keyframe straight
+    into this frame and refit."""
+    if t in drift["keys"]:
+        tracked_q = cv2.perspectiveTransform(np.asarray(quad, np.float64)[None], np.asarray(mat, np.float64))[0]
+        drift["keyframe_error_px"][str(t)] = round(float(np.linalg.norm(tracked_q - drift["keys"][t], axis=1).mean()),
+                                                   3)
+        if drift["reanchor"]:
+            _, p, a = keyframe(t)
+            mat = kf_mats[t]
+            if p is not None and len(p):
+                anc, cur = a.copy(), p.copy()
+            note = f"keyframe (user corners, {0 if p is None else len(p)} pts)"
+            drift["reanchored"].append({"frame": int(t), "keyframe": int(t), "shift_px": drift["keyframe_error_px"][
+                str(t)], "points": 0 if p is None else int(len(p))})
+            acc = 0.0
+    elif drift["reanchor"] and (acc >= drift["threshold"] or note.startswith("held")):   # drifted, or lost
+        k = min(kf_mats, key=lambda f: (abs(f - t), f))
+        r = _register_to_keyframe(keyframe(k), gray, mat, lk)
+        if r is None:
+            drift["reanchor_failed_frames"].append(int(t))
+        else:
+            mat, anc, cur, shift = r
+            note = f"re-anchored (keyframe {k}, {len(cur)} pts, shift {shift:.2f} px)"
+            drift["reanchored"].append({"frame": int(t), "keyframe": int(k), "shift_px": round(shift, 3),
+                                        "points": int(len(cur)), "drift_est_before_px": round(acc, 3)})
+            acc = 0.0
+    drift["drift_est_px"][t] = round(acc, 4)
+    return mat, note, anc, cur, acc
+
+
+def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray,
+                            drift: Optional[Dict[str, Any]] = None) -> Tuple[List[np.ndarray], List[str]]:
     """Per frame a 3x3 matrix taking anchor-frame pixels to that frame's pixels (as landmark_transforms), from the
     image content inside the quad: Shi-Tomasi corners tracked frame to frame by pyramidal Lucas-Kanade with a
     forward-backward check, then a RANSAC homography (affine when few points) from their anchor positions. Classic
-    OpenCV, no model weights. Frames where too few points survive hold the last transform and say so."""
+    OpenCV, no model weights. Frames where too few points survive hold the last transform and say so.
+
+    L9.450 #13 (experimental, opt-in): `drift` = {"reanchor": bool, "threshold": px, "keys": {frame: corners}} turns
+    on the drift monitor; it is filled in place with per-frame telemetry. None = exactly the old path."""
     n, H, W = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
     anchor = min(max(int(anchor), 0), n - 1)
     eye = np.eye(3)
@@ -229,14 +349,36 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray) -
     status: List[str] = [""] * n
     a_gray = _gray_u8(frames[anchor])
     a_pts = _corners_in(a_gray, _quad_region(quad, H, W))
+    if drift is not None:
+        drift.update(fb_median_px=[None] * n, drift_est_px=[None] * n, keyframe_error_px={}, reanchored=[],
+                     reanchor_failed_frames=[])
     if a_pts is None or len(a_pts) < TRACK_MIN_POINTS:
         return mats, ["held (no trackable detail inside the quad on the anchor frame)"] * n
     status[anchor] = "anchor"
     lk = dict(winSize=(21, 21), maxLevel=3, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
     q32 = np.asarray(quad, np.float32)[None]
+    kf_cache: Dict[int, Any] = {}
+    if drift is not None:
+        drift["drift_est_px"][anchor] = 0.0
+        kf_cache[anchor] = (a_gray, a_pts, a_pts.copy())
+        kf_mats = {anchor: eye}
+        for f, c in drift["keys"].items():
+            kf_mats[f] = cv2.getPerspectiveTransform(np.asarray(quad, np.float32), c.astype(np.float32)).astype(
+                np.float64)
+
+    def keyframe(f: int):
+        if f not in kf_cache:                          # the keyframe's corners in its user quad, + their anchor coords
+            g = _gray_u8(frames[f])
+            p = _corners_in(g, _quad_region(drift["keys"][f], H, W))
+            a = (None if p is None else
+                 cv2.perspectiveTransform(p[None].astype(np.float64), np.linalg.inv(kf_mats[f]))[0].astype(np.float32))
+            kf_cache[f] = (g, p, a)
+        return kf_cache[f]
+
     for direction in (1, -1):                         # walk out from the anchor both ways, as landmark_lock does
         prev_mat, prev_gray = eye, a_gray
         anc, cur = a_pts.copy(), a_pts.copy()          # anchor-frame position of each point / its position now
+        acc = 0.0                                      # L9.450: summed median FB error since the last lock
         t = anchor + direction
         while 0 <= t < n:
             gray = _gray_u8(frames[t])
@@ -244,8 +386,13 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray) -
                 nxt, st, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, cur.reshape(-1, 1, 2), None, **lk)
                 back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, prev_gray, nxt, None, **lk)
                 nxt, back = nxt.reshape(-1, 2), back.reshape(-1, 2)
-                ok = (st.ravel() == 1) & (st2.ravel() == 1) & (np.linalg.norm(back - cur, axis=1) < TRACK_FB_MAX_PX)
+                fb = np.linalg.norm(back - cur, axis=1)
+                ok = (st.ravel() == 1) & (st2.ravel() == 1) & (fb < TRACK_FB_MAX_PX)
                 anc, cur = anc[ok], nxt[ok]
+                if drift is not None and ok.any():
+                    med = float(np.median(fb[ok]))
+                    drift["fb_median_px"][t] = round(med, 4)
+                    acc += med
             mat, note = prev_mat, f"held ({len(cur)} tracked points)"
             if len(cur) >= TRACK_MIN_POINTS:
                 if len(cur) >= 12:
@@ -259,6 +406,9 @@ def object_track_transforms(frames: np.ndarray, anchor: int, quad: np.ndarray) -
                     keep = inl.ravel().astype(bool)
                     anc, cur = anc[keep], cur[keep]
                     mat, note = m, f"tracked ({kind}, {int(keep.sum())} pts)"
+            if drift is not None:
+                mat, note, anc, cur, acc = _drift_step(drift, t, mat, note, anc, cur, acc, gray, quad, kf_mats,
+                                                       keyframe, lk)
             mats[t], status[t] = mat, note
             if len(cur) < TRACK_RESEED_BELOW and note.startswith("tracked"):
                 region = _quad_region(cv2.perspectiveTransform(q32, mat)[0], H, W)
@@ -651,6 +801,23 @@ class MaskPlacementMEC:
                                "degrees, \"ease\": \"linear\"|\"ease_in\"|\"ease_out\"|\"ease_in_out\"|\"hold\"}]}. "
                                "Scale/rot are about the placement's centre; the ease of a key shapes the move to the "
                                "next key; frames outside the keys hold the nearest key."}),
+                # L9.450 #13: appended last; drift_monitor 'off' = exactly as before
+                "drift_monitor": (list(DRIFT_MODES), {"default": DRIFT_MODES[0],
+                    "tooltip": "EXPERIMENTAL, track_mode object_track only. off = as before. report = per-frame drift "
+                               "telemetry in `info` (median forward-backward error, its sum since the last lock, and "
+                               "the error against each reanchor_keyframes_json keyframe). report + re-anchor = also "
+                               "lock to the user's corners on each keyframe, and when the summed error reaches "
+                               "drift_threshold_px, or the track is lost (held frame), re-match the nearest keyframe "
+                               "(or the anchor) straight into that frame. No model; a SAM re-prompt is not part of "
+                               "it."}),
+                "drift_threshold_px": ("FLOAT", {"default": 2.0, "min": 0.0, "max": 100.0, "step": 0.1,
+                    "tooltip": "report + re-anchor: re-match the nearest keyframe once the summed per-frame median "
+                               "forward-backward error since the last lock reaches this many pixels (an estimate of "
+                               "accumulated drift, not a measurement). 0 = every frame."}),
+                "reanchor_keyframes_json": ("STRING", {"default": "", "multiline": True,
+                    "tooltip": "Extra user keyframes for the drift monitor: [{\"frame\": f, \"corners\": [[x, y] x4 "
+                               "TL, TR, BR, BL]}] in that frame's pixels (the anchor frame is placement_json's). "
+                               "Empty = the anchor frame only."}),
             },
         }
 
@@ -731,7 +898,8 @@ class MaskPlacementMEC:
                 scale_anchor="centre", pose_keypoints=None, pose_scale_json="", include_vacated=False,
                 object_masks=None, z_order_mode="scalar (as before)", z_keys_json="", contact_band_px=12,
                 z_hysteresis_frames=3, track_points=TRACK_POINT_MODES[0], track_points_json="",
-                track_window_px=31, animation_keys_json=""):
+                track_window_px=31, animation_keys_json="", drift_monitor=DRIFT_MODES[0], drift_threshold_px=2.0,
+                reanchor_keyframes_json=""):
         scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
                  "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated,
                  # L9.463 P2 rides along in the same dict (no positional signature change)
@@ -739,7 +907,9 @@ class MaskPlacementMEC:
                        "band": contact_band_px, "hyst": z_hysteresis_frames},
                  # L9.537 Phase 2 rides along too
                  "p2": {"points": track_points, "points_json": track_points_json, "window": track_window_px,
-                        "anim": animation_keys_json}}
+                        "anim": animation_keys_json},
+                 # L9.450 #13 rides along too
+                 "drift": {"mode": drift_monitor, "threshold": drift_threshold_px, "keys": reanchor_keyframes_json}}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
@@ -772,6 +942,11 @@ class MaskPlacementMEC:
         mesh = parse_mesh_keyframes(mesh_keyframes_json)     # L9.172: malformed -> ValueError before any work
         zcfg = (scale or {}).pop("z", None) if isinstance(scale, dict) else None
         p2 = (scale or {}).pop("p2", None) if isinstance(scale, dict) else None
+        dcfg = (scale or {}).pop("drift", None) if isinstance(scale, dict) else None
+        dcfg = dcfg or {"mode": DRIFT_MODES[0], "threshold": 2.0, "keys": ""}
+        if dcfg["mode"] not in DRIFT_MODES:
+            raise ValueError(f"MaskPlacementMEC: drift_monitor '{dcfg['mode']}' is unknown; use one of "
+                             f"{list(DRIFT_MODES)}.")
         p2 = p2 or {"points": TRACK_POINT_MODES[0], "points_json": "", "window": 31, "anim": ""}
         if p2["points"] not in TRACK_POINT_MODES:
             raise ValueError(f"MaskPlacementMEC: track_points '{p2['points']}' is unknown; use one of "
@@ -783,6 +958,16 @@ class MaskPlacementMEC:
         scale = _check_scale(scale)                          # L9.463 P1: bad values -> ValueError before any work
         images_np = _to_np_image(images)
         B, H, W = images_np.shape[0], images_np.shape[1], images_np.shape[2]
+        drift: Optional[Dict[str, Any]] = None
+        drift_info: Optional[Dict[str, Any]] = None
+        if dcfg["mode"] != DRIFT_MODES[0]:            # L9.450 #13: malformed -> ValueError before any work
+            thr = float(dcfg["threshold"])
+            if not np.isfinite(thr) or thr < 0:
+                raise ValueError(f"MaskPlacementMEC: drift_threshold_px must be 0 or more, got {dcfg['threshold']}.")
+            drift = {"reanchor": dcfg["mode"] == DRIFT_MODES[2], "threshold": thr,
+                     "keys": parse_reanchor_keyframes(dcfg["keys"], B, min(max(int(anchor_frame), 0), B - 1))}
+        elif str(dcfg["keys"] or "").strip():
+            drift_info = {"mode": "off", "note": "reanchor_keyframes_json is set but drift_monitor is off: not used."}
 
         alpha_src, rgb_src, source_mode = self._source_alpha(
             images_np, prompt, grounding_model, anchor_frame,
@@ -870,7 +1055,7 @@ class MaskPlacementMEC:
         elif requested == "landmark_lock" and B > 1:
             note = "track_mode='landmark_lock' needs the `landmarks` input wired - placement propagated statically."
         elif requested == "object_track" and B > 1:
-            mats, frame_status = object_track_transforms(images_np, int(anchor_frame), corners)
+            mats, frame_status = object_track_transforms(images_np, int(anchor_frame), corners, drift)
             effective = "object_track"
             held = sum(s.startswith("held") for s in frame_status)
             if held:
@@ -889,6 +1074,15 @@ class MaskPlacementMEC:
             point_info = {"mode": p2["points"], "points": pts0.tolist(), "window_px": int(p2["window"]),
                           "held_frames": int(held), "points_per_frame": [[[round(v, 2) for v in p] for p in f]
                                                                          for f in where]}
+        if drift is not None:                         # L9.450 #13: telemetry only when the monitor is on
+            drift_info = {"mode": dcfg["mode"], "experimental": True, "threshold_px": drift["threshold"],
+                          "keyframes": sorted(drift["keys"])}
+            if effective == "object_track":
+                drift_info.update({k: drift[k] for k in ("fb_median_px", "drift_est_px", "keyframe_error_px",
+                                                          "reanchored", "reanchor_failed_frames") if k in drift})
+            else:
+                drift_info["note"] = (f"drift_monitor runs with track_mode object_track only (this run: {effective}); "
+                                      "nothing was measured.")
         if note:
             log.info("MaskPlacementMEC: %s", note)
         use_mats = effective != "static"
@@ -1122,6 +1316,8 @@ class MaskPlacementMEC:
             info_d["point_track"] = point_info
         if anim is not None:
             info_d["animation"] = {"keys": len(anim), "frames": [k["frame"] for k in anim]}
+        if drift_info is not None:                    # L9.450 #13: new key only when the feature is on
+            info_d["drift"] = drift_info
         info = json.dumps(info_d)
 
         # Anchor-frame preview for the editor backdrop (b64, downscaled).
@@ -1200,6 +1396,12 @@ if declare_layout is not None:
         "contact_band_px": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"]},
         "z_hysteresis_frames": {"c2c_section": "Layer order", "c2c_show_if_linked": ["object_masks"],
                                 "c2c_show_if": {"z_order_mode": ["per-frame depth"]}},
+        # L9.450 #13
+        "drift_monitor": {"c2c_section": "Drift monitor (experimental)"},
+        "drift_threshold_px": {"c2c_section": "Drift monitor (experimental)",
+                               "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
+        "reanchor_keyframes_json": {"c2c_section": "Drift monitor (experimental)",
+                                    "c2c_show_if": {"drift_monitor": {"not": ["off"]}}},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
@@ -1211,4 +1413,6 @@ APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "pla
                       # L9.463 P2
                       "object_masks", "z_order_mode", "z_keys_json", "contact_band_px", "z_hysteresis_frames",
                       # L9.537 Phase 2
-                      "track_points", "track_points_json", "track_window_px", "animation_keys_json")
+                      "track_points", "track_points_json", "track_window_px", "animation_keys_json",
+                      # L9.450 #13
+                      "drift_monitor", "drift_threshold_px", "reanchor_keyframes_json")

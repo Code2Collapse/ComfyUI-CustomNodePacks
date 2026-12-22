@@ -365,12 +365,140 @@ function buildQuadPanel(node, io) {
     const ro = new ResizeObserver(() => render());
     ro.observe(stage);
 
+    // ── L9.450 #13: Multi-Frame Re-Anchor Keyframes + Drift Timeline Strip ──────
+    const wReanchor = () => node.widgets?.find((w) => w.name === "reanchor_keyframes_json");
+    const wAnchorF = () => node.widgets?.find((w) => w.name === "anchor_frame");
+    const driftBar = document.createElement("div");
+    driftBar.style.cssText = "display:flex;flex-direction:column;gap:4px;padding:4px 6px;border-top:1px solid #26203d;background:#08070f;font:500 10px/1.25 ui-monospace,monospace;color:#b8b0d6";
+    const kfRow = document.createElement("div");
+    kfRow.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap";
+    const kfLbl = document.createElement("span");
+    kfLbl.textContent = "Re-anchor f:";
+    kfLbl.style.color = "#968eb8";
+    const kfInput = document.createElement("input");
+    kfInput.type = "number";
+    kfInput.min = "0";
+    kfInput.step = "1";
+    kfInput.value = "10";
+    kfInput.style.cssText = "width:48px;padding:1px 4px;border-radius:3px;border:1px solid #342b54;background:#120f21;color:#ede8ff;font:600 10px ui-monospace,monospace";
+    const kfAddBtn = document.createElement("button");
+    kfAddBtn.type = "button";
+    kfAddBtn.textContent = "+ Keyframe Quad";
+    kfAddBtn.style.cssText = "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid rgba(155,92,255,.55);background:rgba(155,92,255,.16);color:#e4d0ff;font:600 9.5px ui-monospace,monospace";
+    const kfNote = document.createElement("span");
+    kfNote.style.cssText = "font-size:9.5px;color:#ff8ba3";
+    const kfChips = document.createElement("div");
+    kfChips.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap";
+    const driftCvs = document.createElement("canvas");
+    driftCvs.style.cssText = "width:100%;height:30px;display:none;border-radius:4px;background:#05040a;border:1px solid #231d3b";
+    kfRow.append(kfLbl, kfInput, kfAddBtn, kfNote);
+    driftBar.append(kfRow, kfChips, driftCvs);
+    root.appendChild(driftBar);
+    for (const el of [kfInput, kfAddBtn]) el.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    function readReanchors() {
+        const raw = String(wReanchor()?.value || "").trim();
+        if (!raw) return [];
+        try {
+            const arr = JSON.parse(raw);
+            return Array.isArray(arr) ? arr.filter((x) => x && typeof x.frame === "number" && Array.isArray(x.corners) && x.corners.length === 4) : [];
+        } catch (_) { return []; }
+    }
+    function writeReanchors(list) {
+        const w = wReanchor();
+        if (!w) return;
+        const sorted = [...list].sort((a, b) => a.frame - b.frame);
+        w.value = sorted.length ? JSON.stringify(sorted) : "";
+        w.callback?.(w.value);
+        node.graph?.setDirtyCanvas?.(true, true);
+        renderDriftUI();
+    }
+    function renderDriftUI() {
+        const list = readReanchors();
+        kfChips.innerHTML = "";
+        for (const item of list) {
+            const chip = document.createElement("span");
+            chip.style.cssText = "display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:3px;border:1px solid #3c2f66;background:#151129;color:#d9ccff;cursor:pointer";
+            chip.title = "Click to load this re-anchor quad onto the canvas";
+            const t = document.createElement("span");
+            t.textContent = `f${item.frame}`;
+            t.onclick = (e) => {
+                e.stopPropagation();
+                corners = item.corners.map((p) => [Number(p[0]) || 0, Number(p[1]) || 0]);
+                kfInput.value = String(item.frame);
+                kfNote.textContent = `Loaded f${item.frame} quad`;
+                render();
+            };
+            const x = document.createElement("button");
+            x.type = "button";
+            x.textContent = "×";
+            x.style.cssText = "border:0;background:transparent;color:#ff8ba3;cursor:pointer;padding:0 2px;font-weight:700";
+            x.onclick = (e) => {
+                e.stopPropagation();
+                writeReanchors(list.filter((k) => k.frame !== item.frame));
+            };
+            chip.append(t, x);
+            kfChips.appendChild(chip);
+        }
+        const dr = sh.drift;
+        if (dr && Array.isArray(dr.drift_est_px) && dr.drift_est_px.length) {
+            driftCvs.style.display = "block";
+            const W = Math.max(180, Math.round(driftCvs.getBoundingClientRect().width || 300));
+            const H = 30;
+            if (driftCvs.width !== W || driftCvs.height !== H) { driftCvs.width = W; driftCvs.height = H; }
+            const dctx = driftCvs.getContext("2d");
+            if (dctx) {
+                dctx.clearRect(0, 0, W, H);
+                const vals = dr.drift_est_px.map((v) => Number(v) || 0);
+                const thr = Number(dr.threshold_px || 6);
+                const peak = Math.max(thr * 1.4, ...vals, 1);
+                const ty = H - 3 - (thr / peak) * (H - 6);
+                dctx.strokeStyle = "rgba(255,190,92,0.5)";
+                dctx.setLineDash([3, 3]);
+                dctx.beginPath(); dctx.moveTo(0, ty); dctx.lineTo(W, ty); dctx.stroke();
+                dctx.setLineDash([]);
+                dctx.beginPath();
+                vals.forEach((v, i) => {
+                    const px = (i / Math.max(1, vals.length - 1)) * W;
+                    const py = H - 3 - (v / peak) * (H - 6);
+                    if (i === 0) dctx.moveTo(px, py); else dctx.lineTo(px, py);
+                });
+                dctx.strokeStyle = "#9b5cff"; dctx.lineWidth = 1.4; dctx.stroke();
+                for (const rf of dr.reanchored || []) {
+                    const px = (Number(rf) / Math.max(1, vals.length - 1)) * W;
+                    dctx.fillStyle = "#c084fc"; dctx.fillRect(px - 1, 0, 2, H);
+                }
+                for (const ff of dr.reanchor_failed_frames || []) {
+                    const px = (Number(ff) / Math.max(1, vals.length - 1)) * W;
+                    dctx.fillStyle = "#ff2a55"; dctx.fillRect(px - 1.5, 0, 3, H);
+                }
+            }
+        } else {
+            driftCvs.style.display = "none";
+        }
+    }
+    kfAddBtn.onclick = (e) => {
+        e.stopPropagation();
+        const f = Math.max(0, Math.round(Number(kfInput.value) || 0));
+        const anchor = Math.round(Number(wAnchorF()?.value ?? 0));
+        if (f === anchor) {
+            kfNote.textContent = `f${f} is anchor_frame (use main quad)`;
+            return;
+        }
+        kfNote.textContent = "";
+        const rounded = (corners || []).map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]);
+        const next = readReanchors().filter((k) => k.frame !== f);
+        next.push({ frame: f, corners: rounded });
+        writeReanchors(next);
+    };
+
     // Called when a run brings a new anchor frame / size (shared state already updated).
     function sync() {
         const sizeChanged = sh.srcW !== srcW || sh.srcH !== srcH;
         srcW = sh.srcW; srcH = sh.srcH; bdImg = sh.bdImg;
         if (sizeChanged) { const raw = io.read(); if (!raw || !String(raw).trim()) resetQuad(); }
         if (sh.statusText) { status.textContent = sh.statusText; status.className = "c2ck-pill on"; }
+        renderDriftUI();
         render();
     }
     function destroy() {
@@ -381,6 +509,7 @@ function buildQuadPanel(node, io) {
     const api = { root, load, render, commit, sync, destroy, focus: () => { try { cvs.focus({ preventScroll: true }); } catch (_) {} } };
     sh.panels.add(api);
     load();
+    renderDriftUI();
     if (sh.statusText) { status.textContent = sh.statusText; status.className = "c2ck-pill on"; }
     return api;
 }
@@ -435,6 +564,12 @@ function installEditor(node) {
                 im.onload = () => { sh.bdImg = im; for (const p of sh.panels) p.sync(); };
                 im.src = b64;
                 sh.statusText = `anchor frame ${out?.mp_anchor?.[0] ?? 0} · ${sh.srcW}×${sh.srcH}`;
+            }
+            const driftPayload = out?.mp_drift?.[0];
+            if (driftPayload && typeof driftPayload === "object") {
+                sh.drift = driftPayload;
+            } else if (typeof driftPayload === "string") {
+                try { sh.drift = JSON.parse(driftPayload); } catch (_) { /* ignore */ }
             }
             for (const p of sh.panels) p.sync();
         } catch (err) {

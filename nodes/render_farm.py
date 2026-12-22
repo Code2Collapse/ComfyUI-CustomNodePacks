@@ -350,6 +350,9 @@ _SUBMIT_LAYOUT = {
     "force_resubmit": {"c2c_section": "Farm"},
     "timeout_minutes": {"c2c_show_if": {"wait_for_completion": [True]}},
     "dependency_check": {"c2c_section": "Farm"},
+    "sla_minutes": {"c2c_section": "Farm"},
+    "telemetry_jsonl": {"c2c_section": "Farm"},
+    "failure_webhook_id": {"c2c_section": "Farm"},
 }
 
 
@@ -396,30 +399,82 @@ class C2C_Submit:
                                "not know and required inputs the workflow leaves out. off: no check (manifest only). "
                                "report: results in manifest_json, submit anyway. block: stop before anything is "
                                "uploaded or spooled when something is missing."}),
+                # L9.450 #16, appended: 0 / empty = the behaviour of every saved workflow
+                "sla_minutes": ("INT", {
+                    "default": 0, "min": 0, "max": 10080,
+                    "tooltip": "Per-job SLA. 0 = off. A job this node spooled that is still not finished this many "
+                               "minutes after submission is cancelled on the farm and reported as an SLA breach "
+                               "(works with wait_for_completion off too). A reused job is never cancelled from "
+                               "here. timeout_minutes only stops waiting; this stops the job."}),
+                "telemetry_jsonl": ("STRING", {
+                    "default": "",
+                    "tooltip": "File name ending in .jsonl inside output/c2c_farm_telemetry/. Empty = off. One JSON "
+                               "line per finished job: status, error, durations, backend execution time, per-node "
+                               "times (client-observed, needs websocket-client), SLA result and sampled backend "
+                               "VRAM peak. Never the workflow, URLs or secrets."}),
+                "failure_webhook_id": ("STRING", {
+                    "default": "",
+                    "tooltip": "Id of an outbound webhook added in the C2C webhook settings. Empty = off. On a "
+                               "failed job or an SLA breach the telemetry record is POSTed there as event "
+                               "'farm_job_failed' (signed when the endpoint has a secret). The URL and secret stay "
+                               "in the webhook settings, never in the workflow."}),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }, _SUBMIT_LAYOUT)
 
-    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
-    RETURN_NAMES = ("job_id", "result_paths", "info", "manifest_json")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("job_id", "result_paths", "info", "manifest_json", "telemetry_json")
     OUTPUT_TOOLTIPS = ("The farm job id (look it up in the C2C Farm dashboard or Job History).",
                        "Local paths of the fetched outputs, one per line (empty when not waiting).",
                        "Backend, profile, status and results as JSON.",
                        "What the workflow needs (node classes, model files) and, with dependency_check on, what the "
-                       "backend lacks, as JSON.")
+                       "backend lacks, as JSON.",
+                       "The job's telemetry record as JSON when sla_minutes / telemetry_jsonl / failure_webhook_id "
+                       "is set and the node waited for the job; empty otherwise.")
     FUNCTION = "submit"
     CATEGORY = "MEC/RenderFarm"
     DESCRIPTION = "Dispatch a full workflow JSON to a remote ComfyUI render-farm backend."
 
     def submit(self, prompt_json, backend, compute_profile, priority, project_name,
                wait_for_completion, timeout_minutes, unique_id=None, force_resubmit=False,
-               dependency_check="off"):
+               dependency_check="off", sla_minutes=0, telemetry_jsonl="", failure_webhook_id=""):
         if dependency_check not in DEPENDENCY_CHECKS:
             raise ValueError(f"C2C Farm: dependency_check must be one of {DEPENDENCY_CHECKS}, got "
                              f"{dependency_check!r}")
+        self._watch = self._watch_options(sla_minutes, telemetry_jsonl, failure_webhook_id)
+        self._monitor = None
         res = self._submit(prompt_json, backend, compute_profile, priority, project_name, wait_for_completion,
                            timeout_minutes, unique_id, force_resubmit, dependency_check)
-        return tuple(res[:3]) + (json.dumps(self._manifest, indent=2, default=str),)
+        mon = self._monitor
+        tel = ""
+        if mon is not None and mon.finished.is_set() and mon.result is not None:
+            tel = json.dumps({**mon.result, "webhook_status": mon.webhook_status}, indent=2, default=str)
+        return tuple(res[:3]) + (json.dumps(self._manifest, indent=2, default=str), tel)
+
+    @staticmethod
+    def _watch_options(sla_minutes, telemetry_jsonl, failure_webhook_id):
+        """L9.450 #16: validate the SLA / telemetry / webhook inputs BEFORE anything is spooled. None = all off."""
+        try:
+            sla = int(sla_minutes or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"C2C Farm: sla_minutes must be a whole number of minutes, got {sla_minutes!r}")
+        if sla < 0:
+            raise ValueError(f"C2C Farm: sla_minutes must be 0 (off) or more, got {sla}")
+        tj, wh = (telemetry_jsonl or "").strip(), (failure_webhook_id or "").strip()
+        if not (sla or tj or wh):
+            return None
+        from ..renderfarm.logging import telemetry as T
+        return {"sla_minutes": sla, "jsonl_path": T.resolve_jsonl_path(tj) if tj else None,
+                "webhook_id": T.check_webhook_id(wh) if wh else None}
+
+    def _start_monitor(self, job, qm):
+        from ..renderfarm.backends import get_adapter
+        from ..renderfarm.logging import telemetry as T
+        w = self._watch
+        self._monitor = T.JobMonitor(job, adapter_fn=get_adapter, cancel_fn=qm.cancel,
+                                     sla_minutes=w["sla_minutes"], jsonl_path=w["jsonl_path"],
+                                     webhook_id=w["webhook_id"], audit=getattr(qm, "_audit", None)).start()
+        return self._monitor
 
     def _submit(self, prompt_json, backend, compute_profile, priority, project_name,
                 wait_for_completion, timeout_minutes, unique_id, force_resubmit, dependency_check):
@@ -459,6 +514,9 @@ class C2C_Submit:
             job = reused
             if dependency_check != "off":
                 self._manifest["note"] = "reused job: not checked again"
+            if self._watch is not None:
+                self._manifest["telemetry_note"] = ("reused job: SLA, telemetry and failure webhook belong to the "
+                                                    "submission that spooled it")
             info = {"job_id": job.job_id, "backend": backend, "user": user["name"],
                     "compute_profile": compute_profile, "priority": int(priority), "uploaded_media": 0,
                     "reused": True}
@@ -494,6 +552,8 @@ class C2C_Submit:
                   project_name=project_name, priority=int(priority),
                   compute_profile=compute_profile, fingerprint=fp)
         qm.submit(job)
+        if self._watch is not None:
+            self._start_monitor(job, qm)
         info = {"job_id": job.job_id, "backend": backend, "user": user["name"],
                 "compute_profile": compute_profile, "priority": int(priority),
                 "uploaded_media": len(uploads)}
@@ -501,10 +561,10 @@ class C2C_Submit:
         if not wait_for_completion:
             _progress_event(unique_id, 1.0, f"spooled {job.job_id}")
             return (job.job_id, "", json.dumps({**info, "status": "spooled"}, indent=2))
-        return self._wait(job, info, backend, timeout_minutes, unique_id, cancel=qm.cancel)
+        return self._wait(job, info, backend, timeout_minutes, unique_id, cancel=qm.cancel, monitor=self._monitor)
 
     @staticmethod
-    def _wait(job, info, backend, timeout_minutes, unique_id, cancel=None):
+    def _wait(job, info, backend, timeout_minutes, unique_id, cancel=None, monitor=None):
         deadline = time.time() + timeout_minutes * 60
         while not job.done.wait(timeout=2.0):
             if _cancel_requested():
@@ -524,6 +584,8 @@ class C2C_Submit:
                     f"dashboard or re-fetch with C2C_JobHistory.")
             pct = 0.15 + 0.8 * float(job.progress or 0.0)
             _progress_event(unique_id, pct, f"{job.status} on {backend}")
+        if monitor is not None:
+            monitor.finished.wait(timeout=45)    # L9.450 #16: SLA text, JSONL line and webhook land before we report
         if job.status != "complete":
             raise RuntimeError(f"C2C Farm: job {job.job_id} {job.status}: {job.error}")
         _progress_event(unique_id, 1.0, "complete")
@@ -630,20 +692,31 @@ class C2C_JobHistory:
                                "then lists the configuration differences (backend, profile, priority, project, "
                                "user), status, duration delta / ratio, output counts and - when both jobs ran in "
                                "this session - the workflow differences node by node."}),
+            # L9.450 #16, appended: empty = the behaviour of every saved workflow
+            "telemetry_jsonl": ("STRING", {"default": "", "tooltip": "A telemetry file written by C2C Farm Submit "
+                                "(name inside output/c2c_farm_telemetry/). Its last `limit` records, filtered by "
+                                "user / project, are summarised in telemetry_report: jobs per status, SLA breaches, "
+                                "duration p50 / p95 / max, sampled VRAM peak and the slowest node types. Empty = off."}),
+            "export_jsonl": ("STRING", {"default": "", "tooltip": "Write the jobs listed in jobs_table (same limit "
+                             "and filters) from the audit log as JSON lines to this file inside "
+                             "output/c2c_farm_telemetry/ (overwritten). Empty = off."}),
         }}
 
-    RETURN_TYPES = ("STRING", "STRING", "STRING")
-    RETURN_NAMES = ("stats_json", "jobs_table", "job_report")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("stats_json", "jobs_table", "job_report", "telemetry_report")
     OUTPUT_TOOLTIPS = ("Job counts per user and per status plus total / average duration, over ALL jobs (the filters do not apply), as JSON.",
                        "The most recent jobs (up to limit) as a text table.",
                        "job_id set: the job's execution trace; with compare_job_id: the comparison of the two "
-                       "jobs, as JSON. Empty when off.")
+                       "jobs, as JSON. Empty when off.",
+                       "telemetry_jsonl / export_jsonl set: the telemetry summary and the export result, as JSON. "
+                       "Empty when both are off.")
     FUNCTION = "history"
     CATEGORY = "MEC/RenderFarm"
     DESCRIPTION = "Render-farm audit log: per-user/status stats + recent jobs table."
 
     @classmethod
-    def IS_CHANGED(cls, limit, user_filter, project_filter, job_id="", compare_job_id="", **_kw):
+    def IS_CHANGED(cls, limit, user_filter, project_filter, job_id="", compare_job_id="", telemetry_jsonl="",
+                   export_jsonl="", **_kw):
         # Re-run only when the audit DB actually changed on disk.
         import os
         from ..renderfarm.logging.audit_db import DB_PATH
@@ -651,12 +724,23 @@ class C2C_JobHistory:
             m = os.path.getmtime(DB_PATH)
         except OSError:
             m = 0
+        tj, ej = (telemetry_jsonl or "").strip(), (export_jsonl or "").strip()
+        if tj or ej:                                              # L9.450 #16: only when the new inputs are set
+            tm = 0
+            if tj:
+                try:
+                    from ..renderfarm.logging import telemetry as T
+                    tm = os.path.getmtime(T.resolve_jsonl_path(tj))
+                except Exception:  # noqa: BLE001 - the error is raised by history() itself
+                    tm = -1
+            return f"{m}|{job_id}|{compare_job_id}|{int(time.time() // 5)}|{tj}|{tm}|{ej}"
         if not (job_id or compare_job_id):
             return m                                              # the saved-workflow fingerprint, unchanged
         live = int(time.time() // 5)                              # a live job's in-memory state changes too
         return f"{m}|{job_id}|{compare_job_id}|{live}"
 
-    def history(self, limit, user_filter, project_filter, job_id="", compare_job_id=""):
+    def history(self, limit, user_filter, project_filter, job_id="", compare_job_id="", telemetry_jsonl="",
+                export_jsonl=""):
         from ..renderfarm.logging.audit_db import get_audit_db
         db = get_audit_db()
         rows = db.query(user=user_filter or None, project=project_filter or None,
@@ -676,7 +760,22 @@ class C2C_JobHistory:
             report = json.dumps(_job_compare(db.path, jid, cid), indent=2, default=str)
         elif jid:
             report = json.dumps(_job_trace(db.path, jid), indent=2, default=str)
-        return (json.dumps(db.stats(), indent=2), "\n".join(lines), report)
+        tel = ""
+        tj, ej = (telemetry_jsonl or "").strip(), (export_jsonl or "").strip()
+        if tj or ej:                                              # L9.450 #16
+            from ..renderfarm.logging import telemetry as T
+            out = {}
+            if tj:
+                recs, bad = T.read_jsonl(T.resolve_jsonl_path(tj))
+                out["telemetry"] = {"file": tj, **T.summarise(recs, user=user_filter or "",
+                                                              project=project_filter or "", limit=int(limit),
+                                                              bad_lines=bad)}
+            if ej:
+                path = T.resolve_jsonl_path(ej, what="export_jsonl")
+                n = T.write_jsonl(path, [{"schema": "c2c.farm.audit/1", **r} for r in rows])
+                out["export"] = {"file": ej, "rows": n}
+            tel = json.dumps(out, indent=2, default=str)
+        return (json.dumps(db.stats(), indent=2), "\n".join(lines), report, tel)
 
 
 NODE_CLASS_MAPPINGS = {
