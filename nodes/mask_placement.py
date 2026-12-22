@@ -1586,6 +1586,8 @@ class MaskPlacementMEC:
                 }
         except Exception as exc:  # noqa: BLE001 — preview is best-effort
             log.debug("editor preview skipped: %s", exc)
+        if drift_info is not None:                    # Neon drift strip (js/mask_placement_editor.js reads mp_drift[0])
+            ui_payload["mp_drift"] = [drift_info]
 
         return {
             "ui": ui_payload,
