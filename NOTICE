@@ -38,31 +38,54 @@ You are NOT permitted to:
 THIRD-PARTY COMPONENTS
 ============================================================================
 
-See THIRD_PARTY_LICENSES/ (if present) for the licenses of any third-party
-components bundled or referenced by this project.
+See THIRD_PARTY_LICENSES/ for the licence texts of third-party components
+bundled with this project, and CREDITS.md for the full credit list.
 
-Vendored third-party packages (under third_party/):
+Third-party sources ported or referenced by this pack (the reference clones
+live in a git-ignored third_party/ folder of the development checkout and are
+NOT shipped; only the ported code listed below is part of this pack):
 
   * ComfyUI-WanVideoWrapper
       Author:   Kijai
       Source:   https://github.com/kijai/ComfyUI-WanVideoWrapper
       License:  Apache-2.0
-      Usage:    Optional Kijai-backend integration for the Wan Director
-                (nodes/wan_director/director_node.py, when backend="kijai").
+      Usage:    No longer shipped here: the Wan Director and its Kijai backend
+                moved to ComfyUI-WanNodeExperiments. Prompt Relay's Kijai
+                backend (nodes/prompt_relay/) calls an installed wrapper at
+                run time; see nodes/prompt_relay/NOTICE.md.
 
-  * WhatDreamsCost-ComfyUI (LTX Director — behavioural inspiration only)
+  * WhatDreamsCost-ComfyUI (LTX Director)
       Source:   https://github.com/WhatDreamsCost/WhatDreamsCost-ComfyUI
       License:  GPL-3.0 (GitHub, re-checked 2026-11-07; the old link WhatDreamsCost/ComfyUI no longer exists).
-      Usage:    Our `js/wan_director_timeline.js` is a CLEAN-ROOM
-                reimplementation. No source code from the upstream file
-                `js/ltx_director.js` was copied, ported, or transformed
-                into our file. Only the *timeline_data JSON schema* and
-                publicly observable interaction behaviour were used as a
-                reference so a user's saved LTX-Director timeline can be
-                round-tripped through ours. The file is original work
-                authored under Apache-2.0. If you believe any portion is
-                substantially similar to GPL-3 source, please open an
-                issue and we will reauthor the affected section.
+      Usage:    No longer shipped here: js/wan_director_timeline.js moved to
+                ComfyUI-WanNodeExperiments with the Wan Director. The only
+                Wan Director file left in this pack, js/lazy/wan_director_ui.mjs,
+                is the C2C layout helper (height cap, widget visibility).
+
+  * ComfyUI-4K-Video-Save-Load (video decode / save helpers)
+      Author:   Matthew Hallett (HallettVisual)
+      Source:   https://github.com/HallettVisual/ComfyUI-4K-Video-Save-Load (commit 7ae9ab9)
+      License:  MIT, Copyright (c) 2026 Matthew Hallett
+                (THIRD_PARTY_LICENSES/ComfyUI-4K-Video-Save-Load-LICENSE.txt)
+      Usage:    nodes/c2c_video/fast_decode.py, nodes_load.py, save_ffmpeg.py,
+                stream_decode.py (ffmpeg lookup, accelerated read, NV12->RGB,
+                size rounding, exact rate, metadata file, latent decode) and
+                ideas in js/_c2c_loader_hints.js. Each function carries a
+                "PORTED FROM:" header.
+
+  * ComfyUI-Video-Stabilizer (nodes/video_stabilizer/)
+      Author:   nomadoor and contributors
+      Source:   https://github.com/nomadoor/ComfyUI-Video-Stabilizer
+      License:  MIT, Copyright (c) 2025 ComfyUI Video Stabilizer Contributors
+                (THIRD_PARTY_LICENSES/ComfyUI-Video-Stabilizer-LICENSE.txt)
+      Usage:    motion_meta.py, stabilizer_utils.py, video_stabilizer_classic.py
+                and video_stabilizer_flow.py.
+
+  * QR Code generator library (nodes/_vendor/qrcodegen.py)
+      Author:   Project Nayuki
+      Source:   https://github.com/nayuki/QR-Code-generator (python/qrcodegen.py)
+      License:  MIT (THIRD_PARTY_LICENSES/qrcodegen-Nayuki-MIT.txt)
+      Usage:    vendored unchanged.
 
   * ComfyUI_LayerStyle (layer effects port)
       Author:   chflame163
@@ -238,7 +261,10 @@ Vendored third-party packages (under third_party/):
 
   * ComfyUI-NKD-Basic-Tools widget-order guard (js/_c2c_widget_guard.js, L9.410)
       Source:   ComfyUI-NKD-Basic-Tools src/schemaGuard.ts (re-apply a saved name->value map at configure)
-      License:  MIT (per its README); idea re-implemented with an own key, serialize:false filter and size cap.
+      Revision: upstream commit 613fd3c, licensed MIT at that revision (LICENSE "MIT License"); the source
+                file src/schemaGuard.ts is unchanged since f4cc06d (2026-08-19). Upstream relicensed to GPL-3.0
+                later (77422e4, 2026-10-29); nothing from after that change is used.
+      License:  MIT; idea re-implemented with an own key, serialize:false filter and size cap.
 
   * ComfyUI-AusBoss widget card, scrub input and help badge (js/c2c_ui/widget_card_core.js, widget_card.js,
     scrub_input.js, help_card.js; L9.426 Phase 0.2, copied with js/c2c_ui/ into every C2C pack)

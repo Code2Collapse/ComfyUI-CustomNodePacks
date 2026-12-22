@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle (MIT)
 # The eight layer effects, ported from ComfyUI_LayerStyle by chflame163
 # (MIT, https://github.com/chflame163/ComfyUI_LayerStyle): drop_shadow*,
 # inner_shadow*, outer_glow*, inner_glow*, stroke*, color_overlay*,

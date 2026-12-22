@@ -2,6 +2,12 @@
 
 All notable changes to ComfyUI-CustomNodePacks are documented here.
 
+> **This file is not complete after 2026-12-11.** Later changes are in the dated **"Recent changes"** notes at the top of
+> [README.md](README.md), and every release is listed on the GitHub
+> [tags page](https://github.com/Code2Collapse/ComfyUI-CustomNodePacks/tags) and
+> [releases page](https://github.com/Code2Collapse/ComfyUI-CustomNodePacks/releases). Version numbers come from the
+> repository's Version Bump workflow.
+
 ## Unreleased
 
 - **Face Landmarks: a card that explains itself** (L9.506). After a run the node shows the face with its lines, in how
