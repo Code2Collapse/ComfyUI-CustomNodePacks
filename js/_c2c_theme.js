@@ -43,7 +43,7 @@ const app = window.comfyAPI?.app?.app;
 // them for every pack when it is installed).
 const _C2C_THEME_URL = String(import.meta?.url || "").toLowerCase();
 if (_C2C_THEME_URL.includes("customnodepacks")) {
-    import("./lib/c2c_native_offsets.mjs").catch((e) => console.warn("[C2C theme] native offsets not loaded:", e));
+    import("./lazy/c2c_native_offsets.mjs").catch((e) => console.warn("[C2C theme] native offsets not loaded:", e));
     import("./c2c_omnibar.js").catch((e) => console.warn("[C2C theme] OmniBar not loaded:", e));
 }
 import { reportFailure as __c2cReport } from "./_c2c_report.js";

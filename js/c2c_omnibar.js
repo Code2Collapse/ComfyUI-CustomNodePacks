@@ -43,7 +43,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { startNativeOffsets, refreshNativeOffsets } from "./lib/c2c_native_offsets.mjs";
+import { startNativeOffsets, refreshNativeOffsets } from "./lazy/c2c_native_offsets.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.

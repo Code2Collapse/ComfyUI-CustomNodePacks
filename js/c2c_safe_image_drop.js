@@ -6,7 +6,7 @@ import {
     assessWorkflowMetadata,
     loadImageOnly,
     toast,
-} from "./lib/c2c_png_metadata.mjs";
+} from "./lazy/c2c_png_metadata.mjs";
 
 const SETTING_MODE = "c2c.safeDrop.mode";
 const SETTING_ENABLED = "c2c.safeDrop.enabled";

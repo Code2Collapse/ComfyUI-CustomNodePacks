@@ -23,11 +23,11 @@ import {
 import {
     OPTIONS, SNAP_MODES, BYPASS_KEYS, GUIDE_COLORS, RANGES, defaults, clean,
     snapActive, linesActive, dragActive as dragWorkActive, bypassHeld, stateText, CORE_GUIDES, coreGuidesOn,
-} from "./lib/c2c_align_config.mjs";
-import { openAlignCard, refreshAlignCard } from "./lib/c2c_align_card.mjs";
+} from "./lazy/c2c_align_config.mjs";
+import { openAlignCard, refreshAlignCard } from "./lazy/c2c_align_card.mjs";
 import { C2COmniBar } from "./c2c_omnibar.js";
 import { C } from "./_c2c_theme.js";
-import { toast } from "./lib/c2c_ui_kit.mjs";
+import { toast } from "./lazy/c2c_ui_kit.mjs";
 
 const CMD = {
     SMART: "C2C.Align.Smart",

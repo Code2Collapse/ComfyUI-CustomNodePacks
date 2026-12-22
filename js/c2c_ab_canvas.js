@@ -29,8 +29,8 @@
 import { app } from "../../scripts/app.js";
 import { LITE } from "./_c2c_lite.js";
 import { api } from "../../scripts/api.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
 import { C } from './_c2c_theme.js';
 
 // ─────────────────────────────────────────────────────────────────────────────

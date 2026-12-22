@@ -21,9 +21,9 @@ import { app } from "../../scripts/app.js";
 import { downloadText } from "./c2c_ui/components.js";
 import { linksOf } from "./_subgraph_walk.js";
 import { api } from "../../scripts/api.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
-import { c2cPrompt, c2cConfirm, c2cAlert } from "./lib/c2c_dialog.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
+import { c2cPrompt, c2cConfirm, c2cAlert } from "./lazy/c2c_dialog.mjs";
 import { legacyCanvasMenu } from "./_c2c_compat.js";
 
 const USERDATA_DIR  = "c2c/group_presets";

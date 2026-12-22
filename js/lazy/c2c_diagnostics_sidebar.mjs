@@ -14,7 +14,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { reportFailure as __c2cReport } from "../_c2c_report.js";
-import { c2cConfirm } from "../lib/c2c_dialog.mjs";
+import { c2cConfirm } from "../lazy/c2c_dialog.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.

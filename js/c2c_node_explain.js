@@ -16,7 +16,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";  // kept for future use
-import { capabilityFor, nodeColorCss, nodeHue } from "./lib/c2c_node_taxonomy.mjs";
+import { capabilityFor, nodeColorCss, nodeHue } from "./lazy/c2c_node_taxonomy.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.

@@ -36,7 +36,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { c2cConfirm } from "./lib/c2c_dialog.mjs";
+import { c2cConfirm } from "./lazy/c2c_dialog.mjs";
 import { legacyNodeMenu } from "./_c2c_compat.js";
 
 const STYLE_ID  = "mec-batch-style";

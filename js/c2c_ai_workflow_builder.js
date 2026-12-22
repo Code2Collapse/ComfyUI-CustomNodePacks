@@ -1,7 +1,7 @@
 /** L9.526 lazy stub — loads js/lib/c2c_ai_workflow_builder.mjs on first command/hotkey open. */
 import { app } from "../../scripts/app.js";
 
-const openBuilderDialog = (...a) => import("./lib/c2c_ai_workflow_builder.mjs").then((m) => m.openBuilderDialog(...a));
+const openBuilderDialog = (...a) => import("./lazy/c2c_ai_workflow_builder.mjs").then((m) => m.openBuilderDialog(...a));
 
 app.registerExtension({
     name: "C2C.AIWorkflowBuilder",

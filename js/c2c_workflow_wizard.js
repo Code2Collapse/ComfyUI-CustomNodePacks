@@ -28,9 +28,9 @@ import { app } from "../../scripts/app.js";
 import { forAllNodes } from "./_subgraph_walk.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { getRuntime } from "./_c2c_runtime.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
-import { c2cConfirm, c2cAlert } from "./lib/c2c_dialog.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
+import { c2cConfirm, c2cAlert } from "./lazy/c2c_dialog.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.

@@ -12,11 +12,11 @@
  */
 import { app } from "../../scripts/app.js";
 import { findNodeAnywhere, revealNode } from "./_subgraph_walk.js";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
-import { buildPanel, esc, C } from "./lib/c2c_window.mjs";
-import { getPrompt } from "./lib/c2c_prompts.mjs";
-import { openFixFlow, applyPlanned, doctorRequestBody } from "./lib/c2c_doctor_fix_flow.mjs";
-import { planFix } from "./lib/c2c_doctor_fix.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
+import { buildPanel, esc, C } from "./lazy/c2c_window.mjs";
+import { getPrompt } from "./lazy/c2c_prompts.mjs";
+import { openFixFlow, applyPlanned, doctorRequestBody } from "./lazy/c2c_doctor_fix_flow.mjs";
+import { planFix } from "./lazy/c2c_doctor_fix.mjs";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 const BTN_ID = "c2c-doctor-btn";

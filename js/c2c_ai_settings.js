@@ -6,7 +6,7 @@
  * synchronously at boot; the wizard and settings UI live in js/lazy/c2c_ai_settings.mjs.
  */
 import { app } from "../../scripts/app.js";
-import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
+import { mountOmniTool } from "./lazy/c2c_omni_tool.mjs";
 import { lazyModule } from "./_c2c_lazy.js";
 
 const SETTING_FIRSTRUN = "c2c.ai.firstRunCompleted";

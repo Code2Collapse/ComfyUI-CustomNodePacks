@@ -5,7 +5,7 @@
  */
 
 import { ensureStyles } from "./theme.js";
-import { wolfMark } from "../lib/c2c_ui_wolf.mjs";
+import { wolfMark } from "../lazy/c2c_ui_wolf.mjs";
 import { button } from "./components.js";
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';

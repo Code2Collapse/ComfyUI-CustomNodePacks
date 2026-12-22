@@ -2,7 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { legacyCanvasMenu } from "./_c2c_compat.js";
 import { getRuntime } from "./_c2c_runtime.js";
-import { asOneUndoStep } from "./lib/c2c_undo_scope.mjs";
+import { asOneUndoStep } from "./lazy/c2c_undo_scope.mjs";
 import { setHidden } from "./_widget_visibility.js";
 import { flattenSelection, isSubgraphNode, isVirtualNode, linkById } from "./_vault_flatten.js";
 // V1 (owner 2026-11-20): every Vault dialog is drawn by the shared Vault design system

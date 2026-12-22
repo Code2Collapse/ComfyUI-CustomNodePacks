@@ -21,11 +21,11 @@
  *   F                   fit view
  */
 import { app } from "../../scripts/app.js";
-import { installModeGated } from "./lib/mode_gate.mjs";
+import { installModeGated } from "./lazy/mode_gate.mjs";
 import { findWidget, IME, imeMode, isIME } from "./_ime_names.js";
 import { C, bg3, border, peach } from "./_c2c_theme.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
-import { drawEditorEmptyState } from "./lib/editor_empty_state.mjs";
+import { drawEditorEmptyState } from "./lazy/editor_empty_state.mjs";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 
 // Targets both the unified SplineMaskMEC (mode=edit) node and any
@@ -34,7 +34,7 @@ import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import {
     ROTO_NODES, rotoToShapes, shapesToRoto, keyframesAgree,
 } from "./_roto_format.js";
-import { claimUndo } from "./lib/c2c_undo_scope.mjs";
+import { claimUndo } from "./lazy/c2c_undo_scope.mjs";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // VectorRotoMEC joins this editor rather than getting its own.

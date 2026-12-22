@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────
 import { app } from "../../scripts/app.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
-import { installModeGated } from "./lib/mode_gate.mjs";
+import { installModeGated } from "./lazy/mode_gate.mjs";
 import { findWidget, IME } from "./_ime_names.js";
 import {
     mountPanel,

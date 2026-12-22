@@ -19,7 +19,7 @@
 // =====================================================================
 
 import { app } from "/scripts/app.js";
-import { installModeGated } from "./lib/mode_gate.mjs";
+import { installModeGated } from "./lazy/mode_gate.mjs";
 
 // Targets unified SplineMaskMEC (mode=flow_path) and any legacy
 // SplinePathFlowMaskMEC nodes on saved graphs.

@@ -25,14 +25,14 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { findUpstreamFramesAsync } from "./lib/frame_finder.mjs";
-import { installModeGated } from "./lib/mode_gate.mjs";
+import { findUpstreamFramesAsync } from "./lazy/frame_finder.mjs";
+import { installModeGated } from "./lazy/mode_gate.mjs";
 import { findWidget } from "./_ime_names.js";
 import { C, bg3, border, peach } from "./_c2c_theme.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
-import { c2cConfirm } from "./lib/c2c_dialog.mjs";
-import { drawEditorEmptyState } from "./lib/editor_empty_state.mjs";
-import { claimUndo } from "./lib/c2c_undo_scope.mjs";
+import { c2cConfirm } from "./lazy/c2c_dialog.mjs";
+import { drawEditorEmptyState } from "./lazy/editor_empty_state.mjs";
+import { claimUndo } from "./lazy/c2c_undo_scope.mjs";
 import { SnapshotHistory } from "./c2c_ui/history_core.js";
 
 // Targets unified SplineMaskMEC (mode=track) and any legacy

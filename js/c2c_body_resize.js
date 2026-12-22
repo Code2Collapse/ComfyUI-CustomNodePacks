@@ -30,7 +30,7 @@ function install(node) {
 }
 
 registerWindowEditor(TYPE, async (node) => {
-    const { openBodyResizeWindow } = await import("./lib/body_resize_window.mjs");
+    const { openBodyResizeWindow } = await import("./lazy/body_resize_window.mjs");
     return openBodyResizeWindow(node, {
     editText: String(wOf(node, "edit_json")?.value || ""),
     scale: Number(wOf(node, "scale")?.value ?? 1),

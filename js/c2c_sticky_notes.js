@@ -12,7 +12,7 @@
 
 import { app } from "../../scripts/app.js";
 import { C } from './_c2c_theme.js';
-import { c2cPrompt } from "./lib/c2c_dialog.mjs";
+import { c2cPrompt } from "./lazy/c2c_dialog.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 import { currentGraph } from "./_subgraph_walk.js";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite

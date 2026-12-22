@@ -1,5 +1,5 @@
 /** L9.526 lazy stub — loads js/lib/video_mask_editor.mjs on first VideoMaskEditorMEC node. */
-import { registerLazyNodeExtension } from "./lib/_lazy_node.mjs";
+import { registerLazyNodeExtension } from "./lazy/_lazy_node.mjs";
 registerLazyNodeExtension({
     name: "MEC.VideoMaskEditor",
     settings: [
@@ -15,5 +15,5 @@ registerLazyNodeExtension({
           attrs: { min: 1, max: 60, step: 1 }, tooltip: "Frames per second when the editor plays the clip." },
     ],
     match: (d) => d?.name === "VideoMaskEditorMEC",
-    load: () => import("./lib/video_mask_editor.mjs"),
+    load: () => import("./lazy/video_mask_editor.mjs"),
 });

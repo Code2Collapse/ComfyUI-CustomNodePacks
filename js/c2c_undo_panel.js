@@ -4,9 +4,9 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
-import { c2cPrompt, c2cAlert } from "./lib/c2c_dialog.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
+import { c2cPrompt, c2cAlert } from "./lazy/c2c_dialog.mjs";
 
 const BTN_ID   = "mec-undo-btn";
 const PANEL_ID = "mec-undo-panel";

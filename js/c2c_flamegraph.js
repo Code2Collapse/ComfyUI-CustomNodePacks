@@ -21,8 +21,8 @@ import { app } from "../../scripts/app.js";
 import { findNodeAnywhere } from "./_subgraph_walk.js";
 import { LITE } from "./_c2c_lite.js";
 import { api } from "../../scripts/api.js";
-import { buildPanel } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
+import { buildPanel } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 const STYLE_ID = "mec-flamegraph-style";

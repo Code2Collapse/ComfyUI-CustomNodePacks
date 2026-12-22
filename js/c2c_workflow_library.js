@@ -2,7 +2,7 @@
 import { app } from "../../scripts/app.js";
 
 let _modP = null;
-const _load = () => (_modP || (_modP = import("./lib/c2c_workflow_library.mjs")));
+const _load = () => (_modP || (_modP = import("./lazy/c2c_workflow_library.mjs")));
 const _open = (...a) => _load().then((m) => m.open(...a));
 const _close = (...a) => (_modP ? _modP.then((m) => m.close(...a)) : undefined);
 

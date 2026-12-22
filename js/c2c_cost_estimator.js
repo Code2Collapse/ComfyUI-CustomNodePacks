@@ -22,8 +22,8 @@ import { app } from "../../scripts/app.js";
 import { findNodeAnywhere } from "./_subgraph_walk.js";
 import { LITE } from "./_c2c_lite.js";
 import { api } from "../../scripts/api.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
 import { getRuntime } from "./_c2c_runtime.js";
 
 const BTN_ID    = "mec-cost-btn";

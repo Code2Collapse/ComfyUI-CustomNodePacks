@@ -17,11 +17,11 @@
 import { app } from "../../scripts/app.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { forAllNodes } from "./_subgraph_walk.js";
-import { streamAI } from "./lib/c2c_ai_client.mjs";
-import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
+import { streamAI } from "./lazy/c2c_ai_client.mjs";
+import { mountOmniTool } from "./lazy/c2c_omni_tool.mjs";
 // L9.395: the prompt logic lives in the shared c2c_ui library (same code); the boxes get Ctrl+Up / Ctrl+Down weights
 import { dedupeTags as _dedupe, splitPositiveNegative, tagList as _tagList } from "./c2c_ui/prompt_core.js";
-import { attachPromptKeys } from "./lib/c2c_ui_prompt.mjs";
+import { attachPromptKeys } from "./lazy/c2c_ui_prompt.mjs";
 
 const TAB_ID = "c2c.prompt";
 

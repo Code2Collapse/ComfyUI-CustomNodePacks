@@ -4,7 +4,7 @@
  * Persists via ComfyUI settings API.
  */
 import { app } from "../../scripts/app.js";
-import { attachWindowChrome } from "./lib/c2c_window.mjs";
+import { attachWindowChrome } from "./lazy/c2c_window.mjs";
 
 const SETTING_PREFIX = "c2c.keymap.";
 

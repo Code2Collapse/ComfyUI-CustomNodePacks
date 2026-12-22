@@ -15,7 +15,7 @@
 
 import { app } from "../../scripts/app.js";
 import { forAllNodes } from "./_subgraph_walk.js";
-import { mountOmniTool } from "./lib/c2c_omni_tool.mjs";
+import { mountOmniTool } from "./lazy/c2c_omni_tool.mjs";
 
 // ── Rule table ───────────────────────────────────────────────────────────────
 // Each rule: { test(name) -> bool, label, sampler, scheduler, cfg, steps, note }.
