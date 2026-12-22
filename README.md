@@ -386,7 +386,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **142 nodes** (127 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 
@@ -400,11 +400,27 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | Audio Reverser | [`AudioReverserMEC`](NODE_REFERENCE.md#audioreversermec) | Reverses the audio waveform (torch.flip on the sample dim), preserving sample rate and channels. |
 
+### 🐺 C2C/🧰 Core/Color
+
+| Node | id | What it does |
+|---|---|---|
+| 3D LUT Pro (Olm/C2C) | [`OlmLUTProC2C`](NODE_REFERENCE.md#olmlutproc2c) |  |
+| Curve Editor Pro (Olm/C2C) | [`OlmCurveEditorC2C`](NODE_REFERENCE.md#olmcurveeditorc2c) |  |
+| Image Adjust Pro (Olm/C2C) | [`OlmImageAdjustC2C`](NODE_REFERENCE.md#olmimageadjustc2c) |  |
+| Scopes & Histogram Pro (Olm/C2C) | [`OlmHistogramScopeC2C`](NODE_REFERENCE.md#olmhistogramscopec2c) |  |
+
 ### 🐺 C2C/🧰 Core/Color Science
 
 | Node | id | What it does |
 |---|---|---|
 | VAE Decode (C2C) | [`C2CVAEQualityDecode`](NODE_REFERENCE.md#c2cvaequalitydecode) | VAE decode with optional fp32 (<=0.17 dB measured gain), spatial-only tiling for Wan video, optional unclamped output for HDR chains, optional ACES tone mapping, and an optional clean step that measures and corrects colour cast, oversaturation and decode speckle (also for an already-decoded image). |
+
+### 🐺 C2C/🧰 Core/Compositing
+
+| Node | id | What it does |
+|---|---|---|
+| Alpha Despill & Edge Extend Pro (C2C) | [`AlphaDespillEdgeProC2C`](NODE_REFERENCE.md#alphadespilledgeproc2c) |  |
+| VFX Merge / Blend Pro (Nuke/NKD/C2C) | [`VFXMergeProC2C`](NODE_REFERENCE.md#vfxmergeproc2c) |  |
 
 ### 🐺 C2C/🧰 Core/Control
 
@@ -425,6 +441,8 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | C2C GPU Inventory | [`C2CGPUInventory`](NODE_REFERENCE.md#c2cgpuinventory) | Lists the GPUs (architecture Turing to Blackwell, memory, BF16 / FP8 / FP4 support, whether this torch build has kernels for them), how they are linked (P2P, NVLink), Grace / aarch64 hosts, whether NCCL / gloo really work here, and which multi-GPU modes this box can run. |
 | C2C Multi-GPU Split | [`C2CSequenceParallel`](NODE_REFERENCE.md#c2csequenceparallel) | Splits every model call over the GPUs of this machine. |
+| C2C Parallel VAE Decode | [`C2CParallelVAEDecode`](NODE_REFERENCE.md#c2cparallelvaedecode) | Decodes a latent on several GPUs at once. |
+| C2C Wan 2.2 Expert Pipeline | [`C2CExpertPipeline`](NODE_REFERENCE.md#c2cexpertpipeline) | Wan 2.2 two-expert sampling without swapping 14B models: the high-noise expert stays on GPU 0, the low-noise expert on GPU 1, and batch items stream through both at once. |
 
 ### 🐺 C2C/🧰 Core/Face
 
@@ -444,7 +462,7 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Batch Range (C2C) | [`ImageBatchSliceMEC`](NODE_REFERENCE.md#imagebatchslicemec) | Pick frames from an IMAGE batch: a start:end:step range (negative values count from the end, step=2 keeps every second frame), a split at a frame index or a fraction, or a single frame (first, middle, last or by index). |
+| Batch Range (C2C) | [`ImageBatchSliceMEC`](NODE_REFERENCE.md#imagebatchslicemec) | Pick frames from an IMAGE batch: a start:end:step range (negative values count from the end, step=2 keeps every second frame), a split at a frame index or a fraction, a single frame (first, middle, last or by index), a list of ranges in frames, seconds or timecodes, or the batch re-sampled to anothe |
 | Conditional Switch | [`ConditionalSwitchMEC`](NODE_REFERENCE.md#conditionalswitchmec) | Return value_true when condition is True, else value_false. |
 | Execution Timer (C2C) | [`ExecutionTimerMEC`](NODE_REFERENCE.md#executiontimermec) | Stopwatch: returns seconds since the *previous* execution of the same label. |
 | Number Lerp (C2C) | [`NumberLerpMEC`](NODE_REFERENCE.md#numberlerpmec) | Linear / smoothstep / cosine interpolation between two values. |
@@ -453,12 +471,31 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 | Size (C2C) | [`AspectPresetMEC`](NODE_REFERENCE.md#aspectpresetmec) | Width and height for a render: a common aspect ratio scaled to a long edge (Wan 480p / 720p presets give Wan's native sizes), or your own width x height - snapped to a multiple of N, because Wan, Flux and SDXL need sizes divisible by 8 / 16 / 64. |
 | Text Template (C2C) | [`TextTemplateMEC`](NODE_REFERENCE.md#texttemplatemec) | Substitute {a}{b}{c}{d} placeholders in a template string. |
 
+### 🐺 C2C/🧰 Core/Image
+
+| Node | id | What it does |
+|---|---|---|
+| Color Match (C2C) | [`ColorMatchC2C`](NODE_REFERENCE.md#colormatchc2c) |  |
+| Edit Lock (C2C) | [`EditLockC2C`](NODE_REFERENCE.md#editlockc2c) |  |
+| Edit Lock Restore (C2C) | [`EditLockRestoreC2C`](NODE_REFERENCE.md#editlockrestorec2c) |  |
+| Face Crop Pro (Any Aspect/Res) (C2C) | [`FaceCropProC2C`](NODE_REFERENCE.md#facecropproc2c) |  |
+| Face Stitch Back Pro (C2C) | [`FaceStitchProC2C`](NODE_REFERENCE.md#facestitchproc2c) |  |
+| Image Crop + Rotate + Pad (C2C) | [`ImageCropRotatePadC2C`](NODE_REFERENCE.md#imagecroprotatepadc2c) |  |
+| Image Resize (C2C) | [`ImageResizeC2C`](NODE_REFERENCE.md#imageresizec2c) |  |
+| Image Toolbox (C2C) | [`ImageToolboxC2C`](NODE_REFERENCE.md#imagetoolboxc2c) |  |
+| Interactive Drag Crop Pro (Olm/C2C) | [`OlmDragCropC2C`](NODE_REFERENCE.md#olmdragcropc2c) |  |
+| Keep Detail (C2C) | [`KeepDetailC2C`](NODE_REFERENCE.md#keepdetailc2c) |  |
+| Load Image (C2C) | [`LoadImageC2C`](NODE_REFERENCE.md#loadimagec2c) |  |
+| Realign to Source (C2C) | [`RealignToSourceC2C`](NODE_REFERENCE.md#realigntosourcec2c) |  |
+| Save Image (C2C) | [`SaveImageC2C`](NODE_REFERENCE.md#saveimagec2c) |  |
+
 ### 🐺 C2C/🧰 Core/Inpaint
 
 | Node | id | What it does |
 |---|---|---|
 | Inpaint Crop Pro | [`InpaintCropProMEC`](NODE_REFERENCE.md#inpaintcroppromec) | Crop around mask for inpainting (lquesada API + Wan 2.2 Animate aware). |
 | Inpaint Stitch Pro | [`InpaintStitchProMEC`](NODE_REFERENCE.md#inpaintstitchpromec) | Stitch the inpainted crop back into the original (lquesada-compatible) with blend overrides + color match; stitch_mode 'paste back', 'smart' (for a smart aspect crop) or 'context blend' (colour correction and lightness rescue over the original, no stitcher). |
+| LaMa Inpaint (C2C) | [`LaMaInpaintC2C`](NODE_REFERENCE.md#lamainpaintc2c) |  |
 | ProPainter — Temporal / Remove / Stitch / Refine / Flow | [`ProPainterMEC`](NODE_REFERENCE.md#propaintermec) | Unified ProPainter node. |
 
 ### 🐺 C2C/🧰 Core/Layer Effects
@@ -483,37 +520,46 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| OmniScale Creation Picker | [`MagnificCreationPicker`](NODE_REFERENCE.md#magnificcreationpicker) |  |
-| OmniScale Generate Image | [`MagnificGenerateImage`](NODE_REFERENCE.md#magnificgenerateimage) |  |
-| OmniScale Generate Music | [`MagnificGenerateMusic`](NODE_REFERENCE.md#magnificgeneratemusic) |  |
-| OmniScale Generate Video | [`MagnificGenerateVideo`](NODE_REFERENCE.md#magnificgeneratevideo) |  |
-| OmniScale Library Reference | [`MagnificLibraryReference`](NODE_REFERENCE.md#magnificlibraryreference) |  |
-| OmniScale Metadata (unpack) | [`MagnificMetadata`](NODE_REFERENCE.md#magnificmetadata) |  |
-| OmniScale Remove Background | [`MagnificRemoveBackground`](NODE_REFERENCE.md#magnificremovebackground) |  |
-| OmniScale Retouch (inpaint) | [`MagnificRetouch`](NODE_REFERENCE.md#magnificretouch) |  |
-| OmniScale Save To (project/folder) | [`MagnificSaveTo`](NODE_REFERENCE.md#magnificsaveto) |  |
-| OmniScale Skin Enhancer | [`MagnificSkinEnhancer`](NODE_REFERENCE.md#magnificskinenhancer) |  |
-| OmniScale Stock Picker | [`MagnificStockPicker`](NODE_REFERENCE.md#magnificstockpicker) |  |
-| OmniScale Stock Search | [`MagnificStockSearch`](NODE_REFERENCE.md#magnificstocksearch) |  |
-| OmniScale Upscale Image | [`MagnificUpscaleImage`](NODE_REFERENCE.md#magnificupscaleimage) |  |
-| OmniScale Upscale Video | [`MagnificUpscaleVideo`](NODE_REFERENCE.md#magnificupscalevideo) |  |
-| OmniScale Voiceover (TTS) | [`MagnificVoiceover`](NODE_REFERENCE.md#magnificvoiceover) |  |
+| OmniScale Creation Picker | [`MagnificCreationPicker`](NODE_REFERENCE.md#magnificcreationpicker) | Browse a project or folder and reuse one of your earlier creations (image, video or audio, by content_type); the picked one fills the matching output. |
+| OmniScale Generate Image | [`MagnificGenerateImage`](NODE_REFERENCE.md#magnificgenerateimage) | Generate an image from a prompt on your signed-in account; resolution choices follow the chosen model. |
+| OmniScale Generate Music | [`MagnificGenerateMusic`](NODE_REFERENCE.md#magnificgeneratemusic) | Generate music from a description (genre, mood, instruments, lyrics), with or without vocals. |
+| OmniScale Generate Video | [`MagnificGenerateVideo`](NODE_REFERENCE.md#magnificgeneratevideo) | Generate a video from a prompt (and optional start image); duration, resolution and aspect ratio follow the chosen model. |
+| OmniScale Library Reference | [`MagnificLibraryReference`](NODE_REFERENCE.md#magnificlibraryreference) | Pick a Library asset (character, style, element or location) from your own or the public catalog to guide a generation; chain several through the chain socket. |
+| OmniScale Metadata (unpack) | [`MagnificMetadata`](NODE_REFERENCE.md#magnificmetadata) | Unpack a result's metadata into plain outputs: model, prompt, seed, creation id, tool and url. |
+| OmniScale Remove Background | [`MagnificRemoveBackground`](NODE_REFERENCE.md#magnificremovebackground) | Cut the subject out of an image; returns the cutout and its MASK. |
+| OmniScale Retouch (inpaint) | [`MagnificRetouch`](NODE_REFERENCE.md#magnificretouch) | Edit only the masked area of an image: replace it with what the prompt says, or erase it. |
+| OmniScale Save To (project/folder) | [`MagnificSaveTo`](NODE_REFERENCE.md#magnificsaveto) | Pick the project (and optionally a folder) your new creations are stored in; leave it unconnected and results go to your Personal project. |
+| OmniScale Skin Enhancer | [`MagnificSkinEnhancer`](NODE_REFERENCE.md#magnificskinenhancer) | Add natural skin detail to a portrait: faithful keeps the face as it is, creative and flexible change more. |
+| OmniScale Stock Picker | [`MagnificStockPicker`](NODE_REFERENCE.md#magnificstockpicker) | Search stock images and pick one from a thumbnail grid; the clicked image becomes the IMAGE output. |
+| OmniScale Stock Search | [`MagnificStockSearch`](NODE_REFERENCE.md#magnificstocksearch) | Search stock images and return one result, picked by index or at random; the info output lists what else matched. |
+| OmniScale Upscale Image | [`MagnificUpscaleImage`](NODE_REFERENCE.md#magnificupscaleimage) | Upscale an image 2x to 16x: creative invents new detail, precision stays faithful to the input. |
+| OmniScale Upscale Video | [`MagnificUpscaleVideo`](NODE_REFERENCE.md#magnificupscalevideo) | Upscale a video clip (creative, precision or topaz mode), optionally raising the frame rate; preview runs only 12 frames. |
+| OmniScale Voiceover (TTS) | [`MagnificVoiceover`](NODE_REFERENCE.md#magnificvoiceover) | Speak the given text with a voice from your account (text to speech). |
 
 ### 🐺 C2C/🧰 Core/Mask
 
 | Node | id | What it does |
 |---|---|---|
 | Image Mask Editor (C2C) | [`ImageMaskEditorC2C`](NODE_REFERENCE.md#imagemaskeditorc2c) | Paint a mask over the image that actually reaches this node. |
+| Mask by Name (C2C) | [`MaskByNameC2C`](NODE_REFERENCE.md#maskbynamec2c) |  |
+| Mask by Touch (C2C) | [`MaskByTouchC2C`](NODE_REFERENCE.md#maskbytouchc2c) |  |
+| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks into one. |
 | Mask Placement — Prompt/Ref → Place → Track | [`MaskPlacementMEC`](NODE_REFERENCE.md#maskplacementmec) | Universal mask placement: source an alpha (wire a mask, or give a text prompt + SAM model and it segments the object for you), place it with a draggable 4-corner perspective quad, and propagate across the video. |
-| Mask Combine (C2C) | [`MaskCombineMEC`](NODE_REFERENCE.md#maskcombinemec) | Combine any number of masks: connect the last empty socket and another appears (up to 100; chain a second node for more). Union, add, subtract (first minus rest), intersect, multiply, screen, difference, average; soft edges kept. Other sizes are resized to the first mask; one-frame masks repeat over a clip. |
 | Mask Tools (C2C) | [`MaskToolsMEC`](NODE_REFERENCE.md#masktoolsmec) | Keyers and matte operations in one node: colour, luma and difference keys; grade (gain, gamma, clamp, invert, black / white point, lift, offset - as Nuke Grade); grow or shrink each side (left / right / up / down) with a feather; combine two mattes; gradient; grain; motion blur; edge spread; channel |
-| Sectional Split Mask (Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, the other actor at full resolution). |
+| Sectional Split Mask (Latent / Comp) | [`SectionalSplitMaskMEC`](NODE_REFERENCE.md#sectionalsplitmaskmec) | Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and a feathered PIXEL composite mask (cuts beads, threads, dhoti, the other actor at full resolution). |
+| Sharpest Frame + Tracking Proxy | [`SharpestFrameProxyMEC`](NODE_REFERENCE.md#sharpestframeproxymec) | Finds the sharpest (least motion-blurred) frame to seed a segmenter on (SeC annotation_frame_idx), and makes a sharpened copy of the clip for TRACKING ONLY - never feed it to the generator. |
+
+### 🐺 C2C/🧰 Core/Masks
+
+| Node | id | What it does |
+|---|---|---|
+| Latent Mask Ops (C2C) | [`LatentMaskOpsC2C`](NODE_REFERENCE.md#latentmaskopsc2c) |  |
 
 ### 🐺 C2C/🧰 Core/Model Analysis
 
 | Node | id | What it does |
 |---|---|---|
-| LoRA Inspect | `LoRAInspectorMEC` | Reads a LoRA file (nothing is applied) and reports which keys the connected `model` / `clip` would really apply (same key map as Load LoRA), unmatched keys and the size of each change; `base_weights` also compares each change with the base weight. Outputs `report`, `report_json`, `verdict`. |
+| LoRA Inspect | [`LoRAInspectorMEC`](NODE_REFERENCE.md#lorainspectormec) | Model-level LoRA report, weights only: which LoRA keys the connected model / clip would really apply (unmatched keys first), the size and rank of each change, per block, and a verdict. |
 | VAE Inspect | [`VAEBlockInspectorMEC`](NODE_REFERENCE.md#vaeblockinspectormec) | Inspect a VAE's per-block weight statistics and outlier tensors, or compare two VAEs block by block (cosine similarity) - for checking merges and broken checkpoints. |
 
 ### 🐺 C2C/🧰 Core/Paint
@@ -540,7 +586,7 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale one person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet stay planted, other people keep their size, and the regeneration mask grows with the body. **Open editor** resizes a person, snake, bird or anything else part by part (length, width, turn, anchor pin, keyframes, free cage, mask paint) and gives the resized plate with the hole filled from other frames. |
+| Foot-Anchored Pose & Mask Scale | [`FootAnchoredPoseAndMaskScaleMEC`](NODE_REFERENCE.md#footanchoredposeandmaskscalemec) | Scale ONE person's pose (e.g. |
 
 ### 🐺 C2C/🧰 Core/Preview
 
@@ -577,7 +623,8 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
-| AsymFlow Sampler Patch (Lakonik signal-shift) | [`AsymFlowSamplerPatch`](NODE_REFERENCE.md#asymflowsamplerpatch) | Replace the model's flow-matching schedule with AsymFlow's shifted-signal-ratio mapping (sigma = r/(shift+r), r=sqrt(t/(1-t))). |
+| AsymFlow Sampler Patch (Lakonik signal-shift) | [`AsymFlowSamplerPatch`](NODE_REFERENCE.md#asymflowsamplerpatch) | Replace the model's flow-matching schedule with AsymFlow's shifted-signal-ratio mapping (sigma = shift*t/(1+(shift-1)*t)). |
+| C2C Frequency-Energy CFG (experimental) | [`C2C_FreqEnergyCFG`](NODE_REFERENCE.md#c2c_freqenergycfg) | EXPERIMENTAL. |
 
 ### 🐺 C2C/🧰 Core/Segmentation
 
@@ -600,6 +647,12 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 |---|---|---|
 | Fluid Shot Decoder (Restore Timing) | [`FluidShotDecoderMEC`](NODE_REFERENCE.md#fluidshotdecodermec) | Selects exactly the frames that correspond to the ORIGINAL input frames using the encoder's TIMEMAP — restores the original frame count and slow-to-fast pacing. |
 | Fluid Shot Encoder (Temporal Normalizer) | [`FluidShotEncoderMEC`](NODE_REFERENCE.md#fluidshotencodermec) | Analyzes optical-flow speed and inserts in-between frames on fast sections so motion per frame is constant — safe for Wan-style AI video. |
+
+### 🐺 C2C/🧰 Core/Text
+
+| Node | id | What it does |
+|---|---|---|
+| Prompt Library & Batch Each (Pixaroma/C2C) | [`PromptLibraryC2C`](NODE_REFERENCE.md#promptlibraryc2c) |  |
 
 ### 🐺 C2C/🧰 Core/Tiling
 
@@ -629,7 +682,16 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 
 | Node | id | What it does |
 |---|---|---|
+| Flow-DiT Pro Guidance & Edit Lock (C2C) | [`FlowDiTProTunerC2C`](NODE_REFERENCE.md#flowditprotunerc2c) |  |
+| Optical Bokeh / Depth Defocus Pro (C2C) | [`OpticalDefocusProC2C`](NODE_REFERENCE.md#opticaldefocusproc2c) |  |
 | Optical Flow Re-Vector (MEC) | [`OpticalFlowMEC`](NODE_REFERENCE.md#opticalflowmec) | Dense optical flow re-vector. |
+| Optical Lens Distort / Undistort (C2C) | [`OpticalLensDistortC2C`](NODE_REFERENCE.md#opticallensdistortc2c) |  |
+| VFX 2D Beauty Skin Soften & Surface Blend Pro (Rust 32f / C2C) | [`VFXBeautySkinPrepC2C`](NODE_REFERENCE.md#vfxbeautyskinprepc2c) |  |
+| VFX 3D/Look-Dev Creature Finish (C2C) | [`VFXLookDevFinishC2C`](NODE_REFERENCE.md#vfxlookdevfinishc2c) |  |
+| VFX Click Clean-Plate Pro (Rust 32f / C2C) | [`VFXCleanPlateProC2C`](NODE_REFERENCE.md#vfxcleanplateproc2c) |  |
+| VFX Element/Face Replace Prep Pro (C2C) | [`VFXElementReplacePrepC2C`](NODE_REFERENCE.md#vfxelementreplaceprepc2c) |  |
+| VFX Element/Face Seamless Composite Pro (C2C) | [`VFXElementCompositeProC2C`](NODE_REFERENCE.md#vfxelementcompositeproc2c) |  |
+| VFX Face/Creature Anatomy Guide Pro (C2C) | [`VFXAnatomyAlignGuideC2C`](NODE_REFERENCE.md#vfxanatomyalignguidec2c) |  |
 
 ### 🐺 C2C/🧰 Core/Vault
 
@@ -647,7 +709,7 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 | Node | id | What it does |
 |---|---|---|
 | AV Handles — Add / Trim | [`AVHandlesMEC`](NODE_REFERENCE.md#avhandlesmec) | Add repeated frames at the head (or tail) to stabilise a video model, then trim exactly those back off afterwards — without retyping the number. |
-| Load Images Path (C2C) | [`LoadImagesPathC2C`](NODE_REFERENCE.md#loadimagespathc2c) | Load a folder of numbered images as frames, in name order, with a cap, a skip and every-Nth selection. |
+| Load Images Path (C2C) | [`LoadImagesPathC2C`](NODE_REFERENCE.md#loadimagespathc2c) | Load a folder of numbered images as frames, in name order, with a cap, a skip and every-Nth selection; pick an EXR layer by name, and read what the folder holds (patterns, frame ranges, missing frames) in sequence_report. |
 | Load Video (C2C) | [`LoadVideoC2C`](NODE_REFERENCE.md#loadvideoc2c) | Load a video, an image sequence or an EXR sequence as frames - streamed, not decoded all at once - with VHS-style frame rate, size, cap, skip and every-Nth controls, audio, alpha as a mask, and a frame map back to the source frame numbers. |
 | Mask Track — Motion/Propagate/Anchor/Consistency/Stabilize | [`MaskTrackerMEC`](NODE_REFERENCE.md#masktrackermec) | Unified video-mask tracker. |
 | Save Video (C2C) | [`SaveVideoC2C`](NODE_REFERENCE.md#savevideoc2c) | Save an IMAGE batch as H.264/H.265/ProRes/DNxHR/FFV1/WebM/GIF/WebP or 16-bit PNG / EXR sequences. |
@@ -660,6 +722,13 @@ CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed:
 | Viewer helper: Detect | [`C2CViewerDetect`](NODE_REFERENCE.md#c2cviewerdetect) | Viewer helper (hidden): finds objects on one frame (text, points or boxes) for the Mask + Matting viewer and writes one mask per object. |
 | Viewer helper: Plate Proxy | [`C2CViewerPlateProxy`](NODE_REFERENCE.md#c2cviewerplateproxy) | Viewer helper (hidden): writes the plate as proxy frames (at most 960 px, at most 240 frames) for the Mask + Matting viewer. |
 | Viewer helper: Result | [`C2CViewerResult`](NODE_REFERENCE.md#c2cviewerresult) | Viewer helper (hidden): writes the rendered alpha and the plate as proxy frames and measures QC for the Mask + Matting viewer. |
+
+### 🐺 C2C/🧰 Core/Workflow
+
+| Node | id | What it does |
+|---|---|---|
+| Group Switch Dashboard (Pixaroma/C2C) | [`GroupSwitchDashboardC2C`](NODE_REFERENCE.md#groupswitchdashboardc2c) |  |
+| Rich Note & Checklist (Pixaroma/C2C) | [`RichNoteC2C`](NODE_REFERENCE.md#richnotec2c) |  |
 
 ## Fix 2026-12-08: no startup hang on Linux keyrings
 
