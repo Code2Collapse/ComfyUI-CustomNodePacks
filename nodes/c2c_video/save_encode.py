@@ -1066,20 +1066,34 @@ _HDR_TRACK: "contextvars.ContextVar[_RangeTracker | None]" = contextvars.Context
 
 
 # Design 2.6: data-HDR only above 1.5 or below -0.5 ("never max > 1 alone": bicubic/lanczos overshoot on SDR stays
-# below 1.36). The same thresholds as the Precision Guard (provenance.HDR_HI / HDR_LO), so both give one verdict.
+# below 1.36), provenance first. One rule with the Precision Guard advisor: provenance.writer_hdr (r4).
 try:
-    from .._precision_guard.provenance import HDR_HI as _HDR_HI, HDR_LO as _HDR_LO
+    from .._precision_guard.provenance import HDR_HI as _HDR_HI, HDR_LO as _HDR_LO, writer_hdr as _writer_hdr
 except Exception:  # noqa: BLE001 - imported stand-alone
     _HDR_HI, _HDR_LO = 1.5, -0.5
+
+    def _writer_hdr(src_hdr, data_range, transformed=False) -> bool:
+        hdr = data_range is not None and (data_range[1] > _HDR_HI or data_range[0] < _HDR_LO)
+        return hdr if transformed else (bool(src_hdr) or hdr)
 
 
 def _data_hdr(rng: tuple[float, float] | None) -> bool:
     return rng is not None and (rng[1] > _HDR_HI or rng[0] < _HDR_LO)
 
 
+def _guard_hooks():
+    try:
+        from .._precision_guard import hooks as _hooks
+        return _hooks
+    except Exception:  # noqa: BLE001 - stand-alone
+        return None
+
+
 def _guard_reports() -> bool:
     """V2 reports only while the Precision Guard is on (mode detect/repair, ioAdvisor on, no C2C_PRECISION=0 kill
-    switch). Default mode ``off``: the save result is exactly what it was before L9.605 (design section 7)."""
+    switch). Default mode ``off``: the save result is exactly what it was before L9.605 (design section 7).
+    Inside a prompt the H1 snapshot and this node's mode decide (hooks.node_reports); a prompt that started with the
+    guard off stays off when a config POST lands mid-prompt (r4 P5). The live snapshot is used only outside a prompt."""
     try:
         from .._precision_guard import config as _pg
     except Exception:  # noqa: BLE001 - stand-alone: the guard is absent, so it is off
@@ -1087,23 +1101,14 @@ def _guard_reports() -> bool:
     try:
         if _pg.killed():
             return False
-        snap = None
-        try:                              # r3 P5: the prompt's snapshot (H1), so a POST mid-prompt changes nothing
-            from .._precision_guard import hooks as _hooks
-            pctx = _hooks._PROMPT.get()
-            snap = getattr(pctx, "snap", None) if pctx is not None else None
-        except Exception:  # noqa: BLE001
-            snap = None
-        if snap is None:                  # no prompt context (direct call): what a new prompt would see
-            snap = _pg.snapshot()
+        hk = _guard_hooks()
+        if hk is not None and (hk.IN_PROMPT.get() or hk._PROMPT.get() is not None):
+            return bool(hk.node_reports("off"))
+        snap = _pg.snapshot()             # no prompt context (direct call): what a new prompt would see
         mode = snap.get("effective_mode", snap.get("mode", "off"))
         return mode != "off" and bool(snap.get("ioAdvisor", True))
     except Exception:  # noqa: BLE001
         return False
-
-
-def _json_num(x: float) -> float | None:
-    return float(x) if x == x and abs(x) != float("inf") else None
 
 
 def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
@@ -1168,10 +1173,13 @@ def _encode_video(
                              f"Pick ProRes or FFV1 for smaller frames.")
 
     # L9.605 S6 (V2): an integer format clips HDR; say so (data unchanged). Reported only while the Precision Guard is
-    # on; HDR per design 2.6 (max > 1.5 or min < -0.5). r3 P2: the range is taken from the chunks the encoder gets,
-    # i.e. AFTER the output colour transform (_convert), as they stream through - no extra pass, streamed input too.
-    precision = None
+    # on; HDR per design 2.6 (provenance first, data above 1.5 / below -0.5: provenance.writer_hdr). r3 P2: the range
+    # is taken from the chunks the encoder gets, i.e. AFTER the output colour transform (_convert), as they stream
+    # through - no extra pass, streamed input too. r4: the guard's advisor gets the same range (hooks.note_writer), so
+    # this warning and its io_hdr_clamp verdict are one decision.
     tracker = _RangeTracker() if (_clamps_hdr(spec) and _guard_reports()) else None
+    hk = _guard_hooks() if tracker is not None else None
+    src_hdr = hk.writer_src_hdr() if hk is not None else None
     track_tok = _HDR_TRACK.set(tracker)
     try:
         if spec.sequence:
@@ -1197,13 +1205,21 @@ def _encode_video(
             )
     finally:
         _HDR_TRACK.reset(track_tok)
-    rng = tracker.range() if tracker is not None else None
-    if _data_hdr(rng):
-        msg = (f"io_hdr_clamp: encoded range {rng[0]:.3f}..{rng[1]:.3f} is HDR and {spec.label} is an integer "
-               f"format - values above 1 and below 0 are clipped. Save an EXR sequence (float) to keep them.")
-        logger.warning("[Save Video C2C] %s", msg)
-        warnings.append(msg)
-        precision = {"verdict": "io_hdr_clamp", "range": [_json_num(rng[0]), _json_num(rng[1])]}
+    if tracker is not None:
+        rng = tracker.range()
+        transformed = cm is not None or out_cs != colorspace_in
+        if hk is not None:
+            try:
+                hk.note_writer(rng, transformed)
+            except Exception:  # noqa: BLE001 - advisory
+                pass
+        if _writer_hdr(src_hdr, rng, transformed):
+            what = f"encoded range {rng[0]:.3f}..{rng[1]:.3f}" if rng is not None else "the input"
+            why = what + (" is HDR" if _data_hdr(rng) else " comes from an HDR (float) source")
+            msg = (f"io_hdr_clamp: {why} and {spec.label} is an integer format - values above 1 and below 0 are "
+                   f"clipped. Save an EXR sequence (float) to keep them.")
+            logger.warning("[Save Video C2C] %s", msg)
+            warnings.append(msg)
 
     if pad_note:
         warnings.append(f"Padded to even size for 4:2:0 encoding: {pad_note}.")
@@ -1230,7 +1246,7 @@ def _encode_video(
     else:
         preview = build_preview(images, fps, spec, saved_meta)
 
-    result = {
+    return {
         "paths": paths,
         "filename": saved_meta["filename"],
         "subfolder": ui_subfolder,
@@ -1246,6 +1262,3 @@ def _encode_video(
         "warnings": warnings,
         "preview": preview,
     }
-    if precision is not None:
-        result["precision"] = precision
-    return result
