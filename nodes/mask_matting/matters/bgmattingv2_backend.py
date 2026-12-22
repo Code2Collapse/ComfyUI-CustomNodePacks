@@ -331,6 +331,14 @@ class BGMattingV2Matter(BaseMatter):
                     raise ValueError(
                         "BackgroundMattingV2: coarse_mask contains NaN or Inf values. "
                         "Clean or clamp the mask before matting.")
+                # A MASK is (H,W), (B,H,W), (B,1,H,W) or (B,H,W,1); anything else is named here, not as a torch
+                # broadcast error further down (L9.625 r3 verify).
+                if raw_m.ndim == 4 and raw_m.shape[-1] == 1 and raw_m.shape[1] != 1:
+                    raw_m = raw_m[..., 0]
+                if raw_m.ndim not in (2, 3, 4) or (raw_m.ndim == 4 and raw_m.shape[1] != 1):
+                    raise ValueError(
+                        f"BackgroundMattingV2: coarse_mask must have one channel - (H,W), (B,H,W), (B,1,H,W) or "
+                        f"(B,H,W,1) - got shape {tuple(raw_m.shape)}.")
                 a = raw_m.to(self.device, dtype=self._dtype)
                 if a.ndim == 2:
                     a = a.unsqueeze(0)
