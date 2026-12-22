@@ -357,6 +357,19 @@ def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in
     return rp
 
 
+def _cuda_sync() -> None:
+    """L9.638: wait for queued CUDA work so pass 0 is timed with its kernels. MEASURED on gpu96 (CUDA, core 0.47):
+    unsynchronised, pass 0 timed only the launch and its kernels landed in the next synchronising check, so ImageBlend
+    4K learned 17.7-38x against a real on/off ratio of 5.8-6.1x. Only on a repair plan (the output check right after
+    pass 0 synchronises anyway); never initialises CUDA."""
+    try:
+        import torch  # type: ignore
+        if torch.cuda.is_available() and torch.cuda.is_initialized():
+            torch.cuda.synchronize()
+    except Exception as exc:  # noqa: BLE001
+        _log_once("cuda-sync", exc)
+
+
 def _interrupt_types():
     try:
         import comfy.model_management as mm  # type: ignore
@@ -859,8 +872,12 @@ def _make_h3(orig):
             plan = rplan = None
         tok = _IN_H3.set(True)
         try:
+            if rplan is not None:
+                _cuda_sync()                         # L9.638: pass 0 timed with its GPU work, not only its launch
             t_p0 = time.perf_counter()
             res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+            if rplan is not None:
+                _cuda_sync()
             t_p0 = time.perf_counter() - t_p0
             override = None
             if plan is not None and rplan is not None:
