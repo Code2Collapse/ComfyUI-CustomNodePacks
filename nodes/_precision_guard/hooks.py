@@ -503,8 +503,11 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": failed.reason,
                      "message": rescue.failed_message(failed.reason), "actions": [_doc("rescue_failed")],
                      "rescue": info, "plain_verdict": v0}
-    # r1 L1: cast to the plain output dtype FIRST; the envelope and the ceiling are about what is really returned
-    cast = {i: rep[i].to(dtype=p[i].dtype) for i in p}
+    # r1 L1: cast to the plain output dtype FIRST; the envelope and the ceiling are about what is really returned.
+    # S8 (gpu96): and to the plain output's DEVICE - R5 interpolates on the input's device, so a CUDA input into a
+    # node that returns a CPU tensor (LayerStyle tensor2pil / pil2tensor, e.g. under --gpu-only) made the envelope
+    # raise "Expected all tensors to be on the same device" and the repair was silently dropped (measured)
+    cast = {i: rep[i].to(device=p[i].device, dtype=p[i].dtype) for i in p}
     eb = rescue.env_bias(sid, rp.entry)
     viol = 0
     vmax = 1.0
