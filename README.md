@@ -710,10 +710,10 @@ synthetic tests on CPU (no real footage yet).
   vs AusBoss 0.21, which clips). For a plain per-channel exposure or white-balance drift, mkl or linear_gain_offset
   fit better.
 - **reinhard_lab** keeps HDR: a frame with values outside 0..1 now takes its statistics from the unclipped
-  picture (an HDR -1 EV test: error 0.166 old, now below 1e-6). Frames inside 0..1 give the old output exactly.
+  picture (HDR -1 EV tests: mean error 0.17-0.40 old, now 2e-5 or less; the largest errors left sit on very dark pixels). Frames inside 0..1 give the old output exactly.
   The change-over is gradual: one pixel at 1.0001 moves the rest of the frame by at most 0.0005.
 - **guided_relight** (experimental): moves the reference's soft light onto the target and keeps the target's
-  texture (texture strength 0.99-1.01x, also with the key light on the opposite side, and 1.00x with
+  texture (texture strength 0.975-1.008x over 312 mask/radius/strength cases, 0.986-1.006x at default settings, also with the key light on the opposite side, and 1.00x with
   preserve_highlights on). The light change is smoothed over about spatial_radius_px, so it also spreads that far
   across silhouettes. With a mask_region the light is learned there and extended smoothly over the whole frame (no
   seam). A reference that differs only in exposure leaves saturation unchanged (1.00x).
@@ -721,8 +721,8 @@ synthetic tests on CPU (no real footage yet).
   (same batch size as the other methods, clamp honoured) and writes a warning to the console.
 - **skin_texture_match** (experimental, Keep Detail): on a video batch the source texture level is smoothed and
   restarts on a shot change (texture level, colour or layout change); the edit's own jitter is removed every frame
-  (output jitter 0.0015 vs 0.0244 before this fix). The smoothing lags a slow texture change (last frame of a slow
-  ramp 17 % above the source). For a batch of unrelated stills turn the new `skin_temporal_smooth` off.
+  (output jitter 0.0015 vs 0.0244 before this fix). The smoothing lags a slow texture change (on a slow
+  ramp the last frame trails the source by about 10-17 % in the direction of the change). For a batch of unrelated stills turn the new `skin_temporal_smooth` off.
 - The three old Keep Detail modes give exactly the old output (also with linear_light on long batches). The new
   modes pass NaN/Inf pixels through untouched; the old modes keep their old handling.
 
