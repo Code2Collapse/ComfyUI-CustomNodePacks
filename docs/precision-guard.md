@@ -131,7 +131,8 @@ appears a moment later.
 - On GPU the repair's real run time is higher than its fixed CPU estimate (measured 5.3x to 9.3x where the CPU
   estimate says 4.1x to 4.2x, see below). Since L9.634 the limit uses a CUDA estimate taken from these measurements and
   learns the real cost of each repair (section "repair", **Cost**). The first repair of a node type on a device can
-  still take longer than the limit; its record says so, and the next one is refused.
+  still take longer than the limit; its record says so, and a later one is refused (on a GPU from the third repair
+  on, because the first measurement there is a warm-up).
 - Not measured: repair inside a subgraph on GPU, video batches on GPU, any GPU other than the one below, the curve
   recipe with the real LayerStyle nodes on GPU, Batch Uncrop and Constrain Image for Video on GPU.
 
@@ -297,10 +298,15 @@ of one extra run is the larger of two numbers:
 - the **learned** cost: after each repair the guard measures the real time (plain run + repair runs + check) against the
   plain run and keeps it per node type, recipe and device type (cpu / cuda). A higher measurement replaces the stored
   one; a lower one moves it a quarter of the way down. The table lives in memory only (at most 256 entries, never
-  written to disk, cleared on restart). A measurement above 64x (a paused process, a debugger) is ignored.
+  written to disk, cleared on restart). A measurement above 64x (a paused process, a debugger) is ignored. On a GPU
+  the first repair of a node type at a new image size pays a one-off warm-up (measured: Image Blend 4K 17.7x on its
+  first repair, about 6x after), so there the first measurement of each node type and recipe is only counted and
+  learning starts with the second. The measured cost covers the repair (its runs and its check), not the detection
+  that also runs in `detect` mode, so on very fast nodes it is lower than "node time with repair on / off" above.
 
 So the first repair of a node type on a device decides on the prior alone, exactly as before on the CPU. If it then
-took longer than the limit, the record says so (`rescue.cost_note`), and the next repair of that node type is refused
+took longer than the limit, the record says so (`rescue.cost_note`), and the next repair of that node type (on a GPU:
+the one after the warm-up) is refused
 with `rescue_skipped` `cost` ("this repair took ~Nx this node's time on an earlier run"); the action offers the limit it
 needs. Very small or very fast nodes measure high (the repair's fixed work is large next to a run of a millisecond),
 so they are often refused after their first repair. The record also carries `cost_x_gate` (the estimate the limit was

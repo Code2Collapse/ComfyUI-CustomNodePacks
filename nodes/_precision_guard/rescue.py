@@ -494,7 +494,11 @@ LEARN_MAX_ENTRIES = 256           # bounded table (LRU)
 LEARN_MAX_X = 64.0                # a measured multiplier above this is a clock glitch (suspend, debugger): not learned
 LEARN_DECAY = 0.25                # a lower sample moves the learned value 25 % of the way down; a higher one replaces
                                   # it
-_LEARNED: "OrderedDict[Tuple[str, str, str], float]" = OrderedDict()
+# MEASURED on gpu96 (docs/evidence/L9.634/): the FIRST repair of a class at a new size on CUDA pays one-off warm-up
+# (caching allocator, first kernel launches): ImageBlend 4K measured 17.7x on its first repair, ~6x after. So on a
+# device other than the CPU the first sample of a key is a warm-up and only counted; learning starts with the second.
+LEARN_WARMUP = {"cpu": 0}         # samples ignored per key before learning; any other device type: 1
+_LEARNED: "OrderedDict[Tuple[str, str, str], List[Any]]" = OrderedDict()     # key -> [overhead or None, samples]
 
 
 def device_type(xs: Dict[str, torch.Tensor]) -> str:
@@ -508,9 +512,10 @@ def device_type(xs: Dict[str, torch.Tensor]) -> str:
 def learned_overhead(class_type: str, sid: str, dev: str) -> Optional[float]:
     with _LOCK:
         v = _LEARNED.get((class_type, sid, dev))
-        if v is not None:
-            _LEARNED.move_to_end((class_type, sid, dev))
-        return v
+        if v is None:
+            return None
+        _LEARNED.move_to_end((class_type, sid, dev))
+        return v[0]
 
 
 def gate_overhead(class_type: str, sid: str, entry: Entry, dev: str) -> Tuple[float, str]:
@@ -545,19 +550,22 @@ def measured_cost(t_plain_s: float, t_extra_s: float) -> Optional[float]:
 
 def learn(class_type: str, sid: str, dev: str, calls: int, cost_x: Optional[float]) -> Optional[float]:
     """Record one measured multiplier as a per-extra-pass overhead. Returns the stored value (None = not learned:
-    fewer than 2 calls, no measurement, or above ``LEARN_MAX_X``)."""
+    fewer than 2 calls, no measurement, above ``LEARN_MAX_X``, or a warm-up sample on a non-CPU device)."""
     if cost_x is None or calls < 2 or not math.isfinite(cost_x) or cost_x > LEARN_MAX_X:
         return None
     o = max(0.0, (cost_x - 1.0) / (calls - 1))
     key = (class_type, sid, dev)
     with _LOCK:
-        old = _LEARNED.get(key)
-        new = o if (old is None or o >= old) else old + LEARN_DECAY * (o - old)
-        _LEARNED[key] = new
+        ent = _LEARNED.get(key) or [None, 0]
+        ent[1] += 1
+        if ent[1] > LEARN_WARMUP.get(dev, 1):
+            old = ent[0]
+            ent[0] = o if (old is None or o >= old) else old + LEARN_DECAY * (o - old)
+        _LEARNED[key] = ent
         _LEARNED.move_to_end(key)
         while len(_LEARNED) > LEARN_MAX_ENTRIES:
             _LEARNED.popitem(last=False)
-        return new
+        return ent[0]
 
 
 def reset_learned() -> None:
