@@ -32,9 +32,10 @@ except ImportError:  # loaded as a plain file (tests): the same module by path, 
             return spec
 
 # A28 (docs/audit/A28/PARAM_CNP_B.md, Magnific): which controls show when. Display only - every input keeps its name,
-# order, type and default and is still sent as before. The per-family slider rules follow the code comments and
-# tooltips (UpscaleImage: "the server ignores the family that doesn't match"; SkinEnhancer "Faithful / Flexible
-# version only"); they are NOT VERIFIED against the Magnific API.
+# order, type and default. The per-family slider rules follow the code comments and tooltips (UpscaleImage: "the
+# server ignores the family that doesn't match"; SkinEnhancer "Faithful / Flexible version only"); they are NOT
+# VERIFIED against the Magnific API. L9.415: UpscaleImage / SkinEnhancer no longer send a control these rules hide.
+# GenerateMusic seed stays visible and unsent on purpose: audio_music_generate takes no seed; it is the re-run key.
 _REFS = ["reference_image", "reference_image_2", "reference_image_3", "reference_image_4"]
 _MAG_GENERATE_IMAGE = {
     "reference_type": {"c2c_show_if_linked": _REFS},
@@ -480,6 +481,9 @@ class MagnificUpscaleImage:
     ):
         update_check.assert_not_blocked()
         identifier = _upload_image_tensor(image)
+        # L9.415: send only the slider family of the chosen precision - the same family the node shows
+        # (_MAG_UPSCALE_IMAGE); the server ignores the other one (vendor comment above). None = omitted.
+        creative = precision != "precision"
         ref = api.upscale_image(
             identifier,
             folder,
@@ -490,13 +494,13 @@ class MagnificUpscaleImage:
                 "engine": api.upscale_engine_slug(engine),
                 "mode": api.upscale_mode_slug(mode),
                 "prompt": prompt.strip() or None,
-                "creativity": creativity,
-                "hdr": hdr,
-                "resemblance": resemblance,
-                "fractality": fractality,
-                "sharpness": sharpness,
-                "grain": grain,
-                "ultraDetail": ultra_detail,
+                "creativity": creativity if creative else None,
+                "hdr": hdr if creative else None,
+                "resemblance": resemblance if creative else None,
+                "fractality": fractality if creative else None,
+                "sharpness": None if creative else sharpness,
+                "grain": None if creative else grain,
+                "ultraDetail": None if creative else ultra_detail,
             },
         )
         entries = api.wait_for_creations([ref["identifier"]])
@@ -995,8 +999,10 @@ class MagnificSkinEnhancer:
                 "version": version,
                 "sharpen": sharpen,
                 "smartGrain": smart_grain,
-                "skinDetail": skin_detail,
-                "optimizedFor": None if optimized_for == "default" else optimized_for,
+                # L9.415: skin_detail is a faithful-version control, optimized_for a flexible-version one (vendor
+                # tooltips; _MAG_SKIN shows them only there) - omitted (None) in the other versions.
+                "skinDetail": skin_detail if version == "faithful" else None,
+                "optimizedFor": optimized_for if version == "flexible" and optimized_for != "default" else None,
             },
         )
         url = _await_single(ref)
