@@ -49,6 +49,10 @@ EXPECTED = {
     "lanczos": ("samples", "width", "height"),          # EXACT match (design 2.4), not a prefix
 }
 EXACT = frozenset({"lanczos"})
+# Positions whose parameter NAME is not checked (the wrapper never reads them by keyword; core passes them by
+# position). Live 2026-12-22: ComfyUI-Apt_Preset re-wraps execution.execute as (server_obj, dynprompt, ...), which
+# skipped H2 and switched lanczosFloat off on the owner's server.
+ANY_NAME = {"execute": frozenset({0})}
 SYNC = frozenset({"get_output_from_returns", "lanczos"})
 
 _PROMPT: "contextvars.ContextVar[Optional[PromptCtx]]" = contextvars.ContextVar("c2c_precision_prompt", default=None)
@@ -1007,14 +1011,25 @@ def _make_h5(orig):
 
 
 # ── install / uninstall ───────────────────────────────────────────────────────────────────────────────────────
-def signature_ok(fn, expected, exact: bool = False) -> bool:
+def signature_ok(fn, expected, exact: bool = False, any_name=frozenset()) -> bool:
     try:
-        names = tuple(inspect.signature(inspect.unwrap(fn)).parameters)
+        params = tuple(inspect.signature(inspect.unwrap(fn)).parameters.values())
     except (TypeError, ValueError):
         return False
+    names = tuple(p.name for p in params)
     if exact:
         return names == tuple(expected)
-    return names[:len(expected)] == tuple(expected)
+    if not any_name:
+        return names[:len(expected)] == tuple(expected)
+    if len(params) < len(expected):
+        return False
+    for i, want in enumerate(expected):
+        p = params[i]
+        if p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+            return False
+        if i not in any_name and p.name != want:
+            return False
+    return True
 
 
 def _make_h6(orig):
@@ -1073,7 +1088,8 @@ def install() -> Dict[str, bool]:
                 continue
             want_async = key not in SYNC
             if want_async != inspect.iscoroutinefunction(inspect.unwrap(cur)) \
-                    or not signature_ok(cur, EXPECTED[key], exact=key in EXACT):
+                    or not signature_ok(cur, EXPECTED[key], exact=key in EXACT,
+                                     any_name=ANY_NAME.get(key, frozenset())):
                 log.warning("[precision] core %s signature changed: hook %s skipped", attr, key)
                 continue
             _ORIG[key] = (owner, attr, cur)
