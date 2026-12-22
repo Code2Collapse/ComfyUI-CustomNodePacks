@@ -415,12 +415,12 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
     if rescue.is_vetoed(ct, sid):                  # r2 M-1: only THIS strategy failed earlier; the others still run
         return skip("vetoed")
-    if sid in ("R1", "R2", "R3") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
+    if sid in ("R1", "R2", "R3", "R5") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
         # r1 M1: the image data is ON the 8-bit grid (whatever the provenance or a per-node override says): measured,
         # no shipped level beats plain on such a source, so nothing is changed
         return skip("input_8bit")
     out_dt = {p[i].dtype for i in p}
-    if sid in ("R1", "R2", "R3") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
+    if sid in ("R1", "R2", "R3", "R5") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
         return skip("carrier")                     # r1 L1: a bf16 output cannot hold the recovered bits
     n_slices = 0
     if sid == "R4":
@@ -467,7 +467,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     t1 = time.perf_counter()
     failed = None
     try:
-        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget)
+        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget,
+                                       r5_key=rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto

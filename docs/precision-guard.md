@@ -112,7 +112,9 @@ results, to recover what the node's 8-bit step or 0..1 clip removed. It only act
 - the mode is `repair` globally or on the node (right-click > Precision > Repair);
 - the node is on the repair list and its settings match the recipe: core Sharpen Image and Image Blend (`normal`
   mode) for HDR inputs; Constrain Image for Video (custom-scripts); KJ Batch Uncrop (HDR inputs only with
-  `border_blending` 0 and `crop_rescale` 1);
+  `border_blending` 0 and `crop_rescale` 1); for SDR inputs the LayerStyle colour nodes LayerColor: Gamma, Levels,
+  Exposure, RGB, Brightness & Contrast and Brightness Contrast V2 (brightness only: `contrast` 1 and `saturation`
+  1), ColorTemperature (the "curve" recipe below);
 - something was really lost in the plain run, and (for the global mode) the source is deeper than 8 bits or HDR;
 - the predicted run time is within "Precision guard: max run-time multiplier" (default 6x) and memory is enough.
 
@@ -148,10 +150,29 @@ against a float reference:
 | KJ Batch Uncrop, HDR input, `border_blending` 0 | HDR slices | clipped | 6.995 bits, HDR kept | 6.8 |
 | Sharpen Image, HDR input (max 3.6) | affine range | 244 LSB RMSE (clipped) | 0.0004 LSB, HDR kept | 17.4 |
 | Image Blend `normal`, HDR input | affine range | 163 LSB RMSE (clipped) | 0.0 LSB, HDR kept | 20.9 |
+| LayerColor: Gamma (gamma 0.8 to 2.0) | curve | 6.64 bits | 8.05 bits | 7.9 |
+| LayerColor: Levels | curve | 5.92 bits | 7.42 bits (one channel), 8.18 (RGB) | 7.3 |
+| LayerColor: Exposure | curve | 7.05 bits | 8.41 bits | 8.3 |
+| LayerColor: RGB | curve | 7.01 bits | 11.0 bits | 10.9 |
+| LayerColor: Brightness & Contrast / V2, brightness only | curve | 6.08 bits | 7.67 bits | 7.5 |
+| LayerColor: ColorTemperature | curve | 6.26 bits | 7.57 bits | 7.4 |
 
 Typical results are higher (median for Constrain Image for Video `max`: 8.1 bits on upscales, 8.3 on mild and 8.8 on
 strong downscales). Full table and generator: `docs/evidence/L9.605/S4_r3_ceilings.json` in the workspace
 (`tests/_l9605_s4_r3_corpus.py`, local).
+
+**Curve recipe** (LayerStyle colour nodes; SDR only). These nodes change each colour channel through its own curve in
+8 bits. The guard runs the node twice more on a test pattern of the same size (each level of one channel, the other
+channels held at two different values), reads the curve, and applies it to the full-precision input. If the two
+test runs disagree by more than 1 LSB (the node mixes channels or depends on the picture), the plain result is kept
+and the recipe is switched off for that node type until the server restarts; that is why saturation, contrast, hue,
+HSV / LAB / YUV and colour-balance settings are not on the list (measured 2 to 57 LSB apart). The curve is remembered
+for the same node type, settings and image size, so later runs need no extra run. A curve steeper than 2 LSB per
+level (for example gamma below 0.8 or above 2.0, exposure +40 or more) is refused after the test runs and before the
+image is changed (`condition`, the recipe stays on). Where the plain result is clipped to 0 or 1 it is kept. HDR
+inputs are not repaired by this recipe. The table above is the lowest result over a 16-bit ramp, a 16-bit natural-looking image and the same
+at 1080p (measured on CPU); full numbers: `docs/evidence/L9.605/S7/` in the workspace. LayerStyle (MIT) is only called,
+never copied.
 
 KJ Batch Uncrop with blending is not repaired for HDR inputs: inside the blend band the plain node blends values that
 were already clipped to 1, so a correct HDR result differs from the plain one by up to about 230 LSB there and the
@@ -167,6 +188,7 @@ information only. The estimates:
 | KJ Batch Uncrop | 1x (no extra run) | 5.8x | 25x (refused at 6x) | bit-plane split 2.6x; HDR slices 1 + 1.6x per extra unit of range (5.8x for max 3.6) |
 | Sharpen Image | | | | affine range 2.6x, 4.2x with its retry |
 | Image Blend | | | | affine range 4.1x, 7.2x with its retry |
+| LayerColor colour nodes | | | | curve 4.2x to 5.6x (pass + 2 test runs; the limit always uses this); a remembered curve skips the test runs (record `cost_x` 1x, measured 1.2x to 2.1x at 1080p) |
 
 The affine recipe retries once with half the scale when the first try still touches 0 or 1. The retry runs only if
 its estimate fits the limit (Image Blend needs a limit of 8 or more for it); otherwise the result is `rescue_skipped`
