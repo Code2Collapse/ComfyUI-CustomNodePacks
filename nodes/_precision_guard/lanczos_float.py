@@ -15,7 +15,7 @@ Rules (design 2.4):
 * small / thin items (per-item work of an axis <= SMALL_MAX, round 4): one dense (tiny matrix) or sparse-CSR matmul
   per axis and item, the whole call on ONE intra-op thread (restored after). Measured cost, 24-thread CPU, warm,
   IMAGE layout: RGB 8x8 .. 300x400 and 1 x 3840 -> 1 x 7680 / 3840 x 1 -> 7680 x 1 at 0.2-1.2x core. MEASURED
-  EXCEPTION: a tiny LA / RGBA item (8x8 .. 64x64, 7 x 1000) is 1.2-2.3x core
+  EXCEPTION: a tiny LA / RGBA item (8x8 .. 64x64, and the thin 7 x 1000 / 1000 x 7 items) is 1.2-2.3x core
   (0.25-0.7 ms against 0.11-0.53 ms): the alpha path is ~20 torch ops of ~5-10 us each, a fixed cost PIL does not
   pay. Design 2.4 records this exception;
 * finite LA / RGBA (round 5): one buffer (straight colour, alpha, premultiplied colour) filled by ONE copy of the
