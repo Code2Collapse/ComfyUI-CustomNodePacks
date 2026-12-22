@@ -218,6 +218,7 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
         row.append(l, inp, val);
         return {
             row,
+            labelEl: l,
             sync: () => {
                 inp.value = String(get());
                 val.textContent = fmt(get());
@@ -268,19 +269,24 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
         };
     }
 
+    const tipEl = document.createElement("div");
+    tipEl.style.cssText = "font:500 9.5px/1.35 system-ui,sans-serif;color:#8e85b3;margin-bottom:6px";
+    tipEl.textContent = "Applies to MASK socket data (downstream sees finished mask). Soft with 0 px feather remaps center without blur.";
+
     const foot = document.createElement("div");
     foot.className = "c2c-mf-pop__foot";
     const statusSpan = document.createElement("span");
     statusSpan.textContent = "Checking 32-bit GPU hook…";
     foot.appendChild(statusSpan);
 
-    pop.append(sThr.row, sExp.row, sFth.row, invRow);
+    pop.append(sThr.row, sExp.row, sFth.row, invRow, tipEl);
     if (applySelBtn) pop.appendChild(applySelBtn);
     pop.appendChild(foot);
 
     const syncUI = () => {
         for (const b of modeBtns) b.classList.toggle("is-active", b.dataset.id === state.mode);
         for (const b of appBtns) b.classList.toggle("is-active", b.dataset.id === state.apply_to);
+        sThr.labelEl.textContent = state.mode === "soft" ? "Center" : "Threshold";
         sThr.sync();
         sExp.sync();
         sFth.sync();
