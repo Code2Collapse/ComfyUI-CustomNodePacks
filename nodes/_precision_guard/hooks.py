@@ -14,7 +14,8 @@ and H5 = ``comfy_execution.caching.CacheKeySetInputSignature.get_immediate_node_
 whose output repair may change gets a salt (design 4.1), so toggling repair re-runs only that node and its
 descendants. S5 adds H6 = ``comfy.utils.lanczos`` (``lanczos_float.py``; EXPERIMENTAL, opt-in ``lanczosFloat``):
 installed only when its signature is exactly ``(samples, width, height)``; it calls the original unless the prompt's
-snapshot has ``lanczosFloat`` on, and H5 salts the cache key of the registry's lanczos callers while it is on.
+snapshot has ``lanczosFloat`` on AND H2 marked the executing node as a registry lanczos caller, and H5 salts the cache
+key of exactly those callers while it is on (an unregistered node keeps core lanczos, so its cache never goes stale).
 Each hook is installed only if ``inspect.signature`` of the current target (following ``__wrapped__``) starts with the
 parameter names the guard uses; otherwise it is skipped and ``hooks`` reports it. Every guard exception is caught,
 logged once per class, and the executor sees the original result.
@@ -665,9 +666,30 @@ def _arg(args, kwargs, i, name):
     return args[i] if len(args) > i else None
 
 
+def _lanczos_allow(args, kwargs) -> bool:
+    """S5 round 2: the executing node may get float lanczos only when H5 salts it (registry.lanczos_salt, the same
+    static test on the same dynprompt node), so no unsalted node's cached output can depend on the flag."""
+    try:
+        dynprompt = _arg(args, kwargs, 1, "dynprompt")
+        uid = _arg(args, kwargs, 3, "current_item")
+        node = dynprompt.get_node(uid)
+        return bool(registry.lanczos_salt(node.get("class_type"), node.get("inputs") or {}))
+    except Exception as exc:  # noqa: BLE001
+        _log_once("H2-lanczos", exc)
+        return False
+
+
 def _make_h2(orig):
     @functools.wraps(orig, updated=())
     async def execute(*args, **kwargs):
+        tok_lz = lanczos_float.NODE_ALLOW.set(_lanczos_allow(args, kwargs)) if lanczos_float.ACTIVE.get() else None
+        try:
+            return await _execute(*args, **kwargs)
+        finally:
+            if tok_lz is not None:
+                lanczos_float.NODE_ALLOW.reset(tok_lz)
+
+    async def _execute(*args, **kwargs):
         pctx = _PROMPT.get()
         if pctx is None:
             return await orig(*args, **kwargs)
@@ -909,7 +931,7 @@ def _targets():
 def _sync_repair_flag() -> None:
     need = ("execute_async", "get_output_data", "cache_salt")
     config.set_repair_hooks(all(HOOKS[k] for k in need), missing=[k for k in need if not HOOKS[k]])
-    need_lz = ("execute_async", "cache_salt", "lanczos")
+    need_lz = ("execute_async", "execute", "cache_salt", "lanczos")   # H2 sets the per-node gate
     config.set_lanczos_hooks(all(HOOKS[k] for k in need_lz), missing=[k for k in need_lz if not HOOKS[k]])
 
 

@@ -21,7 +21,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 log = logging.getLogger("C2C.PrecisionGuard")
 
 REGISTRY_VERSION = 4          # 1 = S1 static lists; 2 = S3 I/O tables + user deny file; 3 = S4 repair allow-list;
-#                               4 = S5 lanczos callers
+#                               4 = S5 lanczos callers (+ DA3Inference in round 2; branch unreleased, kept at 4)
 
 # 2.3 / 3.3: intentional 8-bit outputs and model-input hints (PACKS class (d)); verdict ``by_design``, no detection.
 BY_DESIGN = frozenset({
@@ -58,8 +58,11 @@ LANCZOS_CALLERS: Dict[str, Optional[str]] = {
     "MiniMaxH3ImageToVideo": None, "MiniMaxH3AddGuide": None, "MiniMaxH3ReferenceToVideo": None,
     "MiniMaxH3ImageConditioning": None, "PH3ImageConditioning": None,
     "Trellis2Conditioning": None, "Pixal3DConditioning": None, "Pixal3DMultiViewConditioning": None,
-    "TripoSplatPreprocessImage": None,
+    "TripoSplatPreprocessImage": None, "DA3Inference": None,
 }
+# Not listed on purpose: samplers (HiDream-O1 conditioning resizes with lanczos inside model extra_conds at sample
+# time). Salting every sampler would re-run sampling on each toggle; instead the H2 node gate (lanczos_float.NODE_ALLOW)
+# gives any unlisted node core lanczos, so its output never depends on the flag and its cache never goes stale.
 
 
 def lanczos_salt(class_type, inputs) -> bool:
