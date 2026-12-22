@@ -721,14 +721,100 @@ function attachDeclarativeDeck(node, cfg) {
         root.appendChild(mkPresetChips(node, cfg.presets, () => syncers.forEach((fn) => fn())));
     }
     if (cfg.toggles?.length) {
-        const t = mkToggleChips(node, cfg.toggles);
+        const t = mkToggleChips(node, cfg.toggles, () => syncers.forEach((fn) => fn()));
         root.appendChild(t.el);
         syncers.push(t.sync);
+    }
+    if (typeof cfg.onSync === "function") {
+        const runCustom = () => { try { cfg.onSync(node, root); } catch (_) {} };
+        syncers.push(runCustom);
+        registerDeckSync(node, runCustom);
+        runCustom();
     }
     mountDeck(node, `c2c_dk_${cfg.id}`, root, cfg.minW || 280, cfg.height || 88);
 }
 
 const DECK_SPECS = {
+    ColorMatchC2C: {
+        id: "color_match", title: "VFX Lighting, Color, Histogram & STMap", minW: 340, height: 156,
+        segs: [
+            {
+                widget: "method",
+                items: [
+                    ["hm_oklab_hdr", "32f OKLab"],
+                    ["guided_relight", "Relight"],
+                    ["zones_smh", "3-Zone SMH"],
+                    ["uv_correspondence", "UV STMap"],
+                    ["kept_edit_drift", "Edit Drift"],
+                ],
+            },
+            {
+                widget: "method",
+                items: [
+                    ["mkl", "MKL"],
+                    ["reinhard_lab", "LAB"],
+                    ["hm", "RGB HM"],
+                    ["linear_gain_offset", "Linear"],
+                ],
+            },
+        ],
+        presets: [
+            ["Skin Tone Lock", { method: "hm_oklab_hdr", luma_strength: 0.45, chroma_strength: 1.0, preserve_highlights: true, temporal_smooth: 0.35 }],
+            ["Dir Relight", { method: "guided_relight", luma_strength: 1.0, chroma_strength: 0.35, spatial_radius_px: 48.0, preserve_highlights: true }],
+            ["32f Film HM", { method: "hm_oklab_hdr", luma_strength: 1.0, chroma_strength: 1.0, preserve_highlights: true, clamp: false }],
+            ["Edit Drift Undo", { method: "kept_edit_drift", luma_strength: 1.0, chroma_strength: 1.0, apply_to_mask_only: false }],
+            ["Video Anti-Drift", { method: "zones_smh", reference_mode: "first_frame", temporal_smooth: 0.65, preserve_highlights: true }],
+            ["UV STMap", { method: "uv_correspondence", luma_strength: 1.0, chroma_strength: 1.0, spatial_radius_px: 32.0 }],
+        ],
+        toggles: [
+            ["apply_to_mask_only", "Mask Scope"],
+            ["preserve_highlights", "Keep Hi"],
+            ["clamp", "Clamp 0-1"],
+        ],
+    },
+    KeepDetailC2C: {
+        id: "keep_detail", title: "VFX Physical Pores & Skin Texture", minW: 330, height: 148,
+        segs: [
+            {
+                widget: "mode",
+                items: [
+                    ["linear_ratio_luma", "Ratio Luma"],
+                    ["linear_ratio_color", "Ratio Color"],
+                    ["skin_texture_match", "Skin Texture"],
+                ],
+            },
+            {
+                widget: "mode",
+                items: [
+                    ["luma_highpass", "Luma HP"],
+                    ["gaussian_highpass", "Gauss HP"],
+                    ["wavelet_2band", "Wavelet"],
+                ],
+            },
+        ],
+        presets: [
+            ["Zero-Halo Pores", { mode: "linear_ratio_luma", radius: 4.0, strength: 1.0, edge_safe: true, clamp: false }],
+            ["Freckles+Color", { mode: "linear_ratio_color", radius: 4.0, strength: 0.9, edge_safe: true, clamp: false }],
+            ["Skin Match (Vid)", { mode: "skin_texture_match", radius: 4.0, strength: 0.85, edge_safe: true, skin_temporal_smooth: true }],
+            ["Fabric/Groom", { mode: "linear_ratio_luma", radius: 10.0, strength: 1.0, edge_safe: true }],
+        ],
+        toggles: [
+            ["edge_safe", "Edge Safe"],
+            ["linear_light", "Linear"],
+            ["skin_temporal_smooth", "Skin Smooth"],
+        ],
+        onSync(node, root) {
+            const isSkin = String(getW(node, "mode")?.value || "") === "skin_texture_match";
+            const w = getW(node, "skin_temporal_smooth");
+            if (w) {
+                w.hidden = !isSkin;
+                if (w.options) w.options.hidden = !isSkin;
+            }
+            const chip = Array.from(root.querySelectorAll(".c2c-dk__chip"))
+                .find((el) => el.textContent === "Skin Smooth");
+            if (chip) chip.style.display = isSkin ? "" : "none";
+        },
+    },
     MaskCombineMEC: {
         id: "mask_combine", title: "Boolean Mask Ops", minW: 310, height: 102,
         segs: [
@@ -793,7 +879,7 @@ const DECK_SPECS = {
         presets: [["768×320", { scope_width: 768, scope_height: 320 }], ["1024×420", { scope_width: 1024, scope_height: 420 }]],
     },
     VFXCleanPlateProC2C: {
-        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 108,
+        id: "clean_plate", title: "Rust 32f Clean-Plate & 1-Click Mode", minW: 315, height: 132,
         segs: [
             { widget: "selection_mode", items: [["mask_or_click (auto)", "Auto"], ["sam_click_segment (1-click SAM3 -> flood fallback)", "SAM Click"], ["lab_click_flood (instant 1-click color region)", "Lab Flood"]] },
         ],
@@ -802,6 +888,7 @@ const DECK_SPECS = {
             ["Static Video BG", { fill_mode: "temporal_median_bg (video static/stabilized plate)", mask_grow_px: 5 }],
             ["Large Object", { fill_mode: "hybrid_telea_texture (large gaps)", mask_grow_px: 8, smooth_iters: 48, texture_strength: 0.8 }],
         ],
+        toggles: [["preserve_hdr", "HDR 32f"]],
     },
     VFXBeautySkinPrepC2C: {
         id: "beauty_skin", title: "Rust 32f Beauty Presets", minW: 310, height: 90,
@@ -810,7 +897,7 @@ const DECK_SPECS = {
             ["Hero De-Age", { freq_separation_sigma: 4.5, smooth_radius_px: 11, pore_preserve: 0.82, nearby_pixel_blend: 0.35, redness_reduce: 0.2 }],
             ["Editorial", { freq_separation_sigma: 5.5, smooth_radius_px: 13, pore_preserve: 0.72, nearby_pixel_blend: 0.45, micro_pore_sharpen: 0.2 }],
         ],
-        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"]],
+        toggles: [["protect_eyes_and_lips", "Protect Eyes/Lips"], ["preserve_hdr", "HDR 32f"]],
     },
     VFXElementReplacePrepC2C: {
         id: "elem_prep", title: "Replace Context & Framing", minW: 300, height: 84,
