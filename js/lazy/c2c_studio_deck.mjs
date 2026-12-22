@@ -1170,10 +1170,6 @@ const DECK_SPECS = {
         ],
         toggles: [["offload_to_cpu", "CPU Offload"], ["allow_download", "Auto DL"]],
     },
-    FluidShotEncoderMEC: {
-        id: "fluid_enc", title: "Motion Metric", minW: 270, height: 60,
-        segs: [{ widget: "motion_metric", items: [["global p95", "Global P95"], ["local tiles", "Local Tiles"]] }],
-    },
     TextTemplateMEC: {
         id: "txt_tpl", title: "Template Engine", minW: 250, height: 58,
         segs: [{ widget: "engine", items: [["format", "Python Format"], ["extended", "Extended"]] }],
