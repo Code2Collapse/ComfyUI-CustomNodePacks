@@ -2279,7 +2279,7 @@ Unified ProPainter node. Absorbs ProPainterTemporal / Remove / Stitch / StitchRe
 Photoshop-style layer effects in one node: drop shadow, outer glow, gradient map, gradient overlay, colour overlay, inner glow, inner shadow and stroke. Switch each on and set its controls; they are applied in the order you list, each on the result of the one before.
 
 **Source:** `ComfyUI-CustomNodePacks/nodes/layer_effects/nodes.py`  
-**Provenance:** ComfyUI_LayerStyle — chflame163 (https://github.com/chflame163/ComfyUI_LayerStyle) - per CREDITS.md
+**Provenance:** https://github.com/chflame163/ComfyUI_LayerStyle (MIT)
 
 **Required inputs**
 

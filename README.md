@@ -215,7 +215,7 @@ Startup log line to verify the pack loaded:
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
-so this pack then loads 88.
+so this pack then loads 127 (142 - 15).
 
 
 ### Who is this for?
