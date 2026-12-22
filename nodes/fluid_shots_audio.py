@@ -630,6 +630,17 @@ def _bidir_mid(a, b, fwd, bwd, va, vb, t):
     return (w0 * a_w + w1 * b_w) / (w0 + w1)
 
 
+_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/:]+[\\/])+([^\s'\"\\/:]+)")
+
+
+def _short_why(why) -> str:
+    """One line, no absolute paths (bare file names only), at most 200 characters: the reason lands in the shared
+    motion_report_json, so a pasted report never carries this machine's folders."""
+    first = next((ln.strip() for ln in str(why).splitlines() if ln.strip()), "unavailable")
+    first = _PATH_RE.sub(lambda m: m.group(1), first)
+    return first if len(first) <= 200 else first[:197] + "..."
+
+
 def _resolve_engine(key, notes):
     """The engine to run for the requested key, after the availability fallback (never crashes)."""
     chain = {"auto": ["rife", "raft_bidirectional", "opencv_dis", "farneback"],
@@ -642,17 +653,17 @@ def _resolve_engine(key, notes):
             rife, why = _load_rife()
             if rife is not None:
                 return eng, rife
-            notes.append(f"RIFE not used: {why}.")
+            notes.append(f"RIFE not used: {_short_why(why)}.")
         elif eng == "raft_bidirectional":
             ok, why = _raft_available()
             if ok:
                 return eng, None
-            notes.append(f"RAFT not used: {why}.")
+            notes.append(f"RAFT not used: {_short_why(why)}.")
         elif eng == "opencv_dis":
             ok, why = _dis_available()
             if ok:
                 return eng, None
-            notes.append(f"DIS not used: {why}.")
+            notes.append(f"DIS not used: {_short_why(why)}.")
         else:
             return eng, None
     return "farneback", None
