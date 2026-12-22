@@ -763,6 +763,8 @@ function syncAllNodes20Badges() {
 
 function drawLiteGraphBadge(node, ctx) {
     if (!node || window.LiteGraph?.vueNodesMode) return;
+    const st = _graphStores.get(rootGraphOf(node.graph));
+    if (!st || (!st.byDisplay.size && !st.byExecId.size)) return;
     const ev = resolveEventForNode(node);
     if (!ev) { _badgeRects.delete(node); return; }
     const badge = badgeForEvent(ev);

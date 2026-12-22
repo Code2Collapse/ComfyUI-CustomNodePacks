@@ -35,6 +35,7 @@ const CS_COLORS = {
 // once per distinct tag instead of once per image node per frame.
 const _BADGE_FONT = "bold 10px -apple-system, Segoe UI, sans-serif";
 const _BADGE_W = new Map();   // tag -> measured boxW (px)
+const _TAG_CACHE = new WeakMap(); // node -> { key, tag }
 
 // Perf: this enabled flag is read by _drawBadge(), which runs per node per
 // frame. Cache it (seeded at setup() + onChange) so getSettingValue is not a
@@ -72,8 +73,15 @@ function _hasImagePort(node) {
 
 function _drawBadge(node, ctx) {
     if (!_enabled) return;
-    if (!_hasImagePort(node)) return;
-    const tag = _inferTag(node);
+    if ((app.canvas?.ds?.scale ?? 1) < 0.42) return;
+    const key = `${node.type || ""}|${node.title || ""}|${node.inputs?.length || 0}|${node.outputs?.length || 0}`;
+    let entry = _TAG_CACHE.get(node);
+    if (!entry || entry.key !== key) {
+        const tag = _hasImagePort(node) ? _inferTag(node) : null;
+        entry = { key, tag };
+        _TAG_CACHE.set(node, entry);
+    }
+    const tag = entry.tag;
     if (!tag) return;
     const color = CS_COLORS[tag] || C.blue;
     const w = node.size?.[0] || 200;
