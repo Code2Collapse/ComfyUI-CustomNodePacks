@@ -53,6 +53,15 @@ try:
 except Exception:
     _c2c_rs = None
     _HAS_C2C_RUST = False
+
+
+def _rs_parity() -> bool:
+    """L9.607 X12: the native primitives replace the Python ones only when the installed c2c_rust_core is a parity
+    build (PARITY_VERSION >= 2: same values as the Python reference). Older wheels clamp where Python does not, so
+    with them (and without any wheel) the Python path runs."""
+    return bool(_HAS_C2C_RUST) and int(getattr(_c2c_rs, "PARITY_VERSION", 0) or 0) >= 2
+
+
 try:                                                      # L9.547 perf: exact separable / GPU max pool
     from .utils import max_pool2d_exact
 except Exception:                                         # standalone import (tests): same values
@@ -149,7 +158,7 @@ def _morph_disk(radius: int) -> np.ndarray:
 
 
 def _hole_fill(m: np.ndarray, bin_thresh: float) -> np.ndarray:
-    if _HAS_C2C_RUST:
+    if _rs_parity() and np.ndim(m) == 2 and getattr(m, "dtype", None) == np.float32:
         arr = np.ascontiguousarray(m[None, ...], dtype=np.float32)
         return _c2c_rs.hole_fill_despeckle_batch_rs(arr, float(bin_thresh), True, 0)[0]
     if not _HAS_SCIPY:
@@ -230,7 +239,8 @@ def _joint_bilateral(m: np.ndarray, rgb: np.ndarray,
 def _guided_filter_torch(I: torch.Tensor, p: torch.Tensor,
                          r: int, eps: float) -> torch.Tensor:
     """He et al. guided filter. I: (B,3,H,W) or (B,1,H,W). p: (B,1,H,W)."""
-    if _HAS_C2C_RUST and I.device.type == "cpu" and I.shape[1] == 3 and int(r) >= 1:
+    if (_rs_parity() and I.device.type == "cpu" and I.shape[1] == 3 and int(r) >= 1
+            and I.dtype == torch.float32 and p.dtype == torch.float32):
         img_bhwc = np.ascontiguousarray(I.detach().float().permute(0, 2, 3, 1).numpy(), dtype=np.float32)
         m_bhw = np.ascontiguousarray(p[:, 0].detach().float().numpy(), dtype=np.float32)
         out_rs = _c2c_rs.guided_filter_batch_rs(img_bhwc, m_bhw, int(r), float(eps))
