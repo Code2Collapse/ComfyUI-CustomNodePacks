@@ -284,6 +284,65 @@ def _write(raw: np.ndarray, level: np.ndarray, fmt: OutputFmt, out: np.ndarray, 
     dst.copy_(t.rot90(work, k, (0, 1)) if k else work)
 
 
+# L9.605 S6 (V1): planar float streams (EXR in MOV/MKV decodes as gbrpf32le; rawvideo may carry the half formats).
+# swscale's rgb48le route clamps them at 1.0, so a float frame read as float can be taken from its planes directly
+# (PyAV VideoPlane: buffer + line_size; plane order G, B, R, A). Values above 1 and below 0 survive; 1.0 is white,
+# so no white-level scaling applies. Integer reads of such frames keep the old (clamped) route.
+# OPT-IN (design section 7: only opt-in features change pixels; saved workflows keep their output): the direct path
+# runs only with env C2C_VIDEO_FLOAT_DECODE=1 and never under the Precision Guard kill switch C2C_PRECISION=0.
+# Non-finite samples are made finite like the old route did: NaN -> 0, +-inf and |x| > 65504 -> +-65504 (half max).
+# r3 P4: single-channel float (EXR Y-only in MOV decodes as grayf32le) and the big-endian twins go the same way;
+# a gray plane fills R, G and B.
+_FLOAT_PIX = {"gbrpf32le": "<f4", "gbrapf32le": "<f4", "gbrpf16le": "<f2", "gbrapf16le": "<f2",
+              "gbrpf32be": ">f4", "gbrapf32be": ">f4", "gbrpf16be": ">f2", "gbrapf16be": ">f2",
+              "grayf32le": "<f4", "grayf32be": ">f4", "grayf16le": "<f2", "grayf16be": ">f2"}
+FLOAT_DECODE_ENV = "C2C_VIDEO_FLOAT_DECODE"
+_FLOAT_LIMIT = 65504.0
+
+
+def float_decode_enabled() -> bool:
+    """True when the opt-in float-plane decode is on (env ``C2C_VIDEO_FLOAT_DECODE``; off under ``C2C_PRECISION=0``)."""
+    if os.environ.get("C2C_PRECISION", "").strip().lower() in ("0", "off"):
+        return False
+    return os.environ.get(FLOAT_DECODE_ENV, "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _float_path(frame, fmt: OutputFmt) -> bool:
+    return fmt in ("float32", "float16") and frame.format.name in _FLOAT_PIX and float_decode_enabled()
+
+
+def _float_planes(frame, channels: int) -> np.ndarray:
+    """[H,W,channels] float32 RGB(A) straight from a planar float frame (missing alpha = 1.0)."""
+    dt = np.dtype(_FLOAT_PIX[frame.format.name])
+    h, w = frame.height, frame.width
+    planes = []
+    for p in frame.planes:
+        a = np.frombuffer(memoryview(p), dtype=dt)
+        planes.append(a[: h * (p.line_size // dt.itemsize)].reshape(h, p.line_size // dt.itemsize)[:, :w])
+    if len(planes) == 1:                                 # gray: Y fills R, G, B
+        order = [planes[0]] * 3
+    else:
+        order = [planes[2], planes[0], planes[1]]        # G, B, R -> R, G, B
+    out = np.empty((h, w, channels), dtype=np.float32)
+    for c in range(3):
+        out[..., c] = order[c]
+    if channels >= 4:
+        out[..., 3] = planes[3] if len(planes) >= 4 else 1.0
+    if not np.isfinite(out).all() or np.abs(out).max(initial=0.0) > _FLOAT_LIMIT:
+        np.nan_to_num(out, copy=False, nan=0.0, posinf=_FLOAT_LIMIT, neginf=-_FLOAT_LIMIT)
+        np.clip(out, -_FLOAT_LIMIT, _FLOAT_LIMIT, out=out)
+    return out
+
+
+def _float_upright(frame, handle: C2CVideo, w0: int, h0: int, channels: int) -> np.ndarray:
+    """The float frame at the probed (pre-rotation) size w0 x h0, turned upright."""
+    arr = _float_planes(frame, channels)
+    if (frame.width, frame.height) != (w0, h0):
+        arr = _resize_image(arr, w0, h0)
+    k = _ROT_K.get(handle.rotation, 0)
+    return np.rot90(arr, k) if k else arr
+
+
 def _convert_into(frame, handle: C2CVideo, fmt: OutputFmt, out: np.ndarray) -> None:
     """Decoded frame -> ``out`` ([H,W,C] slot of the result, already the
     upright size). 8-bit sources read as uint8 go straight through swscale;
@@ -298,6 +357,9 @@ def _convert_into(frame, handle: C2CVideo, fmt: OutputFmt, out: np.ndarray) -> N
     # a stream that changes size mid-file is scaled back to the probed size
     w0, h0 = (handle.height, handle.width) if handle.rotation in (90, 270) else (handle.width, handle.height)
     size = (None, None) if (frame.width, frame.height) == (w0, h0) else (w0, h0)
+    if _float_path(frame, fmt):
+        out[...] = _float_upright(frame, handle, w0, h0, out.shape[-1])
+        return
     if fmt == "uint8" and handle.bit_depth <= 8:
         pix = "rgba" if alpha else "rgb24"
     else:
@@ -322,6 +384,9 @@ def _convert_cropped_into(frame, handle: C2CVideo, fmt: OutputFmt, out: np.ndarr
     sw, sh = handle.crop_source
     w0, h0 = (sh, sw) if handle.rotation in (90, 270) else (sw, sh)
     size = (None, None) if (frame.width, frame.height) == (w0, h0) else (w0, h0)
+    if _float_path(frame, fmt):
+        out[...] = _crop_and_fit(_float_upright(frame, handle, w0, h0, out.shape[-1]), handle)
+        return
     if fmt == "uint8" and handle.bit_depth <= 8:
         pix = "rgba" if handle.has_alpha else "rgb24"
     else:

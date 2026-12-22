@@ -1,13 +1,14 @@
-"""L9.605 Precision Guard (C2C) - slices S1 (L1 Precision Lens) + S3 (L3 I/O advisor); detection only.
+"""L9.605 Precision Guard (C2C) - slices S1 (L1 Precision Lens) + S3 (L3 I/O advisor) + S4 (L2 repair, opt-in).
 
 Design: docs/design/L9.605/README.md (rev 1); front-end contract: docs/design/L9.605/NEON_CONTRACT.md.
 Measures, per node with a declared IMAGE output, whether the node snapped finer input to 8-bit levels or clipped
-HDR, with the source's bit depth deciding the severity. It never changes data, node classes, the cache or the global
-RNG. Default mode ``off``; kill switch ``C2C_PRECISION=0`` (nothing installed).
+HDR, with the source's bit depth deciding the severity. In ``off`` / ``detect`` it never changes data, node classes,
+the cache or the global RNG. Default mode ``off``; kill switch ``C2C_PRECISION=0`` (nothing installed).
 
 S3 adds the L3 I/O advisor (``advisor.py``: reader probes with the 20 ms budget / late re-send, writer checks,
 verified replace_node / set_widget / insert_after actions), GET /c2c/precision/registry, POST /c2c/precision/classes
-and the user deny file. Repair (S4), float lanczos (S5) and video work (S6) are not built yet.
+and the user deny file. S4 adds the opt-in EXPERIMENTAL L2 repair (``rescue.py``; mode ``repair`` only, allow-listed
+recipes, verified against the plain pass, H5 cache-key salt). Float lanczos (S5) and video work (S6) are not built.
 """
 from __future__ import annotations
 

@@ -39,6 +39,16 @@ IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif"
 C2C_SEQ_EXTS = (".exr", ".png", ".tif", ".tiff", ".dpx", ".jpg", ".jpeg", ".webp", ".bmp")
 
 # ── tables (data, Apache-2.0; class strings READ from the installed packs) ──────────────────────────────────────
+# L9.618: the EXR writer is resolved at call time to the first one REGISTERED in this ComfyUI. SaveEXRMEC (CNP
+# exr_io) registers only with C2C_LEGACY_EXR=1 since L7.65 P30; its saves migrate to NukeMax_EXRSequenceSave
+# (nodes/_legacy_replacements.json). READ: ComfyUI-NukeMaxNodes nukemax/nodes/io/exr_sequence.py and write_exr_pro.py.
+# None registered -> the first is named with ``verified: false`` in registry.io and no insert action is offered.
+EXR = "@exr_writer"
+EXR_WRITERS: Tuple[Tuple[str, str], ...] = (
+    ("NukeMax_EXRSequenceSave", "EXR Sequence Write (Nuke)"),
+    ("NukeMax_WriteEXRPro", "NukeMax Write EXR Pro"),
+    ("SaveEXRMEC", "Save EXR (MEC)"),
+)
 # replacements: (node, display fallback, keeps)
 _VID16 = [("LoadVideoC2C", "Load Video (C2C)", "16bit")]
 READERS: Dict[str, Dict[str, Any]] = {
@@ -62,7 +72,7 @@ READERS: Dict[str, Dict[str, Any]] = {
     "LoadImagesPathC2C": {"issue": None, "path": "c2c_dir", "cap_bits": 32, "keeps_hdr": True},
 }
 
-_IMG_FIX = [("SaveImageAdvanced", "Save Image (Advanced)", "16bit"), ("SaveEXRMEC", "Save EXR (MEC)", "float")]
+_IMG_FIX = [("SaveImageAdvanced", "Save Image (Advanced)", "16bit"), (EXR, "Save EXR", "float")]
 _VID_FIX = [("SaveVideoC2C", "Save Video (C2C)", "16bit")]
 WRITERS: Dict[str, Dict[str, Any]] = {
     "SaveImage": {"issue": "8bit", "check": "png8", "replacements": _IMG_FIX},
@@ -71,12 +81,12 @@ WRITERS: Dict[str, Dict[str, Any]] = {
     "SaveImageKJ": {"issue": "8bit", "check": "png8", "replacements": _IMG_FIX},
     "PixaromaSaveImage": {"issue": "8bit", "check": "png8", "replacements": _IMG_FIX},
     "SaveImageAdvanced": {"issue": "8bit", "check": "save_adv",
-                          "replacements": [("SaveEXRMEC", "Save EXR (MEC)", "float")]},
+                          "replacements": [(EXR, "Save EXR", "float")]},
     "VHS_VideoCombine": {"issue": "fake_highbit", "check": "vhs_combine", "replacements": _VID_FIX},
     "SaveWEBM": {"issue": "fake_highbit", "check": "webm", "replacements": _VID_FIX},
     "CreateVideo": {"issue": "8bit", "check": "create_video", "replacements": []},
     "SaveVideoC2C": {"issue": "hdr_clamp", "check": "c2c_save",
-                     "replacements": [("SaveEXRMEC", "Save EXR (MEC)", "float")]},
+                     "replacements": [(EXR, "Save EXR", "float")]},
 }
 
 _MSG = {
@@ -106,9 +116,27 @@ def _display(node: str, fallback: str, disp: Dict[str, str]) -> str:
         return fallback
 
 
+def exr_writer(ncm: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(node id, display fallback) of the first REGISTERED EXR writer; the first of ``EXR_WRITERS`` when none is."""
+    if ncm is None:
+        ncm = live_mappings()[0]
+    for n, d in EXR_WRITERS:
+        if n in ncm:
+            return n, d
+    return EXR_WRITERS[0]
+
+
+def _resolve(node: str, fallback: str, ncm: Dict[str, Any]) -> Tuple[str, str]:
+    return exr_writer(ncm) if node == EXR else (node, fallback)
+
+
 def replacements_body(entries) -> List[Dict[str, Any]]:
     ncm, disp = live_mappings()
-    return [{"node": n, "display": _display(n, d, disp), "verified": n in ncm, "keeps": k} for n, d, k in entries]
+    out = []
+    for n, d, k in entries:
+        n, d = _resolve(n, d, ncm)
+        out.append({"node": n, "display": _display(n, d, disp), "verified": n in ncm, "keeps": k})
+    return out
 
 
 def io_body() -> Dict[str, Any]:
@@ -133,6 +161,7 @@ def is_writer(class_type: str) -> bool:
 # ── actions ─────────────────────────────────────────────────────────────────────────────────────────────────────
 def _replace(node: str, fallback: str, keeps: str, uid: str) -> Optional[Dict[str, Any]]:
     ncm, disp = live_mappings()
+    node, fallback = _resolve(node, fallback, ncm)
     if node not in ncm:
         return None
     return {"kind": "replace_node", "node": node, "display": _display(node, fallback, disp), "verified": True,
@@ -141,6 +170,7 @@ def _replace(node: str, fallback: str, keeps: str, uid: str) -> Optional[Dict[st
 
 def _insert(node: str, fallback: str) -> Optional[Dict[str, Any]]:
     ncm, disp = live_mappings()
+    node, fallback = _resolve(node, fallback, ncm)
     if node not in ncm:
         return None
     return {"kind": "insert_after", "node": node, "display": _display(node, fallback, disp), "verified": True}
@@ -563,8 +593,8 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
     if check == "png8":
         return {"bits": 8, "float": False, "clamps": True, "fake": False,
                 "fix_8bit": [_replace("SaveImageAdvanced", "Save Image (Advanced)", "16bit", uid),
-                             _insert("SaveEXRMEC", "Save EXR (MEC)")],
-                "fix_hdr": [_insert("SaveEXRMEC", "Save EXR (MEC)"),
+                             _insert(EXR, "Save EXR")],
+                "fix_hdr": [_insert(EXR, "Save EXR"),
                             _replace("SaveImageAdvanced", "Save Image (Advanced)", "float", uid)]}
     if check == "save_adv":
         fmt = _val(pi, "format", "png")
@@ -586,7 +616,7 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
         return {"bits": bits, "float": False, "clamps": True, "fake": False, "fix_8bit": fix8,
                 "fix_hdr": [_set_widget(uid, "format", "exr", "Save as EXR (keeps HDR)",
                                         combo_options(cls, "format", pi)),
-                            _insert("SaveEXRMEC", "Save EXR (MEC)")]}
+                            _insert(EXR, "Save EXR")]}
     if check == "vhs_combine":
         fmt = _val(pi, "format", "image/gif")
         if not isinstance(fmt, str):
@@ -594,7 +624,7 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
         fix_vid = [_replace("SaveVideoC2C", "Save Video (C2C)", "16bit", uid),
                    _set_widget(uid, "format", "video/ffv1-mkv", "Switch to FFV1 (lossless 16-bit)",
                                combo_options(cls, "format", pi))]
-        fix_hdr = [_insert("SaveEXRMEC", "Save EXR (MEC)"), _replace("SaveVideoC2C", "Save Video (C2C)", "float", uid)]
+        fix_hdr = [_insert(EXR, "Save EXR"), _replace("SaveVideoC2C", "Save Video (C2C)", "float", uid)]
         if not fmt.startswith("video/"):
             return {"bits": 8, "float": False, "clamps": True, "fake": False, "fix_8bit": fix_vid, "fix_hdr": fix_hdr}
         vf = _vhs_format(cls, fmt)
@@ -619,7 +649,7 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
         fix = [_replace("SaveVideoC2C", "Save Video (C2C)", "16bit", uid)]
         return {"bits": 8, "float": False, "clamps": True, "fake": codec == "av1", "pbits": 10,
                 "fix_8bit": fix, "fix_fake": fix,
-                "fix_hdr": [_insert("SaveEXRMEC", "Save EXR (MEC)"),
+                "fix_hdr": [_insert(EXR, "Save EXR"),
                             _replace("SaveVideoC2C", "Save Video (C2C)", "float", uid)]}
     if check == "create_video":
         bd = _val(pi, "bit_depth", "auto")
@@ -654,14 +684,32 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
         return {"bits": bits, "float": is_float, "clamps": not is_float, "fake": False, "fix_8bit": [],
                 "fix_hdr": [_set_widget(uid, "format", "EXR sequence (float)", "Save an EXR sequence (float)",
                                         combo_options(cls, "format", pi)),
-                            _insert("SaveEXRMEC", "Save EXR (MEC)")]}
+                            _insert(EXR, "Save EXR")]}
     return None
 
 
+def file_side(in_stats: Optional[Dict[str, Any]], info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """L9.618 (c): what the WRITTEN FILE keeps of the writer's input, as ``{"grid", "range"}`` for the record's
+    ``out_grid`` / ``out_range`` (a pass-through IMAGE output would say "fine -> fine" while the file is 8-bit).
+    8-bit file, or a high-bit file fed 8-bit data -> "8bit"; a clamping format clips the range to 0..1."""
+    if not in_stats:
+        return None
+    g = in_stats.get("grid", "none")
+    if not info.get("float") and (info.get("bits") == 8 or info.get("fake")) and g == "fine":
+        g = "8bit"
+    r = in_stats.get("range")
+    if r and info.get("clamps"):
+        r = (min(max(r[0], 0.0), 1.0), min(max(r[1], 0.0), 1.0))
+    return {"grid": g, "range": r}
+
+
 def writer_verdict(class_type: str, cls, prompt_inputs: Dict[str, Any], in_stats: Optional[Dict[str, Any]],
-                   src: Dict[str, Any], in_hdr: bool, uid: str):
+                   src: Dict[str, Any], in_hdr: bool, uid: str, info_out: Optional[Dict[str, Any]] = None,
+                   enc: Optional[Tuple[Optional[Tuple[float, float]], bool]] = None):
     """(verdict, severity, reason, message, actions) for a writer on the table, or None (not a writer / unknown
-    format / a linked widget)."""
+    format / a linked widget). ``info_out`` (L9.618) receives the format facts (bits / float / clamps / fake).
+    ``enc`` (L9.605 S6 r4): ``(range the encoder received, output transform applied)`` reported by the writer
+    (``hooks.note_writer``); HDR is then ``provenance.writer_hdr`` on it - the rule the writer's own warning uses."""
     e = WRITERS.get(class_type)
     if e is None:
         return None
@@ -671,6 +719,10 @@ def writer_verdict(class_type: str, cls, prompt_inputs: Dict[str, Any], in_stats
         return None
     if info is None:
         return None
+    if info_out is not None:
+        info_out.update({k: info.get(k) for k in ("bits", "float", "clamps", "fake")})
+    if enc is not None:
+        in_hdr = provenance.writer_hdr(src.get("hdr"), enc[0], enc[1])
     bits = src.get("bits") or 0
     deep_bits = bits > 8
     fine_file = bool(in_stats) and in_stats.get("grid") == "fine" and src.get("kind") == "file"

@@ -3273,17 +3273,42 @@ export function createViewer(node, opts) {
     let liveSaved = null;
     let liveText = "";
     const LIVE_STAGES = { segmentation: "Segmentation", matting: "Matting" };
+    function fmtEta(sec) {
+        const s = Number(sec);
+        if (!Number.isFinite(s) || s < 0) return "";
+        if (s < 60) return `${Math.round(s)}s`;
+        const m = Math.floor(s / 60);
+        return `${m}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+    }
     function liveTagText() {
         const l = st.live;
-        return l ? `live · frame ${l.frame}` : "";
+        if (!l) return "";
+        const pass = (l.pass_idx && l.pass_total) ? ` · P${l.pass_idx}/${l.pass_total}` : "";
+        return `live · frame ${l.frame}${pass}`;
     }
     function showLive(d) {
         if (!d || typeof d !== "object") return;
         if (!st.live) liveSaved = { text: status.textContent, kind: (status.className.match(/c2cv-status--(\w+)/) || [])[1] || "" };
         const sw = Number(d.source_width) || Number(d.width) || st.live?.w || st.plate?.width || 16;
         const sh = Number(d.source_height) || Number(d.height) || st.live?.h || st.plate?.height || 9;
-        st.live = { stage: String(d.stage || ""), label: String(d.label || ""), frame: Number(d.frame) | 0,
-            done: Number(d.done) | 0, total: Number(d.total) | 0, w: sw, h: sh };
+        st.live = {
+            stage: String(d.stage || ""),
+            label: String(d.label || ""),
+            frame: Number(d.frame) | 0,
+            done: Number(d.done) | 0,
+            total: Number(d.total) | 0,
+            w: sw,
+            h: sh,
+            // L9.587 S7 live HUD fields
+            pass_idx: d.pass_idx != null ? Number(d.pass_idx) : null,
+            pass_total: d.pass_total != null ? Number(d.pass_total) : null,
+            model_name: d.model_name ? String(d.model_name) : "",
+            device: d.device ? String(d.device) : "",
+            vram_gb: typeof d.vram_gb === "number" && Number.isFinite(d.vram_gb) ? d.vram_gb : null,
+            fps: typeof d.fps === "number" && Number.isFinite(d.fps) && d.fps > 0 ? d.fps : null,
+            eta_sec: typeof d.eta_sec === "number" && Number.isFinite(d.eta_sec) ? d.eta_sec : null,
+            cache_hit: Boolean(d.cache_hit),
+        };
         if (typeof d.image === "string" && d.image.startsWith("data:image/")) {
             const img = new Image();
             img.onload = () => { if (st.live) { liveImg = img; draw(); } };
@@ -3291,7 +3316,17 @@ export function createViewer(node, opts) {
         }
         const l = st.live;
         const stage = LIVE_STAGES[l.stage] || l.stage || "Running";
-        liveText = `${stage}${l.label ? ` (${l.label})` : ""}: frame ${l.done} / ${l.total}`;
+        const parts = [];
+        if (l.pass_idx && l.pass_total) parts.push(`Pass ${l.pass_idx}/${l.pass_total}`);
+        parts.push(`${stage}${l.label ? ` (${l.label})` : ""}: ${l.done}/${l.total}`);
+        if (l.model_name) parts.push(l.model_name);
+        if (l.fps != null) parts.push(`${l.fps.toFixed(1)} fps`);
+        const eta = fmtEta(l.eta_sec);
+        if (eta) parts.push(`ETA ${eta}`);
+        if (l.vram_gb != null) parts.push(`${l.device ? l.device + " " : ""}${l.vram_gb.toFixed(1)} GB`);
+        else if (l.device) parts.push(l.device);
+        if (l.cache_hit) parts.push("CACHE");
+        liveText = parts.join(" · ");
         setStatus(liveText);
         msg.hidden = true;
         updateTag();
@@ -3312,6 +3347,24 @@ export function createViewer(node, opts) {
         g.fillStyle = "#000";
         g.fillRect(r.x, r.y, r.w, r.h);
         if (liveImg) g.drawImage(liveImg, r.x, r.y, r.w, r.h);
+        // L9.587 S7 translucent live telemetry HUD pill in top-left of stage
+        if (liveText) {
+            g.save();
+            g.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+            const tw = Math.min(r.w - 16, g.measureText(liveText).width + 16);
+            const hx = r.x + 8, hy = r.y + 8, hh = 20;
+            g.beginPath();
+            g.roundRect(hx, hy, tw, hh, 5);
+            g.fillStyle = "rgba(8,6,16,0.84)";
+            g.fill();
+            g.strokeStyle = l.cache_hit ? "rgba(168,85,247,0.85)" : "rgba(155,92,255,0.42)";
+            g.lineWidth = 1;
+            g.stroke();
+            g.fillStyle = l.cache_hit ? "#e9d5ff" : "#ece7f8";
+            g.textBaseline = "middle";
+            g.fillText(liveText, hx + 8, hy + hh * 0.5 + 0.5, tw - 16);
+            g.restore();
+        }
         if (l.total > 0) {                               // progress along the bottom edge of the frame
             g.fillStyle = colours().accent;
             g.fillRect(r.x, r.y + r.h - 3, r.w * Math.min(1, l.done / l.total), 3);

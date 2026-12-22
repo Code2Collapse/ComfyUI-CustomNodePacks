@@ -361,6 +361,8 @@ def install() -> bool:
             v3_data=v3_data,
         )
         # Result shape: (output, ui, has_subgraph, has_pending_task)
+        if _precision_repair_pass():
+            return result          # L9.605 S4: a Precision Guard repair pass (pass >= 1) is not a node execution
         try:
             if isinstance(result, tuple) and len(result) >= 1:
                 output = result[0]
@@ -376,6 +378,16 @@ def install() -> bool:
     _INSTALLED = True
     log.info("[tensor_inspector] wrapped execution.get_output_data")
     return True
+
+
+def _precision_repair_pass() -> bool:
+    """True while the L9.605 Precision Guard re-calls get_output_data for a repair pass (its ContextVar
+    ``PASS_INDEX`` >= 1, design 2.2.1 / 4.5). Guarded: no guard package -> False."""
+    try:
+        from ._precision_guard import hooks as _pgh  # type: ignore
+        return _pgh.PASS_INDEX.get() >= 1
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # ---------------------------------------------------------------------

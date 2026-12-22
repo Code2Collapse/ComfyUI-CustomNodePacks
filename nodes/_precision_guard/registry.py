@@ -20,7 +20,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
-REGISTRY_VERSION = 2          # 1 = S1 static lists; 2 = S3 I/O tables + user deny file
+REGISTRY_VERSION = 3          # 1 = S1 static lists; 2 = S3 I/O tables + user deny file; 3 = S4 repair allow-list
 
 # 2.3 / 3.3: intentional 8-bit outputs and model-input hints (PACKS class (d)); verdict ``by_design``, no detection.
 BY_DESIGN = frozenset({

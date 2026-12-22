@@ -37,6 +37,7 @@ const REASON_TEXT = {
     not_allowlisted: "This node has no safe repair recipe.",
     condition: "Repair works only with other settings on this node.",
     input_8bit: "The source is 8-bit, so nothing is lost.",
+    input_generated: "The source is generated (not a high-bit file); you can still try repair on this node.",
     source_unknown: "The source bit depth is unknown, so this may be a real loss.",
     cost: (cfg) => `Repair would be more than ${cfg.maxCostX ?? 6}x slower.`,
     ram: "Not enough memory to repair.",
@@ -44,9 +45,15 @@ const REASON_TEXT = {
     async: "This kind of node cannot be re-run safely.",
     list: "This kind of node cannot be re-run safely.",
     impure: "This kind of node cannot be re-run safely.",
-    vetoed: "Repair was tried and failed its check; original output kept.",
+    ui_output: "This node writes a UI preview/output and cannot be re-run safely.",
+    carrier: "Output uses bf16 carrier precision.",
+    vetoed: "This repair recipe failed its check earlier; original output kept.",
     envelope: "Repair was tried and failed its check; original output kept.",
+    headroom: "Repair ran out of HDR headroom; original output kept.",
+    shape: "Repair changed the output shape; original output kept.",
+    pending: "Repair is pending.",
     mode: "This node is set to detect only.",
+    hdr_rescue_off: "HDR rescue is turned off in Precision Guard settings.",
     hdr_not_supported: "No HDR repair for this node.",
     io_reader: "This loader reads the file as 8-bit, but the file holds more (10/12/16-bit or HDR).",
     io_feed: "The file format is high-bit, but the data sent to the encoder is 8-bit, so the extra bits are empty.",
@@ -303,7 +310,8 @@ function reasonTextFor(code) {
 function tooltipFor(ev, node) {
     const parts = [ev.message || ""];
     if (ev.rescue) {
-        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${ev.rescue.cost_x ?? "?"}×)`);
+        const env = ev.rescue.envelope_check ? `, check: ${ev.rescue.envelope_check}` : "";
+        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${ev.rescue.cost_x ?? "?"}×${env})`);
     }
     if (ev.source?.kind === "unknown") parts.push("source depth unknown");
     const ov = node?.properties?.c2c_precision;
@@ -538,7 +546,8 @@ function openPopover(ev, node, clientX, clientY) {
     }
     if (ev.rescue) {
         const sp = document.createElement("span");
-        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${ev.rescue.cost_x}×)`;
+        const env = ev.rescue.envelope_check ? ` · ${ev.rescue.envelope_check}` : "";
+        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${ev.rescue.cost_x}×${env})`;
         meta.appendChild(sp);
     }
     const ov = node?.properties?.c2c_precision;
@@ -754,10 +763,24 @@ function attachCanvasPointerHook() {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
         const c = app.canvas;
         const g = c?.graph;
-        if (!c || !g || typeof c.convertEventToCanvasOffset !== "function") return;
-        const pos = c.convertEventToCanvasOffset(e);
-        if (!pos) return;
-        const [gx, gy] = pos;
+        if (!c || !g) return;
+        // R7: compute graph coords live from getBoundingClientRect() + ds so the very first click
+        // after entering a subgraph on a fresh page never reads a stale convertEventToCanvasOffset cache.
+        let gx, gy;
+        if (c.ds && typeof el.getBoundingClientRect === "function") {
+            const br = el.getBoundingClientRect();
+            const sc = Number(c.ds.scale) || 1;
+            const ox = Number(c.ds.offset?.[0]) || 0;
+            const oy = Number(c.ds.offset?.[1]) || 0;
+            gx = (e.clientX - br.left) / sc - ox;
+            gy = (e.clientY - br.top) / sc - oy;
+        } else if (typeof c.convertEventToCanvasOffset === "function") {
+            const pos = c.convertEventToCanvasOffset(e);
+            if (!pos) return;
+            [gx, gy] = pos;
+        } else {
+            return;
+        }
         for (const n of g._nodes || []) {
             const rect = _badgeRects.get(n);
             if (!rect) continue;
@@ -889,9 +912,10 @@ function applySettingLocks() {
         if (!def) continue;
         const isEnvLocked = locked.has(id);
         const lanczosBlocked = (id === "c2c.precision.lanczosFloat") && !_cfg.lanczosFloatAvailable;
-        def.attrs = { ...(def.attrs || {}), disabled: isEnvLocked || lanczosBlocked };
+        const repairLvlBlocked = (id === "c2c.precision.repairLevel") && !_cfg.repairAvailable;
+        def.attrs = { ...(def.attrs || {}), disabled: isEnvLocked || lanczosBlocked || repairLvlBlocked };
         if (isEnvLocked) def.tooltip = "Set by environment variable";
-        else if (lanczosBlocked && _cfg.repairReason) def.tooltip = _cfg.repairReason;
+        else if ((lanczosBlocked || repairLvlBlocked) && _cfg.repairReason) def.tooltip = _cfg.repairReason;
         // Drop "repair" option from c2c.precision.mode while !repairAvailable
         if (id === "c2c.precision.mode" && Array.isArray(def.options)) {
             def.options = _cfg.repairAvailable ? ["off", "detect", "repair"] : ["off", "detect"];
@@ -963,10 +987,15 @@ function hookSettingsChanges() {
 
 async function hydrateFromLast() {
     try {
-        const r = await api.fetchApi("/c2c/precision/last");
-        if (!r.ok) return; // 404 before first run or 403 remote — ignore cleanly
+        const wfId = app.graph?.id;
+        const qs = (typeof wfId === "string" && wfId && wfId.length <= 128)
+            ? `?workflow_id=${encodeURIComponent(wfId)}`
+            : "";
+        const r = await api.fetchApi(`/c2c/precision/last${qs}`);
+        if (!r.ok) return; // 404 before first run / different workflow, or 403 remote — ignore cleanly
         const data = await r.json();
-        for (const rec of data?.records || []) recordEvent(rec);
+        if (wfId && data?.workflow_id && String(data.workflow_id) !== String(wfId)) return;
+        for (const rec of data?.records || []) recordEvent(rec, app.graph);
         app.graph?.setDirtyCanvas?.(true, true);
         syncAllNodes20Badges();
     } catch (_e) { /* ignore */ }
@@ -976,6 +1005,69 @@ async function hydrateFromLast() {
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
+
+    settings: [
+        {
+            id: "c2c.precision.mode",
+            name: "Precision guard",
+            type: "combo",
+            defaultValue: "off",
+            options: ["off", "detect", "repair"],
+            category: ["C2C", "Colour management", "Precision guard"],
+            tooltip: "Checks every node with an image input and output for lost precision (8-bit snapping, clipped HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair (experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. C2C_PRECISION=0 removes the guard entirely.",
+        },
+        {
+            id: "c2c.precision.repairLevel",
+            name: "Precision guard: repair quality (slower = more bits)",
+            type: "combo",
+            defaultValue: "balanced",
+            options: ["fast", "balanced", "max"],
+            category: ["C2C", "Colour management", "Precision guard: repair quality"],
+            tooltip: "How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+        },
+        {
+            id: "c2c.precision.hdrRescue",
+            name: "Precision guard: keep HDR (values above 1) where possible",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: keep HDR"],
+            tooltip: "Lets repair keep values above 1 on nodes that clip HDR (Sharpen, Blend, Batch Uncrop).",
+        },
+        {
+            id: "c2c.precision.maxCostX",
+            name: "Precision guard: max run-time multiplier",
+            type: "number",
+            defaultValue: 6,
+            attrs: { min: 1, max: 32, step: 1 },
+            category: ["C2C", "Colour management", "Precision guard: max run-time multiplier"],
+            tooltip: "Repair is skipped when it would make a node slower than this many times (predicted from measured costs).",
+        },
+        {
+            id: "c2c.precision.lanczosFloat",
+            name: "Precision guard: float lanczos resize (experimental)",
+            type: "boolean",
+            defaultValue: false,
+            category: ["C2C", "Colour management", "Precision guard: float lanczos"],
+            tooltip: "Replaces core's 8-bit lanczos resize with a float one (not available yet).",
+        },
+        {
+            id: "c2c.precision.ioAdvisor",
+            name: "Precision guard: check loaders and savers",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: check loaders and savers"],
+            tooltip: "Flags loaders and savers that read or write fewer bits than the source has.",
+        },
+        {
+            id: "c2c.precision.badges",
+            name: "Precision guard: badges",
+            type: "combo",
+            defaultValue: "warnings",
+            options: ["off", "warnings", "all"],
+            category: ["C2C", "Colour management", "Precision guard: badges"],
+            tooltip: "Which precision badges the canvas shows: warnings only (default), all, or none. The check itself always records.",
+        },
+    ],
 
     getNodeMenuItems(node) {
         if (!node) return [];

@@ -1,0 +1,44 @@
+# PROPOSAL ONLY (L9.607 X16) - not active. GitHub runs workflows from .github/workflows/ only; this file sits in
+# rust_core/ on purpose. To adopt it, an owner copies it to .github/workflows/rust-wheels.yml after review.
+#
+# Builds the optional c2c_rust_core wheel for Linux (manylinux) and Windows, CPython 3.10-3.13, --locked to
+# rust_core/Cargo.lock, then smoke-tests the import. Artifacts only: it publishes nothing and does not run on push.
+# NOT RUN: written 2026-12-21, never executed on GitHub runners.
+name: rust-wheels (proposal)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build wheel (maturin, locked)
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: rust_core
+          command: build
+          args: --release --locked --out dist -i ${{ runner.os == 'Windows' && 'python' || format('python{0}', matrix.python) }}
+          manylinux: auto
+      - name: Smoke test
+        shell: bash
+        run: |
+          python -m pip install --no-deps rust_core/dist/c2c_rust_core-*.whl
+          python -c "import c2c_rust_core as m; assert m.PARITY_VERSION >= 2; print('ok', m.PARITY_VERSION)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c2c_rust_core-${{ matrix.os }}-py${{ matrix.python }}
+          path: rust_core/dist/*.whl

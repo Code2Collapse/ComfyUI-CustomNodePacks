@@ -30,6 +30,17 @@ from .handle import C2CVideo, stat_key_for
 from .probe import get_index_table, probe_file, probe_sequence, resolve_sequence
 from .reader import iter_chunks
 
+try:  # L9.607 X17: one linkage rule for every node (nodes/_prompt_links.py, standard library only)
+    from .._prompt_links import output_links
+except ImportError:  # c2c_video imported stand-alone (unit tests): load the sibling file by path
+    import importlib.util as _ilu
+
+    _pl_spec = _ilu.spec_from_file_location(
+        "c2c_prompt_links", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_prompt_links.py"))
+    _pl_mod = _ilu.module_from_spec(_pl_spec)
+    _pl_spec.loader.exec_module(_pl_mod)
+    output_links = _pl_mod.output_links
+
 try:                                   # L9.89: the unified media engine (c2c_core, the vendored shared core)
     from ...c2c_core.timeline import ledger as LEDGER
     from ...c2c_core.video import media as MEDIA
@@ -581,22 +592,20 @@ def _raise_if_empty_selection(
     )
 
 
-def is_output_linked(prompt: dict | None, unique_id: str | None, slot: int = 0) -> bool:
+def is_output_linked(prompt: dict | None, unique_id: str | None, slot: int = 0, unknown: bool = True) -> bool:
+    """Whether output `slot` of node `unique_id` is read in `prompt`.
+
+    L9.607 X17: an empty prompt, or a node the prompt neither holds nor reads (made by expansion: C2C Vault, loops),
+    has unknown linkage - the answer is then `unknown`. Callers pass True for outputs that are safe to produce
+    (IMAGE / MASK: decode them) and False for outputs that need more than the clip (LATENT needs a VAE: only when
+    provably linked). A prompt that knows the node answers exactly as before."""
     # Fixed decision #5: prompt None/unknown → decode
     if prompt is None or unique_id is None:
         return True
-    uid = str(unique_id)
-    for node in prompt.values():
-        if not isinstance(node, dict):
-            continue
-        inputs = node.get("inputs") or {}
-        if not isinstance(inputs, dict):
-            continue
-        for value in inputs.values():
-            if isinstance(value, (list, tuple)) and len(value) == 2:
-                if str(value[0]) == uid and int(value[1]) == int(slot):
-                    return True
-    return False
+    slots = output_links(prompt, unique_id)
+    if slots is None:
+        return bool(unknown)
+    return int(slot) in slots
 
 
 # L9.34: a run decodes only the outputs something reads, and returns None for the others. ComfyUI's cache signature
@@ -916,9 +925,10 @@ def execute_video_load(
     decoded frames; the latent (owner 2026-11-23: separate slots, never mixed) is its own output and needs a VAE."""
     import json
 
-    # an unknown prompt (None) counts as "everything linked" for decoding, never as a latent asked for without a VAE
+    # an unknown prompt (None) counts as "everything linked" for decoding, never as a latent asked for without a VAE;
+    # neither does unknown linkage (L9.607 X17: empty prompt / expanded node) - the latent counts only when provable
     if vae is None and prompt is not None and unique_id is not None:
-        if is_output_linked(prompt, unique_id, LATENT_SLOT):
+        if is_output_linked(prompt, unique_id, LATENT_SLOT, unknown=False):
             raise ValueError(f"{node_name}: the latent output is connected but no VAE is - connect a VAE to use the "
                              "latent output (or read the IMAGE output instead).")
 
@@ -997,7 +1007,7 @@ def execute_video_load(
     count = len(loaded)
     needs_image = is_output_linked(prompt, unique_id, 0)
     needs_mask = is_output_linked(prompt, unique_id, 5)
-    needs_latent = vae is not None and is_output_linked(prompt, unique_id, LATENT_SLOT)
+    needs_latent = vae is not None and is_output_linked(prompt, unique_id, LATENT_SLOT, unknown=False)
     decode = needs_image or needs_mask or (needs_latent and square is not None)   # L7.116: encode the squared frames
     plan = plan_decoder(loaded, decoder, cuda=device_is_cuda()) if (decode or needs_latent) else None
     numbers = MEDIA.source_numbers(raw)

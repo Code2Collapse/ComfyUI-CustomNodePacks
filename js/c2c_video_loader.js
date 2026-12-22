@@ -325,6 +325,12 @@ function mountLoaderWidget(node, cfg) {
                 const count = probeJson.selection?.count ?? selW.count;
                 player.setSelection({ in: selW.in, out: selW.in + Math.max(0, count - 1) * nth, count, nth });
 
+                // L9.415: request preview width matched to node width × DPR (bucketed to 64px so tiny drags don't re-encode)
+                const wantPreviewW = () => {
+                    const rawW = Math.round((Number(node.size?.[0]) || 360) * Math.min(2, window.devicePixelRatio || 1));
+                    return Math.max(256, Math.min(1920, Math.ceil(rawW / 64) * 64));
+                };
+                pParams.set("preview_w", String(wantPreviewW()));
                 const previewUrl = api.apiURL("/c2c/video/preview?" + pParams.toString());
                 if (previewUrl !== previewSrc) {        // a new clip or rate; moving a handle never re-encodes
                     previewSrc = previewUrl;
@@ -340,6 +346,8 @@ function mountLoaderWidget(node, cfg) {
                     setLoading(ui, false, aspect);
                 }
             } else if (cfg.hasPreview && ui.video) {
+                const rawW = Math.round((Number(node.size?.[0]) || 360) * Math.min(2, window.devicePixelRatio || 1));
+                params.set("preview_w", String(Math.max(256, Math.min(1920, Math.ceil(rawW / 64) * 64))));
                 const previewUrl = api.apiURL("/c2c/video/preview?" + params.toString());
                 ui.viewport.querySelector(".c2c-ui-empty")?.remove();
                 setLoading(ui, true, aspect);

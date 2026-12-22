@@ -13,6 +13,24 @@ this pack Apache-2.0). Design and the measurements behind the choices: docs/desi
   reset_state), on top of track().
 - get() / release(): one checkpoint in memory at a time, shared by the viewer and the matte.
 
+Memory guard (L9.519 / L9.620): when core loads another model, _c2c_memguard empties the current handle unless it is at
+work. Code outside at_work() that still holds the handle (core.clip.encode(...) then SAM3_Detect.execute(core.model))
+gets the model loaded again on read (reload_on_read), not None. Cost of that, measured on CPU with a stub checkpoint
+(docs/evidence/L9.620/cost/): each guard fire between such reads is a full checkpoint reload from disk, 2 per call
+for that pattern, and while the caller keeps its old clip the reload briefly holds a second clip. So a handle
+reloaded on read inside a running prompt is pinned for the rest of THAT prompt (core's executing context, the
+prompt_id): the guard skips it, which makes it 1 reload per prompt. Outside a prompt (scripts, a viewer thread) or on
+a core without comfy_execution.utils.get_executing_context nothing is pinned and every fire still releases (2 reloads
+per such call). A handle that no holder re-read is never pinned: the guard's RAM release is unchanged for it.
+The pin is process-wide (round 3): it holds while the guard thread's own context is that prompt OR core's prompt
+queue still runs it (server.PromptServer.instance.prompt_queue.currently_running, core 0.46.3; filled by
+PromptQueue.get, emptied by task_done), so a guard fire from a thread without executing context (a route, a viewer
+thread) does not release it. Without a running server (scripts, tests) only the thread's own context counts.
+One load at a time per handle (round 3): concurrent readers after a release wait for one load; the guard never waits
+for that lock (non-blocking try), it skips a handle that is loading. The viewer's Detect registry holds this same
+handle and hands it to guard_release_handle() (reload on read, busy / pin / loading respected), never to a plain
+unload().
+
 Kill switch: C2C_SAM_CORE=0 keeps Mask + Matting off this path (available(respect_kill=True)); the viewer's Detect
 does not read it (L7.114 asked for core SAM 3 there).
 """
@@ -22,7 +40,9 @@ import contextlib
 import functools
 import logging
 import os
+import sys
 import threading
+import weakref
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -35,6 +55,22 @@ except ImportError:  # imported stand-alone
         return None
 
 logger = logging.getLogger("C2C.CoreSAM3")
+
+try:  # L9.576 S1: the per-call image-embedding scope + one-slot trunk memo
+    from .. import _embed_cache as _ec
+except ImportError:  # loaded by file path (scripts): the sibling module by path, else no cache
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_embed_cache.py")
+        _spec = _ilu.spec_from_file_location("c2c_sam_embed_cache", _p)
+        _ec = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_ec)
+    except Exception:  # noqa: BLE001
+        _ec = None
+
+# what makes a ModelPatcher's output differ from its weights alone (core 0.46.3 model_patcher.py:370-380); the
+# embedding cache runs only for the handle's own _load patcher with all of them empty (design 3.2, R2-4, R3-3)
+_PATCH_ATTRS = ("patches", "object_patches", "weight_wrapper_patches", "injections", "hook_patches")
 
 SIDE = 1008                     # SAM 3's input size (core resizes every frame to it)
 THRESHOLD = 0.5                 # core SAM3_Detect's default
@@ -55,6 +91,26 @@ def available(respect_kill: bool = True) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+_warned_range = False
+
+
+def _unit_rgb(frame_hwc: np.ndarray) -> np.ndarray:
+    """HxWx3 float32 in 0..1, the range core's SAM3 nodes feed the model (a ComfyUI IMAGE). L9.615: integer frames
+    (uint8 0..255 from the image_suite nodes / routes) are divided by their dtype max, as core's LoadImage does;
+    float frames pass unchanged (bit-identical). A float frame above 1.5 is not rescaled (HDR / linear frames are
+    legitimately > 1, and guessing /255 would corrupt them); it is logged once instead."""
+    global _warned_range
+    rgb = np.asarray(frame_hwc)[..., :3]
+    if np.issubdtype(rgb.dtype, np.integer):
+        return np.ascontiguousarray(rgb.astype(np.float32) / float(np.iinfo(rgb.dtype).max))
+    out = np.ascontiguousarray(rgb, dtype=np.float32)
+    if not _warned_range and out.size and float(out.max()) > 1.5:
+        _warned_range = True
+        logger.warning("SAM 3 got a float frame with values up to %.1f; it expects 0..1 (an IMAGE). "
+                       "Pass uint8 or divide by 255.", float(out.max()))
+    return out
 
 
 def _hint() -> str:
@@ -135,10 +191,20 @@ _busy_lock = threading.Lock()
 
 
 def _at_work(fn):
-    """The handle is busy while this method runs (see CoreSAM3.busy)."""
+    """The handle is busy while this method runs (see CoreSAM3.busy), and it is the handle's only user of the model
+    on the GPU: one thread at a time per handle (L9.630, see CoreSAM3._using)."""
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
-        with self.at_work():
+        with self.at_work(), self._using():
+            return fn(self, *args, **kwargs)
+    return run
+
+
+def _embed_scoped(fn):
+    """L9.576 S1: the call runs inside one image-embedding scope (nested calls share the outermost one)."""
+    @functools.wraps(fn)
+    def run(self, *args, **kwargs):
+        with (_ec.scope() if _ec is not None else contextlib.nullcontext()):
             return fn(self, *args, **kwargs)
     return run
 
@@ -157,9 +223,15 @@ class CoreSAM3:
     THRESHOLD = THRESHOLD
     REFINE = REFINE
     _busy = 0
+    _model = _clip = None
+    _released = False   # emptied by the memory guard (not by unload()): reading model / clip loads it again (L9.620)
+    _reload_scope: Optional[str] = None   # prompt_id in which a holder's read loaded it again (L9.620 pin)
+    _release_pending = False   # release() found it at work: its last user unloads it on leaving at_work (L9.628)
 
     def __init__(self, tag: str, path: str):
         self.tag, self.path = tag, path
+        self._load_lock = threading.Lock()             # one load at a time per handle (L9.620 round 3)
+        self._use_lock = threading.RLock()             # one thread on the patcher at a time (L9.630)
         self.model = self.clip = None
         self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
         self._load()
@@ -170,6 +242,86 @@ class CoreSAM3:
         this very handle while its model was on the way to the GPU (L9.519: 'NoneType' has no attribute 'model')."""
         return self._busy > 0
 
+    @property
+    def loaded(self) -> bool:
+        """Both models in memory. Never loads (the guard and the viewer ask this)."""
+        return self._model is not None and self._clip is not None
+
+    @property
+    def pinned(self) -> bool:
+        """Loaded again on a holder's read in the prompt that is running now: the memory guard leaves it alone until
+        that prompt ends (a release would only force another disk reload for the same holder, L9.620)."""
+        scope = self._reload_scope
+        if scope is None:
+            return False
+        return scope == _prompt_scope() or scope in _running_prompt_ids()
+
+    def _loading_lock(self) -> threading.Lock:
+        """The per-handle load lock (created on first use for a handle built without __init__)."""
+        lock = self.__dict__.get("_load_lock")
+        if lock is None:
+            with _busy_lock:
+                lock = self.__dict__.setdefault("_load_lock", threading.Lock())
+        return lock
+
+    def _using(self) -> threading.RLock:
+        """L9.630: the per-handle use lock, held from load_model_gpu() to the end of the forward pass. Under dynamic
+        VRAM every load_model_gpu() of the loaded ModelPatcherDynamic runs partially_load() again (unpatch, patch,
+        restore_loaded_backups(), new vbar transfers), which is not thread-safe: two threads on one handle (the
+        touch-preview or body-mask Find route while a prompt runs) crashed with KeyError in restore_loaded_backups /
+        'xfer_dest', or computed from weights the other thread was swapping. Reentrant (detect() inside
+        segment_union()). Taken after at_work() (a waiting caller counts as a user: the guard leaves the handle
+        alone); the guard, release() and the load lock never take it, so it cannot deadlock with them."""
+        lock = self.__dict__.get("_use_lock")
+        if lock is None:
+            with _busy_lock:
+                lock = self.__dict__.setdefault("_use_lock", threading.RLock())
+        return lock
+
+    @property
+    def loading(self) -> bool:
+        """A load is in flight on some thread (the guard leaves the handle alone, never waits for it)."""
+        return self._loading_lock().locked()
+
+    def _held(self, name: str):
+        """model / clip for a holder of this handle. After the memory guard emptied it (core loaded another model:
+        its text encoder, SAM3_Detect, a sampler) the read loads it again instead of handing out None (L9.620:
+        'NoneType' object has no attribute 'model_patches_models' in code that holds the handle outside at_work).
+        After unload() it stays None, as before."""
+        for _ in range(8):                                            # a release can land between ensure and read: retry
+            value = getattr(self, name)                               # read ONCE: a release between two reads -> None
+            if value is not None or not self._released:
+                return value
+            with self.at_work():                                      # the guard cannot empty it between load and read
+                if self._ensure():                                    # this reader loaded it (others waited for it)
+                    self._reload_scope = _prompt_scope()              # pinned for the rest of this prompt (if any)
+                lock = self._loading_lock()                           # the guard drops models only under this lock
+                got = lock.acquire(timeout=5.0)                       # bounded: never deadlock a read inside a load
+                try:
+                    value = getattr(self, name)
+                finally:
+                    if got:
+                        lock.release()
+                if value is not None:
+                    return value
+        return getattr(self, name)
+
+    @property
+    def model(self):
+        return self._held("_model")
+
+    @model.setter
+    def model(self, value):
+        self._model = value
+
+    @property
+    def clip(self):
+        return self._held("_clip")
+
+    @clip.setter
+    def clip(self, value):
+        self._clip = value
+
     @contextlib.contextmanager
     def at_work(self):
         with _busy_lock:
@@ -179,6 +331,30 @@ class CoreSAM3:
         finally:
             with _busy_lock:
                 self._busy -= 1
+                drop = self._busy == 0 and self._release_pending
+                if drop:                                  # the last user left a released handle (L9.628)
+                    self._drop()
+            if drop:
+                _soft_empty_cache()
+
+    def release(self) -> None:
+        """release() of the shared handle (another checkpoint asked for, backend unload, ONYX offload): plain
+        unload() when idle; at work, the models stay with the running user and its last at_work exit drops them
+        (L9.628: a viewer-route thread inside track / _prepare / _encode read self.model as None). Never waits."""
+        with _busy_lock:
+            if self._busy > 0:
+                self._release_pending = True
+                return
+            self._drop()
+        _soft_empty_cache()
+
+    def _drop(self, reload_on_read: bool = False) -> None:
+        # set the flag BEFORE dropping the models: a holder reading in between must reload, never see None (L9.620)
+        self._released = bool(reload_on_read)
+        self._reload_scope = None
+        self._release_pending = False
+        self._model = self._clip = None
+        self._words.clear()
 
     def _load(self):
         import comfy.sd as comfy_sd
@@ -194,14 +370,26 @@ class CoreSAM3:
         if net is None or not hasattr(net, "forward_segment") or clip is None:
             raise RuntimeError(f"{tag} is not a SAM 3 checkpoint (ComfyUI read it as another kind of model). "
                                f"{_hint()}")
+        self._loaded_ref = weakref.ref(model)                       # L9.576: this handle's own patcher (no keepalive)
+        if _ec is not None:
+            _ec.install_on(net)                                      # instance forward on the trunk; off = unchanged
         self.model, self.clip = model, clip
 
     def _ensure(self):
         """Reload after unload(): the viewer, a backend and ONYX can all hold this handle, and release() (another
         checkpoint requested, or the memory guard) empties it while they still do. Reloading on use keeps the
-        memory saving and removes the 'NoneType has no attribute model' crash."""
-        if self.model is None or self.clip is None:
+        memory saving and removes the 'NoneType has no attribute model' crash.
+        One load at a time (L9.620 round 3): a caller that finds a load in flight waits for it and does not load
+        again. Returns True when this call loaded the checkpoint."""
+        if self.loaded:
+            return False
+        with self._loading_lock():
+            if self.loaded:
+                return False
             self._load()
+            self._released = False
+            self._reload_scope = None
+            return True
 
     # ── helpers ──
     @_at_work
@@ -212,21 +400,41 @@ class CoreSAM3:
             self._words[text] = (out["cond"], out.get("attention_mask"))
         return self._words[text]
 
+    def _embed_cache_ok(self, model) -> bool:
+        """L9.576: cache only for the patcher _load built, with no patches / object patches / weight wrappers /
+        injections / hook patches (design 3.2, R2-4, R3-3). Checked once per scope; False logs once at INFO."""
+        ref = self.__dict__.get("_loaded_ref")
+        if ref is None or ref() is not model:
+            reason = "not the handle's own patcher"
+        else:
+            busy = [n for n in _PATCH_ATTRS if getattr(model, n, None)]
+            if not busy:
+                return True
+            reason = "patched: " + ", ".join(busy)
+        if not getattr(self, "_embed_off_logged", False):
+            self._embed_off_logged = True
+            logger.info("SAM embedding cache off for %s (%s)", self.tag, reason)
+        return False
+
     @_at_work
     def _prepare(self, frame_hwc: np.ndarray):
         import comfy.model_management as mm
         import comfy.utils as comfy_utils
-        img = torch.from_numpy(np.ascontiguousarray(frame_hwc[..., :3], dtype=np.float32))[None]   # [1, H, W, 3]
+        img = torch.from_numpy(_unit_rgb(frame_hwc))[None]           # [1, H, W, 3], 0..1 like a core IMAGE
         self._ensure()
         model = self.model                                           # held here: unload() only clears the handle
         mm.load_model_gpu(model)
         device, dtype = mm.get_torch_device(), model.model.get_dtype()
         frame = comfy_utils.common_upscale(img.movedim(-1, 1), self.SIDE, self.SIDE, "bilinear",
                                            crop="disabled").to(device=device, dtype=dtype)
+        if _ec is not None:                                          # L9.576: once per scope, then the frame (weakref)
+            _ec.check_model(lambda: self._embed_cache_ok(model))
+            _ec.record_frame(frame)
         return model.model.diffusion_model, frame, img[0], device, dtype
 
     # ── one frame ──
     @_at_work
+    @_embed_scoped
     def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes,
                threshold: Optional[float] = None) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
@@ -294,6 +502,7 @@ class CoreSAM3:
                         "score": float(torch.sigmoid(logit)[m > 0].mean())})
         return out
 
+    @_embed_scoped
     def mask_from_prompts(self, frame_hwc: np.ndarray, pos, neg, box) -> Tuple[np.ndarray, float]:
         """One seed mask from clicks and / or one box (the SAM decoder). Empty when SAM finds nothing."""
         H, W = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
@@ -320,6 +529,7 @@ class CoreSAM3:
         return {**o, "mask": m, "carved": len(neg)}
 
     @_at_work
+    @_embed_scoped
     def segment_union(self, frame_hwc: np.ndarray, pos, neg, bbox, neg_bbox, text) -> Tuple[np.ndarray, float]:
         """The cascade segmenter's per-frame contract (sam31_backend._seg_one): one HxW mask + a score.
         Words: every match; clicks / a box, when given with words, choose among the matches (a match holding a
@@ -389,14 +599,20 @@ class CoreSAM3:
                                 target_device=device, target_dtype=dtype)
         return TrackResult(res, O, (H, W))
 
-    def unload(self):
-        self.model = self.clip = None                                 # core's model management holds weak refs only
-        self._words.clear()
-        try:
-            import comfy.model_management as mm
-            mm.soft_empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+    def unload(self, *, reload_on_read: bool = False):
+        """Drop the models (core's model management holds weak refs only, so this frees them once no caller holds
+        them). reload_on_read: the memory guard's release; the handle stays the current one, so model / clip load
+        again when read (L9.620). The default keeps the old meaning: read as None until the next use."""
+        self._drop(reload_on_read)
+        _soft_empty_cache()
+
+
+def _soft_empty_cache() -> None:
+    try:
+        import comfy.model_management as mm
+        mm.soft_empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ── one checkpoint in memory, shared by the viewer and the matte ──────────────────────────────────────────────────
@@ -471,22 +687,81 @@ def release() -> None:
         _current.clear()
     if h is not None:
         try:
-            h.unload()
+            (getattr(h, "release", None) or h.unload)()   # busy: its last user unloads it (L9.628); idle: unload()
         except Exception:  # noqa: BLE001
             pass
 
 
+def _prompt_scope() -> Optional[str]:
+    """The prompt core is executing on this thread: comfy_execution.utils.get_executing_context() (a ContextVar core
+    sets around each node's execute). None outside a prompt, or on a core without it."""
+    try:
+        from comfy_execution.utils import get_executing_context
+        ctx = get_executing_context()
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(ctx, "prompt_id", None) if ctx is not None else None
+
+
+def _running_prompt_ids() -> frozenset:
+    """Prompt ids core's executor is running now, process-wide: server.PromptServer.instance.prompt_queue
+    .currently_running (core 0.46.3: {item_id: queue item}, item[1] = prompt_id; PromptQueue.get adds it before
+    execute, task_done pops it after). Read without the queue mutex (the guard must never block); empty when no
+    server runs (scripts, tests) or on a core without that queue."""
+    srv = sys.modules.get("server")
+    inst = getattr(getattr(srv, "PromptServer", None), "instance", None)
+    running = getattr(getattr(inst, "prompt_queue", None), "currently_running", None)
+    if not running:
+        return frozenset()
+    for _ in range(3):
+        try:
+            items = list(running.values())
+            break
+        except RuntimeError:                    # changed size while copied: try again
+            continue
+    else:
+        return frozenset()
+    ids = set()
+    for item in items:
+        try:
+            ids.add(item[1])
+        except Exception:  # noqa: BLE001
+            pass
+    return frozenset(ids)
+
+
+def guard_can_release(h) -> bool:
+    """The memory guard may empty this handle now: loaded, not at work, not pinned, no load in flight."""
+    return h is not None and h.loaded and not h.busy and not h.loading and not h.pinned
+
+
+def guard_release_handle(h) -> bool:
+    """The memory guard's release of one handle (the matte's current one, or the same handle held by the viewer's
+    Detect registry): unload(reload_on_read=True) unless at work, pinned, or loading. Never waits for the load
+    lock (core frees memory on the loading thread itself). True when it emptied the handle."""
+    if h is None or h.busy or h.pinned:
+        return False
+    lock = h._loading_lock()
+    if not lock.acquire(blocking=False):
+        return False
+    try:
+        if h.busy or h.pinned:
+            return False
+        h.unload(reload_on_read=True)
+        return True
+    finally:
+        lock.release()
+
+
 def _guard_loaded() -> bool:
-    h = _current.get("handle")
-    return h is not None and h.model is not None and not h.busy
+    return guard_can_release(_current.get("handle"))
 
 
 def _guard_release() -> None:
-    """For the memory guard: empty the handle unless it is at work. It stays the current one, so a user that loads it
-    again is seen by the guard again."""
-    h = _current.get("handle")
-    if h is not None and not h.busy:
-        h.unload()
+    """For the memory guard: empty the handle unless it is at work, pinned (loaded again on a holder's read in the
+    running prompt, L9.620) or loading. It stays the current one, so a user that loads it again is seen by the
+    guard again."""
+    guard_release_handle(_current.get("handle"))
 
 
 class IncompatibleWeight(RuntimeError):

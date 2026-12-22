@@ -203,6 +203,14 @@ Vendored third-party packages (under third_party/):
       License:  MIT, Copyright (c) 2026 ausboss
       Usage:    Mask Refiner (MaskRefineMEC) uncertain-band refinement, L9.172 (A25 AusBoss parity).
 
+  * ComfyUI-AusBoss (nodes/image_suite/wave2_precision_vfx.py: kept fit, linear-ratio detail, self-guided base)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (nodes/_color_helpers.py _kept_fit/_kept_apply/_kept_matched;
+                nodes/_detail_helpers.py _box/_gaussian/_box_radius/_guided/base_light/keep_detail)
+      License:  MIT, Copyright (c) 2026 ausboss
+      Usage:    Color Match (C2C) kept_edit_drift and Keep Detail (C2C) linear_ratio_luma/_color + edge_safe, L9.627
+                (HDR-extended, Tukey IRLS refit and chunked video added by C2C).
+
   * DepthCrafter inference code (nodes/depthcrafter/)
       Author:   Tencent
       Source:   https://github.com/Tencent/DepthCrafter

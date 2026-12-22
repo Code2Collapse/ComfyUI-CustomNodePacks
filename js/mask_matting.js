@@ -747,12 +747,46 @@ function openMaskOpsWindow(node, initialStep = null) {
         healthMetricBar.appendChild(b);
     }
     let selectedHealthFrame = Number(node.__c2cViewer?.getFrame?.() ?? getW("frame_annotation")?.value ?? 0);
+    const bleedPreviewBtn = document.createElement("button");
+    bleedPreviewBtn.type = "button";
+    bleedPreviewBtn.hidden = true;
+    bleedPreviewBtn.style.cssText = "padding:2px 8px; border-radius:5px; border:1px solid rgba(255,42,85,.6); background:rgba(255,42,85,.14); color:#ff829c; font:600 10px var(--cu-font-mono); cursor:pointer;";
+    let currentBleedPreview = null;
+    bleedPreviewBtn.addEventListener("click", () => {
+        if (!currentBleedPreview) return;
+        const f = Number(currentBleedPreview.frame);
+        if (Number.isFinite(f)) {
+            try { node.__c2cViewer?.setFrame?.(f); } catch (_e) { /* ignore */ }
+        }
+        if (currentBleedPreview.filename) {
+            const qs = new URLSearchParams({
+                filename: String(currentBleedPreview.filename),
+                subfolder: String(currentBleedPreview.subfolder || "c2c_viewer/maskops_bleed"),
+                type: String(currentBleedPreview.type || "temp"),
+                t: String(Date.now()),
+            });
+            const overlay = document.createElement("div");
+            overlay.style.cssText = "position:fixed;inset:0;z-index:10090;background:rgba(4,3,9,.9);backdrop-filter:blur(6px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;";
+            const im = document.createElement("img");
+            im.src = api.apiURL(`/view?${qs}`);
+            im.style.cssText = "max-width:92vw;max-height:82vh;object-fit:contain;border-radius:8px;border:1px solid rgba(255,42,85,.55);";
+            const cap = document.createElement("div");
+            cap.style.cssText = "color:#f3eaff;font:600 11px var(--cu-font-mono);background:#120d1e;padding:5px 12px;border-radius:6px;border:1px solid rgba(255,42,85,.45);";
+            cap.textContent = `Worst Protect Bleed · Frame ${currentBleedPreview.frame ?? "?"} (click anywhere or Esc to close)`;
+            const dismiss = () => { window.removeEventListener("keydown", onK, true); overlay.remove(); };
+            const onK = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); dismiss(); } };
+            overlay.addEventListener("click", dismiss);
+            window.addEventListener("keydown", onK, true);
+            overlay.append(im, cap);
+            document.body.appendChild(overlay);
+        }
+    });
     const addAnchorFromBarBtn = button(`+ Anchor @ Frame ${selectedHealthFrame}`, {
         onClick: () => addAnchorAt(selectedHealthFrame),
     });
     const healthLeft = document.createElement("div");
     healthLeft.style.cssText = "display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;";
-    healthLeft.append(healthStatus, healthMetricBar);
+    healthLeft.append(healthStatus, healthMetricBar, bleedPreviewBtn);
     healthHdr.append(healthLeft, addAnchorFromBarBtn);
     const healthStrip = createTrackHealthStrip({
         onSeek: (f) => {
@@ -923,8 +957,22 @@ function openMaskOpsWindow(node, initialStep = null) {
             };
             const eaAvg = avg(d.edge_align);
             const csAvg = avg(d.colour_sep);
-            const qNote = `${eaAvg ? ` · edge ${eaAvg}` : ""}${csAvg ? ` · sep ${csAvg}` : ""}`;
+            const bleedArr = Array.isArray(d.bleed_pct_per_frame) ? d.bleed_pct_per_frame.map(Number).filter(Number.isFinite) : [];
+            const bleedMax = bleedArr.length ? Math.max(...bleedArr) : null;
+            const bboxArr = Array.isArray(d.bbox_ratio_per_frame) ? d.bbox_ratio_per_frame.map(Number).filter(Number.isFinite) : [];
+            const bboxAvg = bboxArr.length ? (bboxArr.reduce((a, b) => a + b, 0) / bboxArr.length) : null;
+            const qNote = `${eaAvg ? ` · edge ${eaAvg}` : ""}${csAvg ? ` · sep ${csAvg}` : ""}`
+                + `${bleedMax != null ? ` · bleed ${bleedMax.toFixed(1)}%` : ""}`
+                + `${bboxAvg != null ? ` · bbox ${(bboxAvg * 100).toFixed(0)}%` : ""}`;
             healthStatus.textContent = `Track Health: ${gotN}f${shotNote} · ${bad} jump(s)${qNote}${anch}`;
+            currentBleedPreview = d.bleed_preview && d.bleed_preview.filename ? d.bleed_preview : null;
+            if (currentBleedPreview) {
+                bleedPreviewBtn.textContent = `Bleed F${currentBleedPreview.frame ?? "?"}${bleedMax != null ? ` (${bleedMax.toFixed(1)}%)` : ""}`;
+                bleedPreviewBtn.title = "Jump to worst Protect bleed frame and inspect overlay";
+                bleedPreviewBtn.hidden = false;
+            } else {
+                bleedPreviewBtn.hidden = true;
+            }
         } catch (_e) { /* ignore */ }
     };
 

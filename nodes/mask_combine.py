@@ -85,7 +85,7 @@ def combine(ms: list[torch.Tensor], operation: str) -> torch.Tensor:
     or resolution (avoids allocating full-clip float32 copies on 158x4K video)."""
     if operation not in OPERATIONS:
         raise ValueError(f"Mask Combine: unknown operation {operation!r}; choose one of {', '.join(OPERATIONS)}.")
-    if len(ms) == 1:
+    if len(ms) == 1 and operation != "screen":      # L9.607 X23: screen = 1-(1-m), not bit-equal to m in float32
         m0 = ms[0]
         if m0.dtype == torch.float32 and m0.is_contiguous():
             # Fast check: avoid cloning a multi-GB single-mask passthrough when already in [0, 1]

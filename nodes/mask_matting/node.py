@@ -792,9 +792,24 @@ def _remember_colour_parts(unique_id, out) -> None:
         logger.debug("[MaskOps] colour parts not recorded: %s", exc)
 
 
-def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None):
+def _hud_pass_plan(pipeline, matter, four) -> int:
+    """L9.587 S7: planned live passes of one run (pass_total of c2c.mask_matting.live): segmentation, matting (ONYX,
+    or a matter other than "none") and the Protect re-segmentation (exclude_text set, exclude_mask not wired)."""
+    n = 1
+    if str(pipeline or "").strip().lower() == "onyx" or str(matter or "none").strip().lower() != "none":
+        n += 1
+    if str((four or {}).get("exclude_text") or "").strip() and (four or {}).get("exclude_mask") is None:
+        n += 1
+    return n
+
+
+def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_frames=None, protect_pair=None):
     """L9.530 d: per-frame area / IoU-to-previous of the final alpha, kept for GET /c2c/maskops/track_health. Added
-    to info (output 7) only when anchors were used, so a run without anchors is byte-identical."""
+    to info (output 7) only when anchors were used, so a run without anchors is byte-identical.
+    L9.587 S7: the route record also gets bbox_ratio_per_frame, bleed_pct_per_frame and bleed_preview
+    (``protect_pair`` = (pre-subtraction target alpha, protect mask) of the Protect pass, None when it did not run);
+    like the rest of the record they reach info.track_health only on an anchors run (no anchors: info unchanged)."""
+    extra: Dict[str, Any] = {}
     try:
         health = _anchors.track_health(out[1] if len(out) > 1 else None)
         if anchors_used:
@@ -819,6 +834,17 @@ def _with_track_health(out, unique_id, anchors_used, image=None, start=0, clip_f
                 health["colour_sep"] = _quality.colour_separation(out[1] if len(out) > 1 else None, image)
             except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
                 logger.warning("[MaskOps] quality measures not computed: %s", exc)
+        try:                                          # L9.587 S7: drift + bleed (route only)
+            pre, prot = (protect_pair[0], protect_pair[1]) if isinstance(protect_pair, tuple) \
+                and len(protect_pair) >= 2 else (None, None)
+            extra = _anchors.hud_stats(out[1] if len(out) > 1 else None, pre, prot)
+            worst = extra.pop("_bleed_worst", None)
+            extra["bleed_preview"] = (_anchors.save_bleed_preview(unique_id, worst)
+                                      if unique_id is not None else None)
+        except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
+            logger.warning("[MaskOps] drift / bleed stats not computed: %s", exc)
+            extra = {}
+        health.update(extra)
         _anchors.remember(unique_id, health)
     except Exception as exc:  # noqa: BLE001 - diagnostics never fail a run
         logger.warning("[MaskOps] track health not computed: %s", exc)
@@ -2283,6 +2309,7 @@ class MaskOpsMEC:
         _plate_run = _run_plate(image, picks)               # the frames this run rendered (preview window)
         image_run = image                                 # L9.547 S1 / L9.585: what every post-pass reads
         self._run_rng = None
+        _live.plan(_hud_pass_plan(kw.get("pipeline", pipeline), kw.get("matter", matter), four))   # L9.587 S7
         try:
             out = self._execute_main(**kw)
             if (_plate_run is not image and isinstance(out[1], torch.Tensor)
@@ -2350,7 +2377,8 @@ class MaskOpsMEC:
         _clip_n = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else None
         _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
         _start = _run_window(_sel, _clip_n)[0] if _sel is not None else 0
-        out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n)
+        out = _with_track_health(out, unique_id, _anc, _plate_run, start=_start, clip_frames=_clip_n,
+                                 protect_pair=getattr(self, "_protect_pair", None))
         out, clean_fg = _fg_decontam.append_output(out, image_run, str(fg_decontam), float(fg_despill_strength))
         _miss = getattr(self, "_pre_grade_miss", None) or []
         if _pg_info is not None and _miss:                # L9.547: say so when a run fell back to the plate

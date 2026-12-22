@@ -30,6 +30,15 @@ except Exception:
     _mm = None
 
 
+def _interrupt_check() -> None:
+    """L9.607 X14: ComfyUI's cancel, checked once per chunk / frame (no-op outside ComfyUI)."""
+    try:
+        import comfy.model_management as mm
+    except Exception:  # noqa: BLE001 - outside ComfyUI (tests / tools)
+        return
+    mm.throw_exception_if_processing_interrupted()
+
+
 def _dev() -> torch.device:
     if _mm is not None:
         try:
@@ -253,7 +262,10 @@ class AlphaDespillEdgeProC2C:
                 }),
                 "use_rust_voronoi_extend": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Use c2c_rust_core exact Voronoi EdgeExtend (single-pass crisp nearest-core color push, zero blur halo).",
+                    "tooltip": "Run despill + edge extend in the optional native c2c_rust_core when it is installed. "
+                               "Since L9.607 the native kernel runs the same iterative edge extend as the Python path "
+                               "(same result within float rounding); older native builds are ignored and the Python "
+                               "path runs.",
                 }),
             },
         }
@@ -277,6 +289,7 @@ class AlphaDespillEdgeProC2C:
         fg_chunks, a_chunks, comp_chunks = [], [], []
 
         for s in range(0, b, 16):
+            _interrupt_check()
             e = min(b, s + 16)
             bs = e - s
             x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32)
@@ -293,16 +306,26 @@ class AlphaDespillEdgeProC2C:
                 else:
                     a = (1.0 - F.max_pool2d(1.0 - a_4d, ck, stride=1, padding=cr)).movedim(1, -1)
 
-            # Fast 32-bit float Rust Voronoi Despill + EdgeExtend path (zero halo, single-pass!)
-            if bool(use_rust_voronoi_extend) and _HAS_C2C_RUST:
-                d_code = {"off": 0, "green_screen": 1, "blue_screen": 2, "red_spill": 3}.get(despill_mode, 0)
+            # Native despill + edge extend (L9.607 X10): edge_despill_extend_iter_batch_rs runs the Python algorithm
+            # below step for step (same despill arithmetic, same replicate-padded 3x3 push, same reached-only band),
+            # so the wheel no longer changes the render. The older single-pass Voronoi kernel
+            # (edge_despill_extend_batch_rs) gave a different fringe and is not used any more: a wheel without the
+            # iterative kernel takes the Python path.
+            # X15: the native kernel needs 3 channels and an alpha of the same B,H,W - other shapes take Python.
+            if (bool(use_rust_voronoi_extend) and _HAS_C2C_RUST
+                    and hasattr(_c2c_rs, "edge_despill_extend_iter_batch_rs")
+                    and x.ndim == 4 and int(x.shape[-1]) == 3 and tuple(a.shape[:3]) == tuple(x.shape[:3])):
+                if despill_mode != "off" and despill_strength > 1e-4:
+                    d_code = {"green_screen": 1, "blue_screen": 2}.get(despill_mode, 3)
+                else:
+                    d_code = 0
                 x_np = np.ascontiguousarray(x.cpu().numpy(), dtype=np.float32)
                 a_np = np.ascontiguousarray(a.squeeze(-1).cpu().numpy(), dtype=np.float32)
-                x_rs = _c2c_rs.edge_despill_extend_batch_rs(
-                    x_np, a_np, d_code, float(despill_strength), float(luma_preserve),
-                    max(0, int(edge_extend_px)), float(core_threshold),
+                x_rs = _c2c_rs.edge_despill_extend_iter_batch_rs(
+                    x_np, a_np, int(d_code), float(despill_strength), float(luma_preserve),
+                    bool(luma_preserve > 1e-4), max(0, int(edge_extend_px)), float(core_threshold),
                 )
-                x = torch.from_numpy(x_rs).to(dev)
+                x = torch.from_numpy(np.asarray(x_rs, dtype=np.float32)).to(dev)
             else:
                 # 1. Color Despill (luma-preserving)
                 if despill_mode != "off" and despill_strength > 1e-4:
@@ -345,7 +368,10 @@ class AlphaDespillEdgeProC2C:
                         rgb_w = torch.where(w_acc > 0.5, rgb_w, filled * has_new)
                         w_acc = torch.where(w_acc > 0.5, w_acc, has_new)
                     extended = rgb_w.movedim(1, -1)
-                    edge_band = ((a > 1e-4) & (a < float(core_threshold))).float()
+                    # X7: only pixels the extend reached take its colour; a fringe wider than edge_extend_px keeps
+                    # its own colour (it was replaced by the unreached rgb_w = 0, a black halo).
+                    reached = (w_acc > 0.5).float().movedim(1, -1)
+                    edge_band = ((a > 1e-4) & (a < float(core_threshold))).float() * reached
                     x = x * (1.0 - edge_band) + extended * edge_band
 
             clean_fg = x * a if premult_output else x
