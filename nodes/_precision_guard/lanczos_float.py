@@ -12,12 +12,20 @@ Rules (design 2.4):
   LA / RGBA;
 * each axis is a banded matmul (blocks of outputs x one contiguous input window, BLAS); on CUDA with TF32 matmul an
   elementwise tap loop keeps full fp32 precision;
-* SDR input (every value of a batch ITEM in [-SDR_TOL, 1 + SDR_TOL], i.e. float noise of upstream nodes allowed)
-  -> that item clamped to [0, 1]; HDR items are kept unclamped; fp16 / bf16 output saturates at the dtype maximum
-  (lanczos overshoot never becomes inf);
+* small / thin items (per-item work of an axis <= SMALL_MAX, round 4): one dense (tiny matrix) or sparse-CSR matmul
+  per axis and item, the whole call on ONE intra-op thread (restored after). Measured cost, 24-thread CPU, warm,
+  IMAGE layout: RGB 8x8 .. 300x400 and 1 x 3840 -> 1 x 7680 / 3840 x 1 -> 7680 x 1 at 0.2-1.2x core; RGBA thin and
+  >= 128 px at 0.9-1.2x. MEASURED EXCEPTION: a tiny LA / RGBA item (8x8 .. 64x64, 7 x 1000) is 1.2-2.3x core
+  (0.25-0.7 ms against 0.11-0.53 ms): the alpha path is ~20 torch ops of ~5-10 us each, a fixed cost PIL does not
+  pay. Design 2.4 records this exception;
+* SDR input (every value of a batch ITEM in [-SDR_TOL, 1 + SDR_TOL], i.e. float noise of upstream nodes allowed;
+  NaN pixels are ignored for this test) -> that item clamped to [0, 1] (NaN stays NaN); HDR items are kept
+  unclamped; fp16 / bf16 output saturates at the dtype maximum (lanczos overshoot never becomes inf);
 * LA / RGBA: resized alpha clamped to [0, 1] (or the input alpha range), colour taken from the straight resize where
-  alpha <= ALPHA_EPS and bounded by the straight resize's range (no blow-up by a near-zero alpha). This deliberately
-  differs from a per-channel PIL "F" resize when alpha is not opaque; 1 / 3 channels and opaque alpha match PIL F;
+  alpha <= ALPHA_EPS and bounded by the straight resize's range (no blow-up by a near-zero alpha; an inf bound stays
+  inf, so inf colour stays inf). This deliberately differs from a per-channel PIL "F" resize when alpha is not
+  opaque; 1 / 3 channels and opaque alpha match PIL F. An inf ALPHA divides the colour as alpha 1 (+inf) / 0 (-inf)
+  and the alpha output is its limit resize (+-inf kept): inf alpha never makes NaN;
 * inf is resampled as a limit (finite part + M * sign, M -> inf): +-inf where the weighted sign is non-zero, never
   inf - inf = NaN; NaN reaches only outputs that give it a non-zero weight; every item takes the same path, so an
   item's output does not depend on the other items of the batch;
@@ -29,11 +37,13 @@ Rules (design 2.4):
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import logging
 import math
 import operator
+import warnings
 from collections import OrderedDict
 from typing import Optional, Tuple
 
@@ -41,7 +51,7 @@ import torch
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
-VERSION = 3                       # part of the H5 cache-key salt; bump when the float output changes (3 = round 3)
+VERSION = 4                       # part of the H5 cache-key salt; bump when the float output changes (4 = round 4)
 SUPPORT = 3.0                     # Lanczos-3
 ACTIVE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("c2c_precision_lanczos", default=False)
 # set by H2 per executing node: True only for a registry lanczos caller (the nodes H5 salts). The float path needs
@@ -51,6 +61,7 @@ ALPHA_EPS = 0.5 / 255.0           # resized alpha at or below this: colour = str
 BAND_WINDOW = 96                  # banded matmul: about this many input samples per block of outputs
 BAND_MIN, BAND_MAX = 16, 128      # outputs per block (measured best 64..128 at 4K / 8K, round 3)
 INF_TOL = 1e-6                    # |resize(sign of inf)| above this -> the output is +-inf (limit rule)
+SMALL_MAX = 1 << 23               # one-thread dense / sparse path: per-ITEM work of an axis at most this (round 4)
 SDR_TOL = 2.0 ** -16              # an item is SDR if every value is in [-tol, 1 + tol] (float noise of upstream nodes)
 
 _CACHE: "OrderedDict[tuple, Tuple[torch.Tensor, torch.Tensor]]" = OrderedDict()
@@ -157,13 +168,101 @@ def _rows(x: torch.Tensor, out_size: int, absw: bool = False) -> torch.Tensor:
     return out
 
 
+def _sparse(in_size: int, out_size: int, device, dtype, absw: bool = False) -> torch.Tensor:
+    """The axis as a sparse CSR matrix [out, in] (only the non-zero taps), cached per size / device / dtype."""
+    key = ("csr", int(in_size), int(out_size), str(device), dtype, bool(absw))
+    hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+        return hit
+    idx, w = coeffs(in_size, out_size)
+    m = torch.zeros(out_size, in_size, dtype=torch.float64)
+    m.scatter_add_(1, idx, w.abs() if absw else w)                # clamped edge taps carry weight 0
+    with warnings.catch_warnings():                              # "sparse CSR is in beta": CSR @ dense is stable
+        warnings.simplefilter("ignore", UserWarning)
+        out = m.to(dtype).to_sparse_csr().to(device)
+    _CACHE[key] = out
+    if len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+    return out
+
+
+def _dense(in_size: int, out_size: int, device, dtype, absw: bool, right: bool) -> torch.Tensor:
+    """The axis as a dense matrix [out, in] (``right`` = transposed [in, out], for ``x @ m``), cached."""
+    key = ("dense", int(in_size), int(out_size), str(device), dtype, bool(absw), bool(right))
+    hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+        return hit
+    m = _sparse(in_size, out_size, device, dtype, absw).to_dense()
+    out = m.t().contiguous() if right else m
+    _CACHE[key] = out
+    if len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+    return out
+
+
+@contextlib.contextmanager
+def _one_thread():
+    """Run the block on ONE intra-op thread (restored in ``finally``). Measured on the 24-thread CPU (round 4):
+    every multi-threaded op on a small tensor costs ~0.05-0.15 ms of thread wake-up and the banded path ~0.1 ms
+    per block whatever its size, which made 32x32 -> 64x64 6.8x core and 3840x1 -> 7680x1 6.7x. The setting is
+    process-wide for MKL: another thread running torch at the same moment also runs on one thread for that
+    window (a small item: well under a millisecond)."""
+    nt = torch.get_num_threads()
+    if nt > 1:
+        torch.set_num_threads(1)
+    try:
+        yield
+    finally:
+        if nt > 1:
+            torch.set_num_threads(nt)
+
+
+def _small_kind(rest: int, n: int, out_size: int) -> int:
+    """0 = banded path, 1 = dense matmul, 2 = sparse-CSR matmul, from the per-ITEM work of one axis."""
+    if rest * out_size * n <= SMALL_MAX:
+        return 1
+    k = int(math.ceil(SUPPORT * max(n / out_size, 1.0))) * 2 + 1
+    return 2 if rest * out_size * k <= SMALL_MAX else 0
+
+
+def _small(x: torch.Tensor, out_size: int, axis: int, absw: bool, dense: bool) -> torch.Tensor:
+    """Small / thin fast path (round 4), on one thread: a dense matmul when the whole matrix is tiny, else one
+    sparse-CSR matmul over the axis moved to the front (only the non-zero taps). ONE ITEM per matmul: a GEMM / bmm
+    over several items measured item-variant (BLAS picks the kernel by the folded size, e.g. 300 -> 1 px)."""
+    if x.shape[0] > 1:
+        return torch.cat([_small(x[i:i + 1], out_size, axis, absw, dense) for i in range(x.shape[0])])
+    with _one_thread():
+        if dense:
+            if axis == -1:
+                return torch.matmul(x.contiguous(), _dense(x.shape[-1], out_size, x.device, x.dtype, absw, True))
+            return torch.matmul(_dense(x.shape[-2], out_size, x.device, x.dtype, absw, False), x)
+        m = _sparse(x.shape[axis], out_size, x.device, x.dtype, absw)
+        xm = x.movedim(axis, 0)
+        y = torch.matmul(m, xm.reshape(xm.shape[0], -1))
+        return y.reshape(out_size, *xm.shape[1:]).movedim(0, axis)
+
+
+def _axis(x: torch.Tensor, out_size: int, axis: int, absw: bool) -> torch.Tensor:
+    """Resample one axis (-1 = width, -2 = height). The path depends on the per-ITEM size only (rest = elements of
+    one batch item per axis sample), so an item's output never depends on the batch size."""
+    n = x.shape[axis]
+    kind = 0 if _tf32(x) else _small_kind(x[:1].numel() // n, n, out_size)   # TF32 matmul: keep the fp32 tap loop
+    if kind:
+        return _small(x, out_size, axis, absw, kind == 1)
+    if axis == -1:
+        return _rows(x.transpose(-1, -2).contiguous(), out_size, absw).transpose(-1, -2)
+    return _rows(x.contiguous(), out_size, absw)
+
+
 def _linear(x: torch.Tensor, width: int, height: int, absw: bool = False) -> torch.Tensor:
     """Separable resample of finite ``x``: horizontal pass first, then vertical (Pillow's order); an unchanged axis
     is not resampled (Pillow copies it)."""
     if x.shape[-1] != width:
-        x = _rows(x.transpose(-1, -2).contiguous(), width, absw).transpose(-1, -2)
+        x = _axis(x, width, -1, absw)
     if x.shape[-2] != height:
-        x = _rows(x.contiguous(), height, absw)
+        x = _axis(x, height, -2, absw)
     return x
 
 
@@ -188,12 +287,25 @@ def resize_float(x: torch.Tensor, width: int, height: int, finite: Optional[bool
     return y
 
 
-def _item_bounds(t: torch.Tensor, keep: int):
-    """Per-item amin/amax over every dim after the first ``keep`` dims, shaped for broadcasting (NaN propagates)."""
-    flat = t.reshape(*t.shape[:keep], -1)
-    shape = list(t.shape[:keep]) + [1] * (t.ndim - keep)
-    lo, hi = torch.aminmax(flat, dim=-1)
-    return lo.reshape(shape), hi.reshape(shape)
+def _bounds(t: torch.Tensor):
+    """Host lists ``[item]`` of amin / amax (NaN propagates). The item is flattened in MEMORY order (dims sorted by
+    stride: a view, no copy, for the channels-last IMAGE of common_upscale) and reduced by amin + amax: aminmax
+    over several small rows and amin over strided dims both measured 0.17-3 ms (round 4)."""
+    order = sorted(range(1, t.ndim), key=lambda d: -t.stride(d))
+    flat = t.permute(0, *order).reshape(t.shape[0], -1)
+    return flat.amin(dim=-1).tolist(), flat.amax(dim=-1).tolist()
+
+
+def _clamp_items(t: torch.Tensor, lo, hi) -> torch.Tensor:
+    """Clamp item i of ``t`` to [min(lo[i], 0), max(hi[i], 1)] (host lists; NaN bounds count as 0 / 1, the round 2
+    fmin / fmax rule). One scalar clamp when every item has the same bounds (the usual [0, 1] alpha)."""
+    los = [min(v, 0.0) if v == v else 0.0 for v in lo]
+    his = [max(v, 1.0) if v == v else 1.0 for v in hi]
+    if all(v == los[0] for v in los) and all(v == his[0] for v in his):
+        return t.clamp(los[0], his[0])
+    shape = (len(los),) + (1,) * (t.ndim - 1)
+    return torch.clamp(t, torch.tensor(los, dtype=t.dtype, device=t.device).view(shape),
+                       torch.tensor(his, dtype=t.dtype, device=t.device).view(shape))
 
 
 def lanczos_float(samples: torch.Tensor, width: int, height: int) -> Optional[torch.Tensor]:
@@ -214,35 +326,72 @@ def lanczos_float(samples: torch.Tensor, width: int, height: int) -> Optional[to
     x = samples.to(cdt)
     if x.ndim == 4 and x.shape[1] == 1:
         x = x[:, 0]                                    # core squeezes a mask-shaped input: [B,1,H,W] -> [B,h,w]
-    lo, hi = _item_bounds(x, 1)
-    finite = bool(torch.isfinite(lo).all()) and bool(torch.isfinite(hi).all())
-    sdr = (lo >= -SDR_TOL) & (hi <= 1 + SDR_TOL)       # PER ITEM; NaN -> False for that item only
+    # a small ITEM (every resized axis on the small path) runs the whole call on one thread: the cost of a small
+    # image is the number of ops, and each multi-threaded op pays the thread wake-up (round 4). Decided per item,
+    # so the batch size never changes an item's arithmetic.
+    ch = x.shape[1] if x.ndim == 4 else 1
+    ch = 2 * ch - 1 if ch in (2, 4) else ch            # LA / RGBA resize premultiplied + alpha + straight together
+    H, W = x.shape[-2:]
+    small = ((W == width or _small_kind(ch * H, W, width)) and
+             (H == height or _small_kind(ch * width, H, height)))
+    if not small:
+        return _run(samples, x, width, height)
+    with _one_thread():
+        # channels-last IMAGE (common_upscale's movedim): strided elementwise ops measured 50-70 us each on a 64x64
+        # RGBA, a contiguous copy of a small item costs a few us
+        return _run(samples, x.contiguous(), width, height)
+
+
+def _run(samples: torch.Tensor, x: torch.Tensor, width: int, height: int) -> torch.Tensor:
+    """The float path proper (``x`` = ``samples`` in the compute dtype, mask squeezed)."""
+    # per-item bounds: one amin + one amax, read on the host once (round 4: the small-image cost is the NUMBER of
+    # ops, ~5-10 us each); NaN-free bounds when the input is not finite (one NaN pixel keeps the SDR clamp)
+    lol, hil = _bounds(x)
+    finite = all(math.isfinite(v) for v in lol) and all(math.isfinite(v) for v in hil)
+    if not finite:
+        nan = torch.isnan(x)
+        if bool(nan.any()):
+            lol = _bounds(torch.where(nan, torch.full_like(x, math.inf), x))[0]
+            hil = _bounds(torch.where(nan, torch.full_like(x, -math.inf), x))[1]
+    sdr = [lv >= -SDR_TOL and hv <= 1 + SDR_TOL for lv, hv in zip(lol, hil)]     # PER ITEM
     if x.ndim == 4 and x.shape[1] in (2, 4):           # PIL resizes LA / RGBA premultiplied
         a, c = x[:, -1:], x[:, :-1]
-        ca = c * a if finite else torch.where(a == 0, torch.zeros_like(c), c * a)    # inf * 0 alpha -> 0, as PIL
-        y = resize_float(torch.cat([ca, a], dim=1), width, height, True if finite else None)
-        alo, ahi = _item_bounds(a, 1)
-        ya = torch.minimum(torch.maximum(y[:, -1:], torch.fmin(alo, torch.zeros_like(alo))),
-                           torch.fmax(ahi, torch.ones_like(ahi)))       # coverage: rings back into [0, 1]
-        straight = resize_float(c, width, height, True if finite else None)
+        nc = c.shape[1]
+        ainf = not finite and bool(torch.isinf(a).any())
+        # inf alpha (round 4): the colour is divided by alpha counted as 1 (+inf) / 0 (-inf), so inf / inf never
+        # makes NaN; the alpha OUTPUT is the limit resize of the real alpha (inf stays inf)
+        ac = torch.where(torch.isposinf(a), torch.ones_like(a), torch.where(torch.isneginf(a), torch.zeros_like(a),
+                                                                             a)) if ainf else a
+        ca = c * ac if finite else torch.where(ac == 0, torch.zeros_like(c), c * ac)  # inf * 0 alpha -> 0, as PIL
+        # premultiplied colour, alpha and the straight colour in ONE resize (round 4: half the small-image ops)
+        y = resize_float(torch.cat([ca, ac, c], dim=1), width, height, True if finite else None)
+        ya = _clamp_items(y[:, nc:nc + 1], *_bounds(ac))   # coverage: rings back into [0, 1] (or the input alpha range)
+        straight = y[:, nc + 1:]
         ok = ya > ALPHA_EPS
-        col = torch.where(ok, y[:, :-1] / torch.where(ok, ya, torch.ones_like(ya)), straight)
+        col = torch.where(ok, y[:, :nc] / torch.where(ok, ya, 1.0), straight)
         # unpremultiplying by a small resized alpha amplifies ringing without limit (HDR has no clamp): keep the
-        # colour inside the range of the straight (non-premultiplied) resize = input range + normal overshoot
-        blo, bhi = _item_bounds(straight, 2)
-        blo = torch.nan_to_num(blo, nan=-math.inf)
-        bhi = torch.nan_to_num(bhi, nan=math.inf)
-        col = torch.minimum(torch.maximum(col, blo), bhi)
+        # colour inside the range of the straight (non-premultiplied) resize = input range + normal overshoot.
+        # +-inf bounds stay +-inf (round 4: nan_to_num's default turned them into +-FLT_MAX and cut inf colour)
+        sf = straight.reshape(*straight.shape[:2], -1)
+        blo, bhi = sf.amin(dim=-1)[..., None, None], sf.amax(dim=-1)[..., None, None]
+        if not finite:
+            blo = torch.nan_to_num(blo, nan=-math.inf, posinf=math.inf, neginf=-math.inf)
+            bhi = torch.nan_to_num(bhi, nan=math.inf, posinf=math.inf, neginf=-math.inf)
+        col = torch.clamp(col, blo, bhi)
+        if ainf:
+            ya = _clamp_items(resize_float(a, width, height, None),
+                              *_bounds(torch.where(torch.isnan(a), torch.zeros_like(a), a)))
         y = torch.cat([col, ya], dim=1)
     else:
         y = resize_float(x, width, height, True if finite else None)
     if y.untyped_storage().data_ptr() == samples.untyped_storage().data_ptr():
         y = y.clone()                                  # unchanged size: never clamp the caller's tensor in place
-    if bool(sdr.all()):
+    if all(sdr):
         y.clamp_(0.0, 1.0)
-    elif bool(sdr.any()):
-        for i in torch.nonzero(sdr.reshape(-1)).reshape(-1).tolist():
-            y[i].clamp_(0.0, 1.0)
+    elif any(sdr):
+        for i, keep in enumerate(sdr):
+            if keep:
+                y[i].clamp_(0.0, 1.0)
     if samples.dtype in (torch.float16, torch.bfloat16):
         big = torch.finfo(samples.dtype).max           # lanczos overshoot past the fp16 maximum saturates, not inf
         y = torch.where(torch.isfinite(y), y.clamp(-big, big), y)
