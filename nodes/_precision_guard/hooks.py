@@ -427,18 +427,26 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         _lo, hi = rescue._full_range(rp.xs.values())
         n_slices = min(rescue.MAX_SLICES, int(math.ceil(hi))) if hi > 1.0 else 1
     calls = rescue.calls_for(sid, n, rp.entry, n_slices)
+    r5k = rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None
+    if sid == "R5" and rescue.r5_cached(r5k):
+        calls = 1                                  # L9.634: a cached probe LUT = no probe calls (only pass 0 + apply)
     max_x = float(snap.get("maxCostX", 6) or 6)
-    est = rescue.estimate_cost(ct, ckey, calls, rp.entry)       # r1 M3: static, never from a clock
-    # r2 L-2: the largest number of calls whose static estimate fits the limit (R7 retries only within it)
+    # L9.634: the gate uses max(prior, learned) per (class, strategy, device type). The prior is the static CPU number
+    # (r1 M3, unchanged on CPU) or the measured device prior; a learned value comes only from an earlier FINISHED
+    # repair in this process (a clock glitch above rescue.LEARN_MAX_X is never learned)
+    dev = rescue.device_type(rp.xs)
+    ov_x, basis = rescue.gate_overhead(ct, sid, rp.entry, dev)
+    est = rescue.estimate_with(ov_x, calls)
+    # r2 L-2: the largest number of calls whose estimate fits the limit (R7 retries only within it)
     budget = max(calls, rescue.max_calls_for(sid, n, rp.entry, n_slices))
-    while budget > calls and rescue.estimate_cost(ct, ckey, budget, rp.entry) > max_x + 1e-9:
+    while budget > calls and rescue.estimate_with(ov_x, budget) > max_x + 1e-9:
         budget -= 1
     if est > max_x + 1e-9:
         acts = []
         need = int(math.ceil(est))
         if need <= 32:
             acts.append({"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need})
-        return skip("cost", rescue.skip_message("cost", est, max_x), acts)
+        return skip("cost", rescue.skip_message("cost", est, max_x, basis), acts)
     mem = rescue.memory_gate(ct, sid, rp.xs, list(p.values()))
     if mem:
         return skip(mem)
@@ -468,15 +476,15 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     failed = None
     try:
         rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget,
-                                       r5_key=rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None)
+                                       r5_key=r5k)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
         if exc.reason == "cost":                     # r3: the R7 retry does not fit maxCostX -> cost skip, no veto
-            est_max = rescue.estimate_cost(ct, ckey, rescue.max_calls_for(sid, n, rp.entry, n_slices), rp.entry)
+            est_max = rescue.estimate_with(ov_x, rescue.max_calls_for(sid, n, rp.entry, n_slices))
             need = int(math.ceil(est_max))
             acts = [{"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need}] if need <= 32 else []
-            return skip("cost", rescue.skip_message("cost", est_max, max_x), acts)
+            return skip("cost", rescue.skip_message("cost", est_max, max_x, basis), acts)
         return skip(exc.reason)
     except rescue.RescueFailed as exc:
         rep, ncalls, failed = None, k_pass[0] + 1, exc
@@ -497,8 +505,26 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
             "envelope_violations": None, "envelope_check": None, "ms": round(t_rep * 1000.0, 3)}
     if sid == "R3":
         info["n"] = n
+    # L9.634 (appended, optional): the gate's estimate and its basis; the measured fields are filled in by _learn
+    info.update({"cost_x_gate": rescue.estimate_with(ov_x, int(ncalls)), "cost_basis": basis, "device": dev,
+                 "cost_x_measured": None, "cost_note": None})
+
+    def _learn():
+        """Record the REAL multiplier of the passes that ran (pass 0 + repair + envelope) for the next decision."""
+        try:
+            mx = rescue.measured_cost(t0_s, time.perf_counter() - t1)
+            if mx is None:
+                return
+            info["cost_x_measured"] = round(mx, 2)
+            rescue.learn(ct, sid, dev, int(ncalls), mx)
+            if mx > max_x + 1e-9:
+                info["cost_note"] = (f"This repair took {mx:.1f}x this node's time, above the {max_x:g}x limit; "
+                                     f"the next run of this node type on {dev} is checked against the measured cost.")
+        except Exception as exc:  # noqa: BLE001 - learning never changes the result
+            _log_once(f"learn:{ct}", exc)
     if failed is not None:                           # r1 L2: a non-envelope failure has its own reason
         rescue.veto(ct, sid)
+        _learn()
         log.info("[precision] repair %s on %s failed (%s): %s", sid, ct, failed.reason, failed)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": failed.reason,
                      "message": rescue.failed_message(failed.reason), "actions": [_doc("rescue_failed")],
@@ -524,6 +550,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     # r3 (verifier r2 finding 2): ok / marginal / clear. A clear failure vetoes the strategy at once; a marginal one
     # keeps pass 0 and vetoes only when it repeats (rescue.ENV_MARGINAL_VETO); a few outliers are accepted
     info["envelope_check"] = "clear" if "clear" in tiers else ("marginal" if "marginal" in tiers else "ok")
+    _learn()
     if info["envelope_check"] != "ok":
         if info["envelope_check"] == "clear":
             rescue.veto(ct, sid)
@@ -541,7 +568,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         new_out[i] = [t]
     new_res = (new_out,) + tuple(res[1:])
     return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
-                     "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x"]),
+                     "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x_gate"]),
                      "actions": [_doc("rescued")],
                      "rescue": info, "plain_verdict": v0}
 
@@ -587,7 +614,8 @@ def _override_record(pctx: PromptCtx, nctx: NodeCtx, plan, override: Dict[str, A
         if info is not None and (src.get("kind") or "unknown") == "unknown" and info.get("ceiling_bits") is not None:
             info["ceiling_bits"] = None              # never measured for an unknown source: not claimed
             if override["verdict"] == "rescued":
-                msg = rescue.rescued_message(info["strategy"], None, float(info.get("cost_x") or 0.0))
+                cx = info.get("cost_x_gate") or info.get("cost_x") or 0.0
+                msg = rescue.rescued_message(info["strategy"], None, float(cx))
         rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, override["verdict"],
                             override["severity"], override["reason"], in_stats, out_stats, src, 0.0,
                             pctx.snap["epoch"], message=msg, actions=override["actions"],
