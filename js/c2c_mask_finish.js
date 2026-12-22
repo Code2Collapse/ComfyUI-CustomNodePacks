@@ -43,8 +43,12 @@ function ensureStyles() {
     document.head.appendChild(s);
 }
 
+function isSubgraphInstance(node) {
+    return Boolean(node && (node.subgraph || (typeof node.isSubgraphNode === "function" && node.isSubgraphNode())));
+}
+
 export function nodeMaskSlots(node) {
-    if (!node) return { hasIn: false, hasOut: false };
+    if (!node || isSubgraphInstance(node)) return { hasIn: false, hasOut: false };
     const hasIn = (node.inputs || []).some((i) => String(i?.type || "").toUpperCase() === "MASK");
     const hasOut = (node.outputs || []).some((o) => String(o?.type || "").toUpperCase() === "MASK");
     return { hasIn, hasOut };
@@ -86,9 +90,13 @@ export function writeMaskFinish(node, cfg) {
     if (mode === "pass_through" && !invert && expand === 0 && feather <= 0) {
         delete node.properties[PROP_KEY];
     } else {
+        const rawApply = String(cfg?.apply_to || "");
+        const apply_to = ["output", "input", "both"].includes(rawApply)
+            ? rawApply
+            : (nodeMaskSlots(node).hasOut ? "output" : "input");
         node.properties[PROP_KEY] = {
             mode,
-            apply_to: cfg?.apply_to || (nodeMaskSlots(node).hasOut ? "output" : "input"),
+            apply_to,
             threshold: Number(Math.max(0, Math.min(1, Number(cfg?.threshold ?? 0.5))).toFixed(3)),
             expand_px: Math.max(-64, Math.min(64, expand)),
             feather_px: Number(Math.max(0, Math.min(64, feather)).toFixed(2)),
