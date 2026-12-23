@@ -43,11 +43,11 @@ function ensureDeckStyles() {
   color:#8478a8;padding:0 1px}
 .c2c-dk__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .c2c-dk__row--nowrap{flex-wrap:nowrap}
-.c2c-dk__seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;border-radius:5px;
+.c2c-dk__seg{display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:5px;
   background:rgba(16,12,28,.9);border:1px solid transparent;flex:1 1 auto;min-width:0}
-.c2c-dk__seg button{min-width:0;height:21px;padding:0 5px;border:none;border-radius:3px;
+.c2c-dk__seg button{flex:1 1 auto;min-width:44px;height:21px;padding:0 6px;border:none;border-radius:3px;
   background:transparent;color:#9d92bf;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
+  white-space:nowrap;transition:background .12s,color .12s}
 .c2c-dk__seg button:hover{color:#fff;background:rgba(155,92,255,.16)}
 .c2c-dk__seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
 .c2c-dk__chips{display:flex;flex-wrap:wrap;gap:4px}
@@ -149,6 +149,9 @@ function mountDeck(node, id, root, minW, height) {
     // AusBoss pinVuePanelHeight: Nodes 2.0 NEVER flex-stretches compact decks into empty black voids!
     w.computeLayoutSize = undefined;
 
+    if (!app.configuringGraph && node.size && minW > 0 && node.size[0] < minW) {
+        node.setSize?.([Math.max(minW, node.size[0] || 0), node.size[1] || 0]);
+    }
     const measure = () => {
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 14) {
@@ -765,7 +768,7 @@ function attachDeclarativeDeck(node, cfg) {
 
 const DECK_SPECS = {
     ColorMatchC2C: {
-        id: "color_match", title: "VFX Lighting, Color, Histogram & STMap", minW: 340, height: 156,
+        id: "color_match", title: "VFX Lighting, Color, Histogram & STMap", minW: 400, height: 156,
         segs: [
             {
                 widget: "method",
@@ -802,7 +805,7 @@ const DECK_SPECS = {
         ],
     },
     KeepDetailC2C: {
-        id: "keep_detail", title: "VFX Physical Pores & Skin Texture", minW: 330, height: 148,
+        id: "keep_detail", title: "VFX Physical Pores & Skin Texture", minW: 380, height: 148,
         segs: [
             {
                 widget: "mode",
@@ -1194,9 +1197,18 @@ function isC2CNode(nodeData) {
 }
 
 const LAYOUT_ONLY_WIDGETS = new Set(["_c2c_layout_sections", "c2c_sections", "c2c-sections", "c2c_open_editor"]);
+const BESPOKE_SUITE_OWNED = new Set([
+    "LoadImageC2C", "SaveImageC2C", "ImageResizeC2C", "ImageCropRotatePadC2C",
+    "MaskByTouchC2C", "MaskByNameC2C", "RealignToSourceC2C", "ImageToolboxC2C",
+    "LaMaInpaintC2C", "EditLockC2C", "EditLockRestoreC2C", "ColorMatchC2C",
+    "KeepDetailC2C", "ImageMaskEditorC2C", "LoadVideoC2C", "SaveVideoC2C",
+    "VideoComparerC2C", "MaskOpsMEC",
+]);
 
 function attachUniversalSmartBar(node) {
     if (node.__c2cDeckAttached || node.__c2cSmartBar) return;
+    const nt = node?.comfyClass || node?.type || "";
+    if (BESPOKE_SUITE_OWNED.has(nt)) return;
     // Skip only if node already has a real studio DOM widget (ignore collapsible section-bar widgets)
     const hasStudioDom = (node.widgets || []).some((w) => {
         if (!w) return false;

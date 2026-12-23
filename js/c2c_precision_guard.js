@@ -24,6 +24,7 @@ const BADGE_FONT = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
 
 const CONFIG_FIELD_BY_SETTING = {
     "c2c.precision.mode": "mode",
+    "c2c.precision.universal": "universal",
     "c2c.precision.repairLevel": "repairLevel",
     "c2c.precision.hdrRescue": "hdrRescue",
     "c2c.precision.maxCostX": "maxCostX",
@@ -58,6 +59,11 @@ const REASON_TEXT = {
     io_reader: "This loader reads the file as 8-bit, but the file holds more (10/12/16-bit or HDR).",
     io_feed: "The file format is high-bit, but the data sent to the encoder is 8-bit, so the extra bits are empty.",
     io_format: "This file format stores 8-bit / clips HDR.",
+    slow: "Plain run exceeded 1.0 s, so universal repair skipped re-running it.",
+    nondeterministic: "This node produced different outputs on identical input; never re-run.",
+    side_effect: "A repair pass wrote a file or used the network; blocked from re-running.",
+    no_gain: "Repair recovered too little sub-8-bit detail to justify re-running.",
+    not_pointwise: "Node is not per-channel pointwise; fell back or skipped.",
     error: "Guard error; original output kept (see log).",
 };
 
@@ -71,6 +77,7 @@ let _cfg = {
     classesAvailable: false,
     registryAvailable: false,
     mode: "off",
+    universal: true,
     repairLevel: "balanced",
     hdrRescue: true,
     maxCostX: 6,
@@ -148,6 +155,20 @@ function ensureStyles() {
   font:700 9.5px/15px ui-monospace,monospace;cursor:pointer;white-space:nowrap;pointer-events:auto}
 .c2c-pg-v2--warn{background:#120710;border:1px solid #ff2a55;color:#ff8ba3}
 .c2c-pg-v2--info{background:#0e091b;border:1px solid #a855f7;color:#e9d5ff}
+.c2c-pg-uni-modal{position:fixed;inset:0;z-index:100020;background:rgba(4,3,9,.82);backdrop-filter:blur(6px);
+  display:flex;align-items:center;justify-content:center;padding:18px}
+.c2c-pg-uni-box{width:560px;max-width:94vw;max-height:80vh;display:flex;flex-direction:column;gap:8px;padding:12px 14px;
+  border-radius:10px;background:#0b0815;border:1px solid #442d78;box-shadow:0 20px 60px rgba(0,0,0,.85);
+  color:#f0eafc;font:12px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+.c2c-pg-uni-list{display:flex;flex-direction:column;gap:4px;overflow-y:auto;max-height:54vh;padding-right:2px}
+.c2c-pg-uni-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;
+  background:#140f24;border:1px solid rgba(155,92,255,.16)}
+.c2c-pg-uni-name{font:600 11px/1.25 ui-monospace,monospace;color:#f3eeff;word-break:break-all}
+.c2c-pg-uni-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.c2c-pg-uni-chip{padding:1px 6px;border-radius:4px;font:700 9.5px/1.2 ui-monospace,monospace;background:#1e1736;color:#cfc4f2}
+.c2c-pg-uni-chip--ok{background:rgba(110,201,155,.18);color:#9bf2c3}
+.c2c-pg-uni-chip--warn{background:rgba(255,42,85,.18);color:#ff8ca3}
+.c2c-pg-uni-chip--muted{background:rgba(255,255,255,.06);color:#9f95bd}
 `;
     document.head.appendChild(s);
 }
@@ -272,6 +293,11 @@ function plainVerdictBadge(verdict, ev) {
             return { text: "bf16", tone: "info" };
         case "rescued": {
             const bits = ev?.rescue?.ceiling_bits;
+            const isUni = Boolean(ev?.rescue?.universal);
+            if (isUni) {
+                const txt = Number.isFinite(Number(bits)) ? `rescued ~${Math.round(Number(bits))}b · uni` : "rescued · universal";
+                return { text: txt, tone: "info" };
+            }
             const b = Number.isFinite(Number(bits)) ? Math.round(Number(bits)) : "?";
             return { text: `rescued ~${b} bit`, tone: "info" };
         }
@@ -516,6 +542,154 @@ function closePopover() {
     if (_popover) { _popover.remove(); _popover = null; }
 }
 
+async function openUniversalModal() {
+    ensureStyles();
+    document.getElementById("c2c-pg-uni-modal")?.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "c2c-pg-uni-modal";
+    wrap.className = "c2c-pg-uni-modal";
+    wrap.addEventListener("pointerdown", (e) => { if (e.target === wrap) wrap.remove(); });
+
+    const box = document.createElement("div");
+    box.className = "c2c-pg-uni-box";
+    box.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const hdr = document.createElement("div");
+    hdr.className = "c2c-pg-pop__hdr";
+    const title = document.createElement("span");
+    title.style.cssText = "font:700 13px/1.2 system-ui,sans-serif;color:#f4f1fc";
+    title.textContent = "Universal 16-Bit Precision Classes";
+    const hdrActs = document.createElement("div");
+    hdrActs.style.cssText = "display:flex;gap:6px;align-items:center";
+    const forgetAllBtn = document.createElement("button");
+    forgetAllBtn.type = "button";
+    forgetAllBtn.className = "c2c-pg-btn c2c-pg-btn--danger";
+    forgetAllBtn.textContent = "Forget all";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "c2c-pg-pop__close";
+    closeBtn.textContent = "✕";
+    closeBtn.onclick = () => wrap.remove();
+    hdrActs.append(forgetAllBtn, closeBtn);
+    hdr.append(title, hdrActs);
+
+    const sub = document.createElement("div");
+    sub.style.cssText = "font:11px/1.35 ui-monospace,monospace;color:#9f95bd";
+    sub.textContent = "Loading universal repair registry…";
+
+    const list = document.createElement("div");
+    list.className = "c2c-pg-uni-list";
+    box.append(hdr, sub, list);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+
+    const renderData = (reg) => {
+        const uni = reg?.universal || { classes: {}, excluded: {}, limits: {} };
+        const classes = Object.entries(uni.classes || {});
+        const excluded = Object.entries(uni.excluded || {});
+        const lim = uni.limits || {};
+        sub.textContent = `Learned: ${classes.length} · Excluded: ${excluded.length}`
+            + (lim.pass0_max_s ? ` · pass0 ≤ ${lim.pass0_max_s}s · qualify ${lim.qualify_runs}×` : "");
+        forgetAllBtn.disabled = classes.length === 0;
+        list.textContent = "";
+
+        if (!classes.length && !excluded.length) {
+            const em = document.createElement("div");
+            em.style.cssText = "padding:14px;text-align:center;color:#8e84ad;font-size:11.5px";
+            em.textContent = "No universal classes learned or excluded yet. Run a workflow in Repair mode with Universal enabled.";
+            list.appendChild(em);
+            return;
+        }
+
+        for (const [ct, st] of classes) {
+            const row = document.createElement("div");
+            row.className = "c2c-pg-uni-row";
+            const left = document.createElement("div");
+            const nm = document.createElement("div");
+            nm.className = "c2c-pg-uni-name";
+            nm.textContent = ct;
+            const tags = document.createElement("div");
+            tags.className = "c2c-pg-uni-tags";
+            const addChip = (txt, mod = "") => {
+                const c = document.createElement("span");
+                c.className = `c2c-pg-uni-chip${mod ? ` c2c-pg-uni-chip--${mod}` : ""}`;
+                c.textContent = txt;
+                tags.appendChild(c);
+            };
+            for (const q of (st?.qualified || [])) addChip(`qualified ${q}`, "ok");
+            for (const v of (st?.veto || [])) addChip(`vetoed ${v}`, "warn");
+            for (const g of (st?.no_gain || [])) addChip(`no gain ${g}`, "muted");
+            if (st?.nondeterministic) addChip("non-deterministic", "warn");
+            if (st?.side_effect) addChip(`side effect: ${st.side_effect}`, "warn");
+            if (!tags.childElementCount) addChip("qualifying", "");
+            left.append(nm, tags);
+
+            const fBtn = document.createElement("button");
+            fBtn.type = "button";
+            fBtn.className = "c2c-pg-btn c2c-pg-btn--muted";
+            fBtn.textContent = "Forget";
+            fBtn.onclick = async () => {
+                try {
+                    const r = await api.fetchApi("/c2c/precision/universal", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ forget: [ct] }),
+                    });
+                    if (r.ok) {
+                        const j = await r.json();
+                        renderData(j);
+                        toast("info", "Precision Guard", `Forgot universal state for '${ct}'.`);
+                    }
+                } catch (_e) { /* ignore */ }
+            };
+            row.append(left, fBtn);
+            list.appendChild(row);
+        }
+
+        for (const [ct, reason] of excluded) {
+            const row = document.createElement("div");
+            row.className = "c2c-pg-uni-row";
+            row.style.opacity = "0.78";
+            const left = document.createElement("div");
+            const nm = document.createElement("div");
+            nm.className = "c2c-pg-uni-name";
+            nm.textContent = ct;
+            const tags = document.createElement("div");
+            tags.className = "c2c-pg-uni-tags";
+            const c = document.createElement("span");
+            c.className = "c2c-pg-uni-chip c2c-pg-uni-chip--muted";
+            c.textContent = `excluded: ${reason}`;
+            tags.appendChild(c);
+            left.append(nm, tags);
+            row.append(left);
+            list.appendChild(row);
+        }
+    };
+
+    forgetAllBtn.onclick = async () => {
+        try {
+            const r = await api.fetchApi("/c2c/precision/universal", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ forget: "all" }),
+            });
+            if (r.ok) {
+                const j = await r.json();
+                renderData(j);
+                toast("info", "Precision Guard", `Forgot ${j.forgotten ?? 0} universal class state(s).`);
+            }
+        } catch (_e) { /* ignore */ }
+    };
+
+    try {
+        const r = await api.fetchApi("/c2c/precision/registry");
+        if (r.ok) renderData(await r.json());
+        else sub.textContent = `Registry unavailable (HTTP ${r.status}).`;
+    } catch (_e) {
+        sub.textContent = "Failed to load registry.";
+    }
+}
+
 function openPopover(ev, node, clientX, clientY) {
     ensureStyles();
     closePopover();
@@ -559,6 +733,19 @@ function openPopover(ev, node, clientX, clientY) {
         const sp = document.createElement("span"); sp.textContent = `src ${ev.source.bits}-bit${ev.source.hdr ? " HDR" : ""}`; meta.appendChild(sp);
     }
     if (ev.rescue) {
+        const srcTag = document.createElement("span");
+        const isUni = Boolean(ev.rescue.universal);
+        srcTag.textContent = isUni
+            ? (ev.rescue.qualified ? "universal · qualified" : "universal · qualifying")
+            : "allow-list";
+        srcTag.style.borderColor = isUni ? "rgba(168,85,247,.55)" : "rgba(110,201,155,.45)";
+        srcTag.style.color = isUni ? "#e9d5ff" : "#9ef0c2";
+        meta.appendChild(srcTag);
+        if (isUni && ev.rescue.gain != null && Number.isFinite(Number(ev.rescue.gain))) {
+            const gSp = document.createElement("span");
+            gSp.textContent = `gain ${(Number(ev.rescue.gain) * 100).toFixed(0)}%`;
+            meta.appendChild(gSp);
+        }
         const sp = document.createElement("span");
         if (ev.rescue.cost_note) {
             sp.className = "c2c-pg-pop__cost--warn";
@@ -690,6 +877,15 @@ function openPopover(ev, node, clientX, clientY) {
             };
             acts.appendChild(ignBtn);
         }
+    }
+
+    if (_cfg.registryAvailable) {
+        const uniBtn = document.createElement("button");
+        uniBtn.type = "button";
+        uniBtn.className = "c2c-pg-btn c2c-pg-btn--muted";
+        uniBtn.textContent = "Universal classes…";
+        uniBtn.onclick = () => { closePopover(); openUniversalModal(); };
+        acts.appendChild(uniBtn);
     }
 
     pop.appendChild(acts);
@@ -1107,6 +1303,15 @@ app.registerExtension({
             category: ["C2C", "Colour management", "Precision guard"],
             tooltip: "Checks every node with an image input and output for lost precision (8-bit snapping, clipped HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair (experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. C2C_PRECISION=0 removes the guard entirely.",
             onChange: (v, prev) => handleSettingChange("c2c.precision.mode", v, prev),
+        },
+        {
+            id: "c2c.precision.universal",
+            name: "Precision guard: universal 16-bit repair (all packs)",
+            type: "boolean",
+            defaultValue: true,
+            category: ["C2C", "Colour management", "Precision guard: universal 16-bit repair"],
+            tooltip: "When mode is repair, automatically qualifies and repairs any deterministic node from any pack that snaps deep 16-bit/HDR images to 8 bits (skips output/save/preview/API/slow >1s/side-effect nodes; C2C_PRECISION_UNIVERSAL=0 disables).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.universal", v, prev),
         },
         {
             id: "c2c.precision.repairLevel",

@@ -159,9 +159,13 @@ export const CARDS = {
     }),
     ColorMatchC2C: (d) => autoRows(d, {
         units: { spatial_radius_px: "px" },
+        more: ["luma_strength", "chroma_strength", "temporal_smooth", "spatial_radius_px", "reference_mode", "apply_to_mask_only", "preserve_highlights", "clamp"],
+        moreLabel: "Advanced Grading & Temporal",
     }),
     ImageToolboxC2C: (d) => autoRows(d, {
         units: { exposure_ev: "EV", rotate_90: "°", batch_split_at: "f" },
+        more: ["lift", "gain", "sharpen", "denoise", "flip", "rotate_90", "batch_split_at", "clamp"],
+        moreLabel: "Detail & Transform",
     }),
     EditLockC2C: (d) => autoRows(d, {
         units: { feather_px: "px" },
@@ -177,8 +181,8 @@ export const CARDS = {
     }),
     MaskByTouchC2C: (d) => autoRows(d, {
         units: { expand_px: "px", feather_px: "px" },
-        more: ["expand_px", "feather_px", "fill_holes", "invert", "bg_mode"],
-        moreLabel: "Matte Refine & Output",
+        more: ["points_json", "boxes_json", "expand_px", "feather_px", "fill_holes", "invert", "bg_mode"],
+        moreLabel: "Matte Refine & Raw JSON",
     }),
     LatentMaskOpsC2C: (d) => autoRows(d, {
         units: {
@@ -365,7 +369,14 @@ function keepHelpInHeader(node, state) {
         header.append(button);
     };
     state.placeHelp = place;
-    new ResizeObserver(place).observe(root);
+    const ro = new ResizeObserver(place);
+    ro.observe(root);
+    const origDispose = state.dispose;
+    state.dispose = () => {
+        try { ro.disconnect(); } catch (_e) { /* ignore */ }
+        try { button.remove(); } catch (_e) { /* ignore */ }
+        origDispose?.();
+    };
 }
 
 function fitNode(node) {
