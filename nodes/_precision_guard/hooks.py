@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import advisor, config, detect, lanczos_float, provenance, records, registry, rescue
+from . import advisor, config, detect, lanczos_float, provenance, records, registry, rescue, universal
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
@@ -294,7 +294,7 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
         msg, acts = override["message"], override["actions"]
         rescue_info, plain = override.get("rescue"), override.get("plain_verdict")
     elif io is None and sev == "warn" and v in rescue.REPAIRABLE:
-        hint = _repair_hint(pctx, nctx, prompt_inputs, in_hdr)
+        hint = _repair_hint(pctx, nctx, prompt_inputs, in_hdr, cls)
         if hint:                                  # detect mode on an allow-listed node: offer "Try repair"
             reason, acts = "mode", [{"kind": "set_override", "value": "repair"}] + records.actions_for(v, sev)
         elif reason == "not_allowlisted" and rescue.entry_for(nctx.class_type) is not None:
@@ -320,10 +320,17 @@ def _analyse(pctx: PromptCtx, nctx: NodeCtx, outs, img_in, in_stats, vids, outpu
                          getattr(pctx.server, "client_id", None))
 
 
-def _repair_hint(pctx: PromptCtx, nctx: NodeCtx, prompt_inputs, in_hdr: bool) -> bool:
-    """Detect mode, warn verdict, allow-listed class with a recipe for these settings -> reason ``mode`` + action."""
+def _repair_hint(pctx: PromptCtx, nctx: NodeCtx, prompt_inputs, in_hdr: bool, cls=None) -> bool:
+    """Detect mode, warn verdict, allow-listed class with a recipe for these settings -> reason ``mode`` + action.
+    L9.643: also an eligible class without a recipe while ``universal`` is on (unless the class is known not to gain)."""
     if not config.repair_available() or _node_mode(pctx, nctx.uid) != "detect":
         return False
+    if rescue.entry_for(nctx.class_type) is None:
+        if not pctx.snap.get("universal") or cls is None or universal.eligibility(nctx.class_type, cls) is not None:
+            return False
+        if universal.nondeterministic(nctx.class_type, cls):
+            return False
+        return any(not universal.dropped(nctx.class_type, cls, s) for s in (("R7",) if in_hdr else ("R5", "R3")))
     # L9.618 NIT-3: only the strategy these settings select counts (another vetoed recipe does not hide the hint,
     # and a vetoed matching one does)
     sid = rescue.hint_strategy(nctx.class_type, prompt_inputs, in_hdr, str(pctx.snap.get("repairLevel", "balanced")))
@@ -332,16 +339,29 @@ def _repair_hint(pctx: PromptCtx, nctx: NodeCtx, prompt_inputs, in_hdr: bool) ->
 
 # ── S4 repair (design 2.2) ──────────────────────────────────────────────────────────────────────────────────────
 class RepairPlan:
-    __slots__ = ("entry", "refuse", "xs", "fp", "src", "in_hdr", "forced", "values", "input_data_all")
+    __slots__ = ("entry", "refuse", "xs", "fp", "src", "in_hdr", "forced", "values", "input_data_all", "universal",
+                 "cls")
 
 
 def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in, in_stats, vids):
-    """Gates that need no node call (2.2.2 gates 1-2, provenance). None = class not allow-listed (plain record)."""
+    """Gates that need no node call (2.2.2 gates 1-2, provenance). None = class not allow-listed (plain record).
+    L9.643: a class that is not allow-listed gets a UNIVERSAL plan when ``universal`` is on and the class passes the
+    static exclusions (universal.eligibility); without a deep source (and no per-node force) no plan is built."""
     entry, refuse = rescue.pre_gate(nctx.class_type, cls, obj, input_data_all, img_in)
+    uni = False
     if entry is None:
-        return None
+        if not pctx.snap.get("universal") or universal.eligibility(nctx.class_type, cls) is not None:
+            return None
+        uni, entry, refuse = True, universal.ENTRY, None
+        if rescue._is_list(cls, input_data_all):
+            refuse = "list"
+        elif rescue._is_async(obj, cls):
+            refuse = "async"
+        elif not rescue.image_inputs(input_data_all, img_in):
+            refuse = "condition"
     rp = RepairPlan()
     rp.entry, rp.refuse, rp.input_data_all = entry, refuse, input_data_all
+    rp.universal, rp.cls = uni, cls
     rp.xs = rescue.image_inputs(input_data_all, img_in)
     rp.values = rescue.widget_values(input_data_all)
     prompt_inputs = {}
@@ -357,6 +377,8 @@ def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in
         while ":" in key and not rp.forced:
             key = key.rsplit(":", 1)[0]
             rp.forced = pctx.overrides.get(key) == "repair"
+    if uni and not rp.forced and not ((rp.src.get("bits") or 0) > 8 or rp.in_hdr):
+        return None                               # L9.643 14.12: shallow source, no force -> plain record, no cost
     rp.fp = rescue.fingerprint(rp.xs) if (refuse is None and rp.xs) else {}
     return rp
 
@@ -427,6 +449,8 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         return skip(r, acts=[{"kind": "set_override", "value": "repair"}] if r != "input_8bit" else None)
     if not rescue.unchanged(rp.xs, rp.fp):
         return skip("impure")                      # pass 0 changed its own input: a re-run would see other data
+    if getattr(rp, "universal", False):            # L9.643: a class without a recipe
+        return await _repair_universal(pctx, nctx, rp, res, p, v0, skip, t0_s, t_r0, t_chk, t_det_s, call_orig)
     snap = pctx.snap
     row, why = rescue.select(rp.entry, rp.values, rp.in_hdr, bool(snap.get("hdrRescue", True)))
     if row is None:
@@ -600,6 +624,175 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
                      "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x_gate"]),
                      "actions": [_doc("rescued")],
                      "rescue": info, "plain_verdict": v0}
+
+
+async def _repair_universal(pctx: PromptCtx, nctx: NodeCtx, rp: RepairPlan, res, p, v0, skip, t0_s: float,
+                            t_r0: float, t_chk: float, t_det_s: float, call_orig):
+    """L9.643 universal repair (design 14.4-14.7): a class with no recipe. Gates: pass-0 ceiling, 8-bit grid, carrier,
+    class state (nondeterministic / dropped strategies), cost (universal prior or learned), memory; then the replay
+    (until qualified), the strategy passes, the envelope (bias 0 after the mean match) and the gain. Any refusal or
+    failure returns the ORIGINAL ``res``."""
+    ct, cls, snap = nctx.class_type, rp.cls, pctx.snap
+    output = res[0]
+    level = str(snap.get("repairLevel", "balanced"))
+    if t0_s > universal.U_PASS0_MAX_S:
+        return skip("slow")
+    if universal.nondeterministic(ct, cls):
+        return skip("nondeterministic")
+    if rp.in_hdr and not bool(snap.get("hdrRescue", True)):
+        return skip("hdr_rescue_off", acts=[{"kind": "set_setting", "id": "c2c.precision.hdrRescue", "value": True}])
+    if not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
+        return skip("input_8bit")
+    out_dt = {p[i].dtype for i in p}
+    if not rp.in_hdr and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
+        return skip("carrier")
+    cands = [s for s in universal.candidates(rp.xs, p, rp.in_hdr) if not universal.dropped(ct, cls, s)]
+    if not cands:
+        return skip("vetoed")
+    sid = cands[0]
+    n = universal.resolve(sid, level)
+    replay = not universal.qualified(ct, cls, sid)
+    r5k = rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None
+    calls = universal.calls_for(sid, n, rescue.r5_cached(r5k)) + (1 if replay else 0)
+    max_x = float(snap.get("maxCostX", 6) or 6)
+    dev = rescue.device_type(rp.xs)
+    ov_x, basis = universal.gate_overhead(ct, sid, dev)
+    est = rescue.estimate_with(ov_x, calls)
+    budget = calls + (1 if sid == "R7" else 0)       # R7 may retry once within the limit
+    free = universal.cost_free(t0_s, ov_x, budget)   # L9.643 14.4: a sub-0.25 s repair is never refused on the ratio
+    while not free and budget > calls and rescue.estimate_with(ov_x, budget) > max_x + 1e-9:
+        budget -= 1
+    if est > max_x + 1e-9 and not free:
+        need = int(math.ceil(est))
+        acts = [{"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need}] if need <= 32 else []
+        return skip("cost", rescue.skip_message("cost", est, max_x, basis), acts)
+    mem = rescue.memory_gate(ct, sid, rp.xs, list(p.values()))
+    if mem:
+        return skip(mem)
+
+    k_pass = [0]
+
+    async def call(new_imgs):
+        ida = dict(rp.input_data_all)
+        for name, t in new_imgs.items():
+            ida[name] = [t]
+        k_pass[0] += 1
+        tok = PASS_INDEX.set(k_pass[0])
+        try:
+            r = await call_orig(ida)
+        finally:
+            PASS_INDEX.reset(tok)
+        out, ui, hs, pend = r
+        if pend or hs:
+            raise rescue.RescueFailed("pending", "a repair pass returned a pending task or a subgraph")
+        got = {}
+        for i in p:
+            v = out[i] if i < len(out) else None
+            got[i] = v[0] if isinstance(v, list) and len(v) == 1 else None
+        return got
+
+    info = {"strategy": sid, "calls": None, "cost_x": None, "ceiling_bits": None, "envelope_violations": None,
+            "envelope_check": None, "ms": None, "cost_x_gate": None, "cost_basis": basis, "device": dev,
+            "cost_x_measured": None, "cost_note": None, "cost_detect_ms": None,
+            # L9.643 (appended, optional, contract v1.3.5)
+            "universal": True, "gain": None, "shift_lsb": None, "replay": None, "qualified": not replay}
+    if sid == "R3":
+        info["n"] = n
+    t1 = time.perf_counter()
+
+    def _learn(ncalls):
+        try:
+            det = max(0.0, float(t_det_s or 0.0)) + (t1 - t_r0) + t_chk
+            mx = rescue.measured_cost(t0_s, det + (time.perf_counter() - t1))
+            if mx is None:
+                return
+            info["cost_x_measured"] = round(mx, 2)
+            info["cost_detect_ms"] = round(det * 1000.0, 3)
+            rescue.learn(ct, sid, dev, int(ncalls), mx)
+            if mx > max_x + 1e-9:
+                info["cost_note"] = (f"This repair took {mx:.1f}x this node's time, above the {max_x:g}x limit; "
+                                     f"the next run of this node type on {dev} is checked against the measured cost.")
+        except Exception as exc:  # noqa: BLE001 - learning never changes the result
+            _log_once(f"learn:{ct}", exc)
+
+    def failed(reason, ncalls):
+        info["calls"] = int(ncalls)
+        info["cost_x"] = info["cost_x_gate"] = rescue.estimate_with(ov_x, int(ncalls))
+        info["ms"] = round((time.perf_counter() - t1) * 1000.0, 3)
+        _learn(ncalls)
+        return res, {"verdict": "rescue_failed", "severity": "warn", "reason": reason,
+                     "message": rescue.failed_message(reason), "actions": [_doc("rescue_failed")],
+                     "rescue": info, "plain_verdict": v0}
+
+    try:
+        if replay:
+            o = await call({})
+            same = universal.replay_same(p, o, f"{ct}|replay")
+            info["replay"] = "ok" if same else "mismatch"
+            del o
+            if not same:
+                universal.mark_nondeterministic(ct, cls)
+                log.info("[precision] universal: %s gave another result on the same input: never re-run", ct)
+                return failed("nondeterministic", 2)
+        rep, ncalls, extra = await universal.run(sid, n, ct, rp.values, rp.xs, p, call,
+                                                 max_calls=budget - (1 if replay else 0))
+        ncalls = int(ncalls) + (1 if replay else 0)
+    except _interrupt_types():
+        raise
+    except rescue.RescueSkip as exc:
+        if exc.reason == "cost":
+            need = int(math.ceil(rescue.estimate_with(ov_x, calls + 1)))
+            acts = [{"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need}] if need <= 32 else []
+            return skip("cost", rescue.skip_message("cost", rescue.estimate_with(ov_x, calls + 1), max_x, basis),
+                        acts)
+        return skip(exc.reason)
+    except rescue.RescueFailed as exc:
+        if exc.reason == "not_pointwise":            # R5 probe: a spatial op -> R5 dropped, R3 next run (no record noise)
+            universal.veto(ct, cls, sid)
+            return skip("condition")
+        universal.veto(ct, cls, sid)
+        log.info("[precision] universal repair %s on %s failed (%s): %s", sid, ct, exc.reason, exc)
+        return failed(exc.reason, k_pass[0] + 1)
+    except Exception as exc:  # noqa: BLE001 - a pass raised: plain result kept
+        _log_once(f"repair:{ct}", exc)
+        return skip("error")
+    if not rescue.unchanged(rp.xs, rp.fp):
+        return skip("impure")                        # a repair pass changed the node's input in place
+    info["calls"] = ncalls
+    info["cost_x"] = rescue.estimate_with(ov_x, ncalls)
+    info["cost_x_gate"] = info["cost_x"]
+    info["ms"] = round((time.perf_counter() - t1) * 1000.0, 3)
+    info["gain"], info["shift_lsb"] = extra.get("gain"), extra.get("shift_lsb")
+    cast = {i: rep[i].to(device=p[i].device, dtype=p[i].dtype) for i in p}
+    viol, tiers = 0, []
+    for i in p:
+        tier, vi, _hard, _mx = rescue.envelope_check(p[i], cast[i], 0.0, f"{ct}|env:{i}")
+        tiers.append(tier)
+        viol += vi
+    if not universal.shift_ok(extra):
+        tiers.append("clear")
+    info["envelope_violations"] = viol
+    info["envelope_check"] = "clear" if "clear" in tiers else ("marginal" if "marginal" in tiers else "ok")
+    _learn(ncalls)
+    if info["envelope_check"] != "ok":
+        if info["envelope_check"] == "clear":
+            universal.veto(ct, cls, sid)
+        else:
+            universal.note_marginal(ct, cls, sid)
+        return res, {"verdict": "rescue_failed", "severity": "warn", "reason": "envelope",
+                     "message": rescue.failed_message("envelope"), "actions": [_doc("rescue_failed")],
+                     "rescue": info, "plain_verdict": v0}
+    if float(info["gain"] or 0.0) < universal.U_GAIN_MIN:
+        universal.note_no_gain(ct, cls, sid)
+        return skip("no_gain")
+    info["qualified"] = universal.note_good(ct, cls, sid)
+    new_out = list(output)
+    for i, t in cast.items():
+        new_out[i] = [t]
+    new_res = (new_out,) + tuple(res[1:])
+    return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
+                     "message": rescue.rescued_message(sid, None, info["cost_x_gate"]),
+                     "actions": [_doc("rescued")], "rescue": info, "plain_verdict": v0}
 
 
 def _shallow_reason(src: Dict[str, Any]) -> str:
@@ -964,6 +1157,8 @@ def _salt(pctx: PromptCtx, dynprompt, node_id):
         return None
     node = dynprompt.get_node(node_id)
     ids = rescue.salt_strategies(node.get("class_type"), node.get("inputs") or {})
+    if not ids and pctx.snap.get("universal") and universal.salt_ok(node.get("class_type")):
+        ids = universal.SALT                       # L9.643 14.9: an eligible class without a recipe
     if not ids:
         return None
     s = pctx.snap

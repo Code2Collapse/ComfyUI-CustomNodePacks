@@ -197,6 +197,11 @@ def reset_session() -> None:
         _GOOD.clear()
         _R5_CACHE.clear()
         _LEARNED.clear()
+    try:                                  # L9.643: the universal qualification state (memory; the file is re-read)
+        from . import universal
+        universal.reset()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def note_marginal(class_type: str, sid: str) -> bool:
@@ -943,6 +948,10 @@ SKIP_MESSAGES = {
     "ui_output": "Not repaired: this node also returns a preview or UI output, so it is not re-run.",
     "carrier": "Not repaired: the node outputs bfloat16, which cannot hold more than 8 bits.",
     "error": "Not repaired: guard error; the original output is kept (see log).",
+    # L9.643 universal repair (appended)
+    "slow": "Not repaired: this node took over 1 s; repair re-runs only fast node types without a recipe.",
+    "no_gain": "Not repaired: re-running this node did not recover finer detail, so the plain result is kept.",
+    "nondeterministic": "Not repaired: this node gives a different result on the same input, so it is never re-run.",
 }
 
 
@@ -968,6 +977,7 @@ FAILED_MESSAGES = {
     "shape": "Repair failed: a repair pass returned another image size; the original output is kept.",
     "pending": "Repair failed: a repair pass returned a pending task or subgraph; the original output is kept.",
     "error": "Repair failed with a guard error; the original output is kept (see log).",
+    "nondeterministic": "Repair stopped: this node gave a different result on the same input; it is never re-run.",
 }
 
 

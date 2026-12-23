@@ -381,4 +381,11 @@ register(
             options=("off", "warnings", "all"),
             tooltip="Which precision badges the canvas shows: warnings only (default), all, or none. The check "
                     "itself always records.", consumer=_PG_C),
+    # L9.643 (owner 2026-12-23 "16-bit across all nodes"): appended; acts only where the node's mode is repair
+    Setting("c2c.precision.universal", "boolean", True, "Precision guard: repair every node type",
+            _PG, env="C2C_PRECISION_UNIVERSAL",
+            tooltip="In repair mode, also re-runs node types that have no measured recipe when they snap a deep "
+                    "(16-bit / HDR) image to 8 bits. Every repair is checked against the plain result; output, API, "
+                    "seeded, list and slow (> 1 s) nodes are never re-run. Off = only the listed node types.",
+            consumer=_PG_C),
 )
