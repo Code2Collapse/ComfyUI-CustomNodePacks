@@ -216,8 +216,11 @@ function watchW(node, name, fn) {
 function hideRawWidget(w) {
     if (!w) return;
     w.hidden = true;
+    if (w.options) w.options.hidden = true;
     w.type = "converted-widget";
     w.computeSize = () => [0, -4];
+    w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+    w.draw = () => {};
     if (w.element) w.element.style.display = "none";
 }
 
@@ -371,10 +374,18 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
     let measuredH = fallbackH;
     const ensureSize = () => {
         if (app.configuringGraph || !node?.size) return;
-        const need = node.computeSize?.();
         const wantW = Math.max(minW, Number(node.size[0]) || 0);
-        const wantH = Math.max(Number(need?.[1]) || 0, 120);
-        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 24) {
+        // Compute tight height from ONLY visible widgets (never let hidden/multiline widgets inflate bottom void!)
+        const slotCount = Math.max(node.inputs?.length || 0, node.outputs?.length || 0);
+        let visH = slotCount * 20 + 42;
+        for (const w of node.widgets || []) {
+            if (!w || w.hidden || w.options?.hidden || w.type === "converted-widget") continue;
+            const sz = typeof w.computeSize === "function" ? w.computeSize(wantW) : null;
+            const wh = Number(sz?.[1] ?? w.options?.getMinHeight?.() ?? w.computedHeight ?? 24);
+            if (Number.isFinite(wh) && wh > 0) visH += wh + 6;
+        }
+        const wantH = Math.max(Math.ceil(visH), 120);
+        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 14) {
             node.setSize?.([wantW, wantH]);
         }
     };
