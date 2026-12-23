@@ -26,6 +26,7 @@ let __c2cLazyExtDef = null;
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { ensureStyles } from "../c2c_ui/theme.js";
+import { vueFitNodeHeight, vueSyncNodeWidgets } from "../_widget_visibility.js";
 import { openLoadImageMaskStudio } from "./c2c_load_mask_studio.mjs";
 
 const STYLE_ID = "c2c-image-suite-v6";
@@ -390,12 +391,14 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
             node.min_size[0] = Math.min(node.min_size[0] || wantW, minW);
             node.min_size[1] = Math.min(node.min_size[1] || wantH, wantH);
         }
+        try { vueSyncNodeWidgets(node); } catch (_e) { /* ignore */ }
         if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 8) {
             node.size[0] = wantW;
             node.size[1] = wantH;
             node.setSize?.([wantW, wantH]);
             // Guard against LiteGraph/Nodes 2.0 computeSize clamping back up from stale hidden-widget cache
             if (node.size[1] > wantH + 24) node.size[1] = wantH;
+            try { vueFitNodeHeight(node); } catch (_e) { /* ignore */ }
             node.setDirtyCanvas?.(true, true);
         }
     };
