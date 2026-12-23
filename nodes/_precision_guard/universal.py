@@ -11,11 +11,14 @@ which also re-plays pass 0 once to catch non-deterministic nodes. Qualification 
 """
 from __future__ import annotations
 
+import contextvars
+import inspect
 import json
 import logging
 import os
 import re
 import tempfile
+import sys
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -130,6 +133,9 @@ def _static_reason(class_type: str, cls) -> Optional[str]:
         return "io"
     if _has_fingerprint(cls):
         return "fingerprint"
+    se = source_side_effect(cls)
+    if se:
+        return se
     if rescue._is_async(cls, cls):
         return "async"
     outs, img_in, _vid = detect.slots(cls)
@@ -138,6 +144,112 @@ def _static_reason(class_type: str, cls) -> Optional[str]:
     if not outs:
         return "no_image_output"
     return None
+
+
+
+# ── side effects (14.3b, verifier r1: a neutral-named file writer was re-run) ─────────────────────────────────────
+# Two fail-closed layers. (1) STATIC: the source of the class's FUNCTION (V3: ``execute``) is scanned for writer /
+# network / process calls; no readable source = excluded. (2) RUN TIME: pass 0 of every universal candidate runs
+# under a ``sys.addaudithook`` sentinel (installed once, on the first universal pass; a no-op outside a watched
+# call). Any write-mode open, file-system change, socket, subprocess or URL request during pass 0 marks the class
+# ``side_effect`` (persisted) BEFORE any re-call, so it is never called a second time; re-calls are watched too.
+# Not covered (documented): a C extension writing without a Python open (e.g. cv2.imwrite) inside a HELPER the static
+# scan does not see.
+_SRC_SIDE = re.compile(
+    r"\b(imwrite|VideoWriter|tofile|savez|savez_compressed|save_image|save_file|write_bytes|write_text|"
+    r"urlopen|urlretrieve|requests|httpx|aiohttp|subprocess|Popen|system|socket|sqlite3|"
+    r"shutil|makedirs|mkdir|remove|unlink|rename|replace_file)\b"
+    r"|\.save\s*\(|\.write\s*\(|\.dump\s*\(|\bopen\s*\(")
+_AUDIT_EVENTS = frozenset({
+    "os.remove", "os.rename", "os.replace", "os.mkdir", "os.rmdir", "os.truncate", "os.symlink", "os.link",
+    "os.chmod", "os.chown", "os.utime", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile",
+    "os.kill", "os.putenv", "os.unsetenv", "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree",
+    "shutil.move", "shutil.rmtree", "shutil.make_archive", "shutil.unpack_archive", "socket.connect", "socket.bind",
+    "socket.sendto", "socket.sendmsg", "socket.getaddrinfo", "subprocess.Popen", "urllib.Request",
+    "http.client.connect", "http.client.send", "ftplib.connect", "smtplib.connect", "sqlite3.connect",
+    "tempfile.mkstemp", "tempfile.mkdtemp", "webbrowser.open"})
+_W_FLAGS = getattr(os, "O_WRONLY", 1) | getattr(os, "O_RDWR", 2) | getattr(os, "O_CREAT", 0x40) \
+    | getattr(os, "O_APPEND", 0x400) | getattr(os, "O_TRUNC", 0x200)
+_WATCH: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("c2c_pg_universal_watch", default=None)
+_HOOKED = [False]
+_HOOK_LOCK = threading.Lock()
+
+
+def source_side_effect(cls) -> Optional[str]:
+    """"side_effect_src" when the class's run method source calls a writer / network / process API, "no_source" when
+    the source cannot be read (fail-closed), else None."""
+    fn_name = getattr(cls, "FUNCTION", None) or "execute"
+    fn = getattr(cls, fn_name, None)
+    if fn is None:
+        return "no_source"
+    try:
+        src = inspect.getsource(inspect.unwrap(getattr(fn, "__func__", fn)))
+    except (OSError, TypeError):
+        return "no_source"
+    # docstrings / comments may mention "save"; strip them roughly (a false positive only excludes, never re-runs)
+    code = re.sub(r"#[^\n]*", "", src)
+    code = re.sub(r'("""|\'\'\')[\s\S]*?\1', "", code)
+    return "side_effect_src" if _SRC_SIDE.search(code) else None
+
+
+def _audit(event: str, args) -> None:
+    sink = _WATCH.get()
+    if sink is None:
+        return
+    try:
+        if event == "open":
+            path, mode, flags = (tuple(args) + (None, None, None))[:3]
+            write = (isinstance(mode, str) and any(c in mode for c in "wax+")) \
+                or (isinstance(flags, int) and bool(flags & _W_FLAGS))
+            if write:
+                sink.append(f"open:{path!s:.120}")
+        elif event in _AUDIT_EVENTS:
+            sink.append(f"{event}")
+    except Exception:  # noqa: BLE001 - an audit hook must never raise; fail closed
+        sink.append(event)
+
+
+def _install_hook() -> None:
+    if _HOOKED[0]:
+        return
+    with _HOOK_LOCK:
+        if not _HOOKED[0]:
+            sys.addaudithook(_audit)
+            _HOOKED[0] = True
+
+
+class watch:
+    """Context manager: side-effect events seen in this context (and threads that copy it) go to ``self.events``."""
+    __slots__ = ("events", "_tok")
+
+    def __init__(self):
+        self.events: List[str] = []
+        self._tok = None
+
+    def __enter__(self):
+        _install_hook()
+        self._tok = _WATCH.set(self.events)
+        return self
+
+    def __exit__(self, *exc):
+        _WATCH.reset(self._tok)
+        return False
+
+
+def side_effect(class_type: str, cls) -> Optional[str]:
+    return _state(class_type, cls).get("side_effect")
+
+
+def mark_side_effect(class_type: str, cls, events) -> None:
+    what = ", ".join(sorted(set(str(e) for e in events))[:4])[:200] or "side effect"
+
+    def f(st):
+        if st.get("side_effect"):
+            return False
+        st["side_effect"] = what
+        return True
+    _change(class_type, cls, f)
+    log.info("[precision] universal: %s has side effects (%s): never re-run", class_type, what)
 
 
 def eligibility(class_type: str, cls) -> Optional[str]:
@@ -163,6 +275,8 @@ def eligibility(class_type: str, cls) -> Optional[str]:
         why = "error"
     with _ELIG_LOCK:
         _ELIG[key] = why
+    if why is None and side_effect(class_type, cls):
+        return "side_effect"
     return why
 
 
@@ -220,7 +334,8 @@ def state_path() -> Optional[str]:
 
 
 def _blank(module: str) -> Dict[str, Any]:
-    return {"module": module, "qualified": set(), "veto": set(), "no_gain": set(), "nondeterministic": False}
+    return {"module": module, "qualified": set(), "veto": set(), "no_gain": set(), "nondeterministic": False,
+            "side_effect": None}
 
 
 def _load() -> None:
@@ -247,6 +362,8 @@ def _load() -> None:
                 if isinstance(v, list):
                     st[k] = {str(s) for s in v if isinstance(s, str)}
             st["nondeterministic"] = bool(e.get("nondeterministic"))
+            se = e.get("side_effect")
+            st["side_effect"] = str(se)[:200] if se else None
             loaded[ct] = st
         with _LOCK:
             for ct, st in loaded.items():
@@ -258,7 +375,8 @@ def _load() -> None:
 def _dump() -> Dict[str, Any]:
     with _LOCK:
         classes = {ct: {"module": st["module"], "qualified": sorted(st["qualified"]), "veto": sorted(st["veto"]),
-                        "no_gain": sorted(st["no_gain"]), "nondeterministic": bool(st["nondeterministic"])}
+                        "no_gain": sorted(st["no_gain"]), "nondeterministic": bool(st["nondeterministic"]),
+                        "side_effect": st.get("side_effect")}
                    for ct, st in sorted(_STATE.items())[:MAX_CLASSES]}
     return {"version": 1, "classes": classes}
 

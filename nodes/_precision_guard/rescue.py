@@ -952,6 +952,7 @@ SKIP_MESSAGES = {
     "slow": "Not repaired: this node took over 1 s; repair re-runs only fast node types without a recipe.",
     "no_gain": "Not repaired: re-running this node did not recover finer detail, so the plain result is kept.",
     "nondeterministic": "Not repaired: this node gives a different result on the same input, so it is never re-run.",
+    "side_effect": "Not repaired: this node wrote a file or used the network on its run, so it is never re-run.",
 }
 
 
@@ -978,6 +979,7 @@ FAILED_MESSAGES = {
     "pending": "Repair failed: a repair pass returned a pending task or subgraph; the original output is kept.",
     "error": "Repair failed with a guard error; the original output is kept (see log).",
     "nondeterministic": "Repair stopped: this node gave a different result on the same input; it is never re-run.",
+    "side_effect": "Repair stopped: a repair pass wrote a file or used the network; this node is never re-run.",
 }
 
 

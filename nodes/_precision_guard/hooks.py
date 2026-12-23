@@ -635,6 +635,8 @@ async def _repair_universal(pctx: PromptCtx, nctx: NodeCtx, rp: RepairPlan, res,
     ct, cls, snap = nctx.class_type, rp.cls, pctx.snap
     output = res[0]
     level = str(snap.get("repairLevel", "balanced"))
+    if universal.side_effect(ct, cls):
+        return skip("side_effect")
     if t0_s > universal.U_PASS0_MAX_S:
         return skip("slow")
     if universal.nondeterministic(ct, cls):
@@ -679,9 +681,13 @@ async def _repair_universal(pctx: PromptCtx, nctx: NodeCtx, rp: RepairPlan, res,
         k_pass[0] += 1
         tok = PASS_INDEX.set(k_pass[0])
         try:
-            r = await call_orig(ida)
+            with universal.watch() as wk:
+                r = await call_orig(ida)
         finally:
             PASS_INDEX.reset(tok)
+        if wk.events:
+            universal.mark_side_effect(ct, cls, wk.events)
+            raise rescue.RescueFailed("side_effect", "a repair pass wrote a file / used the network")
         out, ui, hs, pend = r
         if pend or hs:
             raise rescue.RescueFailed("pending", "a repair pass returned a pending task or a subgraph")
@@ -1072,7 +1078,13 @@ def _make_h3(orig):
             if rplan is not None:
                 _cuda_sync()                         # L9.638: pass 0 timed with its GPU work, not only its launch
             t_p0 = time.perf_counter()
-            res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+            if rplan is not None and getattr(rplan, "universal", False):
+                with universal.watch() as w0:      # L9.643 14.3b: side effects seen in pass 0 -> never re-run
+                    res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+                if w0.events:
+                    universal.mark_side_effect(nctx.class_type, rplan.cls, w0.events)
+            else:
+                res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
             if rplan is not None:
                 _cuda_sync()
             t_p0 = time.perf_counter() - t_p0
