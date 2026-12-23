@@ -85,6 +85,9 @@ function ensureSuiteStyles() {
 .c2c-is__stage.is-drop{border-color:#a855f7;box-shadow:inset 0 0 0 2px rgba(168,85,247,.55)}
 .c2c-is__stage canvas{width:100%;height:100%;display:block;touch-action:none}
 .c2c-is__stage-tl,.c2c-is__stage-tr,.c2c-is__stage-bl{position:absolute;display:flex;align-items:center;gap:4px;z-index:3;pointer-events:none}
+.c2c-is__stage-top{position:absolute;top:8px;left:8px;right:8px;z-index:3;pointer-events:none;
+  display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.c2c-is__stage-grp{display:flex;align-items:center;gap:4px;flex-wrap:wrap;pointer-events:none}
 .c2c-is__stage-tl{top:8px;left:8px}
 .c2c-is__stage-tr{top:8px;right:8px}
 .c2c-is__stage-bl{bottom:8px;left:8px}
@@ -1181,9 +1184,10 @@ function attachLoadImageStudio(node) {
         getMaskCoverage: () => maskCoverage,
     });
 
-    // Floating glass corner overlays inside the stage (AusBoss + Pixaroma + Full-Window C2C Mask Studio!)
-    const tlBar = mkEl("div", "c2c-is__stage-tl");
-    const trBar = mkEl("div", "c2c-is__stage-tr");
+    // Floating glass corner overlays inside the stage (single collision-proof flex top row + bottom mode pill!)
+    const topBar = mkEl("div", "c2c-is__stage-top");
+    const tlBar = mkEl("div", "c2c-is__stage-grp");
+    const trBar = mkEl("div", "c2c-is__stage-grp");
     const blBar = mkEl("div", "c2c-is__stage-bl");
     const uploadBtn = mkEl("button", "c2c-is__pill c2c-is__pill--pri", "Upload");
     uploadBtn.type = "button";
@@ -1193,7 +1197,7 @@ function attachLoadImageStudio(node) {
     const pasteBtn = mkEl("button", "c2c-is__pill", "Paste");
     pasteBtn.type = "button";
     pasteBtn.title = "Paste image from clipboard (or focus stage & press Ctrl+V)";
-    const maskStudioBtn = mkEl("button", "c2c-is__pill c2c-is__pill--studio", "✎ Mask Studio");
+    const maskStudioBtn = mkEl("button", "c2c-is__pill c2c-is__pill--studio", "✎ Mask");
     maskStudioBtn.type = "button";
     maskStudioBtn.title = "Open Full-Window VFX Mask Studio (Brush, SAM AI, Bezier Pen, Wand, Layers, Feather, Refine)";
     maskStudioBtn.hidden = true;
@@ -1221,10 +1225,11 @@ function attachLoadImageStudio(node) {
     fileInput.type = "file";
     fileInput.accept = "image/*,.exr,.tif,.tiff,.jxl";
     fileInput.hidden = true;
-    tlBar.append(uploadBtn, galBtn, pasteBtn, maskStudioBtn, clearBtn);
-    trBar.append(maskToggleBtn, clearMaskBtn, resetBtn, zoomBtn);
+    tlBar.append(uploadBtn, galBtn, pasteBtn, maskStudioBtn);
+    trBar.append(maskToggleBtn, clearMaskBtn, resetBtn, clearBtn, zoomBtn);
+    topBar.append(tlBar, trBar);
     blBar.append(modePill);
-    studio.stageWrap.append(tlBar, trBar, blBar, fileInput);
+    studio.stageWrap.append(topBar, blBar, fileInput);
 
     const isMaskedClipspace = (raw) => /(^|[\\/])clipspace[\\/]c2c_mask_/i.test(String(raw || ""));
     const getInvertAlpha = () => {
