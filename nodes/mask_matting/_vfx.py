@@ -319,6 +319,22 @@ def multiscale_fuse(image_bhwc: torch.Tensor,
 
 def guided_refine(image_bhwc: torch.Tensor, mask_bhw: torch.Tensor, *,
                   radius: int = 8, epsilon: float = 1e-4) -> torch.Tensor:
+    """Torch-only guided filter edge-snap (He et al), one frame at a time (L9.646: per-frame maths, so bit-identical
+    to the whole-clip run, with ~12 one-frame temporaries instead of ~12 full-clip ones)."""
+    if not (isinstance(mask_bhw, torch.Tensor) and mask_bhw.ndim == 3 and mask_bhw.shape[0] > 1
+            and image_bhwc.ndim == 4 and image_bhwc.shape[0] == mask_bhw.shape[0]):
+        return _guided_refine_frames(image_bhwc, mask_bhw, radius=radius, epsilon=epsilon)
+    out = None
+    for b in range(int(mask_bhw.shape[0])):
+        r = _guided_refine_frames(image_bhwc[b:b + 1], mask_bhw[b:b + 1], radius=radius, epsilon=epsilon)
+        if out is None:
+            out = torch.empty((int(mask_bhw.shape[0]),) + tuple(r.shape[1:]), dtype=r.dtype, device=r.device)
+        out[b:b + 1] = r
+    return out
+
+
+def _guided_refine_frames(image_bhwc: torch.Tensor, mask_bhw: torch.Tensor, *,
+                          radius: int = 8, epsilon: float = 1e-4) -> torch.Tensor:
     """Torch-only guided filter edge-snap (He et al)."""
     I = image_bhwc.permute(0, 3, 1, 2).contiguous()
     if I.shape[1] == 3:

@@ -700,6 +700,17 @@ def mask_to_trimap(mask: torch.Tensor, dilate: int = 8, erode: int = 8) -> torch
         arr = np.ascontiguousarray(m.detach().float().numpy(), dtype=np.float32)
         tri = _c2c_rs.trimap_batch_rs(arr, max(0, int(erode)), max(0, int(dilate)))
         return torch.from_numpy(tri).to(dtype=m.dtype)
+    if m.ndim == 3 and int(m.shape[0]) > 1:
+        # L9.646: one frame at a time - every step is per frame (the soft test only changes frames that have soft
+        # pixels: elsewhere it multiplies by 1), so bit-identical, with one frame of temporaries instead of ~8 clips
+        out = torch.empty(tuple(m.shape), dtype=torch.float32, device=m.device)
+        for i in range(int(m.shape[0])):
+            out[i:i + 1] = _trimap_frames(m[i:i + 1], dilate, erode)
+        return out
+    return _trimap_frames(m, dilate, erode)
+
+
+def _trimap_frames(m: torch.Tensor, dilate: int, erode: int) -> torch.Tensor:
     b = (m > 0.5).float().unsqueeze(1)  # (B,1,H,W)
 
     fg = _morph_pool(b, int(erode), "min")       # eroded core

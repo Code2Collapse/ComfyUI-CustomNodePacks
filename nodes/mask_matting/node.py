@@ -432,7 +432,62 @@ def _protect_runaway_guard(excl, seed_frame):
     return out, info, False
 
 
-def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5):
+# ── L9.646: unwired outputs cost ~0 bytes ─────────────────────────────────────────────────────────────────────────
+# MaskOps returns 30 outputs; at 158 x 3230 x 2770 one IMAGE is 17 GiB and one MASK 5.7 GiB, and core's cache keeps
+# every returned tensor. With the hidden PROMPT / UNIQUE_ID the node reads which slots are linked and returns a
+# stride-0 zeros view (same shape, dtype, rank) for the others, without building them. Linked slots keep their exact
+# values. Unknown linkage (direct calls, tests, expanded nodes, viewer / picks runs) = everything, as before.
+_MO_SKIPPED: Dict[str, bool] = {}
+_MO_RERUN = __import__("itertools").count()
+
+
+def _maskops_need(prompt, unique_id, picks="", fg_decontam="off"):
+    """The output slots this run must build, or None = all. Closed over the slots a wired slot is made from:
+    clean_foreground (21) IS foreground (18) when fg_decontam is off; preview (2) / foreground (18) are made from
+    despilled (8) (also by the refine / smooth / XCA rebuild passes)."""
+    if str(picks or "").strip():
+        return None                                   # viewer-driven run: its routes read the whole result
+    from .._prompt_links import output_links
+    slots = output_links(prompt, unique_id)
+    if slots is None:
+        return None
+    need = set(int(i) for i in slots)
+    if 21 in need and str(fg_decontam or "off") == "off":
+        need.add(18)
+    if need & {2, 18}:
+        need.add(8)
+    return need
+
+
+def _wants(need, i) -> bool:
+    return need is None or i in need
+
+
+def _drop_unwired(result, need):
+    """Every tensor output not in ``need`` -> a stride-0 placeholder (frees it from core's cache)."""
+    if need is None:
+        return result
+    return tuple(_engines.placeholder_like(v) if (isinstance(v, torch.Tensor) and i not in need and v.ndim >= 1)
+                 else v for i, v in enumerate(result))
+
+
+def _maskops_wired_key(unique_id) -> str:
+    """IS_CHANGED part (L9.646): the linked slots, so wiring a skipped output re-runs the node (core's cache key
+    does not see downstream links). Same scheme as FacepointsLandmarksC2C.IS_CHANGED."""
+    if unique_id is None:
+        return "linked:all"
+    from .._prompt_links import output_links, running_prompt
+    uid = str(unique_id)
+    p = running_prompt(uid)
+    if p is not None:
+        slots = output_links(p, uid)
+        return "linked:all" if slots is None else "linked:" + ",".join(str(i) for i in sorted(slots))
+    if _MO_SKIPPED.get(uid):
+        return f"linked:unseen-after-skip:{next(_MO_RERUN)}"
+    return "linked:unseen"
+
+
+def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5, need=None):
     """Append binary_mask (alpha >= edge_threshold) and apply output_mode. "soft" / "both": the first 19 outputs
     are untouched; "hard": alpha becomes the binary mask as well."""
     mode = str(output_mode or "soft")
@@ -440,6 +495,8 @@ def _finish_outputs(out, output_mode: str = "soft", edge_threshold: float = 0.5)
         raise ValueError(f"output_mode {mode!r} is not one of {', '.join(OUTPUT_MODES)}.")
     out = list(out)
     alpha = out[1] if len(out) > 1 else None
+    if isinstance(alpha, torch.Tensor) and mode != "hard" and not _wants(need, 19):
+        return tuple(out) + (_engines.placeholder_like(alpha),)   # L9.646: binary_mask unwired
     if isinstance(alpha, torch.Tensor):
         t = float(edge_threshold)
         # L9.547 owner triage #13: at its allowed minimum 0.0, ">=" kept every pixel (100 % of each frame)
@@ -545,8 +602,8 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
 
     def _fits(i, last=None):
         t = out[i] if i < len(out) else None
-        return isinstance(t, torch.Tensor) and t.ndim == 4 and tuple(t.shape[:3]) == shape and \
-            (last is None or int(t.shape[-1]) == last)
+        return isinstance(t, torch.Tensor) and not _engines.is_placeholder(t) and t.ndim == 4 and \
+            tuple(t.shape[:3]) == shape and (last is None or int(t.shape[-1]) == last)   # L9.646: unwired = skip
 
     respilled = False
     if plate is not None and _fits(8, 3) and str(rebuild.get("despill") or "off") != "off" \
@@ -587,13 +644,14 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
         x0, y0, x1, y1 = bbox_from_mask(a[0].numpy())
         out[4], out[5] = [int(x0), int(y0), int(x1), int(y1)], bbox_to_json((x0, y0, x1, y1))
     if bool(rebuild.get("split_masks", True)) and len(out) > 12 and all(
-            isinstance(out[i], torch.Tensor) and tuple(out[i].shape) == shape for i in (10, 11, 12)):
+            isinstance(out[i], torch.Tensor) and tuple(out[i].shape) == shape for i in (10, 11, 12)) \
+            and not all(_engines.is_placeholder(out[i]) for i in (10, 11, 12)):
         e, i_, o = _vfx.edge_inside_outside(a, edge_radius=int(rebuild.get("edge_band_radius", 4)))
         out[10], out[11], out[12] = e.cpu(), i_.cpu(), o.cpu()
     obj = out[17] if len(out) > 17 else None
     B = shape[0]
-    if isinstance(obj, torch.Tensor) and obj.ndim == 3 and tuple(obj.shape[1:]) == shape[1:] and \
-            int(obj.shape[0]) % B == 0:
+    if isinstance(obj, torch.Tensor) and not _engines.is_placeholder(obj) and obj.ndim == 3 and \
+            tuple(obj.shape[1:]) == shape[1:] and int(obj.shape[0]) % B == 0:
         old = alpha_old.detach().float().cpu()
         planes = obj.detach().float().cpu()
         if int(obj.shape[0]) == B and torch.equal(planes, old.clamp(0, 1)):
@@ -690,7 +748,7 @@ def _geometry_stage(out, image, parts):
 
 
 def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feather=0.0, cleanup=(0, 0, 0),
-                  antibleed=("off", 0.0, 0.0), image=None, rebuild=None, parts=None):
+                  antibleed=("off", 0.0, 0.0), image=None, rebuild=None, parts=None, need=None):
     """L9.547 S2/S3: the one finishing function (MaskOpsMEC). Order:
     pass 4, then the S3 anti-bleed stack (chroma_guard -> edge_snap -> temporal_median, see _antibleed), then the
     S2 anti-speck stack on mask / alpha (and the foreground gate), then (XCA #4) the other alpha-derived outputs are
@@ -724,7 +782,7 @@ def _finish_stack(out, four, output_mode="soft", edge_threshold=0.5, edge_feathe
             out = _rebuild_alpha_derived(out, cut[1] if len(cut) > 1 else None, image, rebuild)
     if parts is not None and not _parts_sapiens2.geo_is_off(parts.get("geometry_layers")):
         _geometry_stage(out, image, parts)                               # L9.560 slice 2 (off never enters)
-    return _finish_outputs(out, output_mode, edge_threshold)
+    return _finish_outputs(out, output_mode, edge_threshold, need=need)
 
 
 def _with_wave2_info(out, w2):
@@ -1957,7 +2015,8 @@ class MaskOpsMEC:
                 # L9.577: auto clean plate (appended LAST; off = bit-identical outputs, no info key)
                 **_clean_plate.appended_inputs(),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            # L9.646: PROMPT added (hidden: never saved in a workflow) to see which outputs are wired
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         })
 
     @classmethod
@@ -1970,8 +2029,9 @@ class MaskOpsMEC:
                    pipeline, scene_prompts, band_scale, matte_tile,
                    temporal_stabilise, matte_overlap, matte_tile_batch,
                    **kwargs):
-        kwargs.pop("unique_id", None)        # L9.530 d: hidden id, not a result input
-        return hash_args_and_kwargs(
+        _uid = kwargs.pop("unique_id", None)        # L9.530 d: hidden id, not a result input
+        kwargs.pop("prompt", None)                  # L9.646: hidden (core passes {} here)
+        return _maskops_wired_key(_uid) + "|" + hash_args_and_kwargs(
             image, segmenter, matter, model, matter_model,
             precision, attention, offload, subject_preset,
             trimap_dilate, trimap_erode, edge_radius,
@@ -2062,7 +2122,7 @@ class MaskOpsMEC:
                 output_mode="soft",
                 sam_box_crop="off", sam_box_crop_pad=0.15, band_fusion="off", band_fusion_width=16,
                 bidirectional_merge="nearest keyframe", object_order=_ONYX_OBJECT_ORDERS[0],
-                refine_mode="off", trimap_band_px=12, anchors="", unique_id=None,
+                refine_mode="off", trimap_band_px=12, anchors="", unique_id=None, prompt=None,
                 # 2026-12-14 4-step (Neon spec): appended; defaults = bit-identical outputs
                 exclude_text="", exclude_mode="subtract", exclude_indices="", exclude_threshold=0.5,
                 exclude_expand=0, exclude_fill_holes=True, exclude_mask=None,
@@ -2100,6 +2160,9 @@ class MaskOpsMEC:
             + COLOUR_PARTS_NAMES \
             + _clean_plate.NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call; L9.577
         # L9.577: the auto clean plate options (None = off: never entered, no info / cache key); read via self._acp
+        self._need = _maskops_need(prompt, unique_id, picks, fg_decontam)      # L9.646: None = build everything
+        if unique_id is not None:
+            _MO_SKIPPED[str(unique_id)] = self._need is not None
         self._acp = None
         self._acp_runs = []
         self._acp_window = None
@@ -2183,7 +2246,7 @@ class MaskOpsMEC:
         _anc_notes = _anc_notes + _owner_notes(self, locals())         # L9.547 owner triage: silent no-ops said
         kw = {k: v for k, v in locals().items()
               if not k.startswith("_")
-              and k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "four") + w2_names}
+              and k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "four", "prompt") + w2_names}
         self._w2 = {"crop": str(sam_box_crop) == "on", "pad": float(sam_box_crop_pad),
                     "band": str(band_fusion) == "on", "width": int(band_fusion_width), "notes": list(_anc_notes),
                     "licence": []}
@@ -2375,7 +2438,7 @@ class MaskOpsMEC:
                                  preserve_skin=preserve_skin, lightwrap_strength=lightwrap_strength,
                                  lightwrap_radius=lightwrap_radius, split_masks=split_masks,
                                  edge_band_radius=edge_band_radius),
-                            parts=_parts)              # pass 4 + S3 + S2 + L9.560 parts (no-op at defaults)
+                            parts=_parts, need=self._need)   # pass 4 + S3 + S2 + L9.560 parts (no-op at defaults)
         out = _with_wave2_info(out, self._w2)
         _clip_n = int(image.shape[0]) if isinstance(image, torch.Tensor) and image.ndim == 4 else None
         _sel = _picks.parse(picks) if _clip_n and str(picks or "").strip() else None
@@ -2435,9 +2498,15 @@ class MaskOpsMEC:
             _remember_colour_parts(unique_id, out)
         out, clean_plate = self._clean_plate_output(out, image, unique_id, dict(
             backend=backend, pipeline=pipeline, matter=matter, background_plate=background_plate))
-        return tuple(out) + (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather), clean_fg, band,
-                             part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float(),
-                             clean_plate)
+        need = self._need
+        comp = (_four_step.comp_mask(out[0], comp_mask_expand, comp_mask_feather) if _wants(need, 20)
+                or not isinstance(out[0], torch.Tensor) else _engines.placeholder_like(out[0]))
+        res = tuple(out) + (comp, clean_fg, band,
+                            part_alphas, part_names, geo_n, geo_p, geo_d, _cut_out.clamp(0.0, 1.0).float(),
+                            clean_plate)
+        del out, clean_fg, band, comp
+        self._need = None                             # L9.646: never outlives the run (routes reuse instances)
+        return _drop_unwired(res, need)
 
     def _clean_plate_output(self, out, image, unique_id, args):
         """L9.577 O1 output (index 29) + info.clean_plate. Off: a 1xHxWx3 float32 zero image (the geo_n rule) and
@@ -2536,6 +2605,7 @@ class MaskOpsMEC:
                       enable_diagnose=False, auto_quality=False, _viewer=None)
             saved = self._w2
             self._w2 = {**saved, "notes": [], "licence": []}
+            saved_need, self._need = getattr(self, "_need", None), None   # L9.646: pass 2 reads object_alphas
             try:
                 ex = self._execute_main(**k2)
             except Exception as exc:  # noqa: BLE001 - say which pass failed, keep the cause
@@ -2546,6 +2616,7 @@ class MaskOpsMEC:
             finally:
                 self._w2 = saved
                 self._pre_graded = saved_pg
+                self._need = saved_need
             idx = _four_step.parse_indices(four.get("exclude_indices"))
             src = _four_step.select_objects(ex[17] if len(ex) > 17 else None, ex[0], B, idx)
             how = f"text {text!r}" + (f" objects {idx}" if idx else "")
@@ -4282,8 +4353,13 @@ class MaskOpsMEC:
                         object_alphas_out = (object_alphas_out * (1.0 - _planes(_ex))).clamp(0, 1)
                 if holdout_mask is not None:
                     object_alphas_out = (object_alphas_out * (1.0 - _planes(holdout_mask))).clamp(0, 1)
+            # L9.646: which outputs to build (None = all; see _maskops_need)
+            _need = getattr(self, "_need", None)
+            _want = lambda i: _wants(_need, i)  # noqa: E731
             # 3. Despill on the source image (using the FINAL alpha as mask).
-            if despill != "off" and float(despill_strength) > 0:
+            if despill != "off" and float(despill_strength) > 0 and not _want(8):
+                despilled = _engines.placeholder_like(img_bhwc)          # L9.646: despilled / preview / fg unwired
+            elif despill != "off" and float(despill_strength) > 0:
                 despilled = _vfx.despill(
                     img_bhwc.to(alpha_t.device), alpha_t,
                     backing=despill, strength=float(despill_strength),
@@ -4291,7 +4367,7 @@ class MaskOpsMEC:
             else:
                 despilled = img_bhwc.cpu()   # L9.553: img_bhwc is already a private copy (to_bhwc); no 2nd clip copy
             # 4. Light wrap layer.
-            if float(lightwrap_strength) > 0:
+            if float(lightwrap_strength) > 0 and _want(9):
                 lightwrap = _vfx.lightwrap_layer(
                     img_bhwc.to(alpha_t.device), alpha_t,
                     bg_color=None, radius=int(lightwrap_radius),
@@ -4299,7 +4375,7 @@ class MaskOpsMEC:
             else:
                 lightwrap = _engines._empty((*alpha_t.shape, 4))   # L9.553: zero view, as the engine path does
             # 5. Edge / inside / outside masks.
-            if bool(split_masks):
+            if bool(split_masks) and (_want(10) or _want(11) or _want(12)):
                 edge_m, inside_m, outside_m = _vfx.edge_inside_outside(
                     alpha_t, edge_radius=int(edge_band_radius))
                 edge_m, inside_m, outside_m = edge_m.cpu(), inside_m.cpu(), outside_m.cpu()
@@ -4309,12 +4385,23 @@ class MaskOpsMEC:
 
             # Preview = image * alpha (premultiplied) or straight alpha.
             alpha_cpu = alpha_t.cpu()
+            _ph_rgb = None
             if bool(premultiply):
-                preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)   # L9.553: in place (same values)
-            else:
+                if _want(2) or _want(18):
+                    preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)   # L9.553: in place (same values)
+                else:
+                    preview = _ph_rgb = _engines.placeholder_like(img_bhwc)      # L9.646: unwired
+            elif _want(2):
                 preview = despilled.clamp(0, 1)
+            else:
+                preview = _ph_rgb = _engines.placeholder_like(img_bhwc)
             # L7.65 P05: the premultiplied foreground; with premultiply on it IS the preview (no second copy)
-            foreground = preview if bool(premultiply) else (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)
+            if bool(premultiply):
+                foreground = preview
+            elif _want(18):
+                foreground = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)
+            else:
+                foreground = _ph_rgb if _ph_rgb is not None else _engines.placeholder_like(img_bhwc)
 
             # Bbox from alpha (first frame)
             x0, y0, x1, y1 = bbox_from_mask(alpha_cpu[0].numpy())
@@ -4342,7 +4429,8 @@ class MaskOpsMEC:
                             float(diag_blur_threshold),
                             float(diag_brightness_threshold),
                         )[:4]
-                    problem_heatmap = problem_heatmap.cpu().float().clamp(0, 1)
+                    problem_heatmap = (problem_heatmap.cpu().float().clamp(0, 1) if _want(14)
+                                       else _engines.placeholder_like(alpha_cpu))   # L9.646: unwired
                     severity_val = float(severity_val)
                 except Exception as _e:
                     logger.warning("[MaskOps] diagnose failed: %s", _e)
@@ -4453,14 +4541,17 @@ class MaskOpsMEC:
                 if isinstance(_cskip, dict):            # L9.547 P0CUT review (2): the cuts did not reach the mask
                     info_obj["viewer"]["notes"] = list(info_obj["viewer"].get("notes") or []) + [_cskip["why"]]
             # Output luma-key mask (zeros if not run).
-            if luma_mask_t is None:
-                luma_out = torch.zeros_like(alpha_cpu)
+            # L9.646: "not run" = zeros as a stride-0 view (same values, 0 bytes), as lightwrap / edge masks do
+            if luma_mask_t is None or not _want(13):
+                luma_out = _engines.placeholder_like(alpha_cpu.float())
             else:
                 luma_out = luma_mask_t.cpu().float().clamp(0, 1)
                 if luma_out.shape != alpha_cpu.shape:
-                    luma_out = torch.zeros_like(alpha_cpu)
-            if object_alphas_out is None:
-                object_alphas_out = alpha_cpu.clone()
+                    luma_out = _engines.placeholder_like(alpha_cpu.float())
+            if not _want(17):
+                object_alphas_out = _engines.placeholder_like(alpha_cpu.float())
+            elif object_alphas_out is None:
+                object_alphas_out = alpha_cpu     # L9.646: was .clone() then .clamp() below = two copies; one now
             return (
                 mask_t.cpu(),
                 alpha_cpu,
@@ -4479,7 +4570,8 @@ class MaskOpsMEC:
                 problem_heatmap,
                 float(severity_val),
                 suggested,
-                object_alphas_out.cpu().float().clamp(0, 1),
+                (object_alphas_out if _engines.is_placeholder(object_alphas_out)
+                 else object_alphas_out.cpu().float().clamp(0, 1)),
                 foreground,
             )
         finally:

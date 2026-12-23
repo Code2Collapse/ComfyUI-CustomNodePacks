@@ -436,6 +436,22 @@ def text_needs_model(*_a, **_kw):
 
 def guided_matte(image_bhwc: torch.Tensor, trimap_bhw: torch.Tensor, *, radius: int = 8,
                  epsilon: float = 1e-4) -> torch.Tensor:
+    """_guided_matte_frames one frame at a time (L9.646: per-frame maths, bit-identical; ~6 one-frame temporaries
+    instead of ~6 full-clip ones)."""
+    if not (isinstance(trimap_bhw, torch.Tensor) and trimap_bhw.ndim == 3 and trimap_bhw.shape[0] > 1
+            and image_bhwc.ndim == 4 and image_bhwc.shape[0] == trimap_bhw.shape[0]):
+        return _guided_matte_frames(image_bhwc, trimap_bhw, radius=radius, epsilon=epsilon)
+    out = None
+    for b in range(int(trimap_bhw.shape[0])):
+        r = _guided_matte_frames(image_bhwc[b:b + 1], trimap_bhw[b:b + 1], radius=radius, epsilon=epsilon)
+        if out is None:
+            out = torch.empty((int(trimap_bhw.shape[0]),) + tuple(r.shape[1:]), dtype=r.dtype, device=r.device)
+        out[b:b + 1] = r
+    return out
+
+
+def _guided_matte_frames(image_bhwc: torch.Tensor, trimap_bhw: torch.Tensor, *, radius: int = 8,
+                         epsilon: float = 1e-4) -> torch.Tensor:
     """Alpha from a trimap (1 = subject, 0 = background, between = unknown): a guided filter of the trimap's
     0 / 0.5 / 1 guess, used only inside the unknown band. Approximate - it follows the image's edges, it does not
     know what hair is."""

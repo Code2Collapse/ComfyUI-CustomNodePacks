@@ -167,6 +167,7 @@ def apply_to_outputs(out: Sequence[Any], min_blob_px=0, keep_largest_n=0, max_ho
             if i == 1:
                 gate_a = gate
     fg = out[18] if len(out) > 18 else None
-    if gate_a is not None and isinstance(fg, torch.Tensor) and fg.ndim == 4 and tuple(fg.shape[:3]) == tuple(gate_a.shape):
+    from ._engines import is_placeholder as _is_ph                      # L9.646: unwired foreground stays 0 B
+    if gate_a is not None and isinstance(fg, torch.Tensor) and not _is_ph(fg) and fg.ndim == 4 and tuple(fg.shape[:3]) == tuple(gate_a.shape):
         out[18] = fg * gate_a[..., None].to(device=fg.device, dtype=fg.dtype)
     return tuple(out)

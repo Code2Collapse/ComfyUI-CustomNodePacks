@@ -276,7 +276,8 @@ def apply_to_outputs(out: Sequence[Any], image: Optional[torch.Tensor], temporal
     a_ref = 1 if 1 in idx else idx[0]
     if cg > 0:
         fg = out[18] if len(out) > 18 else None
-        fg_ok = isinstance(fg, torch.Tensor) and fg.ndim == 4 and tuple(fg.shape[:3]) == tuple(out[a_ref].shape)
+        from ._engines import is_placeholder as _is_ph                  # L9.646: unwired foreground stays 0 B
+        fg_ok = isinstance(fg, torch.Tensor) and not _is_ph(fg) and fg.ndim == 4 and tuple(fg.shape[:3]) == tuple(out[a_ref].shape)
         fac_all = np.ones((B,) + mats[a_ref].shape[1:], np.float32) if fg_ok else None
         for b in range(B):
             _ic_check()                              # L9.547: Stop at the next frame boundary

@@ -361,7 +361,23 @@ def _guided_filter_torch(I: torch.Tensor, p: torch.Tensor,
     return _b(a) * I + _b(b)
 
 
-def polish_alpha(
+def polish_alpha(img_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, quality_mode: str = "balanced") -> torch.Tensor:
+    """Light post-matting polish (see _polish_alpha_frames), one frame at a time (L9.646): every step is per frame,
+    so the result is bit-identical to the whole-clip run while the ~20 full-clip temporaries (and two RGB copies)
+    shrink to one frame's worth - at 158 x 3230 x 2770 the whole-clip run held ~100 GiB of temporaries."""
+    if not (isinstance(alpha_bhw, torch.Tensor) and alpha_bhw.ndim == 3 and alpha_bhw.shape[0] > 1
+            and isinstance(img_bhwc, torch.Tensor) and img_bhwc.shape[0] == alpha_bhw.shape[0]):
+        return _polish_alpha_frames(img_bhwc, alpha_bhw, quality_mode)
+    out = None
+    for b in range(int(alpha_bhw.shape[0])):
+        r = _polish_alpha_frames(img_bhwc[b:b + 1], alpha_bhw[b:b + 1], quality_mode)
+        if out is None:
+            out = torch.empty((int(alpha_bhw.shape[0]),) + tuple(r.shape[1:]), dtype=r.dtype, device=r.device)
+        out[b:b + 1] = r
+    return out
+
+
+def _polish_alpha_frames(
     img_bhwc: torch.Tensor,
     alpha_bhw: torch.Tensor,
     quality_mode: str = "balanced",

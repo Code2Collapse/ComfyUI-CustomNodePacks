@@ -38,3 +38,25 @@ def output_links(prompt: Any, unique_id: Any) -> Optional[Set[int]]:
     if not referenced and uid not in prompt and uid not in {str(k) for k in prompt}:
         return None
     return linked
+
+
+def running_prompt(unique_id: Any) -> Optional[dict]:
+    """L9.646: the prompt now running that holds node `unique_id` (from PromptServer's queue), or None.
+
+    Core calls IS_CHANGED with PROMPT = {} (execution.py: get_input_data(..., dynprompt=None)), so a node whose
+    cache key depends on which of its outputs are wired reads the running prompt here (same as Facepoints)."""
+    if unique_id is None:
+        return None
+    try:
+        import server  # ComfyUI PromptServer; absent in unit tests
+        queue = server.PromptServer.instance.prompt_queue
+        with queue.mutex:
+            items = list(getattr(queue, "currently_running", {}).values())
+    except Exception:  # noqa: BLE001
+        return None
+    uid = str(unique_id)
+    for item in items:
+        p = item[2] if isinstance(item, (list, tuple)) and len(item) > 2 else None
+        if isinstance(p, dict) and uid in p:
+            return p
+    return None

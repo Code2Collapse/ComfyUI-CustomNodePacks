@@ -261,6 +261,19 @@ def _empty(shape) -> torch.Tensor:
     return torch.zeros((1,) * len(shape), dtype=torch.float32).expand(*shape)
 
 
+def placeholder_like(t: torch.Tensor) -> torch.Tensor:
+    """L9.646: an unwired output at ~0 bytes - zeros of ``t``'s shape, dtype and device as a stride-0 view."""
+    return torch.zeros((1,) * t.ndim, dtype=t.dtype, device=t.device).expand(*t.shape)
+
+
+def is_placeholder(t) -> bool:
+    """L9.646: True for a stride-0 view made by _empty / placeholder_like (more than one element, one stored value):
+    such an output is unwired, so a finishing pass must not rebuild (allocate) it."""
+    return (isinstance(t, torch.Tensor) and t.numel() > 1
+            and all(int(st) == 0 for st, n in zip(t.stride(), t.shape) if int(n) > 1)
+            and t.untyped_storage().nbytes() <= t.element_size())
+
+
 def finish(res: EngineResult, image: torch.Tensor, backend: str, kw: Dict[str, Any]) -> tuple:
     """The engine's matte through MaskOps' shared finishing stage -> MaskOps' 19 outputs.
 
