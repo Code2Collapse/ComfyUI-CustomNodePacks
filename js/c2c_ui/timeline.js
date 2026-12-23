@@ -200,7 +200,8 @@ export function timeline(opts = {}) {
         g.fillRect(Math.round(xOf(st.frame)) - 1, 0, 2, 10);
     }
 
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => repaint()).observe(ruler);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => repaint()) : null;
+    ro?.observe(ruler);
 
     // ── API ─────────────────────────────────────────────────────────────────────────────────────────────────────
     const api = {
@@ -229,6 +230,7 @@ export function timeline(opts = {}) {
         },
         repaint,
         focus() { root.focus({ preventScroll: true }); },
+        destroy() { try { ro?.disconnect(); } catch (_) { /* ignore */ } },
     };
     api.setMarkers(opts.markers || []);
     return api;

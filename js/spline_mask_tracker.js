@@ -787,14 +787,16 @@ function installEditor(node) {
         state.curFrame = scrubXToFrame(e.clientX);
         render();
     });
-    window.addEventListener("mousemove", (e) => {
+    const onWinMove = (e) => {
         if (!scrubbing) return;
         state.curFrame = scrubXToFrame(e.clientX);
         render();
-    });
-    window.addEventListener("mouseup", () => {
+    };
+    const onWinUp = () => {
         if (scrubbing) { scrubbing = false; render(); }
-    });
+    };
+    window.addEventListener("mousemove", onWinMove);
+    window.addEventListener("mouseup", onWinUp);
 
     // Canvas pointer.
     function canvasPos(e) {
@@ -924,9 +926,17 @@ function installEditor(node) {
         // the upstream node's imgs[]. Re-scan.
         loadFrames();
     };
+    // Periodic render so canvas resize keeps up.
+    const ro = new ResizeObserver(() => render());
+    ro.observe(canvasWrap);
+
     app.api.addEventListener("executed", onExecuted);
     node.onRemoved = (orig => function () {
         try { app.api.removeEventListener("executed", onExecuted); } catch (__c2cErr) { __c2cReport("spline_mask_tracker", __c2cErr); }
+        try { window.removeEventListener("mousemove", onWinMove); } catch (_) { /* ignore */ }
+        try { window.removeEventListener("mouseup", onWinUp); } catch (_) { /* ignore */ }
+        try { ro.disconnect(); } catch (_) { /* ignore */ }
+        state.frames.length = 0;
         orig?.call(this);
     })(node.onRemoved);
 
@@ -945,10 +955,6 @@ function installEditor(node) {
         loadFrames();
         render();
     }, 50);
-
-    // Periodic render so canvas resize keeps up.
-    const ro = new ResizeObserver(() => render());
-    ro.observe(canvasWrap);
 
     state.render = render;
     state.loadFrames = loadFrames;

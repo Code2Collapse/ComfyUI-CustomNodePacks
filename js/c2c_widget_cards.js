@@ -365,7 +365,14 @@ function keepHelpInHeader(node, state) {
         header.append(button);
     };
     state.placeHelp = place;
-    new ResizeObserver(place).observe(root);
+    const ro = new ResizeObserver(place);
+    ro.observe(root);
+    const origDispose = state.dispose;
+    state.dispose = () => {
+        try { ro.disconnect(); } catch (_e) { /* ignore */ }
+        try { button.remove(); } catch (_e) { /* ignore */ }
+        origDispose?.();
+    };
 }
 
 function fitNode(node) {
