@@ -581,6 +581,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _FECFG_MAPPINGS, _FECFG_DISPLAY = {}, {}
 
+# Latent Stats Normalizer (experimental, L9.422 Q2) - pre-VAE per-channel latent drift clamp, torch only.
+try:
+    from .nodes.latent_stats_normalizer import (
+        NODE_CLASS_MAPPINGS as _LSN_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _LSN_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "Latent Stats Normalizer", _exc,
+        hint="C2C Latent Stats Normalizer failed to import; check nodes/latent_stats_normalizer.py.",
+        group="nodes",
+    )
+    _LSN_MAPPINGS, _LSN_DISPLAY = {}, {}
+
 # HDR Color Science (VAE quality decode)
 try:
     from .nodes.hdr_color_science import (
@@ -1037,6 +1051,7 @@ _C2C_FAMILIES = [
     ("Prompt Relay", _PROMPTRELAY_MAPPINGS, _PROMPTRELAY_DISPLAY),
     ("AsymFlow sampler", _ASYMFLOW_MAPPINGS, _ASYMFLOW_DISPLAY),
     ("Frequency-Energy CFG", _FECFG_MAPPINGS, _FECFG_DISPLAY),
+    ("Latent Stats Normalizer", _LSN_MAPPINGS, _LSN_DISPLAY),
     ("HDR Color Science", _HDR_MAPPINGS, _HDR_DISPLAY),
     ("LocateAnything", _LOCATE_MAPPINGS, _LOCATE_DISPLAY),
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),

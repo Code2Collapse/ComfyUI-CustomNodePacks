@@ -16,6 +16,7 @@ import zlib
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 
 N_SAMPLES = 4096
@@ -112,11 +113,36 @@ def _indices(seed_key: str, shape: Tuple[int, ...]) -> Tuple[torch.Tensor, ...]:
     return idx
 
 
+# L9.643 (design 14.10, MEASURED docs/evidence/L9.643/overhead_primitives.json): on CPU float32 / float64 the same
+# gather and grid test through numpy cost 15 / 47 us instead of torch's 159 / 552 us at 1080p (torch pays per-op
+# dispatch on 4096-element tensors). Same indices, same float arithmetic, round-half-even on both sides; anything
+# else (CUDA, fp16, bf16, a tensor numpy cannot view) keeps the torch path.
+_NP_DTYPES = (torch.float32, torch.float64)
+_NP_RANGE_MAX = 200_000           # strided-range elements up to which numpy beats torch (4K = 97k; 16 x 1080p = 391k)
+
+
+def _np_view(t: torch.Tensor):
+    """A zero-copy numpy view of a CPU float32 / float64 tensor, or None."""
+    if t.device.type != "cpu" or t.dtype not in _NP_DTYPES or t.requires_grad:
+        return None
+    try:
+        return t.numpy()
+    except Exception:  # noqa: BLE001 - conj / neg bit / exotic layouts: torch path
+        return None
+
+
 def sample(t: torch.Tensor, seed_key: str) -> torch.Tensor:
     """4096 gathered values (same dtype). Works on expanded / non-contiguous tensors without reshaping."""
     idx = _indices(seed_key, tuple(t.shape))
     if t.device.type != "cpu":
         idx = tuple(i.to(t.device) for i in idx)
+        return t[idx]
+    a = _np_view(t)
+    if a is not None:
+        try:
+            return torch.from_numpy(np.ascontiguousarray(a[tuple(i.numpy() for i in idx)]))
+        except Exception:  # noqa: BLE001
+            pass
     return t[idx]
 
 
@@ -125,6 +151,16 @@ def grid_of(samples: torch.Tensor) -> str:
     dt = samples.dtype
     if dt == torch.bfloat16:
         return "carrier"
+    a = _np_view(samples)
+    if a is not None:
+        ft = np.float64 if dt == torch.float64 else np.float32
+        inside_np = (a > 0) & (a < 1)
+        n_np = int(inside_np.sum())
+        if n_np < MIN_INTERIOR:
+            return "undetermined"
+        xv = a[inside_np].astype(ft, copy=False) * ft(255.0)
+        on_np = np.abs(xv - np.rint(xv)) < ft(FP32_TOL)
+        return "8bit" if float(on_np.sum()) / n_np >= ON_GRID_FRACTION else "fine"
     inside = (samples > 0) & (samples < 1)
     n_in = int(inside.sum())
     if n_in < MIN_INTERIOR:
@@ -145,6 +181,12 @@ def strided_range(t: torch.Tensor) -> Optional[Tuple[float, float]]:
     if t.ndim != 4 or t.numel() == 0:
         return None
     sb = max(1, int(t.shape[0]) // 16)
+    a = _np_view(t)
+    if a is not None:
+        va = a[::sb, ::16, ::16, :]
+        if va.size <= _NP_RANGE_MAX:      # measured: a compact copy is fastest up to ~4K; big batches: torch threads
+            va = np.ascontiguousarray(va)
+            return float(va.min()), float(va.max())
     v = t[::sb, ::16, ::16, :]
     lo, hi = torch.aminmax(v)
     return float(lo), float(hi)

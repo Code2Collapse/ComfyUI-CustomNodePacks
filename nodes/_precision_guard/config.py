@@ -14,10 +14,12 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 PREFIX = "c2c.precision."
-KEYS = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor", "badges")
-POSTABLE = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor")
+# L9.643: "universal" appended (universal repair of classes that are not allow-listed; acts only in repair mode)
+KEYS = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor", "badges", "universal")
+POSTABLE = ("mode", "repairLevel", "hdrRescue", "maxCostX", "lanczosFloat", "ioAdvisor", "universal")
 DEFAULTS: Dict[str, Any] = {"mode": "off", "repairLevel": "balanced", "hdrRescue": True, "maxCostX": 6,
-                            "lanczosFloat": True, "ioAdvisor": True, "badges": "warnings"}
+                            "lanczosFloat": True, "ioAdvisor": True, "badges": "warnings",
+                            "universal": True}
 KILL_ENV = "C2C_PRECISION"
 # S4 ships the repair recipes (rescue.py; EXPERIMENTAL, owner decision D2). Repair also needs the executor hooks H1 +
 # H3 + H5 (cache-key salt): without them it stays unavailable (design 2, 11) - see repair_available().
