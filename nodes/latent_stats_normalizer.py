@@ -178,7 +178,8 @@ class LatentStatsNormalizerC2C:
                   correct="mean_and_std", mean_tolerance=0.1, std_tolerance=0.1, reference=None,
                   nested_streams="first"):
         if float(strength) <= 0.0:
-            return (samples, json.dumps({"passthrough": True, "experimental": True}))
+            rep = json.dumps({"passthrough": True, "experimental": True})
+            return {"ui": {"report": [rep]}, "result": (samples, rep)}
         x = samples["samples"]
         nested = _is_comfy_nested(x)
         streams = _streams(x)
@@ -210,7 +211,8 @@ class LatentStatsNormalizerC2C:
         new_samples = type(x)(out_streams) if nested else out_streams[0]
         out = dict(samples)
         out["samples"] = new_samples
-        return (out, json.dumps(report))
+        rep = json.dumps(report)
+        return {"ui": {"report": [rep]}, "result": (out, rep)}   # ui: Neon drift chip
 
 
 NODE_CLASS_MAPPINGS = {"LatentStatsNormalizerC2C": LatentStatsNormalizerC2C}
