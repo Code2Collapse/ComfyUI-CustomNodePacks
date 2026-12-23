@@ -27,115 +27,137 @@ import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { ensureStyles } from "../c2c_ui/theme.js";
 
-const STYLE_ID = "c2c-image-suite-v3";
+const STYLE_ID = "c2c-image-suite-v4";
 
 function ensureSuiteStyles() {
     ensureStyles();
+    document.getElementById("c2c-image-suite-v3")?.remove();
     if (document.getElementById(STYLE_ID)) return;
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-is{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:2px 2px 4px;
-  background:transparent;border:none;color:#ece7f8;
-  font:11.5px/1.35 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
+.c2c-is{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:6px;padding:2px 2px 4px;
+  background:transparent;border:none;color:#f4f1fc;
+  font:12px/1.35 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
 .c2c-is--fill{height:100%;overflow:hidden}
+.c2c-is--card{padding:8px 9px;border-radius:9px;background:#0d0b16;
+  border:1px solid rgba(155,92,255,.2)}
 .c2c-is *{box-sizing:border-box}
-.c2c-is__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:none}
+.c2c-is__row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:none}
 .c2c-is__row--nowrap{flex-wrap:nowrap}
-.c2c-is__cap{font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
-  color:#8478a8;padding:0 2px}
-.c2c-is__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid transparent;
-  background:rgba(22,17,38,.88);color:#d8cff4;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+.c2c-is__cap{font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.1em;text-transform:uppercase;
+  color:#8f85b0;padding:0 2px}
+.c2c-is__btn{height:26px;padding:0 10px;border-radius:6px;border:1px solid transparent;
+  background:#1c172e;color:#e5def8;font:600 11px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
-  transition:border-color .12s,background .12s,color .12s}
-.c2c-is__btn:hover{border-color:rgba(155,92,255,.62);background:rgba(36,26,64,.95);color:#fff}
-.c2c-is__btn--primary{border-color:rgba(155,92,255,.45);background:rgba(155,92,255,.2);color:#f3eaff}
-.c2c-is__btn--primary:hover{border-color:#a855f7;background:rgba(155,92,255,.36);color:#fff}
-.c2c-is__btn--danger{border-color:rgba(255,42,85,.42);background:rgba(255,42,85,.12);color:#ff7b96}
-.c2c-is__btn--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.26);color:#fff}
-.c2c-is__btn.is-on{border-color:#a855f7;background:#9b5cff;color:#080510;font-weight:700}
+  transition:background .12s,color .12s,border-color .12s}
+.c2c-is__btn:hover{background:#282142;color:#fff}
+.c2c-is__btn--primary{background:rgba(155,92,255,.24);color:#f3eaff;border-color:rgba(155,92,255,.45)}
+.c2c-is__btn--primary:hover{background:#9b5cff;color:#080510}
+.c2c-is__btn--danger{background:rgba(255,42,85,.14);color:#ff849d}
+.c2c-is__btn--danger:hover{background:#ff2a55;color:#fff}
+.c2c-is__btn.is-on{background:#9b5cff;color:#080510;font-weight:700}
 .c2c-is__seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;border-radius:6px;
-  background:rgba(14,11,24,.92);border:1px solid rgba(155,92,255,.14);flex:1 1 auto;min-width:0}
-.c2c-is__seg button{min-width:0;height:21px;padding:0 5px;border:none;border-radius:4px;
-  background:transparent;color:#9d92bf;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+  background:#181328;border:1px solid transparent;flex:1 1 auto;min-width:0;height:26px}
+.c2c-is__seg button{min-width:0;height:22px;padding:0 6px;border:none;border-radius:4px;
+  background:transparent;color:#a9a0c6;font:600 11px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
-.c2c-is__seg button:hover{color:#fff;background:rgba(155,92,255,.15)}
+.c2c-is__seg button:hover{color:#fff;background:rgba(155,92,255,.16)}
 .c2c-is__seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
 .c2c-is__chips{display:flex;flex-wrap:wrap;gap:4px;flex:none}
-.c2c-is__chip{height:20px;padding:0 7px;border-radius:5px;border:1px solid transparent;
-  background:rgba(22,17,38,.86);color:#b8add6;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
-  cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:border-color .12s,background .12s,color .12s}
-.c2c-is__chip:hover{border-color:rgba(155,92,255,.55);color:#fff;background:rgba(36,26,64,.95)}
-.c2c-is__chip.is-on{border-color:rgba(168,85,247,.75);background:rgba(155,92,255,.26);color:#f5eeff}
-.c2c-is__chip--crimson{border-color:rgba(255,42,85,.5);background:rgba(255,42,85,.14);color:#ff728f}
-.c2c-is__input{flex:1 1 auto;min-width:0;height:23px;padding:0 8px;border-radius:5px;
-  border:1px solid transparent;background:rgba(16,12,28,.94);color:#ece7f8;
-  font:11px/1 var(--cu-font-mono,ui-monospace,monospace);outline:none;transition:border-color .12s}
-.c2c-is__input:hover{border-color:rgba(155,92,255,.32)}
-.c2c-is__input:focus{border-color:#9b5cff}
-.c2c-is__stage{position:relative;flex:1 1 auto;min-height:210px;width:100%;border-radius:7px;overflow:hidden;
-  border:1px solid rgba(155,92,255,.26);background:#07060c;transition:border-color .15s,box-shadow .15s}
+.c2c-is__chip{height:23px;padding:0 8px;border-radius:6px;border:1px solid transparent;
+  background:#1c172e;color:#bdb4d9;font:600 10.5px/1 var(--cu-font-mono,ui-monospace,monospace);
+  cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:background .12s,color .12s,border-color .12s}
+.c2c-is__chip:hover{background:#282142;color:#fff}
+.c2c-is__chip.is-on{background:#9b5cff;color:#080510;font-weight:700}
+.c2c-is__chip--crimson{background:rgba(255,42,85,.16);color:#ff849d}
+.c2c-is__input,.c2c-is__select{flex:1 1 auto;min-width:0;height:26px;padding:0 9px;border-radius:6px;
+  border:1px solid transparent;background:#1c172e;color:#f4f1fc;
+  font:500 11.5px/1 var(--cu-font-mono,ui-monospace,monospace);outline:none;transition:border-color .12s,background .12s}
+.c2c-is__input:hover,.c2c-is__select:hover{background:#251f3c}
+.c2c-is__input:focus,.c2c-is__select:focus{border-color:#9b5cff;background:#110d1e}
+.c2c-is__select{cursor:pointer;font-family:var(--cu-font-ui,system-ui,sans-serif)}
+.c2c-is__num{width:72px;flex:1 1 64px;text-align:center;font-weight:600}
+.c2c-is__stage{position:relative;flex:1 1 auto;min-height:220px;width:100%;border-radius:9px;overflow:hidden;
+  border:1px solid rgba(155,92,255,.22);background:#08070f;transition:border-color .15s,box-shadow .15s}
 .c2c-is__stage.is-drop{border-color:#a855f7;box-shadow:inset 0 0 0 2px rgba(168,85,247,.55)}
 .c2c-is__stage canvas{width:100%;height:100%;display:block;touch-action:none}
-.c2c-is__stage-tl,.c2c-is__stage-tr{position:absolute;top:7px;display:flex;align-items:center;gap:4px;z-index:3;pointer-events:none}
-.c2c-is__stage-tl{left:7px}
-.c2c-is__stage-tr{right:7px}
-.c2c-is__pill{pointer-events:auto;height:21px;padding:0 8px;border-radius:5px;
-  border:1px solid rgba(255,255,255,.12);background:rgba(9,7,17,.84);backdrop-filter:blur(6px);
-  color:#d6ccf2;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+.c2c-is__stage-tl,.c2c-is__stage-tr,.c2c-is__stage-bl{position:absolute;display:flex;align-items:center;gap:4px;z-index:3;pointer-events:none}
+.c2c-is__stage-tl{top:8px;left:8px}
+.c2c-is__stage-tr{top:8px;right:8px}
+.c2c-is__stage-bl{bottom:8px;left:8px}
+.c2c-is__pill{pointer-events:auto;height:23px;padding:0 9px;border-radius:6px;
+  border:1px solid rgba(255,255,255,.11);background:rgba(10,8,18,.84);backdrop-filter:blur(8px);
+  color:#e2daf8;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
   transition:border-color .12s,background .12s,color .12s}
-.c2c-is__pill:hover{border-color:rgba(168,85,247,.82);background:rgba(24,17,44,.94);color:#fff}
-.c2c-is__pill--pri{border-color:rgba(155,92,255,.55);color:#ebd9ff}
-.c2c-is__pill--danger:hover{border-color:#ff2a55;color:#ff8ea6}
-.c2c-is__drawer{display:flex;flex-direction:column;gap:5px;padding:5px 6px;border-radius:6px;
-  background:rgba(13,10,23,.82);border:1px solid rgba(155,92,255,.14);flex:none}
+.c2c-is__pill:hover{border-color:rgba(168,85,247,.82);background:rgba(28,20,52,.94);color:#fff}
+.c2c-is__pill--pri{border-color:rgba(155,92,255,.55);background:rgba(155,92,255,.22);color:#f5eeff}
+.c2c-is__pill--pri:hover{background:#9b5cff;color:#080510;border-color:#a855f7}
+.c2c-is__pill--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.24);color:#ff9ab0}
+.c2c-is__pill--seg{padding:2px;gap:2px;height:25px;border-radius:7px}
+.c2c-is__pill--seg button{height:19px;padding:0 7px;border:0;border-radius:5px;background:transparent;
+  color:#b6acd4;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;transition:background .12s,color .12s}
+.c2c-is__pill--seg button:hover{color:#fff;background:rgba(155,92,255,.2)}
+.c2c-is__pill--seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
+.c2c-is__drawer{display:flex;flex-direction:column;gap:6px;padding:7px 8px;border-radius:8px;
+  background:#0d0b16;border:1px solid rgba(155,92,255,.16);flex:none}
 .c2c-is__drawer[hidden]{display:none}
-.c2c-is__hud{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 6px;border-radius:5px;
-  background:rgba(13,10,23,.82);border:1px solid rgba(155,92,255,.12);font:600 10px/1.25 var(--cu-font-mono,monospace);color:#b8aed6;flex:none}
-.c2c-is__hud-badge{padding:1px 5px;border-radius:4px;background:rgba(24,18,42,.9);border:1px solid rgba(155,92,255,.18);color:#d6ccf2}
-.c2c-is__hud-badge--violet{border-color:rgba(168,85,247,.55);background:rgba(168,85,247,.18);color:#e9d5ff}
-.c2c-is__hud-badge--hdr{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ff728f}
-.c2c-is__rot{display:flex;align-items:center;gap:5px;flex:none}
-.c2c-is__rot input[type=range]{flex:1 1 auto;accent-color:#9b5cff;height:14px;cursor:pointer;min-width:48px}
-.c2c-is__term{padding:6px 8px;border-radius:6px;background:rgba(10,8,19,.92);border:1px solid rgba(155,92,255,.16);
-  font:10.5px/1.35 var(--cu-font-mono,ui-monospace,monospace);overflow:hidden;flex:none}
-.c2c-is__term-sub{color:#786c9c;font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c2c-is__term-name{color:#e6defa;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.c2c-is__hud{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:4px 7px;border-radius:6px;
+  background:#120e20;font:600 10.5px/1.25 var(--cu-font-mono,monospace);color:#c4badf;flex:none}
+.c2c-is__hud-badge{padding:2px 6px;border-radius:5px;background:#1e1833;color:#e6defa}
+.c2c-is__hud-badge--violet{background:rgba(155,92,255,.24);color:#efe4ff}
+.c2c-is__hud-badge--hdr{background:rgba(255,42,85,.22);color:#ff849d}
+.c2c-is__rot{display:flex;align-items:center;gap:6px;flex:none}
+.c2c-is__rot input[type=range]{flex:1 1 auto;accent-color:#9b5cff;height:16px;cursor:pointer;min-width:48px}
+.c2c-is__term{padding:7px 9px;border-radius:7px;background:#08060f;border:1px solid rgba(155,92,255,.14);
+  font:11px/1.35 var(--cu-font-mono,ui-monospace,monospace);overflow:hidden;flex:none}
+.c2c-is__term-sub{color:#8176a6;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c2c-is__term-name{color:#ece6fb;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .c2c-is__term.is-saved .c2c-is__term-name{color:#c084fc}
-.c2c-is__thumb{width:100%;max-height:170px;object-fit:contain;display:block;border-radius:6px;
+.c2c-is__thumb{width:100%;max-height:176px;object-fit:contain;display:block;border-radius:7px;
   border:1px solid rgba(155,92,255,.22);background:#07060c;cursor:zoom-in;flex:none}
-.c2c-is__aspect-box{display:flex;align-items:center;justify-content:center;gap:10px;padding:7px 9px;
-  border-radius:6px;background:rgba(14,11,25,.88);border:1px solid rgba(155,92,255,.14);flex:none}
-.c2c-is__aspect-frame{border:1.5px solid #9b5cff;background:rgba(155,92,255,.14);border-radius:3px;
-  transition:width .15s,height .15s;flex:none}
-.c2c-is__aspect-meta{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;
-  font:600 10.5px/1.3 var(--cu-font-mono,monospace);color:#d6ccf2}
-.c2c-is__aspect-sub{color:#8c7fb3;font-size:9.5px;font-weight:500}
-.c2c-is__popup{position:fixed;z-index:10050;width:368px;max-width:92vw;max-height:460px;display:flex;
-  flex-direction:column;gap:6px;padding:8px;border-radius:9px;background:#0c0916;
-  border:1px solid rgba(155,92,255,.45);box-shadow:0 18px 52px rgba(0,0,0,.84);color:#ece7f8;
-  font:11.5px/1.35 var(--cu-font-ui,system-ui,sans-serif)}
+.c2c-is__res-stage{position:relative;height:152px;min-height:132px;flex:1 1 152px;width:100%;border-radius:8px;overflow:hidden;
+  background:#08070f;border:1px solid rgba(155,92,255,.18);user-select:none;touch-action:none}
+.c2c-is__res-dots{position:absolute;inset:0;pointer-events:none;
+  background-image:radial-gradient(rgba(186,166,245,.15) 1px,transparent 1px);background-size:18px 18px;background-position:center}
+.c2c-is__res-rings{position:absolute;inset:0;pointer-events:none}
+.c2c-is__res-readout{position:absolute;top:7px;left:9px;right:9px;z-index:2;display:flex;align-items:baseline;
+  justify-content:space-between;gap:8px;pointer-events:none;white-space:nowrap}
+.c2c-is__res-dims{font:700 13px/1 var(--cu-font-mono,monospace);color:#f6f3ff}
+.c2c-is__res-meta{font:500 10.5px/1 var(--cu-font-mono,monospace);color:#a095c2}
+.c2c-is__res-rect{position:absolute;inset:20px 0 0;margin:auto;border:1.5px solid #a855f7;
+  background:rgba(155,92,255,.13);border-radius:3px;display:flex;align-items:center;justify-content:center}
+.c2c-is__res-rlabel{font:600 10.5px/1 var(--cu-font-mono,monospace);color:#e9d5ff;pointer-events:none}
+.c2c-is__res-h{position:absolute;width:16px;height:16px;display:grid;place-items:center;border:0;background:transparent;padding:0}
+.c2c-is__res-h::after{content:"";width:8px;height:8px;border-radius:2px;background:#c084fc;border:1px solid #090612}
+.c2c-is__res-h.e{right:-8px;top:50%;margin-top:-8px;cursor:ew-resize}
+.c2c-is__res-h.s{bottom:-8px;left:50%;margin-left:-8px;cursor:ns-resize}
+.c2c-is__res-h.se{right:-8px;bottom:-8px;cursor:nwse-resize}
+.c2c-is__popup{position:fixed;z-index:10050;width:380px;max-width:92vw;max-height:470px;display:flex;
+  flex-direction:column;gap:7px;padding:9px;border-radius:10px;background:#0d0a18;
+  border:1px solid rgba(155,92,255,.45);box-shadow:0 20px 56px rgba(0,0,0,.86);color:#f4f1fc;
+  font:12px/1.35 var(--cu-font-ui,system-ui,sans-serif)}
 .c2c-is__gal-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
-  overflow-y:auto;max-height:340px;padding:2px}
-.c2c-is__gal-card{display:flex;flex-direction:column;gap:3px;padding:4px;border-radius:6px;
-  border:1px solid rgba(155,92,255,.14);background:#120e21;cursor:pointer;text-align:left;color:#d6ccf2;
-  transition:border-color .12s,transform .1s}
-.c2c-is__gal-card:hover{border-color:#a855f7;background:#1c1434;transform:translateY(-1px)}
-.c2c-is__gal-card img{width:100%;height:74px;object-fit:cover;border-radius:4px;background:#06050b}
+  overflow-y:auto;max-height:348px;padding:2px}
+.c2c-is__gal-card{display:flex;flex-direction:column;gap:3px;padding:4px;border-radius:7px;
+  border:1px solid transparent;background:#171228;cursor:pointer;text-align:left;color:#e0d8f8;
+  transition:border-color .12s,background .12s,transform .1s}
+.c2c-is__gal-card:hover{border-color:#a855f7;background:#22193d;transform:translateY(-1px)}
+.c2c-is__gal-card img{width:100%;height:76px;object-fit:cover;border-radius:5px;background:#06050b}
 .c2c-is__gal-name{font:600 9.5px/1.2 var(--cu-font-mono,monospace);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c2c-is__gal-meta{font:500 8.5px/1 var(--cu-font-mono,monospace);color:#8275a8}
+.c2c-is__gal-meta{font:500 9px/1 var(--cu-font-mono,monospace);color:#8a7eb2}
 .c2c-is__folder-list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;max-height:280px}
 .c2c-is__folder-item{display:flex;align-items:center;justify-content:space-between;width:100%;
-  padding:5px 8px;border:none;border-radius:5px;background:transparent;color:#ded6f5;
-  font:11.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;text-align:left}
-.c2c-is__folder-item:hover{background:#1c1434;color:#fff}
-.c2c-is__lightbox{position:fixed;inset:0;z-index:10080;background:rgba(4,3,9,.92);
+  padding:6px 9px;border:none;border-radius:6px;background:transparent;color:#e2daf8;
+  font:12px/1.25 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;text-align:left}
+.c2c-is__folder-item:hover{background:#21183c;color:#fff}
+.c2c-is__lightbox{position:fixed;inset:0;z-index:10080;background:rgba(4,3,9,.93);
   backdrop-filter:blur(8px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px}
-.c2c-is__lightbox img{max-width:94vw;max-height:84vh;object-fit:contain;border-radius:8px;
+.c2c-is__lightbox img{max-width:94vw;max-height:84vh;object-fit:contain;border-radius:9px;
   border:1px solid rgba(155,92,255,.45);box-shadow:0 24px 80px rgba(0,0,0,.88)}
-.c2c-is__lightbox-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:7px;
-  background:#110d1e;border:1px solid rgba(155,92,255,.35);color:#e8e0fa;font:600 11px var(--cu-font-mono,monospace)}
+.c2c-is__lightbox-bar{display:flex;align-items:center;gap:10px;padding:7px 13px;border-radius:8px;
+  background:#120e20;border:1px solid rgba(155,92,255,.35);color:#efe9fc;font:600 11.5px var(--cu-font-mono,monospace)}
 `;
     document.head.appendChild(s);
 }
@@ -179,8 +201,17 @@ function watchW(node, name, fn) {
 function hideRawWidget(w) {
     if (!w) return;
     w.hidden = true;
+    w.type = "converted-widget";
     w.computeSize = () => [0, -4];
     if (w.element) w.element.style.display = "none";
+}
+
+function hideRedundantSectionBar(node) {
+    for (const w of node?.widgets || []) {
+        if (w && (w.name === "_c2c_sections" || w.name === "_c2c_layout_sections")) {
+            hideRawWidget(w);
+        }
+    }
 }
 
 function stopCanvasLeak(el) {
@@ -595,12 +626,10 @@ function createTransformStudio(node, opts) {
             ctx.moveTo(imgX, imgY); ctx.lineTo(imgX + imgW, imgY + imgH);
             ctx.moveTo(imgX + imgW, imgY); ctx.lineTo(imgX, imgY + imgH);
             ctx.stroke();
-            ctx.fillStyle = "#8a7db3";
-            ctx.font = "500 11.5px system-ui,sans-serif";
+            ctx.fillStyle = "#9689bf";
+            ctx.font = "500 12px system-ui,sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.shadowColor = "rgba(0,0,0,0.85)";
-            ctx.shadowBlur = 4;
             ctx.fillText(emptyLabel, W * 0.5, H * 0.5);
         }
         ctx.restore();
@@ -1053,30 +1082,33 @@ function attachLoadImageStudio(node) {
     if (node.__c2cLoadImgStudio) return;
     node.__c2cLoadImgStudio = true;
     ensureSuiteStyles();
+    hideRedundantSectionBar(node);
 
     const root = mkEl("div", "c2c-is");
     stopCanvasLeak(root);
 
-    // Compact 1-line Mode Bar right above the full-bleed stage
-    const modeRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
-    const modeSeg = mkEl("div", "c2c-is__seg");
+    // Full-bleed stage first — floating glass mode switcher sits cleanly on bottom-left of stage (zero wasted top bar!)
+    const modePill = mkEl("div", "c2c-is__pill c2c-is__pill--seg");
     const modeDefs = [
-        ["none", "Original"],
+        ["none", "Orig"],
         ["crop", "Crop"],
         ["pad", "Pad"],
-        ["crop_rotate_pad", "Crop+Rot+Pad"],
+        ["crop_rotate_pad", "Full"],
     ];
     const modeBtns = new Map();
     for (const [val, label] of modeDefs) {
         const b = mkEl("button", "", label);
         b.type = "button";
+        b.title = val === "none" ? "Original (drag outer edge anytime to quick-pad)"
+            : val === "crop" ? "Interactive 8-handle Crop"
+            : val === "pad" ? "Interactive 4-edge Outpaint Pad"
+            : "Crop + Rotate + Outpaint Pad";
         b.onclick = () => { setW(node, "transform_mode", val); syncControls(); studio.draw(); };
-        modeSeg.appendChild(b);
+        modePill.appendChild(b);
         modeBtns.set(val, b);
     }
-    modeRow.appendChild(modeSeg);
 
-    // Contextual Transform Drawer (ONLY visible when Crop / Pad / Crop+Rot+Pad is active!)
+    // Contextual Transform Drawer (ONLY visible when Crop / Crop+Rot+Pad is active!)
     const drawer = mkEl("div", "c2c-is__drawer");
     drawer.hidden = true;
 
@@ -1134,9 +1166,10 @@ function attachLoadImageStudio(node) {
         getMeta: () => lastMeta,
     });
 
-    // Floating glass corner overlays inside the stage (AusBoss-grade clean visual hierarchy!)
+    // Floating glass corner overlays inside the stage (AusBoss-grade clean visual hierarchy + Pixaroma Gallery!)
     const tlBar = mkEl("div", "c2c-is__stage-tl");
     const trBar = mkEl("div", "c2c-is__stage-tr");
+    const blBar = mkEl("div", "c2c-is__stage-bl");
     const uploadBtn = mkEl("button", "c2c-is__pill c2c-is__pill--pri", "Upload");
     uploadBtn.type = "button";
     const galBtn = mkEl("button", "c2c-is__pill", "Gallery");
@@ -1163,7 +1196,8 @@ function attachLoadImageStudio(node) {
     fileInput.hidden = true;
     tlBar.append(uploadBtn, galBtn, pasteBtn, clearBtn);
     trBar.append(resetBtn, zoomBtn);
-    studio.stageWrap.append(tlBar, trBar, fileInput);
+    blBar.append(modePill);
+    studio.stageWrap.append(tlBar, trBar, blBar, fileInput);
 
     const hasTransforms = () => {
         const curMode = String(getW(node, "transform_mode")?.value || "none");
@@ -1292,13 +1326,13 @@ function attachLoadImageStudio(node) {
         if (f) { e.preventDefault(); e.stopPropagation(); handleFileUpload(f); }
     });
 
-    root.append(modeRow, studio.stageWrap, drawer);
+    root.append(studio.stageWrap, drawer);
 
     const domW = node.addDOMWidget("c2c_load_image_studio", "c2c_image_studio", root, {
         serialize: false,
         hideOnZoom: false,
     });
-    fillStageWidget(node, domW, root, { minW: 340, minH: 270 });
+    fillStageWidget(node, domW, root, { minW: 340, minH: 260 });
 
     if (!app.configuringGraph && node.size) {
         node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(390, node.size[1] || 0)]);
@@ -1311,6 +1345,7 @@ function attachLoadImageStudio(node) {
     }
 
     node.__c2cImageSuiteSync = () => {
+        hideRedundantSectionBar(node);
         suppressCoreImagePreview(node, loadPreviewFromWidget);
         syncControls();
         loadPreviewFromWidget();
@@ -1342,8 +1377,7 @@ function attachCropRotatePadStudio(node) {
     const root = mkEl("div", "c2c-is");
     stopCanvasLeak(root);
 
-    // Top bar: aspect chips + reset
-    const topBar = mkEl("div", "c2c-is__row");
+    // Top bar: single-line aspect chips (Reset lives cleanly as a floating glass pill inside the stage!)
     const aspRow = mkEl("div", "c2c-is__chips");
     const aspBtns = new Map();
     for (const a of ASPECT_CHIPS) {
@@ -1353,10 +1387,6 @@ function attachCropRotatePadStudio(node) {
         aspRow.appendChild(ch);
         aspBtns.set(a.ratio, ch);
     }
-    const resetBtn = mkEl("button", "c2c-is__btn c2c-is__btn--danger", "↺ Reset");
-    resetBtn.type = "button";
-    resetBtn.onclick = () => { studio.resetAll(); sync(); };
-    topBar.append(aspRow, resetBtn);
 
     // Rotation controls
     const rotRow = mkEl("div", "c2c-is__rot");
@@ -1427,7 +1457,16 @@ function attachCropRotatePadStudio(node) {
         for (const [v, b] of divBtns) b.classList.toggle("is-on", v === dv);
     };
 
-    root.append(topBar, studio.stageWrap, rotRow, fillRow);
+    const trBar = mkEl("div", "c2c-is__stage-tr");
+    const resetPill = mkEl("button", "c2c-is__pill c2c-is__pill--danger", "Reset");
+    resetPill.type = "button";
+    resetPill.title = "Reset crop, rotation, and padding";
+    resetPill.onclick = () => { studio.resetAll(); sync(); };
+    trBar.append(resetPill);
+    studio.stageWrap.append(trBar);
+    hideRedundantSectionBar(node);
+
+    root.append(aspRow, studio.stageWrap, rotRow, fillRow);
     const domW = node.addDOMWidget("c2c_crop_pad_studio", "c2c_crop_pad_studio", root, {
         serialize: false, hideOnZoom: false,
     });
@@ -1480,30 +1519,72 @@ function attachResizeStudio(node) {
     node.__c2cResizeStudio = true;
     ensureSuiteStyles();
 
-    const root = mkEl("div", "c2c-is");
+    // Hide all raw Comfy widgets — this single Obsidian studio card IS the complete source of truth (beats AusBoss Resolution!)
+    for (const k of ["mode", "width", "height", "megapixels", "scale_by", "interpolation", "divisible_by", "clamp"]) {
+        hideRawWidget(getW(node, k));
+    }
+    hideRedundantSectionBar(node);
+
+    const root = mkEl("div", "c2c-is c2c-is--card");
     stopCanvasLeak(root);
 
     // Mode segmented control
     const modeSeg = mkEl("div", "c2c-is__seg");
     const modeBtns = new Map();
     for (const m of ["fit", "cover", "exact", "megapixels", "scale_by"]) {
-        const b = mkEl("button", "", m === "megapixels" ? "MP" : m === "scale_by" ? "Scale" : m);
+        const b = mkEl("button", "", m === "megapixels" ? "MP" : m === "scale_by" ? "Scale" : m[0].toUpperCase() + m.slice(1));
         b.type = "button";
         b.onclick = () => { setW(node, "mode", m); render(); };
         modeSeg.appendChild(b);
         modeBtns.set(m, b);
     }
 
-    // Visual Aspect Preview Box + Telemetry
-    const box = mkEl("div", "c2c-is__aspect-box");
-    const frame = mkEl("div", "c2c-is__aspect-frame");
-    const meta = mkEl("div", "c2c-is__aspect-meta");
-    const metaMain = mkEl("div", "", "1024 × 1024");
-    const metaSub = mkEl("div", "c2c-is__aspect-sub", "1.05 MP · 1:1");
-    meta.append(metaMain, metaSub);
-    const swapBtn = mkEl("button", "c2c-is__btn", "⇄");
-    swapBtn.type = "button";
-    swapBtn.title = "Swap Width ↔ Height";
+    // Interactive Draggable Resolution Stage (with equal-MP cost curves + E/S/SE live drag handles!)
+    const stage = mkEl("div", "c2c-is__res-stage");
+    const dots = mkEl("div", "c2c-is__res-dots");
+    const rings = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    rings.setAttribute("class", "c2c-is__res-rings");
+    const readout = mkEl("div", "c2c-is__res-readout");
+    const dimsEl = mkEl("span", "c2c-is__res-dims", "1024 × 1024");
+    const metaEl = mkEl("span", "c2c-is__res-meta", "1.05 MP · 1:1");
+    readout.append(dimsEl, metaEl);
+
+    const rectEl = mkEl("div", "c2c-is__res-rect");
+    const rLabel = mkEl("span", "c2c-is__res-rlabel", "1:1");
+    const hE = mkEl("button", "c2c-is__res-h e"); hE.type = "button"; hE.title = "Drag to resize width";
+    const hS = mkEl("button", "c2c-is__res-h s"); hS.type = "button"; hS.title = "Drag to resize height";
+    const hSE = mkEl("button", "c2c-is__res-h se"); hSE.type = "button"; hSE.title = "Drag corner to scale (Shift unlocks aspect)";
+    rectEl.append(rLabel, hE, hS, hSE);
+    stage.append(dots, rings, readout, rectEl);
+
+    // Editable W × H (or MP / Scale) + Swap + ½× + 2× row
+    const dimRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
+    const wInp = mkEl("input", "c2c-is__input c2c-is__num"); wInp.type = "number"; wInp.min = "16"; wInp.max = "16384"; wInp.title = "Target width (px)";
+    const xSep = mkEl("span", "c2c-is__cap", "×");
+    const hInp = mkEl("input", "c2c-is__input c2c-is__num"); hInp.type = "number"; hInp.min = "16"; hInp.max = "16384"; hInp.title = "Target height (px)";
+    const singleInp = mkEl("input", "c2c-is__input c2c-is__num"); singleInp.type = "number"; singleInp.step = "0.05"; singleInp.hidden = true;
+    const singleLbl = mkEl("span", "c2c-is__cap", "MP"); singleLbl.hidden = true;
+    const swapBtn = mkEl("button", "c2c-is__btn", "⇄"); swapBtn.type = "button"; swapBtn.title = "Swap Width ↔ Height";
+    const halfBtn = mkEl("button", "c2c-is__btn", "½×"); halfBtn.type = "button";
+    const dblBtn = mkEl("button", "c2c-is__btn", "2×"); dblBtn.type = "button";
+    dimRow.append(wInp, xSep, hInp, singleInp, singleLbl, swapBtn, halfBtn, dblBtn);
+
+    wInp.addEventListener("change", () => {
+        const v = Math.max(16, Math.min(16384, Math.round(Number(wInp.value) || 1024)));
+        setW(node, "width", v);
+        render();
+    });
+    hInp.addEventListener("change", () => {
+        const v = Math.max(16, Math.min(16384, Math.round(Number(hInp.value) || 1024)));
+        setW(node, "height", v);
+        render();
+    });
+    singleInp.addEventListener("change", () => {
+        const m = String(getW(node, "mode")?.value || "fit");
+        const v = Math.max(0.05, Number(singleInp.value) || 1.0);
+        setW(node, m === "megapixels" ? "megapixels" : "scale_by", v);
+        render();
+    });
     swapBtn.onclick = () => {
         const w = Math.round(numW(node, "width", 1024));
         const h = Math.round(numW(node, "height", 1024));
@@ -1511,23 +1592,65 @@ function attachResizeStudio(node) {
         setW(node, "height", w);
         render();
     };
-    const halfBtn = mkEl("button", "c2c-is__btn", "½×");
-    halfBtn.type = "button";
     halfBtn.onclick = () => {
         const d = Math.max(1, numW(node, "divisible_by", 16));
         setW(node, "width", Math.max(16, snapDiv(numW(node, "width", 1024) * 0.5, d)));
         setW(node, "height", Math.max(16, snapDiv(numW(node, "height", 1024) * 0.5, d)));
         render();
     };
-    const dblBtn = mkEl("button", "c2c-is__btn", "2×");
-    dblBtn.type = "button";
     dblBtn.onclick = () => {
         const d = Math.max(1, numW(node, "divisible_by", 16));
         setW(node, "width", Math.min(16384, snapDiv(numW(node, "width", 1024) * 2, d)));
         setW(node, "height", Math.min(16384, snapDiv(numW(node, "height", 1024) * 2, d)));
         render();
     };
-    box.append(frame, meta, swapBtn, halfBtn, dblBtn);
+
+    // Dragging E / S / SE handles on the live resolution stage
+    let dragState = null;
+    const startHandleDrag = (axis) => (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curMode = String(getW(node, "mode")?.value || "fit");
+        if (curMode === "megapixels" || curMode === "scale_by") setW(node, "mode", "fit");
+        const w0 = Math.max(16, Math.round(numW(node, "width", 1024)));
+        const h0 = Math.max(16, Math.round(numW(node, "height", 1024)));
+        const rect = stage.getBoundingClientRect();
+        const pxPerDim = Math.max(0.01, (Math.min(rect.width - 34, rect.height - 46)) / Math.max(w0, h0, 1024));
+        dragState = { axis, startX: ev.clientX, startY: ev.clientY, w0, h0, pxPerDim, ratio: w0 / Math.max(1, h0) };
+        try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (_e) { /* ignore */ }
+    };
+    const onHandleMove = (ev) => {
+        if (!dragState) return;
+        ev.stopPropagation();
+        const d = ev.altKey ? 1 : Math.max(1, Math.round(numW(node, "divisible_by", 16)));
+        const dx = (ev.clientX - dragState.startX) * 2 / dragState.pxPerDim;
+        const dy = (ev.clientY - dragState.startY) * 2 / dragState.pxPerDim;
+        let nw = dragState.w0, nh = dragState.h0;
+        if (dragState.axis === "e") {
+            nw = Math.min(8192, Math.max(64, snapDiv(dragState.w0 + dx, d)));
+        } else if (dragState.axis === "s") {
+            nh = Math.min(8192, Math.max(64, snapDiv(dragState.h0 + dy, d)));
+        } else {
+            if (ev.shiftKey) {
+                nw = Math.min(8192, Math.max(64, snapDiv(dragState.w0 + dx, d)));
+                nh = Math.min(8192, Math.max(64, snapDiv(dragState.h0 + dy, d)));
+            } else {
+                const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy * dragState.ratio;
+                nw = Math.min(8192, Math.max(64, snapDiv(dragState.w0 + delta, d)));
+                nh = Math.min(8192, Math.max(64, snapDiv(nw / dragState.ratio, d)));
+            }
+        }
+        setW(node, "width", nw);
+        setW(node, "height", nh);
+        render();
+    };
+    const endHandleDrag = () => { dragState = null; };
+    for (const [elH, ax] of [[hE, "e"], [hS, "s"], [hSE, "se"]]) {
+        elH.addEventListener("pointerdown", startHandleDrag(ax));
+        elH.addEventListener("pointermove", onHandleMove);
+        elH.addEventListener("pointerup", endHandleDrag);
+        elH.addEventListener("pointercancel", endHandleDrag);
+    }
 
     // Resolution Presets
     const presRow = mkEl("div", "c2c-is__chips");
@@ -1563,7 +1686,27 @@ function attachResizeStudio(node) {
         aspRow.appendChild(b);
     }
 
-    // Divisible pills
+    // Nuke Filter + Clamp row, then Divisible grid snap row (zero truncation on lanczos4!)
+    const filtRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
+    const filtLbl = mkEl("span", "c2c-is__cap", "Filter");
+    const filtSel = mkEl("select", "c2c-is__select");
+    filtSel.title = "32-bit float resampling kernel (Nuke Lanczos4 / Mitchell / Area)";
+    const filtVals = getW(node, "interpolation")?.options?.values || ["lanczos4", "bicubic", "bilinear", "area", "nearest"];
+    for (const fv of filtVals) {
+        const opt = document.createElement("option");
+        opt.value = fv;
+        opt.textContent = fv;
+        filtSel.appendChild(opt);
+    }
+    filtSel.addEventListener("change", () => { setW(node, "interpolation", filtSel.value); render(); });
+    const clampBtn = mkEl("button", "c2c-is__chip", "Clamp SDR");
+    clampBtn.type = "button";
+    clampBtn.title = "Off preserves 32-bit HDR super-whites (> 1.0)";
+    clampBtn.onclick = () => { setW(node, "clamp", !Boolean(getW(node, "clamp")?.value)); render(); };
+    filtRow.append(filtLbl, filtSel, clampBtn);
+
+    const divRow = mkEl("div", "c2c-is__row c2c-is__row--nowrap");
+    const divLbl = mkEl("span", "c2c-is__cap", "Grid");
     const divSeg = mkEl("div", "c2c-is__seg");
     const divBtns = new Map();
     for (const d of [1, 8, 16, 32, 64]) {
@@ -1573,6 +1716,7 @@ function attachResizeStudio(node) {
         divSeg.appendChild(b);
         divBtns.set(d, b);
     }
+    divRow.append(divLbl, divSeg);
 
     let lastExec = null;
     const render = () => {
@@ -1582,37 +1726,70 @@ function attachResizeStudio(node) {
         const h = Math.max(16, Math.round(numW(node, "height", 1024)));
         const d = Math.max(1, Math.round(numW(node, "divisible_by", 16)));
         for (const [v, b] of divBtns) b.classList.toggle("is-on", v === d);
-        const maxBox = 38;
-        const r = w / h;
-        const fw = r >= 1 ? maxBox : Math.max(12, Math.round(maxBox * r));
-        const fh = r >= 1 ? Math.max(12, Math.round(maxBox / r)) : maxBox;
-        frame.style.width = `${fw}px`;
-        frame.style.height = `${fh}px`;
+        filtSel.value = String(getW(node, "interpolation")?.value || filtVals[0]);
+        clampBtn.classList.toggle("is-on", Boolean(getW(node, "clamp")?.value));
+
+        const isSingle = mode === "megapixels" || mode === "scale_by";
+        wInp.hidden = isSingle;
+        xSep.hidden = isSingle;
+        hInp.hidden = isSingle;
+        singleInp.hidden = !isSingle;
+        singleLbl.hidden = !isSingle;
+        if (document.activeElement !== wInp) wInp.value = String(w);
+        if (document.activeElement !== hInp) hInp.value = String(h);
+        if (isSingle) {
+            const sv = mode === "megapixels" ? numW(node, "megapixels", 1.0) : numW(node, "scale_by", 1.0);
+            if (document.activeElement !== singleInp) singleInp.value = String(sv);
+            singleLbl.textContent = mode === "megapixels" ? "MP" : "×";
+        }
+
+        // Fit live draggable aspect rectangle + equal-MP curves in stage
+        const sw = Math.max(180, stage.clientWidth || 300);
+        const sh = Math.max(120, stage.clientHeight || 152);
+        const maxRef = Math.max(w, h, 2048);
+        const pxScale = Math.min((sw - 42) / maxRef, (sh - 44) / maxRef);
+        const rw = Math.max(30, Math.min(sw - 28, Math.round(w * pxScale)));
+        const rh = Math.max(24, Math.min(sh - 36, Math.round(h * pxScale)));
+        rectEl.style.width = `${rw}px`;
+        rectEl.style.height = `${rh}px`;
+        rLabel.textContent = formatRatio(w, h).split(" ")[0];
+
+        // Draw subtle 1 MP and 2 MP reference rings in SVG
+        rings.setAttribute("viewBox", `0 0 ${sw} ${sh}`);
+        const cx = sw * 0.5, cy = (sh + 20) * 0.5;
+        const r1 = Math.round(1024 * pxScale * 0.5);
+        const r2 = Math.round(1448 * pxScale * 0.5);
+        rings.innerHTML = `<rect x="${cx - r1}" y="${cy - r1}" width="${r1 * 2}" height="${r1 * 2}" rx="3" fill="none" stroke="rgba(168,85,247,0.16)" stroke-dasharray="3 3"/>`
+            + `<rect x="${cx - r2}" y="${cy - r2}" width="${r2 * 2}" height="${r2 * 2}" rx="3" fill="none" stroke="rgba(168,85,247,0.10)" stroke-dasharray="3 3"/>`;
 
         if (mode === "megapixels") {
             const mp = numW(node, "megapixels", 1.0);
-            metaMain.textContent = `${mp.toFixed(2)} MP target`;
-            metaSub.textContent = lastExec ? `Last: ${lastExec.in_w}×${lastExec.in_h} → ${lastExec.out_w}×${lastExec.out_h}` : `Snap ÷${d}`;
+            dimsEl.textContent = `${mp.toFixed(2)} MP target`;
+            metaEl.textContent = lastExec ? `${lastExec.in_w}×${lastExec.in_h} → ${lastExec.out_w}×${lastExec.out_h}` : `÷${d}`;
         } else if (mode === "scale_by") {
             const sc = numW(node, "scale_by", 1.0);
-            metaMain.textContent = `${sc.toFixed(2)}× scale`;
-            metaSub.textContent = lastExec ? `Last: ${lastExec.in_w}×${lastExec.in_h} → ${lastExec.out_w}×${lastExec.out_h}` : `Snap ÷${d}`;
+            dimsEl.textContent = `${sc.toFixed(2)}× scale`;
+            metaEl.textContent = lastExec ? `${lastExec.in_w}×${lastExec.in_h} → ${lastExec.out_w}×${lastExec.out_h}` : `÷${d}`;
         } else {
-            metaMain.textContent = `${w} × ${h}`;
+            dimsEl.textContent = `${w} × ${h}`;
             const mp = ((w * h) / 1e6).toFixed(2);
-            const gridOk = (w % d === 0 && h % d === 0) ? `÷${d} ✓` : `snaps ÷${d}`;
-            metaSub.textContent = `${mp} MP · ${formatRatio(w, h)} · ${gridOk}`;
+            const gridOk = (w % d === 0 && h % d === 0) ? `÷${d} ✓` : `→ ÷${d}`;
+            metaEl.textContent = `${mp} MP · ${formatRatio(w, h)} · ${gridOk}`;
         }
     };
 
-    root.append(modeSeg, box, presRow, aspRow, divSeg);
+    root.append(modeSeg, stage, dimRow, presRow, aspRow, filtRow, divRow);
     const domW = node.addDOMWidget("c2c_resize_studio", "c2c_resize_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    pinCompactWidget(node, domW, root, 310, 188);
-    node.__c2cImageSuiteSync = render;
+    const pinned = pinCompactWidget(node, domW, root, 336, 360);
+    const ro = new ResizeObserver(render);
+    ro.observe(stage);
+    const origRem = node.onRemoved;
+    node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
+    node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); render(); pinned.measure(); };
 
-    for (const k of ["mode", "width", "height", "megapixels", "scale_by", "divisible_by"]) {
+    for (const k of ["mode", "width", "height", "megapixels", "scale_by", "interpolation", "divisible_by", "clamp"]) {
         watchW(node, k, render);
     }
     const origExec = node.onExecuted;
@@ -1650,7 +1827,13 @@ function attachSaveImageStudio(node) {
     node.__c2cSaveStudio = true;
     ensureSuiteStyles();
 
-    const root = mkEl("div", "c2c-is");
+    // Hide all raw widgets — ONE cohesive Obsidian Save Studio card (beats AusBoss SaveImage!)
+    for (const k of ["filename_prefix", "format", "quality", "subfolder", "embed_metadata", "save_alpha", "clamp_sdr", "overwrite"]) {
+        hideRawWidget(getW(node, k));
+    }
+    hideRedundantSectionBar(node);
+
+    const root = mkEl("div", "c2c-is c2c-is--card");
     stopCanvasLeak(root);
 
     // Folder row + Browse popup
@@ -1671,7 +1854,7 @@ function attachSaveImageStudio(node) {
     nameRow.append(nameInp, copyBtn);
 
     const tokenRow = mkEl("div", "c2c-is__chips");
-    for (const [lbl, suffix] of [["+Date", `_${new Date().toISOString().slice(0, 10)}`], ["+VFX", "_vfx"], ["+EXR", "_plate"], ["+Final", "_final"]]) {
+    for (const [lbl, suffix] of [["+Date", `_${new Date().toISOString().slice(0, 10)}`], ["+VFX", "_vfx"], ["+Plate", "_plate"], ["+Final", "_final"]]) {
         const ch = mkEl("button", "c2c-is__chip", lbl);
         ch.type = "button";
         ch.onclick = () => {
@@ -1702,6 +1885,19 @@ function attachSaveImageStudio(node) {
         fmtBtns.set(val, b);
     }
 
+    // Contextual Quality slider (shown ONLY for lossy formats: JPEG / WebP lossy / JXL)
+    const qualRow = mkEl("div", "c2c-is__rot");
+    const qualLbl = mkEl("span", "c2c-is__cap", "Quality");
+    const qualSlider = document.createElement("input");
+    qualSlider.type = "range"; qualSlider.min = "1"; qualSlider.max = "100"; qualSlider.step = "1";
+    const qualVal = mkEl("span", "c2c-is__hud-badge", "95%");
+    qualSlider.addEventListener("input", () => {
+        const v = Math.max(1, Math.min(100, Math.round(Number(qualSlider.value) || 95)));
+        setW(node, "quality", v);
+        qualVal.textContent = `${v}%`;
+    });
+    qualRow.append(qualLbl, qualSlider, qualVal);
+
     // Quick Boolean Toggle Chips
     const togRow = mkEl("div", "c2c-is__chips");
     const togDefs = [
@@ -1729,14 +1925,19 @@ function attachSaveImageStudio(node) {
     hud.hidden = true;
 
     let savedInfo = null;
+    const LOSSY_FMTS = new Set(["JPEG", "WebP (lossy)", "JPEG XL (.jxl)"]);
     const sync = () => {
         const sub = String(getW(node, "subfolder")?.value || "").trim();
         const pref = String(getW(node, "filename_prefix")?.value || "C2C_img").trim();
         const fmt = String(getW(node, "format")?.value || "PNG (16-bit)");
+        const qual = Math.round(numW(node, "quality", 95));
         if (document.activeElement !== folderInp) folderInp.value = sub;
         if (document.activeElement !== nameInp) nameInp.value = pref;
         for (const [v, b] of fmtBtns) b.classList.toggle("is-on", v === fmt);
         for (const [k, b] of togBtns) b.classList.toggle("is-on", Boolean(getW(node, k)?.value));
+        qualRow.style.display = LOSSY_FMTS.has(fmt) ? "flex" : "none";
+        qualSlider.value = String(qual);
+        qualVal.textContent = `${qual}%`;
 
         term.classList.toggle("is-saved", Boolean(savedInfo?.file_path));
         if (savedInfo?.file_path) {
@@ -1777,14 +1978,19 @@ function attachSaveImageStudio(node) {
         } catch (_e) { /* ignore */ }
     };
 
-    root.append(folderRow, nameRow, tokenRow, term, fmtGrid, togRow, thumb, hud);
+    root.append(
+        mkEl("div", "c2c-is__cap", "Folder"), folderRow,
+        mkEl("div", "c2c-is__cap", "Filename"), nameRow, tokenRow,
+        mkEl("div", "c2c-is__cap", "Path preview"), term,
+        mkEl("div", "c2c-is__cap", "Format"), fmtGrid, qualRow, togRow, thumb, hud,
+    );
     const domW = node.addDOMWidget("c2c_save_image_studio", "c2c_save_image_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    const pinned = pinCompactWidget(node, domW, root, 330, 215);
-    node.__c2cImageSuiteSync = () => { sync(); pinned.measure(); };
+    const pinned = pinCompactWidget(node, domW, root, 340, 290);
+    node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
-    for (const k of ["subfolder", "filename_prefix", "format", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"]) {
+    for (const k of ["subfolder", "filename_prefix", "format", "quality", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"]) {
         watchW(node, k, sync);
     }
     const origExec = node.onExecuted;
@@ -2205,7 +2411,7 @@ function attachMaskByNameStudio(node) {
         serialize: false, hideOnZoom: false,
     });
     const pinned = pinCompactWidget(node, domW, root, 300, 84);
-    node.__c2cImageSuiteSync = () => { sync(); pinned.measure(); };
+    node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
     watchW(node, "prompt", sync);
     const origExec = node.onExecuted;
