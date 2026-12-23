@@ -150,34 +150,38 @@ function mountDeck(node, id, root, minW, height) {
     // AusBoss pinVuePanelHeight: Nodes 2.0 NEVER flex-stretches compact decks into empty black voids!
     w.computeLayoutSize = undefined;
 
+    let fittedOnce = false;
+    const isVue = () => Boolean(window.LiteGraph?.vueNodesMode || app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled"));
     const ensureSize = () => {
         if (app.configuringGraph || !node?.size) return;
-        const need = node.computeSize?.();
+        if ((app?.canvas?.ds?.scale ?? 1) < 0.5) return;
         const wantW = Math.max(minW, Number(node.size[0]) || 0);
+        if (node.size[0] < wantW - 1) node.size[0] = wantW;
+        if (isVue()) return; // In Nodes 2.0, card/Vue already sizes height cleanly without fighting setSize!
+        const need = node.computeSize?.();
         const wantH = Math.max(Number(need?.[1]) || 0, 120);
-        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 20) {
+        if (Math.abs((node.size[1] || 0) - wantH) > 16) {
             node.setSize?.([wantW, wantH]);
         }
     };
     const measure = () => {
+        if (app.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;
+        if (!root.isConnected || root.offsetParent === null || root.offsetWidth < 120) return;
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 14) {
-            const next = sh + 14;
-            if (Math.abs(next - measuredH) >= 2) {
-                measuredH = next;
+            const next = sh + 12;
+            const changed = Math.abs(next - measuredH) >= 4;
+            if (changed) measuredH = next;
+            if (changed || !fittedOnce) {
+                fittedOnce = true;
                 ensureSize();
                 node.setDirtyCanvas?.(true, true);
             }
         }
     };
-    if (typeof ResizeObserver === "function") {
-        const ro = new ResizeObserver(measure);
-        ro.observe(root);
-        const origRem = node.onRemoved;
-        node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
-    }
-    requestAnimationFrame(() => { measure(); ensureSize(); });
-    setTimeout(() => { measure(); ensureSize(); }, 140);
+    // Size ONCE on initial mount — NO permanent ResizeObserver mutating node.size on canvas pan/zoom!
+    requestAnimationFrame(measure);
+    setTimeout(() => { if (!fittedOnce) measure(); }, 180);
     return w;
 }
 
