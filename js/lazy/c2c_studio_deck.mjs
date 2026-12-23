@@ -26,60 +26,61 @@ let __c2cLazyExtDef = null;
 import { app } from "../../../scripts/app.js";
 import { ensureStyles } from "../c2c_ui/theme.js";
 
-const STYLE_ID = "c2c-studio-deck-v2";
+const STYLE_ID = "c2c-studio-deck-v3";
 
 function ensureDeckStyles() {
     ensureStyles();
+    document.getElementById("c2c-studio-deck-v2")?.remove();
     if (document.getElementById(STYLE_ID)) return;
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-dk{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:5px 7px;
-  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#06050c) 58%,transparent);
-  border:1px solid color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#9b5cff)) 14%,transparent);
-  color:#ece7f8;font:11.5px/1.3 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
+.c2c-dk{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:6px 7px;
+  border-radius:7px;background:#110e14;
+  border:1px solid color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#e11d48)) 20%,rgba(255,255,255,.05));
+  color:#f3eef0;font:11.5px/1.3 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
 .c2c-dk *{box-sizing:border-box}
-.c2c-dk__cap{font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
-  color:#8478a8;padding:0 1px}
-.c2c-dk__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.c2c-dk__cap{flex:0 0 auto;font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
+  color:#988f9c;padding:1px 1px 0}
+.c2c-dk__row{flex:0 0 auto;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .c2c-dk__row--nowrap{flex-wrap:nowrap}
-.c2c-dk__seg{display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:5px;
-  background:rgba(16,12,28,.9);border:1px solid transparent;flex:1 1 auto;min-width:0}
-.c2c-dk__seg button{flex:1 1 auto;min-width:44px;height:21px;padding:0 6px;border:none;border-radius:3px;
-  background:transparent;color:#9d92bf;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+.c2c-dk__seg{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:5px;
+  background:#1c171e;border:1px solid rgba(255,255,255,.04);min-width:0}
+.c2c-dk__seg button{flex:1 1 auto;min-width:44px;height:22px;padding:0 6px;border:none;border-radius:3px;
+  background:transparent;color:#aea5b3;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   white-space:nowrap;transition:background .12s,color .12s}
-.c2c-dk__seg button:hover{color:#fff;background:rgba(155,92,255,.16)}
-.c2c-dk__seg button.is-on{background:#9b5cff;color:#080510;font-weight:700}
-.c2c-dk__chips{display:flex;flex-wrap:wrap;gap:4px}
-.c2c-dk__chip{height:21px;padding:0 8px;border-radius:5px;border:1px solid transparent;
-  background:rgba(22,17,38,.88);color:#b8add6;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
+.c2c-dk__seg button:hover{color:#fff;background:rgba(225,29,72,.2)}
+.c2c-dk__seg button.is-on{background:#e11d48;color:#ffffff;font-weight:700}
+.c2c-dk__chips{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px}
+.c2c-dk__chip{height:22px;padding:0 8px;border-radius:5px;border:1px solid rgba(255,255,255,.05);
+  background:#1c171e;color:#c9c0cc;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
   cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:border-color .12s,background .12s,color .12s;white-space:nowrap}
-.c2c-dk__chip:hover{border-color:rgba(155,92,255,.55);color:#fff;background:rgba(36,26,64,.95)}
-.c2c-dk__chip.is-on{border-color:rgba(168,85,247,.72);background:rgba(155,92,255,.26);color:#f5eeff}
-.c2c-dk__chip--danger{border-color:rgba(255,42,85,.35);background:rgba(255,42,85,.1);color:#ff7894}
-.c2c-dk__chip--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.24);color:#fff}
-.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid transparent;background:rgba(24,18,42,.9);
-  color:#d9d0f5;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;white-space:nowrap;transition:all .12s}
-.c2c-dk__btn:hover{border-color:rgba(155,92,255,.6);background:rgba(38,27,68,.95);color:#fff}
-.c2c-dk__btn--pri{border-color:rgba(155,92,255,.45);background:rgba(155,92,255,.22);color:#f5eeff}
-.c2c-dk__inp{flex:1 1 auto;min-width:0;height:23px;padding:0 7px;border-radius:5px;border:1px solid transparent;
-  background:rgba(16,12,28,.94);color:#ece7f8;font:11px/1 var(--cu-font-mono,monospace);outline:none;transition:border-color .12s}
-.c2c-dk__inp:focus{border-color:#9b5cff}
-.c2c-dk__canvas{width:100%;height:118px;display:block;border-radius:6px;border:1px solid rgba(155,92,255,.22);
-  background:#07060c;touch-action:none}
-.c2c-dk__hud{display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px/1.2 var(--cu-font-mono,monospace);color:#b8aed6}
-.c2c-dk__badge{padding:1px 6px;border-radius:4px;background:rgba(24,18,42,.88);border:1px solid rgba(155,92,255,.16);color:#d6ccf2}
-.c2c-dk__badge--v{border-color:rgba(168,85,247,.52);background:rgba(168,85,247,.18);color:#e9d5ff}
+.c2c-dk__chip:hover{border-color:rgba(225,29,72,.6);color:#fff;background:#271e26}
+.c2c-dk__chip.is-on{border-color:rgba(255,42,75,.75);background:rgba(225,29,72,.28);color:#fff}
+.c2c-dk__chip--danger{border-color:rgba(255,42,75,.42);background:rgba(255,42,75,.12);color:#ff8ea3}
+.c2c-dk__chip--danger:hover{border-color:#ff2a4b;background:rgba(255,42,75,.28);color:#fff}
+.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid rgba(255,255,255,.06);background:#1f1921;
+  color:#e8dfe3;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;white-space:nowrap;transition:all .12s}
+.c2c-dk__btn:hover{border-color:rgba(225,29,72,.62);background:#2b2029;color:#fff}
+.c2c-dk__btn--pri{border-color:rgba(225,29,72,.52);background:rgba(225,29,72,.24);color:#fff}
+.c2c-dk__inp{flex:1 1 auto;min-width:0;height:23px;padding:0 7px;border-radius:5px;border:1px solid rgba(255,255,255,.05);
+  background:#19141c;color:#f3eef0;font:11px/1 var(--cu-font-mono,monospace);outline:none;transition:border-color .12s}
+.c2c-dk__inp:focus{border-color:#e11d48}
+.c2c-dk__canvas{flex:0 0 auto;width:100%;height:118px;display:block;border-radius:6px;border:1px solid rgba(225,29,72,.25);
+  background:#09070b;touch-action:none}
+.c2c-dk__hud{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px/1.2 var(--cu-font-mono,monospace);color:#c2b8c6}
+.c2c-dk__badge{padding:1px 6px;border-radius:4px;background:#1e1821;border:1px solid rgba(255,255,255,.07);color:#dfd6dc}
+.c2c-dk__badge--v{border-color:rgba(225,29,72,.55);background:rgba(225,29,72,.2);color:#ffd6df}
 .c2c-dk__list{display:flex;flex-direction:column;gap:3px;max-height:140px;overflow-y:auto;padding-right:2px}
 .c2c-dk__item{display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:5px;
-  border:1px solid transparent;background:rgba(18,14,32,.88);cursor:pointer;transition:border-color .12s,background .12s}
-.c2c-dk__item:hover{border-color:rgba(155,92,255,.45);background:rgba(30,22,54,.95)}
-.c2c-dk__item.is-on{border-color:rgba(168,85,247,.7);background:rgba(155,92,255,.22)}
-.c2c-dk__item-idx{font:700 9.5px/1 var(--cu-font-mono,monospace);color:#9b5cff;flex:none;min-width:18px}
+  border:1px solid transparent;background:#1a151d;cursor:pointer;transition:border-color .12s,background .12s}
+.c2c-dk__item:hover{border-color:rgba(225,29,72,.48);background:#261d26}
+.c2c-dk__item.is-on{border-color:rgba(255,42,75,.72);background:rgba(225,29,72,.24)}
+.c2c-dk__item-idx{font:700 9.5px/1 var(--cu-font-mono,monospace);color:#ff4d6a;flex:none;min-width:18px}
 .c2c-dk__item-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font:10.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:#e4dcf8}
-.c2c-dk__item-del{border:none;background:transparent;color:#7d6ea3;cursor:pointer;padding:0 3px;font-size:11px}
-.c2c-dk__item-del:hover{color:#ff2a55}
+  font:10.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:#f0e9ec}
+.c2c-dk__item-del{border:none;background:transparent;color:#8e8291;cursor:pointer;padding:0 3px;font-size:11px}
+.c2c-dk__item-del:hover{color:#ff2a4b}
 `;
     document.head.appendChild(s);
 }
@@ -149,15 +150,22 @@ function mountDeck(node, id, root, minW, height) {
     // AusBoss pinVuePanelHeight: Nodes 2.0 NEVER flex-stretches compact decks into empty black voids!
     w.computeLayoutSize = undefined;
 
-    if (!app.configuringGraph && node.size && minW > 0 && node.size[0] < minW) {
-        node.setSize?.([Math.max(minW, node.size[0] || 0), node.size[1] || 0]);
-    }
+    const ensureSize = () => {
+        if (app.configuringGraph || !node?.size) return;
+        const need = node.computeSize?.();
+        const wantW = Math.max(minW, Number(node.size[0]) || 0);
+        const wantH = Math.max(Number(need?.[1]) || 0, 120);
+        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 20) {
+            node.setSize?.([wantW, wantH]);
+        }
+    };
     const measure = () => {
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 14) {
-            const next = sh + 16;
+            const next = sh + 14;
             if (Math.abs(next - measuredH) >= 2) {
                 measuredH = next;
+                ensureSize();
                 node.setDirtyCanvas?.(true, true);
             }
         }
@@ -168,7 +176,8 @@ function mountDeck(node, id, root, minW, height) {
         const origRem = node.onRemoved;
         node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
     }
-    requestAnimationFrame(measure);
+    requestAnimationFrame(() => { measure(); ensureSize(); });
+    setTimeout(() => { measure(); ensureSize(); }, 140);
     return w;
 }
 
@@ -301,10 +310,10 @@ function attachOpticalLensStudio(node) {
         };
 
         if (Math.abs(ca) > 0.05) {
-            drawGrid("rgba(255,42,85,0.45)", ca * 0.015, 1);
+            drawGrid("rgba(255,42,75,0.48)", ca * 0.015, 1);
             drawGrid("rgba(56,217,245,0.45)", -ca * 0.015, 1);
         }
-        drawGrid("rgba(168,85,247,0.85)", 0, 1.2);
+        drawGrid("rgba(225,29,72,0.88)", 0, 1.2);
 
         hud.textContent = "";
         const kind = k1 > 0.02 ? "Pincushion" : k1 < -0.02 ? "Barrel" : "Rectilinear";
@@ -374,14 +383,14 @@ function attachOpticalDefocusStudio(node) {
         const br = Math.max(6, Math.min(34, rad * 0.9 + 6));
         const rx = br / Math.sqrt(sq), ry = br * Math.sqrt(sq);
         const g = ctx.createRadialGradient(bx, by, 1, bx, by, Math.max(rx, ry) * (1.2 + bloom * 0.5));
-        g.addColorStop(0, `rgba(216,180,254,${0.32 + bloom * 0.28})`);
-        g.addColorStop(0.75, "rgba(155,92,255,0.45)");
-        g.addColorStop(1, "rgba(155,92,255,0)");
+        g.addColorStop(0, `rgba(253,164,175,${0.34 + bloom * 0.28})`);
+        g.addColorStop(0.75, "rgba(225,29,72,0.48)");
+        g.addColorStop(1, "rgba(225,29,72,0)");
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.ellipse(bx, by, rx * 1.4, ry * 1.4, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = "#d8b4fe";
+        ctx.strokeStyle = "#fda4af";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.ellipse(bx, by, rx, ry, 0, 0, Math.PI * 2);
@@ -393,11 +402,11 @@ function attachOpticalDefocusStudio(node) {
         // Sharp focus zone highlight
         const z0 = gx0 + Math.max(0, fd - dof * 0.5) * gw;
         const z1 = gx0 + Math.min(1, fd + dof * 0.5) * gw;
-        ctx.fillStyle = "rgba(155,92,255,0.18)";
+        ctx.fillStyle = "rgba(225,29,72,0.20)";
         ctx.fillRect(z0, gy0, Math.max(2, z1 - z0), gh);
 
         // CoC blur curve
-        ctx.strokeStyle = "#c084fc";
+        ctx.strokeStyle = "#fb7185";
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         for (let i = 0; i <= 40; i++) {
@@ -520,14 +529,14 @@ function attachFaceCropStudio(node) {
         const fx = (W - fw) * 0.5, fy = (H - fh) * 0.5;
 
         // Crop frame
-        ctx.fillStyle = "#100c1e";
+        ctx.fillStyle = "#141016";
         ctx.fillRect(fx, fy, fw, fh);
-        ctx.strokeStyle = "#9b5cff";
+        ctx.strokeStyle = "#e11d48";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(fx + 0.5, fy + 0.5, fw - 1, fh - 1);
 
         // Rule of thirds
-        ctx.strokeStyle = "rgba(168,85,247,0.22)";
+        ctx.strokeStyle = "rgba(225,29,72,0.24)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (const f of [1 / 3, 2 / 3]) {
@@ -541,8 +550,8 @@ function attachFaceCropStudio(node) {
         const faceW = faceH * 0.74;
         const cx = fx + fw * (0.5 - hOff * 0.5);
         const cy = fy + fh * (0.5 + vOff * 0.5);
-        ctx.fillStyle = "rgba(168,85,247,0.22)";
-        ctx.strokeStyle = "#e9d5ff";
+        ctx.fillStyle = "rgba(225,29,72,0.22)";
+        ctx.strokeStyle = "#fda4af";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.ellipse(cx, cy, faceW * 0.5, faceH * 0.5, 0, 0, Math.PI * 2);

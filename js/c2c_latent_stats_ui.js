@@ -20,18 +20,18 @@ function ensureStyles() {
     s.id = STYLE_ID;
     s.textContent = `
 .c2c-lsn{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:7px;box-sizing:border-box;
-  background:#0c0a16;border:1px solid rgba(155,92,255,.22);color:#e9e3fa;
+  background:#110e14;border:1px solid rgba(225,29,72,.26);color:#f3eef0;
   font:500 10.5px/1.35 var(--cu-font-ui,system-ui,sans-serif);width:100%}
 .c2c-lsn__row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.c2c-lsn__hdr{font:700 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.06em;text-transform:uppercase;color:#c9b4ff}
+.c2c-lsn__hdr{font:700 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.06em;text-transform:uppercase;color:#fda4af}
 .c2c-lsn__pill{padding:2px 6px;border-radius:4px;font:700 9.5px/1.1 var(--cu-font-mono,ui-monospace,monospace);
-  background:#1b1530;color:#dfd4ff}
+  background:#221b24;color:#efe6ea}
 .c2c-lsn__pill--exp{background:rgba(245,194,107,.16);color:#ffd98a;border:1px solid rgba(245,194,107,.55)}
 .c2c-lsn__pill--ok{background:rgba(110,201,155,.16);color:#9ef0c2}
-.c2c-lsn__pill--ref{background:rgba(155,92,255,.24);color:#f3e8ff}
-.c2c-lsn__bar{height:6px;border-radius:3px;background:#19142b;overflow:hidden;width:100%}
-.c2c-lsn__fill{height:100%;width:0%;background:#a855f7;transition:width .15s ease}
-.c2c-lsn__meta{font:500 10px/1.3 var(--cu-font-mono,ui-monospace,monospace);color:#a89ec8}
+.c2c-lsn__pill--ref{background:rgba(225,29,72,.26);color:#ffe4e9}
+.c2c-lsn__bar{height:6px;border-radius:3px;background:#1e1821;overflow:hidden;width:100%}
+.c2c-lsn__fill{height:100%;width:0%;background:#e11d48;transition:width .15s ease}
+.c2c-lsn__meta{font:500 10px/1.3 var(--cu-font-mono,ui-monospace,monospace);color:#b2a8b6}
 `;
     document.head.appendChild(s);
 }
@@ -82,8 +82,8 @@ function attach(node) {
         const refIn = (node.inputs || []).find((i) => i && i.name === "reference");
         if (refIn) {
             refIn.label = isRef ? "reference (active)" : (refIn.link != null ? "reference (unused in early_frames)" : "reference (reference_latent only)");
-            refIn.color_off = isRef ? "#9b5cff" : "#2b2540";
-            refIn.color_on = "#c084fc";
+            refIn.color_off = isRef ? "#e11d48" : "#2f252d";
+            refIn.color_on = "#ff4d6a";
         }
         const rfW = getW(node, "ref_frames");
         if (rfW) {
