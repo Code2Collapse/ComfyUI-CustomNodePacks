@@ -26,12 +26,14 @@ let __c2cLazyExtDef = null;
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { ensureStyles } from "../c2c_ui/theme.js";
+import { openLoadImageMaskStudio } from "./c2c_load_mask_studio.mjs";
 
-const STYLE_ID = "c2c-image-suite-v4";
+const STYLE_ID = "c2c-image-suite-v5";
 
 function ensureSuiteStyles() {
     ensureStyles();
     document.getElementById("c2c-image-suite-v3")?.remove();
+    document.getElementById("c2c-image-suite-v4")?.remove();
     if (document.getElementById(STYLE_ID)) return;
     const s = document.createElement("style");
     s.id = STYLE_ID;
@@ -94,6 +96,10 @@ function ensureSuiteStyles() {
 .c2c-is__pill:hover{border-color:rgba(168,85,247,.82);background:rgba(28,20,52,.94);color:#fff}
 .c2c-is__pill--pri{border-color:rgba(155,92,255,.55);background:rgba(155,92,255,.22);color:#f5eeff}
 .c2c-is__pill--pri:hover{background:#9b5cff;color:#080510;border-color:#a855f7}
+.c2c-is__pill--studio{border-color:rgba(216,180,254,.55);background:linear-gradient(135deg,rgba(147,51,234,.92),rgba(109,40,217,.92));color:#fff;box-shadow:0 0 12px rgba(168,85,247,.38)}
+.c2c-is__pill--studio:hover{background:linear-gradient(135deg,#a855f7,#7c3aed);border-color:#e9d5ff;color:#fff}
+.c2c-is__pill--mask{border-color:rgba(192,132,252,.55);background:rgba(168,85,247,.26);color:#f3e8ff}
+.c2c-is__pill--mask.is-off{border-color:rgba(255,255,255,.14);background:rgba(13,10,24,.78);color:#8d81b0}
 .c2c-is__pill--danger:hover{border-color:#ff2a55;background:rgba(255,42,85,.24);color:#ff9ab0}
 .c2c-is__pill--seg{padding:2px;gap:2px;height:25px;border-radius:7px}
 .c2c-is__pill--seg button{height:19px;padding:0 7px;border:0;border-radius:5px;background:transparent;
@@ -617,6 +623,8 @@ function createTransformStudio(node, opts) {
         }
         if (bitmap) {
             ctx.drawImage(bitmap, imgX, imgY, imgW, imgH);
+            const maskOv = opts.getMaskOverlay?.();
+            if (maskOv) ctx.drawImage(maskOv, imgX, imgY, imgW, imgH);
         } else {
             ctx.fillStyle = "#100d19";
             ctx.fillRect(imgX, imgY, imgW, imgH);
@@ -727,7 +735,9 @@ function createTransformStudio(node, opts) {
             const mp = ((st.outW * st.outH) / 1e6).toFixed(2);
             const parts = [st.mode === "none" ? `${srcW} × ${srcH}` : `${st.outW} × ${st.outH}`, `${mp} MP`];
             if (meta?.bit_depth) parts.push(`${meta.bit_depth}b`);
-            if (meta?.has_alpha) parts.push("α");
+            const mCov = opts.getMaskCoverage?.();
+            if (Number.isFinite(mCov) && mCov > 0.01) parts.push(`Mask ${mCov.toFixed(1)}%`);
+            else if (meta?.has_alpha) parts.push("α");
             const txt = parts.join(" · ");
             ctx.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
             const tw = ctx.measureText(txt).width + 14;
@@ -1158,15 +1168,20 @@ function attachLoadImageStudio(node) {
 
     let lastMeta = null;
     let currentPreviewUrl = "";
+    let maskOverlayCanvas = null;
+    let maskCoverage = 0;
+    let showMaskTint = true;
 
     const studio = createTransformStudio(node, {
         hasModeWidget: true,
         isLoader: true,
         emptyText: "Drop, Paste (Ctrl+V), or Upload an image",
         getMeta: () => lastMeta,
+        getMaskOverlay: () => (showMaskTint ? maskOverlayCanvas : null),
+        getMaskCoverage: () => maskCoverage,
     });
 
-    // Floating glass corner overlays inside the stage (AusBoss-grade clean visual hierarchy + Pixaroma Gallery!)
+    // Floating glass corner overlays inside the stage (AusBoss + Pixaroma + Full-Window C2C Mask Studio!)
     const tlBar = mkEl("div", "c2c-is__stage-tl");
     const trBar = mkEl("div", "c2c-is__stage-tr");
     const blBar = mkEl("div", "c2c-is__stage-bl");
@@ -1178,10 +1193,22 @@ function attachLoadImageStudio(node) {
     const pasteBtn = mkEl("button", "c2c-is__pill", "Paste");
     pasteBtn.type = "button";
     pasteBtn.title = "Paste image from clipboard (or focus stage & press Ctrl+V)";
+    const maskStudioBtn = mkEl("button", "c2c-is__pill c2c-is__pill--studio", "✎ Mask Studio");
+    maskStudioBtn.type = "button";
+    maskStudioBtn.title = "Open Full-Window VFX Mask Studio (Brush, SAM AI, Bezier Pen, Wand, Layers, Feather, Refine)";
+    maskStudioBtn.hidden = true;
     const clearBtn = mkEl("button", "c2c-is__pill c2c-is__pill--danger", "Clear");
     clearBtn.type = "button";
     clearBtn.title = "Clear selected image";
     clearBtn.hidden = true;
+    const maskToggleBtn = mkEl("button", "c2c-is__pill c2c-is__pill--mask", "Mask");
+    maskToggleBtn.type = "button";
+    maskToggleBtn.title = "Toggle live mask overlay tint on preview";
+    maskToggleBtn.hidden = true;
+    const clearMaskBtn = mkEl("button", "c2c-is__pill c2c-is__pill--danger", "× Mask");
+    clearMaskBtn.type = "button";
+    clearMaskBtn.title = "Remove painted mask and restore original unmasked image";
+    clearMaskBtn.hidden = true;
     const resetBtn = mkEl("button", "c2c-is__pill", "Reset");
     resetBtn.type = "button";
     resetBtn.title = "Reset crop, rotation, and outpaint padding";
@@ -1194,10 +1221,16 @@ function attachLoadImageStudio(node) {
     fileInput.type = "file";
     fileInput.accept = "image/*,.exr,.tif,.tiff,.jxl";
     fileInput.hidden = true;
-    tlBar.append(uploadBtn, galBtn, pasteBtn, clearBtn);
-    trBar.append(resetBtn, zoomBtn);
+    tlBar.append(uploadBtn, galBtn, pasteBtn, maskStudioBtn, clearBtn);
+    trBar.append(maskToggleBtn, clearMaskBtn, resetBtn, zoomBtn);
     blBar.append(modePill);
     studio.stageWrap.append(tlBar, trBar, blBar, fileInput);
+
+    const isMaskedClipspace = (raw) => /(^|[\\/])clipspace[\\/]c2c_mask_/i.test(String(raw || ""));
+    const getInvertAlpha = () => {
+        const w = getW(node, "invert_alpha");
+        return w ? Boolean(w.value) : true;
+    };
 
     const hasTransforms = () => {
         const curMode = String(getW(node, "transform_mode")?.value || "none");
@@ -1215,9 +1248,16 @@ function attachLoadImageStudio(node) {
         rotRow.style.display = showRot ? "" : "none";
         drawer.hidden = !(showCrop || showRot);
         resetBtn.hidden = !hasTransforms();
-        const hasImg = Boolean(String(getW(node, "image")?.value || "").trim());
+        const raw = String(getW(node, "image")?.value || "").trim();
+        const hasImg = Boolean(raw);
         clearBtn.hidden = !hasImg;
+        maskStudioBtn.hidden = !currentPreviewUrl;
         zoomBtn.hidden = !currentPreviewUrl;
+        const hasMask = maskCoverage > 0.01;
+        maskToggleBtn.hidden = !hasMask;
+        maskToggleBtn.textContent = `Mask ${maskCoverage.toFixed(0)}%`;
+        maskToggleBtn.classList.toggle("is-off", !showMaskTint);
+        clearMaskBtn.hidden = !(isMaskedClipspace(raw) && node.properties?._c2cOrigImage);
         const lk = studio.getAspectLock();
         for (const [r, btn] of aspBtns) btn.classList.toggle("is-on", r === lk);
         const rv = numW(node, "rotate_deg", 0);
@@ -1225,13 +1265,81 @@ function attachLoadImageStudio(node) {
         rotVal.textContent = `${rv > 0 ? "+" : ""}${rv.toFixed(1)}°`;
     };
 
+    /** Build an opaque RGB stage image + crisp violet tint/contour mask overlay from any loaded RGBA image. */
+    const buildStagePreviewAndMask = (im, origIm) => {
+        const w = im.naturalWidth || 1, h = im.naturalHeight || 1;
+        const maxSide = 1024;
+        const sc = Math.min(1, maxSide / Math.max(w, h));
+        const pw = Math.max(1, Math.round(w * sc));
+        const ph = Math.max(1, Math.round(h * sc));
+        const c = document.createElement("canvas");
+        c.width = pw; c.height = ph;
+        const cx = c.getContext("2d", { willReadFrequently: true });
+        cx.drawImage(im, 0, 0, pw, ph);
+        const id = cx.getImageData(0, 0, pw, ph);
+        const d = id.data;
+        let hasAlpha = false;
+        for (let i = 3; i < d.length; i += 4) { if (d[i] < 255) { hasAlpha = true; break; } }
+        if (!hasAlpha) {
+            return { stageImg: im, overlay: null, coverage: 0 };
+        }
+        const inv = getInvertAlpha();
+        const mBuf = new Uint8Array(pw * ph);
+        let sum = 0;
+        for (let p = 0, n = pw * ph; p < n; p++) {
+            const a = d[p * 4 + 3];
+            const m = inv ? (255 - a) : a;
+            mBuf[p] = m;
+            sum += m;
+        }
+        const coverage = (sum / (pw * ph * 255)) * 100;
+        if (coverage < 0.01) {
+            return { stageImg: origIm || im, overlay: null, coverage: 0 };
+        }
+        // Build translucent violet mask + crisp 1px bright edge contour
+        const ov = document.createElement("canvas");
+        ov.width = pw; ov.height = ph;
+        const ovx = ov.getContext("2d");
+        const oid = ovx.createImageData(pw, ph);
+        const od = oid.data;
+        for (let y = 0; y < ph; y++) {
+            const row = y * pw;
+            for (let x = 0; x < pw; x++) {
+                const p = row + x;
+                const mv = mBuf[p];
+                if (mv === 0) continue;
+                const i4 = p * 4;
+                const edge = mv >= 128 && x > 0 && y > 0 && x + 1 < pw && y + 1 < ph &&
+                    (mBuf[p - 1] < 128 || mBuf[p + 1] < 128 || mBuf[p - pw] < 128 || mBuf[p + pw] < 128);
+                if (edge) {
+                    od[i4] = 233; od[i4 + 1] = 213; od[i4 + 2] = 255; od[i4 + 3] = 235;
+                } else {
+                    od[i4] = 168; od[i4 + 1] = 85; od[i4 + 2] = 247; od[i4 + 3] = Math.round(mv * 0.46);
+                }
+            }
+        }
+        ovx.putImageData(oid, 0, 0);
+        // Prefer opaque original image as base so masked areas show crisp violet tint instead of black/checker holes
+        if (origIm) return { stageImg: origIm, overlay: ov, coverage };
+        // Flatten straight RGB to opaque so straight-alpha pixels stay visible under tint
+        for (let i = 3; i < d.length; i += 4) d[i] = 255;
+        cx.putImageData(id, 0, 0);
+        return { stageImg: c, overlay: ov, coverage };
+    };
+
     let loadSerial = 0;
     const loadPreviewFromWidget = () => {
         const raw = String(getW(node, "image")?.value || "").trim();
         const serial = ++loadSerial;
+        if (raw && !isMaskedClipspace(raw)) {
+            node.properties = node.properties || {};
+            node.properties._c2cOrigImage = raw;
+        }
         const ref = parseImageRef(raw);
         if (!ref) {
             currentPreviewUrl = "";
+            maskOverlayCanvas = null;
+            maskCoverage = 0;
             studio.setSource(null, 1024, 1024, false, "Drop, Paste (Ctrl+V), or Upload an image");
             syncControls();
             return;
@@ -1239,17 +1347,61 @@ function attachLoadImageStudio(node) {
         const url = viewUrl(ref);
         currentPreviewUrl = url;
         syncControls();
+        const origRaw = node.properties?._c2cOrigImage || "";
+        const origRef = (origRaw && origRaw !== raw) ? parseImageRef(origRaw) : null;
         const im = new Image();
+        im.crossOrigin = "anonymous";
         im.onload = () => {
             if (serial !== loadSerial) return;
             suppressCoreImagePreview(node, loadPreviewFromWidget);
-            studio.setSource(im, im.naturalWidth, im.naturalHeight, true);
+            const finish = (origIm) => {
+                if (serial !== loadSerial) return;
+                const built = buildStagePreviewAndMask(im, origIm);
+                maskOverlayCanvas = built.overlay;
+                maskCoverage = built.coverage;
+                studio.setSource(built.stageImg, im.naturalWidth, im.naturalHeight, true);
+                syncControls();
+            };
+            if (origRef) {
+                const oim = new Image();
+                oim.crossOrigin = "anonymous";
+                oim.onload = () => finish(oim.naturalWidth === im.naturalWidth && oim.naturalHeight === im.naturalHeight ? oim : null);
+                oim.onerror = () => finish(null);
+                oim.src = viewUrl(origRef);
+            } else {
+                finish(null);
+            }
         };
         im.onerror = () => {
             if (serial !== loadSerial) return;
+            maskOverlayCanvas = null;
+            maskCoverage = 0;
             studio.setSource(null, 1024, 1024, false, `${ref.filename} (EXR/TIFF preview on run)`);
+            syncControls();
         };
         im.src = url;
+    };
+
+    const launchMaskStudio = async () => {
+        const raw = String(getW(node, "image")?.value || "").trim();
+        const ref = parseImageRef(raw);
+        if (!ref) return;
+        const origRaw = node.properties?._c2cOrigImage || "";
+        const origRef = (origRaw && origRaw !== raw) ? parseImageRef(origRaw) : null;
+        try {
+            await openLoadImageMaskStudio({
+                imageUrl: viewUrl(ref),
+                origImageUrl: origRef ? viewUrl(origRef) : "",
+                filename: origRef ? origRef.filename : ref.filename,
+                invertAlpha: getInvertAlpha(),
+                onSaved: async ({ uploadedRef }) => {
+                    showMaskTint = true;
+                    pickFilename(uploadedRef);
+                },
+            });
+        } catch (err) {
+            console.error("[C2C LoadImage Mask Studio]", err);
+        }
     };
 
     suppressCoreImagePreview(node, loadPreviewFromWidget);
@@ -1282,12 +1434,21 @@ function attachLoadImageStudio(node) {
         if (f) handleFileUpload(f);
     };
     galBtn.onclick = () => openInputGallery(galBtn, pickFilename);
+    maskStudioBtn.onclick = launchMaskStudio;
+    maskToggleBtn.onclick = () => { showMaskTint = !showMaskTint; syncControls(); studio.draw(); };
+    clearMaskBtn.onclick = () => {
+        const orig = node.properties?._c2cOrigImage;
+        if (orig) pickFilename(orig);
+    };
     zoomBtn.onclick = () => openLightbox(currentPreviewUrl, String(getW(node, "image")?.value || ""));
     resetBtn.onclick = () => { studio.resetAll(); syncControls(); };
     clearBtn.onclick = () => {
         const imgW = getW(node, "image");
         if (imgW) { imgW.value = ""; imgW.callback?.(""); }
+        if (node.properties) delete node.properties._c2cOrigImage;
         lastMeta = null;
+        maskOverlayCanvas = null;
+        maskCoverage = 0;
         loadPreviewFromWidget();
     };
 
@@ -1325,6 +1486,26 @@ function attachLoadImageStudio(node) {
         const f = item?.getAsFile();
         if (f) { e.preventDefault(); e.stopPropagation(); handleFileUpload(f); }
     });
+    studio.canvas.addEventListener("dblclick", (e) => {
+        if (!currentPreviewUrl) return;
+        e.preventDefault();
+        e.stopPropagation();
+        launchMaskStudio();
+    });
+
+    const origMenu = node.getExtraMenuOptions;
+    node.getExtraMenuOptions = function (canvasInst, options) {
+        origMenu?.apply(this, arguments);
+        if (currentPreviewUrl) {
+            options.unshift(
+                { content: "✎ Open in C2C Mask Studio (Full Window)", callback: () => launchMaskStudio() },
+                ...(isMaskedClipspace(getW(node, "image")?.value) && node.properties?._c2cOrigImage
+                    ? [{ content: "× Clear Painted Mask (Restore Original)", callback: () => pickFilename(node.properties._c2cOrigImage) }]
+                    : []),
+                null,
+            );
+        }
+    };
 
     root.append(studio.stageWrap, drawer);
 
@@ -1332,13 +1513,14 @@ function attachLoadImageStudio(node) {
         serialize: false,
         hideOnZoom: false,
     });
-    fillStageWidget(node, domW, root, { minW: 340, minH: 260 });
+    fillStageWidget(node, domW, root, { minW: 360, minH: 270 });
 
     if (!app.configuringGraph && node.size) {
-        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(390, node.size[1] || 0)]);
+        node.setSize?.([Math.max(380, node.size[0] || 0), Math.max(410, node.size[1] || 0)]);
     }
 
     watchW(node, "image", loadPreviewFromWidget);
+    watchW(node, "invert_alpha", loadPreviewFromWidget);
     for (const k of ["transform_mode", "crop_x", "crop_y", "crop_w", "crop_h", "rotate_deg",
         "pad_left", "pad_right", "pad_top", "pad_bottom", "divisible_by"]) {
         watchW(node, k, () => { syncControls(); studio.draw(); });
