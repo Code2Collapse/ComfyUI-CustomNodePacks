@@ -7,8 +7,8 @@ import { app } from "../../scripts/app.js";
 
 const SETTING = "c2c.canvas.snapLines";
 const SNAP_PX = 8;
-const GUIDE_COLOR = "rgba(155, 92, 255, 0.85)";
-const GUIDE_GLOW = "rgba(155, 92, 255, 0.25)";
+const GUIDE_COLOR = "rgba(225, 29, 72, 0.85)";
+const GUIDE_GLOW = "rgba(225, 29, 72, 0.25)";
 
 let activeGuides = []; // [{ axis: "x"|"y", pos: number, min: number, max: number }]
 

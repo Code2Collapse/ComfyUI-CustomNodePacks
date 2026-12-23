@@ -104,7 +104,7 @@ function mountGroupDashboard(node) {
                 }
             }, true);
             chip.style.borderColor = "#7a4cff";
-            chip.style.background = "rgba(155,92,255,0.16)";
+            chip.style.background = "rgba(225, 29, 72,0.16)";
             scenesRow.append(chip);
         }
 
@@ -324,7 +324,7 @@ function mountDragCrop(node) {
         g.fillRect(0, by, bx, bh);
         g.fillRect(bx + bw, by, cw - (bx + bw), bh);
         // Rule of thirds
-        g.strokeStyle = "rgba(155,92,255,0.32)"; g.lineWidth = 1;
+        g.strokeStyle = "rgba(225, 29, 72,0.32)"; g.lineWidth = 1;
         for (const f of [1 / 3, 2 / 3]) {
             g.beginPath(); g.moveTo(bx + bw * f, by); g.lineTo(bx + bw * f, by + bh); g.stroke();
             g.beginPath(); g.moveTo(bx, by + bh * f); g.lineTo(bx + bw, by + bh * f); g.stroke();

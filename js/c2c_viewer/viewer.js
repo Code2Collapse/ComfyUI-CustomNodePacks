@@ -142,9 +142,9 @@ const CSS = `
 .c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge,#211936); font-size:10.5px; color:var(--cu-ink,#ece9f6); }
 .c2cv-pen-bar[hidden] { display:none; }
 .c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge,#211936); background:var(--cu-well,#0d0917); color:var(--cu-ink,#ece9f6); font-size:10.5px; cursor:pointer; }
-.c2cv-pen-bar button.is-add { background:rgba(168,85,247,0.28); border-color:#a855f7; color:#f3e8ff; }
+.c2cv-pen-bar button.is-add { background:rgba(251, 113, 133,0.28); border-color:#f43f5e; color:#f3e8ff; }
 .c2cv-pen-bar button.is-cut { background:rgba(239,68,68,0.28); border-color:#ef4444; color:#fee2e2; }
-.c2cv-pen-bar button.is-ok { background:rgba(124,58,237,0.45); border-color:#a855f7; color:#ffffff; font-weight:600; }
+.c2cv-pen-bar button.is-ok { background:rgba(225, 29, 72,0.45); border-color:#f43f5e; color:#ffffff; font-weight:600; }
 /* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
 .c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
@@ -642,7 +642,7 @@ export function createViewer(node, opts) {
     const colTolSlider = document.createElement("input");
     colTolSlider.type = "range";
     colTolSlider.min = "2"; colTolSlider.max = "36"; colTolSlider.step = "0.5";
-    colTolSlider.style.cssText = "width:76px; accent-color:#a855f7; cursor:pointer;";
+    colTolSlider.style.cssText = "width:76px; accent-color:#f43f5e; cursor:pointer;";
     const colFloodBtn = document.createElement("button");
     colFloodBtn.type = "button";
     const colChromaBtn = document.createElement("button");
@@ -3357,10 +3357,10 @@ export function createViewer(node, opts) {
             g.roundRect(hx, hy, tw, hh, 5);
             g.fillStyle = "rgba(8,6,16,0.84)";
             g.fill();
-            g.strokeStyle = l.cache_hit ? "rgba(168,85,247,0.85)" : "rgba(155,92,255,0.42)";
+            g.strokeStyle = l.cache_hit ? "rgba(251, 113, 133,0.85)" : "rgba(225, 29, 72,0.42)";
             g.lineWidth = 1;
             g.stroke();
-            g.fillStyle = l.cache_hit ? "#e9d5ff" : "#ece7f8";
+            g.fillStyle = l.cache_hit ? "#ffe4e9" : "#ece7f8";
             g.textBaseline = "middle";
             g.fillText(liveText, hx + 8, hy + hh * 0.5 + 0.5, tw - 16);
             g.restore();

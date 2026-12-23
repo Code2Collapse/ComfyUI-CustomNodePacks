@@ -78,6 +78,18 @@ export const CARDS = {
         }),
     ],
     MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" } }),  // a share of the box, not px
+    LatentMaskOpsC2C: (d) => autoRows(d, {
+        units: {
+            despeckle_px: "px", close_gaps_px: "px", expand_px: "px", feather_px: "px", bead_feather_px: "px",
+            temporal_expand: "f", temporal_smooth: "f",
+        },
+        more: [
+            "black_point", "white_point", "despeckle_px", "fill_holes", "close_gaps_px",
+            "temporal_expand", "temporal_smooth", "edge_low", "edge_high",
+            "min_denoise", "max_denoise", "custom_spatial_stride", "custom_temporal_stride", "bead_feather_px",
+        ],
+        moreLabel: "Advanced Mask, Denoise & Stride",
+    }),
     VFXElementReplacePrepC2C: (d) => autoRows(d, {
         units: { target_size: "px", mask_expand_px: "px", control_mask_dilate_px: "px" },
         more: ["control_mask_dilate_px", "ref_fill_ratio", "control_guide_mode"],

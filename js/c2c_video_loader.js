@@ -517,21 +517,36 @@ function installSettingsUx(node, cfg, ui, scheduleRefresh, fitNode) {
         return true;
     };
 
-    // ── the panel block: details lines, (Nodes 2.0) hint chips, reset all ──
+    // ── the panel block: compact summary chips + collapsible details drawer, (Nodes 2.0) hint chips, reset all ──
     const box = document.createElement("div");
     box.className = "c2c-vloader__summary";
     const lines = document.createElement("div");
     lines.className = "c2c-vloader__summary-lines";
+    lines.hidden = true;
     const chips = document.createElement("div");
     chips.className = "c2c-vloader__summary-chips";
+    let detailsOpen = false;
+    const detailsBtn = document.createElement("button");
+    detailsBtn.type = "button";
+    detailsBtn.className = "c2c-vplayer__btn";
+    detailsBtn.textContent = "Details ▸";
+    detailsBtn.title = "Toggle full probe, decoder, handles and OCIO details";
+    detailsBtn.hidden = true;
+    detailsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        detailsOpen = !detailsOpen;
+        lines.hidden = !detailsOpen;
+        detailsBtn.textContent = detailsOpen ? "Details ▾" : "Details ▸";
+        fitNode();
+    });
     const resetAll = document.createElement("button");
     resetAll.type = "button";
     resetAll.className = "c2c-vplayer__btn c2c-vloader__reset-all";
     resetAll.textContent = "reset all to defaults";
     resetAll.title = "Every setting back to its default; the clip stays";
     resetAll.addEventListener("click", (e) => { e.stopPropagation(); doResetAll(); });
-    chips.appendChild(resetAll);
-    box.append(lines, chips);
+    chips.append(detailsBtn, resetAll);
+    box.append(chips, lines);
     ui.root.insertBefore(box, ui.status?.el ?? null);
     ui.summary = box;
 
@@ -578,6 +593,9 @@ function installSettingsUx(node, cfg, ui, scheduleRefresh, fitNode) {
             d.textContent = t;
             return d;
         }));
+        detailsBtn.hidden = text.length === 0;
+        detailsBtn.textContent = detailsOpen ? `Details (${text.length}) ▾` : `Details (${text.length}) ▸`;
+        lines.hidden = !detailsOpen || text.length === 0;
         // Nodes 2.0: a chip per widget whose own value is not what loads, with its reset arrow
         for (const el of [...chips.querySelectorAll(".c2c-vloader__hint")]) el.remove();
         if (vueMode()) {

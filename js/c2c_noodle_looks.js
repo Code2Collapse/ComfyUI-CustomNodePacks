@@ -100,12 +100,12 @@ export const LOOKS = {
         // Obsidian dark outer sheath + deep lone-wolf violet rim + razor silver-violet core (zero rainbow)
         strokeBeam(ctx, g.trace, [
             [6.4, "#040208", 0.88],
-            [3.8, "#6d28d9", 0.32],
-            [2.0, "#a855f7", 0.92],
+            [3.8, "#9f1239", 0.32],
+            [2.0, "#f43f5e", 0.92],
             [0.85, "#ede9fe", 0.42],
         ], g.scale, g.lod, w);
         if (!g.lod) {
-            _collar(ctx, g, false, 10, 4.0 * w, "#120c20", "#a855f7");
+            _collar(ctx, g, false, 10, 4.0 * w, "#120c20", "#f43f5e");
             _collar(ctx, g, true, 10, 4.0 * w, "#120c20", "#ff2a4b");
         }
         if (st.anim && !g.lod) {
@@ -121,16 +121,16 @@ export const LOOKS = {
         // Obsidian casing + deep violet outer aura + blood-crimson inner filament
         strokeBeam(ctx, g.trace, [
             [6.8, "#040208", 0.9],
-            [4.2, "#7c3aed", 0.28],
+            [4.2, "#e11d48", 0.28],
             [2.1, "#e11d48", 0.95],
             [0.85, "#ffd6df", 0.48],
         ], g.scale, g.lod, w);
         if (!g.lod) {
             _collar(ctx, g, false, 10, 4.0 * w, "#140914", "#e11d48");
-            _collar(ctx, g, true, 10, 4.0 * w, "#140914", "#a855f7");
+            _collar(ctx, g, true, 10, 4.0 * w, "#140914", "#f43f5e");
         }
         if (st.anim && !g.lod) {
-            _hotSlice(ctx, g, (st.t / 880) % 1, 32, "#a855f7", 2.5, g.scale);
+            _hotSlice(ctx, g, (st.t / 880) % 1, 32, "#f43f5e", 2.5, g.scale);
             const L = g.lut();
             pointAtArc(L.lut, (st.t / 880) % 1, _P);
             glowDot(ctx, _P[0], _P[1], 2.6, "#ff2a4b", "#ffffff");
@@ -859,7 +859,7 @@ function _halftoneStamp(ctx, x, y, radius, cell, color, alpha) {
 // particles. The glue batches every wire of the same [colour, width] into one Path2D and strokes
 // it once per frame (drag perf, L9.424). null colour = the link-type colour; "pack" = pack accent.
 export const LITE = Object.freeze({
-    "lone-wolf": ["#a855f7", 2.4], "lone-wolf-crimson": ["#e11d48", 2.4],
+    "lone-wolf": ["#f43f5e", 2.4], "lone-wolf-crimson": ["#e11d48", 2.4],
     "nightcall-clean": [null, 2.4], "nightcall-pack": ["pack", 2.4],
     "plasma-blade": [null, 3], "crimson-neon": ["#ff1e38", 3], "arc-discharge": ["#7fd4f2", 2],
     "chi-beam": ["#b494ff", 3], "proton-stream": ["#f1aa7b", 3], "hardlight-bridge": ["#7fd4f2", 2.6],

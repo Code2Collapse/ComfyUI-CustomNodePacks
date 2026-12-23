@@ -22,7 +22,7 @@ export function ensureVloaderStyles() {
     style.id = STYLE_ID;
     style.textContent = `
 .c2c-vloader { display: flex; flex-direction: column; gap: ${GAP}px; width: 100%; }
-.c2c-vloader__preview .c2c-ui-stage__viewport { position: relative; width: 100%; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; }
+.c2c-vloader__preview .c2c-ui-stage__viewport { position: relative; width: 100%; max-height: 260px; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; }
 .c2c-vloader__preview--alpha .c2c-ui-stage__viewport {
   background-color: #16141f;
   background-image:
@@ -70,9 +70,9 @@ export function fmtNum(n) {
     return Number(n).toLocaleString("en-US");
 }
 
-export const PREVIEW_MAX_H = 520;
-export const REST_MAX_H = 420;
-export const RESERVED_MAX_H = 960;
+export const PREVIEW_MAX_H = 260;
+export const REST_MAX_H = 220;
+export const RESERVED_MAX_H = 500;
 
 export function previewHeight(width, aspect, hasPreview) {
     if (!hasPreview) return 0;

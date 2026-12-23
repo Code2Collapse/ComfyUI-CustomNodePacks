@@ -18,7 +18,7 @@ function paint(el, text) {
         ? "var(--c2c-danger, #ff2a4b)"
         : warn
             ? "var(--c2c-warn, #d9a962)"
-            : "var(--c2c-mauve, #a855f7)";
+            : "var(--c2c-mauve, #f43f5e)";
     el.style.borderLeft = `3px solid ${col}`;
 }
 
@@ -40,7 +40,7 @@ function refit(node) {
 function makePill(label, tone = "dim") {
     const span = document.createElement("span");
     const styles = {
-        violet: "border:1px solid rgba(168,85,247,.55);background:rgba(168,85,247,.14);color:#ddd6fe;",
+        violet: "border:1px solid rgba(251, 113, 133,.55);background:rgba(251, 113, 133,.14);color:#ddd6fe;",
         crimson: "border:1px solid rgba(255,42,75,.55);background:rgba(255,42,75,.14);color:#ffb3c1;",
         dim: "border:1px solid var(--c2c-border, #241b3b);background:var(--c2c-bg2, #05040a);color:var(--c2c-sub, #b4acc9);",
     };

@@ -218,6 +218,7 @@ function hideRawWidget(w) {
     w.hidden = true;
     if (w.options) w.options.hidden = true;
     w.type = "converted-widget";
+    w.computedHeight = 0;
     w.computeSize = () => [0, -4];
     w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
     w.draw = () => {};
@@ -385,19 +386,27 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
             if (Number.isFinite(wh) && wh > 0) visH += wh + 6;
         }
         const wantH = Math.max(Math.ceil(visH), 120);
-        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 14) {
+        if (node.min_size && Array.isArray(node.min_size)) {
+            node.min_size[0] = Math.min(node.min_size[0] || wantW, minW);
+            node.min_size[1] = Math.min(node.min_size[1] || wantH, wantH);
+        }
+        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 8) {
+            node.size[0] = wantW;
+            node.size[1] = wantH;
             node.setSize?.([wantW, wantH]);
+            // Guard against LiteGraph/Nodes 2.0 computeSize clamping back up from stale hidden-widget cache
+            if (node.size[1] > wantH + 24) node.size[1] = wantH;
+            node.setDirtyCanvas?.(true, true);
         }
     };
     const measure = () => {
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 16) {
             const next = sh + 16;
-            if (Math.abs(next - measuredH) >= 2) {
-                measuredH = next;
-                ensureSize();
-                node.setDirtyCanvas?.(true, true);
-            }
+            const changed = Math.abs(next - measuredH) >= 2;
+            if (changed) measuredH = next;
+            ensureSize();
+            if (changed) node.setDirtyCanvas?.(true, true);
         }
     };
     domW.computeSize = (w) => [Math.max(minW, Number(w) || minW), measuredH];
