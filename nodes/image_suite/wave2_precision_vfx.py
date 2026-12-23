@@ -415,7 +415,9 @@ def _mkl_T(cov_s: torch.Tensor, cov_r: torch.Tensor) -> torch.Tensor:
     sqrt_s = vs @ torch.diag(es.sqrt()) @ vs.T
     inv_sqrt_s = vs @ torch.diag(1.0 / es.sqrt()) @ vs.T
     em, vm = torch.linalg.eigh(sqrt_s @ cov_r @ sqrt_s)
-    sqrt_mid = vm @ torch.diag(em.clamp_min(1e-6).sqrt()) @ vm.T
+    # mid = S^1/2 C_r S^1/2 has eigenvalues ~ lambda_s * lambda_r (~1e-9 on dark plates): a 1e-6 floor inflated its
+    # root up to ~25x and blew dark plates green/magenta (Neon live 2026-12-23). Floor only rounding negatives.
+    sqrt_mid = vm @ torch.diag(em.clamp_min(1e-14).sqrt()) @ vm.T
     return inv_sqrt_s @ sqrt_mid @ inv_sqrt_s
 
 
@@ -1363,7 +1365,7 @@ def _mkl_transfer_np(src_flat: np.ndarray, ref_flat: np.ndarray, apply_flat: np.
 
     mid = sqrt_s @ cov_r @ sqrt_s
     evals_m, evecs_m = np.linalg.eigh(mid)
-    evals_m = np.maximum(evals_m, 1e-6)
+    evals_m = np.maximum(evals_m, 1e-14)   # see _mkl_T: eigenvalues of mid are products of covariances
     sqrt_mid = evecs_m @ np.diag(np.sqrt(evals_m)) @ evecs_m.T
 
     T = inv_sqrt_s @ sqrt_mid @ inv_sqrt_s
