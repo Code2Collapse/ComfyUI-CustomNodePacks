@@ -79,7 +79,7 @@ function ensureSuiteStyles() {
 .c2c-is__input:hover,.c2c-is__select:hover{background:#251f3c}
 .c2c-is__input:focus,.c2c-is__select:focus{border-color:#9b5cff;background:#110d1e}
 .c2c-is__select{cursor:pointer;font-family:var(--cu-font-ui,system-ui,sans-serif)}
-.c2c-is__num{width:72px;flex:1 1 64px;text-align:center;font-weight:600}
+.c2c-is__num{width:76px;min-width:64px;flex:1 1 68px;padding:0 4px;text-align:center;font-weight:600}
 .c2c-is__stage{position:relative;flex:1 1 auto;min-height:220px;width:100%;border-radius:9px;overflow:hidden;
   border:1px solid rgba(155,92,255,.22);background:#08070f;transition:border-color .15s,box-shadow .15s}
 .c2c-is__stage.is-drop{border-color:#a855f7;box-shadow:inset 0 0 0 2px rgba(168,85,247,.55)}
@@ -363,12 +363,22 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
     domW.serialize = false;
     if (domW.options) domW.options.serialize = false;
     let measuredH = fallbackH;
+    const ensureSize = () => {
+        if (app.configuringGraph || !node?.size) return;
+        const need = node.computeSize?.();
+        const wantW = Math.max(minW, Number(node.size[0]) || 0);
+        const wantH = Math.max(Number(need?.[1]) || 0, 120);
+        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 24) {
+            node.setSize?.([wantW, wantH]);
+        }
+    };
     const measure = () => {
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 16) {
             const next = sh + 16;
             if (Math.abs(next - measuredH) >= 2) {
                 measuredH = next;
+                ensureSize();
                 node.setDirtyCanvas?.(true, true);
             }
         }
@@ -379,13 +389,16 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
         domW.options.getMinHeight = () => measuredH;
         domW.options.getMaxHeight = () => measuredH;
     }
+    if (!app.configuringGraph && node?.size && node.size[0] < minW) {
+        node.setSize?.([minW, Math.max(node.size[1] || 0, fallbackH + 90)]);
+    }
     if (typeof ResizeObserver === "function") {
         const ro = new ResizeObserver(measure);
         ro.observe(root);
         const origRem = node.onRemoved;
         node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
     }
-    requestAnimationFrame(measure);
+    requestAnimationFrame(() => { measure(); ensureSize(); });
     return { domW, measure };
 }
 
@@ -1657,9 +1670,9 @@ function attachCropRotatePadStudio(node) {
     const domW = node.addDOMWidget("c2c_crop_pad_studio", "c2c_crop_pad_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    fillStageWidget(node, domW, root, { minW: 340, minH: 310 });
+    fillStageWidget(node, domW, root, { minW: 380, minH: 372 });
     if (!app.configuringGraph && node.size) {
-        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(410, node.size[1] || 0)]);
+        node.setSize?.([Math.max(380, node.size[0] || 0), Math.max(550, node.size[1] || 0)]);
     }
     node.__c2cImageSuiteSync = () => { sync(); studio.draw(); };
 
@@ -1969,7 +1982,7 @@ function attachResizeStudio(node) {
     const domW = node.addDOMWidget("c2c_resize_studio", "c2c_resize_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    const pinned = pinCompactWidget(node, domW, root, 336, 360);
+    const pinned = pinCompactWidget(node, domW, root, 390, 390);
     const ro = new ResizeObserver(render);
     ro.observe(stage);
     const origRem = node.onRemoved;
@@ -2174,7 +2187,7 @@ function attachSaveImageStudio(node) {
     const domW = node.addDOMWidget("c2c_save_image_studio", "c2c_save_image_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    const pinned = pinCompactWidget(node, domW, root, 340, 290);
+    const pinned = pinCompactWidget(node, domW, root, 370, 340);
     node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
     for (const k of ["subfolder", "filename_prefix", "format", "quality", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"]) {
@@ -2510,9 +2523,9 @@ function attachMaskByTouchStudio(node) {
     const domW = node.addDOMWidget("c2c_mask_touch_studio", "c2c_mask_touch_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    fillStageWidget(node, domW, root, { minW: 340, minH: 310 });
+    fillStageWidget(node, domW, root, { minW: 380, minH: 350 });
     if (!app.configuringGraph && node.size) {
-        node.setSize?.([Math.max(360, node.size[0] || 0), Math.max(410, node.size[1] || 0)]);
+        node.setSize?.([Math.max(380, node.size[0] || 0), Math.max(520, node.size[1] || 0)]);
     }
     node.__c2cImageSuiteSync = () => { syncBar(); draw(); };
 
@@ -2597,7 +2610,7 @@ function attachMaskByNameStudio(node) {
     const domW = node.addDOMWidget("c2c_mask_name_studio", "c2c_mask_name_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    const pinned = pinCompactWidget(node, domW, root, 300, 84);
+    const pinned = pinCompactWidget(node, domW, root, 360, 100);
     node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
     watchW(node, "prompt", sync);
@@ -2669,10 +2682,12 @@ function attachPresetBar(node, spec) {
         row.appendChild(b);
     }
     root.append(mkEl("div", "c2c-is__cap", spec.title), row);
+    hideRedundantSectionBar(node);
     const domW = node.addDOMWidget("c2c_vfx_preset_bar", "c2c_vfx_preset_bar", root, {
         serialize: false, hideOnZoom: false,
     });
-    pinCompactWidget(node, domW, root, 260, 52);
+    const pinned = pinCompactWidget(node, domW, root, 360, 64);
+    node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); pinned.measure(); };
 }
 
 // ── Extension Registration ───────────────────────────────────────────────────────────────────
