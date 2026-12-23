@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn.functional as F
 
-from ..utils import to_bhwc, to_mask
+from ..utils import max_pool2d_exact, to_bhwc, to_mask
 from . import BaseMatter, register
 
 
@@ -55,7 +55,7 @@ class _Wave2Matter(BaseMatter):
             m = to_mask(coarse_mask).float()
             if m.shape == alpha.shape:
                 r = max(1, int(edge_radius))
-                grow = F.max_pool2d(m.unsqueeze(1), 2 * r + 1, 1, r).squeeze(1)
+                grow = max_pool2d_exact(m.unsqueeze(1), 2 * r + 1, r).squeeze(1)  # L9.647 separable, bit-identical
                 alpha = torch.minimum(alpha, grow.to(alpha.device))
         info = {"backend": self.KEY, "frames": int(alpha.shape[0])}
         if self.LICENCE:
@@ -143,7 +143,7 @@ class MultiMatteMatter(_Wave2Matter):
             out[i] = self._model.segment(img[i:i + 1], bbox=box)["mask"][0].float().clamp(0.0, 1.0)
         if m is not None and m.shape == out.shape:
             r = max(1, int(edge_radius))
-            grow = F.max_pool2d(m.unsqueeze(1), 2 * r + 1, 1, r).squeeze(1)
+            grow = max_pool2d_exact(m.unsqueeze(1), 2 * r + 1, r).squeeze(1)  # L9.647 separable, bit-identical
             out = torch.minimum(out, grow.to(out.device))
         return {"alpha": out, "info": {"backend": self.KEY, "frames": B, "box_prompted_frames": int(boxed),
                                        "licence": self.LICENCE}}

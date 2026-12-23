@@ -295,8 +295,10 @@ class LaMaInpaintC2C:
         b, h, w, c = images.shape
         m_b = _prep_mask(mask, b, h, w, images.device)
         if mask_grow_px > 0:
-            k = int(mask_grow_px) * 2 + 1
-            m_b = F.max_pool2d(m_b.unsqueeze(1), kernel_size=k, stride=1, padding=int(mask_grow_px)).squeeze(1)
+            k, r = int(mask_grow_px) * 2 + 1, int(mask_grow_px)
+            # L9.647: separable square max pool (row then column pass) = the k x k pool bit for bit, O(k) per pixel.
+            m_b = F.max_pool2d(m_b.unsqueeze(1), kernel_size=(1, k), stride=1, padding=(0, r))
+            m_b = F.max_pool2d(m_b, kernel_size=(k, 1), stride=1, padding=(r, 0)).squeeze(1)
 
         m_blend = _feather_mask(m_b, feather_px)
         model_path = _find_lama_model(auto_download=auto_download)

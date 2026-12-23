@@ -100,7 +100,11 @@ def _dilate_mask_bhw(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
     if r <= 0:
         return m_bhw
     k = 2 * r + 1
-    return F.max_pool2d(m_bhw.unsqueeze(1), kernel_size=k, stride=1, padding=r).squeeze(1)
+    # L9.647: the square k x k max pool as a row pass then a column pass. A square window's max is the max of its
+    # rows' maxima and both passes pad with -inf, so the values are bit-identical; the work is 2k instead of k*k per
+    # pixel (r=60 on CPU: minutes -> well under a second per 512^2 frame).
+    x = F.max_pool2d(m_bhw.unsqueeze(1), kernel_size=(1, k), stride=1, padding=(0, r))
+    return F.max_pool2d(x, kernel_size=(k, 1), stride=1, padding=(r, 0)).squeeze(1)
 
 
 def _erode_mask_bhw(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:

@@ -49,6 +49,7 @@ from ..utils import (
     free_vram,
     interruptible_range,
     list_backend_files,
+    max_pool2d_exact,
     resolve_backend_weight,
     to_bhwc,
 )
@@ -158,7 +159,7 @@ def _mask_core(a_b1hw: torch.Tensor) -> torch.Tensor:
     """(B,1,H,W) 0/1: the coarse mask (> 0.5) eroded by the band radius - the part that is surely subject."""
     r = _band_radius(a_b1hw)
     hard = (a_b1hw > 0.5).to(a_b1hw.dtype)
-    return 1.0 - F.max_pool2d(1.0 - hard, 2 * r + 1, stride=1, padding=r)
+    return 1.0 - max_pool2d_exact(1.0 - hard, 2 * r + 1, r)  # L9.647 separable, bit-identical
 
 
 def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.Tensor:
@@ -170,7 +171,7 @@ def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.
     """
     a = alpha_b1hw.clamp(0, 1)
     r = _band_radius(a)                               # cover a coarse mask that stops short of the real edge
-    grown = F.max_pool2d(a, 2 * r + 1, stride=1, padding=r)
+    grown = max_pool2d_exact(a, 2 * r + 1, r)  # L9.647 separable, bit-identical
     known = (1.0 - grown).to(img_bchw.dtype)
     return _inpaint_push_pull(img_bchw, known).to(img_bchw.dtype)
 

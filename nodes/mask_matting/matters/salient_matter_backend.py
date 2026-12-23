@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn.functional as F
 
-from ..utils import free_vram, interruptible_range, to_bhwc, to_mask
+from ..utils import free_vram, max_pool2d_exact, interruptible_range, to_bhwc, to_mask
 from . import BaseMatter, register
 
 logger = logging.getLogger("MEC.MaskMatting.SalientMatter")
@@ -92,7 +92,7 @@ class _SalientMatterBase(BaseMatter):
                 if m.shape == alpha.shape:
                     r = max(1, int(edge_radius))
                     k = 2 * r + 1
-                    grow = F.max_pool2d(m.unsqueeze(1), k, 1, r).squeeze(1)
+                    grow = max_pool2d_exact(m.unsqueeze(1), k, r).squeeze(1)  # L9.647 separable, bit-identical
                     alpha = torch.minimum(alpha, grow.cpu())
 
             return {
