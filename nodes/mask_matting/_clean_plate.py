@@ -114,6 +114,9 @@ LF_SNR = 4.0                  # ... a frame is compared only when its band-passe
 LF_MIN_SHARE = 0.03           # ... a pair is compared only when >= 3 % of the LF proxy is background in both frames
 LF_TYPICAL_MIN = 0.5          # ... the check runs only when the clip's median frame-to-frame correlation is >= 0.5
 UNMEASURABLE_WARN = 0.50      # round 4 (R4-2 / R4-4): warn when more than half the frames' misalignment is unchecked
+CLIP_EPS = 1.0 / 512          # round 5 (R5-2): a pixel is clipped when a channel is within this of 1.0 (or of 0.0)
+CLIP_GROW = 2                 # ... the clipped area (gate proxy) is grown by this (the 5 x 5 gauss of the gate)
+CLIP_MIN_SHARE = 0.01         # ... a frame is re-measured without its clipped pixels when >= 1 % of its background clips
 
 
 def appended_inputs() -> Dict[str, Any]:
@@ -526,6 +529,29 @@ def ref_cluster(D: np.ndarray, P: np.ndarray, ids: Sequence[int], radius: float,
     cand = [int(i) for i, di in zip(ids, d) if di <= radius]
     need = ref_min_members(nr) if min_members is None else int(min_members)
     return cand if len(cand) >= need else None
+
+
+def ref_tighten(members: Sequence[int], ids: Sequence[int], P: np.ndarray, radius: float,
+                min_members: int) -> Optional[List[int]]:
+    """Round 5 (R5-1): the tight part of a minority cluster. ``members`` (reference-frame ids, a subset of ``ids``)
+    whose largest pairwise corner distance ``P`` exceeds ``radius`` lose their EDGE member - the one farthest from the
+    members' medoid (smallest summed distance to the others; ties: the later frame is dropped) - one at a time, while
+    at least ``min_members`` stay. None when no tight set of that size exists.
+
+    Round 4 threw the whole cluster away instead: with 1-in-2 jitter one jittered frame often lies inside the radius
+    of the static group's median (MEASURED, review 4, J2_immuno_s5101: 6 static frames + frame 35 at 0.48 px, largest
+    pairwise 0.593 > 0.5 px), the 0.25 px radius was never tried and the biased 1.0 px reference stayed (0.38 px)."""
+    pos = {int(i): k for k, i in enumerate(ids)}
+    mem = [int(i) for i in members]
+    while len(mem) >= int(min_members):
+        ix = [pos[i] for i in mem]
+        sub = P[np.ix_(ix, ix)]
+        if float(sub.max()) <= radius:
+            return mem
+        d = sub[int(np.argmin(sub.sum(1)))]
+        far = max(range(len(mem)), key=lambda k: (float(d[k]), k))
+        del mem[far]
+    return None
 
 
 def _lf_frame(img: torch.Tensor, matte, t: int, lh: int, lw: int, sl: float,
@@ -1222,6 +1248,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     ref_rejected: List[int] = []
     if model != "not measurable" and nr >= 3:
         ri = 0                                       # index into REF_RADII: the cluster radius in use
+        seen_sets = {(0, tuple(inl))}                # round 5 (R5-1): (radius index, set) already used as a reference
         for _it in range(REF_ITERS):
             _ic_check()
             g_ = _Gate(ref, s, model)
@@ -1244,24 +1271,28 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
                         # rule kept the 1.0 px set, 6 jittered frames stayed in the median and static frames read
                         # 0.13-0.45 px. A minority (a quarter) wins when it is TIGHT: all its members within the
                         # radius of each other (pairwise), which an off-position jittered group is not.
+                        # Round 5 (R5-1): a minority that is not tight loses its edge member(s) (``ref_tighten``)
+                        # instead of the whole cluster, and the tighter radii are still tried.
                         c_ = ref_cluster(D, P, ok_i, REF_RADII[ri], nr, ref_min_members(nr, True))
                         if c_ is not None:
-                            pos_ = [ok_i.index(i) for i in c_]
-                            if float(P[np.ix_(pos_, pos_)].max()) > REF_RADII[ri]:
-                                c_ = None
-                            else:
+                            c_ = ref_tighten(c_, ok_i, P, REF_RADII[ri], ref_min_members(nr, True))
+                            if c_ is not None:
                                 minority = True
                     if c_ is None:                   # no (tight) cluster at this radius: a smaller one has none
                         ri = len(REF_RADII)
                         break
-                    if c_ != inl:
+                    if c_ != inl and (ri, tuple(c_)) not in seen_sets:
                         nxt = c_
                         break
+                    # round 5 (R5-1): the set at this radius is the current one, or one already used (the sets
+                    # alternate: MEASURED, J2_eagle_df9_s5101 swapped one 1.0 px jittered frame in and out until
+                    # REF_ITERS ran out, the 0.5 / 0.25 px radii were never tried, static frames read 0.13 px)
                     ri += 1
             if nxt is None:                          # stable: these measurements are against the final reference
                 ref_meas = {ref_idx[i]: meas[i] for i in range(nr)}
                 break
             inl = nxt
+            seen_sets.add((ri, tuple(inl)))
             ref, ref_valid = build_ref(inl)
         ref_rejected = [ref_idx[i] for i in range(nr) if i not in set(inl)]
         if ref_rejected:
@@ -1310,6 +1341,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     ccs: Dict[int, float] = {}
     scene: List[int] = []
     unmeasurable: List[int] = []
+    clipped: List[int] = []                      # round 5 (R5-2): scene candidates cleared as clipping, not a cut
     ungated: List[int] = []
     tex_mask, blk_ok = tg["textured_mask"], tg["block_valid"]
     nby, nbx = tex_mask.shape
@@ -1321,31 +1353,51 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         vset = set(valid)
         prev_p = prev_v = prev_t = None
         cons_prev: Dict[int, int] = {}
+
+        def gate_excl(t: int) -> Optional[np.ndarray]:
+            """The frame's exclusion at the gate proxy (its matte grown; a frame without a trusted matte: the union
+            of its neighbours'), None when it is not gated."""
+            if t in vset:
+                return frame_excl(t)
+            a = next((u for u in range(t - 1, max(-1, t - GAP_MAX - 1), -1) if u in vset), None)
+            b = next((u for u in range(t + 1, min(B, t + GAP_MAX + 1)) if u in vset), None)
+            if a is None or b is None:
+                return None
+            emax = max(edge[a], edge[b])
+            un = _proxy_mask(_mask_np(matte_bhw, a), PH, PW) | _proxy_mask(_mask_np(matte_bhw, b), PH, PW) | \
+                _proxy_mask(_mask_np(matte_bhw, t), PH, PW)
+            ex = _dilate(un, int(math.ceil(emax * max(t - a, b - t))) + 2)
+            return None if ex.mean() > GAP_CAP else ex
+
+        def tex_left(v: np.ndarray) -> int:
+            """Textured blocks of the reference that ``v`` leaves at least half visible."""
+            if not (nby and nbx):
+                return 0
+            cnt = _block_sums(v.astype(np.float32), nby, nbx)
+            return int((tex_mask & (cnt >= 0.5 * TEX_BLOCK * TEX_BLOCK)).sum())
+
+        clip_memo: Dict[int, Optional[np.ndarray]] = {}
+
+        def clip_excl(t: int) -> Optional[np.ndarray]:
+            """Round 5 (R5-2): the frame's clipped pixels at the gate proxy (a channel within CLIP_EPS of 1.0 or of
+            0.0 at full resolution; any clipped pixel marks its proxy pixel; grown by CLIP_GROW), None when nothing
+            clips. Computed only for the few frames that fail a correlation (scene candidates)."""
+            if t not in clip_memo:
+                f = _frame_np(img_bhwc, t)
+                c = (np.abs(f.max(axis=-1) - 1.0) <= CLIP_EPS) | (f.min(axis=-1) <= CLIP_EPS)
+                clip_memo[t] = _dilate(_proxy_mask(c, PH, PW), CLIP_GROW) if c.any() else None
+                del f, c
+            return clip_memo[t]
+
         for t in range(B):
             _ic_check()
-            if t in vset:
-                ex = frame_excl(t)
-            else:
-                a = next((u for u in range(t - 1, max(-1, t - GAP_MAX - 1), -1) if u in vset), None)
-                b = next((u for u in range(t + 1, min(B, t + GAP_MAX + 1)) if u in vset), None)
-                if a is None or b is None:
-                    ungated.append(t)
-                    prev_p = None
-                    continue
-                emax = max(edge[a], edge[b])
-                un = _proxy_mask(_mask_np(matte_bhw, a), PH, PW) | _proxy_mask(_mask_np(matte_bhw, b), PH, PW) | \
-                    _proxy_mask(_mask_np(matte_bhw, t), PH, PW)
-                ex = _dilate(un, int(math.ceil(emax * max(t - a, b - t))) + 2)
-                if ex.mean() > GAP_CAP:
-                    ungated.append(t)
-                    prev_p = None
-                    continue
+            ex = gate_excl(t)
+            if ex is None:
+                ungated.append(t)
+                prev_p = None
+                continue
             v = ref_valid & ~ex
-            if nby and nbx:
-                cnt = _block_sums(v.astype(np.float32), nby, nbx)
-                left = int((tex_mask & (cnt >= 0.5 * TEX_BLOCK * TEX_BLOCK)).sum())
-            else:
-                left = 0
+            left = tex_left(v)
             if left < TEX_MIN_BLOCKS:
                 unmeasurable.append(t)
                 prev_p = None
@@ -1373,6 +1425,34 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         for t in [t for t in motion if ccs[t] < cc_thr]:
             scene.append(t)
             del motion[t], skew[t]
+        # round 5 (R5-2): a frame that fails the reference only because it CLIPS is not a scene change. The
+        # correlations are already gain-invariant (zero-mean normalised; the refinement fits gain and offset), but a
+        # clipped area is flat where the reference has texture (MEASURED, review 4: a 1.5x flash on a bright tile
+        # wall clips the whole background, frame 15 refused as a cut; a gain ramp 0.6 -> 1.4 clips the last 5
+        # frames, refused at frame 36). Such a frame is measured again without its clipped pixels: it gets that
+        # measurement when it re-aligns, it is unmeasurable when too little texture is left (the plate's residual
+        # check still sees it), and it stays a scene change otherwise (a real cut does not re-align).
+        for t in sorted(set(scene)):
+            _ic_check()
+            ce = clip_excl(t)
+            ex = gate_excl(t) if ce is not None else None
+            if ex is None:
+                continue
+            v = ref_valid & ~ex
+            nv_ = int(v.sum())
+            if nv_ == 0 or int((v & ce).sum()) < CLIP_MIN_SHARE * nv_:
+                continue
+            v2 = v & ~ce
+            if tex_left(v2) < TEX_MIN_BLOCKS:
+                unmeasurable.append(t)
+            else:
+                r = gate.measure(proxy_luma(t), v2)
+                if r is None or r["cc"] < cc_thr:
+                    continue
+                motion[t], skew[t], ccs[t] = r["motion"], r["skew"], r["cc"]
+            scene.remove(t)
+            clipped.append(t)
+        unmeasurable.sort()
         # round 3: a cut the consensus reference does not show. When the reference is a mix of both shots (the
         # subject uncovers different parts of the background before and after the cut) every frame correlates
         # partly with it (MEASURED: a wall-to-wall cut at frame 30, frames after it 0.53-0.74 against the reference,
@@ -1384,8 +1464,18 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
             for t in sorted((t for t in cons if cons[t] < c_thr and t not in scene), key=cons.get)[:CUT_CANDIDATES]:
                 _ic_check()
                 u = cons_prev[t]
-                pu = proxy_luma(u)
                 vu = ref_valid & ~frame_excl(u) & ~frame_excl(t)
+                # round 5 (R5-2): without the pixels either frame clips (when >= CLIP_MIN_SHARE of the pair's
+                # background does); a pair left without texture is no evidence of a cut
+                cl = None
+                for c_x in (clip_excl(u), clip_excl(t)):
+                    if c_x is not None:
+                        cl = c_x if cl is None else (cl | c_x)
+                if cl is not None and int((vu & cl).sum()) >= CLIP_MIN_SHARE * max(int(vu.sum()), 1):
+                    vu = vu & ~cl
+                    if tex_left(vu) < TEX_MIN_BLOCKS:
+                        continue
+                pu = proxy_luma(u)
                 gu = _Gate(pu, s, model)
                 ru = gu.measure(proxy_luma(t), vu)
                 del gu, pu
@@ -1422,7 +1512,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         skew_rule=("texture in the top and bottom third and above max(0.5 px, median + 4 MAD of unwarned frames)"
                    if skew_ok_texture else "not measured (no texture in the top or the bottom third)"),
         cc_min=round(min(ccs.values()), 4) if ccs else None, cc_scene=gate_cc_thr,
-        cut_pairs={int(k): v for k, v in cut_pairs.items()}, cut_check=lf_info)
+        cut_pairs={int(k): v for k, v in cut_pairs.items()}, cut_check=lf_info, frames_clipped=_cap(clipped))
     ref_warned = [t for t in ref_idx if t in set(warned)]
     if ref_idx and (len(ref_warned) > 0.25 * len(ref_idx) or gate_info["reference_minority"]):
         gate_info["reference_weak"] = True
