@@ -18,7 +18,7 @@ import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { reportFailure as __c2cReport } from "../_c2c_report.js";
 import { getRuntime } from "../_c2c_runtime.js";
-import { c2cConfirm } from "../_c2c_dialog.js";
+import { c2cConfirm } from "../lazy/c2c_dialog.mjs";
 // Side-effect import: _c2c_lite.js installs the LITE registerExtension filter at
 // module-eval time. ComfyUI discovers extensions with a plain glob, whose order
 // is filesystem-dependent and NOT guaranteed, so relying on this file loading
@@ -561,6 +561,21 @@ function renderDialogBody() {
 }
 
 // ── Per-node checksum-drift badge (kept; tiny, in-context) ──────────
+let _cachedBadgeColors = null;
+let _cachedBadgeColorsAt = 0;
+function getBadgeColors() {
+    const now = performance.now();
+    if (!_cachedBadgeColors || now - _cachedBadgeColorsAt > 2000) {
+        const cs = getComputedStyle(document.documentElement);
+        _cachedBadgeColors = {
+            peach: cs.getPropertyValue("--c2c-peach").trim(),
+            bg3: cs.getPropertyValue("--c2c-bg3").trim(),
+        };
+        _cachedBadgeColorsAt = now;
+    }
+    return _cachedBadgeColors;
+}
+
 function installNodeBadge() {
     if (typeof LGraphCanvas === "undefined") return;
     getRuntime().safePatch(LGraphCanvas.prototype, "drawNodeShape", (origDraw) => function (node /*, ctx, size, fg, bg, selected, mouseOver*/) {
@@ -572,16 +587,9 @@ function installNodeBadge() {
         );
         if (drifted) {
             const ctx = arguments[1];
+            const { peach: _peach, bg3: _bg3 } = getBadgeColors();
+            if (!_peach || !_bg3) return;
             ctx.save();
-            // P0.1b: resolve theme vars at paint-time so the node badge
-            // flips with the active C2C variant (canvas can't read var()).
-            const _root = document.documentElement;
-            // No literal fallback: if the theme isn't loaded the dot simply
-            // won't render (acceptable degradation; satisfies P0.1b "no color
-            // hardcoded to one palette").
-            const _peach = getComputedStyle(_root).getPropertyValue("--c2c-peach").trim();
-            const _bg3   = getComputedStyle(_root).getPropertyValue("--c2c-bg3").trim();
-            if (!_peach || !_bg3) { ctx.restore(); return; }
             ctx.fillStyle = _peach;
             ctx.beginPath();
             ctx.arc(8, -8, 5, 0, Math.PI * 2);

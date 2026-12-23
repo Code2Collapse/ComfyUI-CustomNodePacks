@@ -13,6 +13,12 @@ Nodes:
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import logging
 import math
 import os
@@ -901,6 +907,7 @@ def _kd_skin_gains(le, ls, m, radius, strength, thr, edge_safe, state, temporal,
     be, bs = _kd_bands(le, radius, edge_safe), _kd_bands(ls, radius, edge_safe)
     gains = []
     for j in range(le.shape[0]):
+        _ic_check()  # L9.525: Stop button
         region = None
         if m is not None:
             rg = m[j] >= 0.5

@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle py/imagefunc.py + py/image_scale_by_aspect_ratio_v2.py (MIT)
 """
 _vendored_resize.py — real resize/scale/aspect code vendored from ComfyUI_LayerStyle.
 

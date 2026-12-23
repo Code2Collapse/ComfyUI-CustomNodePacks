@@ -5,6 +5,12 @@ should use the unified / core replacements named in each class DESCRIPTION.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 
@@ -120,6 +126,7 @@ class MaskPreviewOverlay:
             out = torch.zeros(B, H, W * 2, 3, device=image.device, dtype=image.dtype)
 
         for i in range(B):
+            _ic_check()  # L9.525: Stop button
             frame = image[i].clone()
             mi = m[i]
 
@@ -370,6 +377,7 @@ class MaskMath:
             expanded = high_mask
             max_iters = min(500, int(max(m.shape[-2], m.shape[-1]) * 0.1))
             for _ in range(max(1, max_iters)):
+                _ic_check()  # L9.525: Stop button
                 if expanded.dim() == 2:
                     expanded = expanded.unsqueeze(0).unsqueeze(0)
                 elif expanded.dim() == 3:

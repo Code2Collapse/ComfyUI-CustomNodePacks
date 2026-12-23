@@ -20,7 +20,7 @@ import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { C } from './_c2c_theme.js';
-import { wdEnsureProxy } from './_wan_director_ui.js';
+import { wdEnsureProxy } from './lazy/wan_director_ui.mjs';
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { createComparePlayer } from "./_c2c_compare_player.js";
 import { holdPlayerWidth } from "./c2c_video_player.js";
@@ -420,11 +420,16 @@ reading…`;
                 const offset = getVal(node, "b_offset", 0) | 0;
                 const labels = { a: getVal(node, "label_a", "A"), b: getVal(node, "label_b", "B"),
                                  c: getVal(node, "label_c", "C"), d: getVal(node, "label_d", "D") };
-                const key = JSON.stringify([sources, fps, offset, labels]);
+                const hasAlpha = Boolean(
+                    a?.has_alpha || b?.has_alpha || a?.alpha || b?.alpha
+                    || S.srcC?.has_alpha || S.srcD?.has_alpha
+                    || /\.webm(\?|$)/i.test(sources.a || "") || /\.webm(\?|$)/i.test(sources.b || "")
+                );
+                const key = JSON.stringify([sources, fps, offset, labels, hasAlpha]);
                 if (key === _sp.key) return;
                 _sp.key = key;
                 cmp.setSources({
-                    sources, fps, offset, labels,
+                    sources, fps, offset, labels, hasAlpha,
                     frames: Math.max(1, Math.round((a?.dur || b?.dur || 0) * fps)),
                     aspect: a?.w && a?.h ? a.w / a.h : (b?.w && b?.h ? b.w / b.h : undefined),
                 });

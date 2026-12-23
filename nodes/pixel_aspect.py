@@ -19,6 +19,12 @@ Author: Code2Collapse. Apache-2.0.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 from typing import Any, Dict, Tuple
@@ -205,6 +211,7 @@ def _curve_desqueeze(image: torch.Tensor, ratios, method: str, filt: str):
     xs = torch.arange(cw, dtype=torch.float64) + 0.5
     ys = torch.arange(ch, dtype=torch.float64) + 0.5
     for i in range(b):
+        _ic_check()  # L9.525: Stop button
         r = float(ratios[i])
         if method == "squash_height":
             top = (ch - h0 / r) / 2.0
@@ -229,6 +236,7 @@ def _curve_resqueeze(image: torch.Tensor, keys, method: str, canvas, w: int, h: 
     ys = torch.arange(h, dtype=torch.float64) + 0.5
     outs = []
     for i in range(int(image.shape[0])):
+        _ic_check()  # L9.525: Stop button
         r = _eval_curve(keys, i)
         if method == "squash_height":
             top = (ch - h / r) / 2.0

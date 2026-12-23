@@ -386,6 +386,7 @@ def spine_raw(masks: np.ndarray, tick: Optional[Callable[[], None]] = None) -> O
     from ._mask_deform import _arclen, _resample, spine_coords
     lines, rad, areas, unsure = [], [], [], []
     for m in masks:
+        _ic_check()  # L9.525: Stop button
         if tick:
             tick()
         areas.append(float((m > 0.5).sum()))
@@ -1023,6 +1024,7 @@ def reveal(images: np.ndarray, masks: np.ndarray, t: int, need: np.ndarray, cam:
     crop = np.array([[1, 0, -x0], [0, 1, -y0], [0, 0, 1.0]])
     total = max(1, int(todo.sum()))
     for off in _OFFS:
+        _ic_check()  # L9.525: Stop button
         if off >= n or todo.sum() <= 0.0005 * total:
             break
         for s in (t - off, t + off):
@@ -1065,6 +1067,7 @@ def track_points(gray: Callable[[int], np.ndarray], pts: np.ndarray, start: int,
                            np.stack([np.cos(a + .4), np.sin(a + .4)], 1) * rr * 0.8])
     win = (int(np.clip(rr, 11, 41)) | 1,) * 2
     for f in range(start + step, stop + step, step):
+        _ic_check()  # L9.525: Stop button
         g = gray(f)
         seeds = (cur[:, None] + ring[None]).reshape(-1, 1, 2).astype(np.float32)
         q, st, _ = cv2.calcOpticalFlowPyrLK(prev, g, seeds, None, winSize=win, maxLevel=4)

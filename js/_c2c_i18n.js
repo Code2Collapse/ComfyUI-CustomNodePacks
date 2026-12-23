@@ -35,7 +35,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { storage } from "./_c2c_storage.js";
+import { storage } from "./lazy/c2c_storage.mjs";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 // ── Built-in English bundle (seed; panels add more via addBundle) ────────

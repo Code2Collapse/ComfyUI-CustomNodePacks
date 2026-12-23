@@ -12,7 +12,10 @@ S3 adds the L3 I/O advisor inside H3 (``advisor.py``: reader probes, writer chec
 S4 adds L2 repair inside H3 (``rescue.py``; EXPERIMENTAL, opt-in: only when the node's effective mode is ``repair``)
 and H5 = ``comfy_execution.caching.CacheKeySetInputSignature.get_immediate_node_signature``: the cache key of a node
 whose output repair may change gets a salt (design 4.1), so toggling repair re-runs only that node and its
-descendants. H6 (lanczos) belongs to S5 and is not installed here.
+descendants. S5 adds H6 = ``comfy.utils.lanczos`` (``lanczos_float.py``; ``lanczosFloat``, on by default since L9.635):
+installed only when its signature is exactly ``(samples, width, height)``; it calls the original unless the prompt's
+snapshot has ``lanczosFloat`` on AND H2 marked the executing node as a registry lanczos caller, and H5 salts the cache
+key of exactly those callers while it is on (an unregistered node keeps core lanczos, so its cache never goes stale).
 Each hook is installed only if ``inspect.signature`` of the current target (following ``__wrapped__``) starts with the
 parameter names the guard uses; otherwise it is skipped and ``hooks`` reports it. Every guard exception is caught,
 logged once per class, and the executor sees the original result.
@@ -28,7 +31,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import advisor, config, detect, provenance, records, registry, rescue
+from . import advisor, config, detect, lanczos_float, provenance, records, registry, rescue
 
 log = logging.getLogger("C2C.PrecisionGuard")
 
@@ -43,7 +46,14 @@ EXPECTED = {
     "get_output_data": ("prompt_id", "unique_id", "obj", "input_data_all"),
     "get_output_from_returns": ("return_values", "obj"),
     "cache_salt": ("self", "dynprompt", "node_id", "ancestor_order_mapping"),
+    "lanczos": ("samples", "width", "height"),          # EXACT match (design 2.4), not a prefix
 }
+EXACT = frozenset({"lanczos"})
+# Positions whose parameter NAME is not checked (the wrapper never reads them by keyword; core passes them by
+# position). Live 2026-12-22: ComfyUI-Apt_Preset re-wraps execution.execute as (server_obj, dynprompt, ...), which
+# skipped H2 and switched lanczosFloat off on the owner's server.
+ANY_NAME = {"execute": frozenset({0})}
+SYNC = frozenset({"get_output_from_returns", "lanczos"})
 
 _PROMPT: "contextvars.ContextVar[Optional[PromptCtx]]" = contextvars.ContextVar("c2c_precision_prompt", default=None)
 _NODE: "contextvars.ContextVar[Optional[NodeCtx]]" = contextvars.ContextVar("c2c_precision_node", default=None)
@@ -351,6 +361,19 @@ def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in
     return rp
 
 
+def _cuda_sync() -> None:
+    """L9.638: wait for queued CUDA work so pass 0 is timed with its kernels. MEASURED on gpu96 (CUDA, core 0.47):
+    unsynchronised, pass 0 timed only the launch and its kernels landed in the next synchronising check, so ImageBlend
+    4K learned 17.7-38x against a real on/off ratio of 5.8-6.1x. Only on a repair plan (the output check right after
+    pass 0 synchronises anyway); never initialises CUDA."""
+    try:
+        import torch  # type: ignore
+        if torch.cuda.is_available() and torch.cuda.is_initialized():
+            torch.cuda.synchronize()
+    except Exception as exc:  # noqa: BLE001
+        _log_once("cuda-sync", exc)
+
+
 def _interrupt_types():
     try:
         import comfy.model_management as mm  # type: ignore
@@ -363,9 +386,12 @@ def _doc(anchor: str) -> Dict[str, Any]:
     return {"kind": "open_doc", "anchor": anchor}
 
 
-async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_s: float, call_orig):
+async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_s: float, call_orig,
+                  t_det_s: float = 0.0):
     """Run gates 3-5, the strategy passes and the envelope. Returns (result, override or None). On any refusal or
-    failure the ORIGINAL ``res`` object is returned unchanged."""
+    failure the ORIGINAL ``res`` object is returned unchanged. ``t_det_s`` (L9.638): the guard's time before pass 0
+    (input check + repair pre-gates, H3's ``t_in``); it is part of the learned cost."""
+    t_r0 = time.perf_counter()                     # L9.638: from here on everything except pass 0 is guard time
     _, outs, img_in, in_stats, vids, cls = plan
     output = res[0]
     p: Dict[int, Any] = {}
@@ -376,7 +402,9 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     if not p:
         return res, None
     ct = nctx.class_type
+    t_c = time.perf_counter()
     out0 = detect.combine([detect.stats(t, f"{ct}|out:{i}") for i, t in p.items()], "8bit")
+    t_chk = time.perf_counter() - t_c              # L9.638: the output check; H3 runs it once more after the repair
     if out0 is None:
         return res, None
     v0, sev0, _r0 = records.verdict(in_stats, out0, rp.src, rp.in_hdr)
@@ -409,30 +437,38 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     sid, n, ckey = rescue.resolve(row.sid, str(snap.get("repairLevel", "balanced")))
     if rescue.is_vetoed(ct, sid):                  # r2 M-1: only THIS strategy failed earlier; the others still run
         return skip("vetoed")
-    if sid in ("R1", "R2", "R3") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
+    if sid in ("R1", "R2", "R3", "R5") and not rp.in_hdr and rescue.on_8bit_grid(rp.xs):
         # r1 M1: the image data is ON the 8-bit grid (whatever the provenance or a per-node override says): measured,
         # no shipped level beats plain on such a source, so nothing is changed
         return skip("input_8bit")
     out_dt = {p[i].dtype for i in p}
-    if sid in ("R1", "R2", "R3") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
+    if sid in ("R1", "R2", "R3", "R5") and min(rescue.carrier_bits(dt) for dt in out_dt) <= 8.0:
         return skip("carrier")                     # r1 L1: a bf16 output cannot hold the recovered bits
     n_slices = 0
     if sid == "R4":
         _lo, hi = rescue._full_range(rp.xs.values())
         n_slices = min(rescue.MAX_SLICES, int(math.ceil(hi))) if hi > 1.0 else 1
     calls = rescue.calls_for(sid, n, rp.entry, n_slices)
+    r5k = rescue.r5_key(ct, rp.values, rp.xs) if sid == "R5" else None
+    if sid == "R5" and rescue.r5_cached(r5k):
+        calls = 1                                  # L9.634: a cached probe LUT = no probe calls (only pass 0 + apply)
     max_x = float(snap.get("maxCostX", 6) or 6)
-    est = rescue.estimate_cost(ct, ckey, calls, rp.entry)       # r1 M3: static, never from a clock
-    # r2 L-2: the largest number of calls whose static estimate fits the limit (R7 retries only within it)
+    # L9.634: the gate uses max(prior, learned) per (class, strategy, device type). The prior is the static CPU number
+    # (r1 M3, unchanged on CPU) or the measured device prior; a learned value comes only from an earlier FINISHED
+    # repair in this process (a clock glitch above rescue.LEARN_MAX_X is never learned)
+    dev = rescue.device_type(rp.xs)
+    ov_x, basis = rescue.gate_overhead(ct, sid, rp.entry, dev)
+    est = rescue.estimate_with(ov_x, calls)
+    # r2 L-2: the largest number of calls whose estimate fits the limit (R7 retries only within it)
     budget = max(calls, rescue.max_calls_for(sid, n, rp.entry, n_slices))
-    while budget > calls and rescue.estimate_cost(ct, ckey, budget, rp.entry) > max_x + 1e-9:
+    while budget > calls and rescue.estimate_with(ov_x, budget) > max_x + 1e-9:
         budget -= 1
     if est > max_x + 1e-9:
         acts = []
         need = int(math.ceil(est))
         if need <= 32:
             acts.append({"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need})
-        return skip("cost", rescue.skip_message("cost", est, max_x), acts)
+        return skip("cost", rescue.skip_message("cost", est, max_x, basis), acts)
     mem = rescue.memory_gate(ct, sid, rp.xs, list(p.values()))
     if mem:
         return skip(mem)
@@ -461,15 +497,16 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     t1 = time.perf_counter()
     failed = None
     try:
-        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget)
+        rep, ncalls = await rescue.run(sid, n, rp.entry, rp.xs, p, call, max_calls=budget,
+                                       r5_key=r5k)
     except _interrupt_types():
         raise                                        # Stop / interrupt: never swallowed
     except rescue.RescueSkip as exc:                 # r1 M2: input outside the recipe (flat): no veto
         if exc.reason == "cost":                     # r3: the R7 retry does not fit maxCostX -> cost skip, no veto
-            est_max = rescue.estimate_cost(ct, ckey, rescue.max_calls_for(sid, n, rp.entry, n_slices), rp.entry)
+            est_max = rescue.estimate_with(ov_x, rescue.max_calls_for(sid, n, rp.entry, n_slices))
             need = int(math.ceil(est_max))
             acts = [{"kind": "set_setting", "id": "c2c.precision.maxCostX", "value": need}] if need <= 32 else []
-            return skip("cost", rescue.skip_message("cost", est_max, max_x), acts)
+            return skip("cost", rescue.skip_message("cost", est_max, max_x, basis), acts)
         return skip(exc.reason)
     except rescue.RescueFailed as exc:
         rep, ncalls, failed = None, k_pass[0] + 1, exc
@@ -490,14 +527,42 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
             "envelope_violations": None, "envelope_check": None, "ms": round(t_rep * 1000.0, 3)}
     if sid == "R3":
         info["n"] = n
+    # L9.634 (appended, optional): the gate's estimate and its basis; the measured fields are filled in by _learn
+    info.update({"cost_x_gate": rescue.estimate_with(ov_x, int(ncalls)), "cost_basis": basis, "device": dev,
+                 "cost_x_measured": None, "cost_note": None})
+    # L9.638 (appended, optional, contract v1.3.4): guard detection time inside cost_x_measured, ms
+    info["cost_detect_ms"] = None
+
+    def _learn():
+        """Record the REAL on/off multiplier for the next decision (L9.638): (guard time + pass 0) / pass 0, where the
+        guard time = the input check before pass 0 (``t_det_s``) + the pass-0 output check and gates + the repair
+        passes + the envelope + the final output check of the returned image (H3 ``_analyse``, which runs after this;
+        counted as the measured pass-0 output check ``t_chk``: the same statistics on an output of the same shape)."""
+        try:
+            det = max(0.0, float(t_det_s or 0.0)) + (t1 - t_r0) + t_chk
+            mx = rescue.measured_cost(t0_s, det + (time.perf_counter() - t1))
+            if mx is None:
+                return
+            info["cost_x_measured"] = round(mx, 2)
+            info["cost_detect_ms"] = round(det * 1000.0, 3)
+            rescue.learn(ct, sid, dev, int(ncalls), mx)
+            if mx > max_x + 1e-9:
+                info["cost_note"] = (f"This repair took {mx:.1f}x this node's time, above the {max_x:g}x limit; "
+                                     f"the next run of this node type on {dev} is checked against the measured cost.")
+        except Exception as exc:  # noqa: BLE001 - learning never changes the result
+            _log_once(f"learn:{ct}", exc)
     if failed is not None:                           # r1 L2: a non-envelope failure has its own reason
         rescue.veto(ct, sid)
+        _learn()
         log.info("[precision] repair %s on %s failed (%s): %s", sid, ct, failed.reason, failed)
         return res, {"verdict": "rescue_failed", "severity": "warn", "reason": failed.reason,
                      "message": rescue.failed_message(failed.reason), "actions": [_doc("rescue_failed")],
                      "rescue": info, "plain_verdict": v0}
-    # r1 L1: cast to the plain output dtype FIRST; the envelope and the ceiling are about what is really returned
-    cast = {i: rep[i].to(dtype=p[i].dtype) for i in p}
+    # r1 L1: cast to the plain output dtype FIRST; the envelope and the ceiling are about what is really returned.
+    # S8 (gpu96): and to the plain output's DEVICE - R5 interpolates on the input's device, so a CUDA input into a
+    # node that returns a CPU tensor (LayerStyle tensor2pil / pil2tensor, e.g. under --gpu-only) made the envelope
+    # raise "Expected all tensors to be on the same device" and the repair was silently dropped (measured)
+    cast = {i: rep[i].to(device=p[i].device, dtype=p[i].dtype) for i in p}
     eb = rescue.env_bias(sid, rp.entry)
     viol = 0
     vmax = 1.0
@@ -514,6 +579,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
     # r3 (verifier r2 finding 2): ok / marginal / clear. A clear failure vetoes the strategy at once; a marginal one
     # keeps pass 0 and vetoes only when it repeats (rescue.ENV_MARGINAL_VETO); a few outliers are accepted
     info["envelope_check"] = "clear" if "clear" in tiers else ("marginal" if "marginal" in tiers else "ok")
+    _learn()
     if info["envelope_check"] != "ok":
         if info["envelope_check"] == "clear":
             rescue.veto(ct, sid)
@@ -531,7 +597,7 @@ async def _repair(pctx: PromptCtx, nctx: NodeCtx, plan, rp: RepairPlan, res, t0_
         new_out[i] = [t]
     new_res = (new_out,) + tuple(res[1:])
     return new_res, {"verdict": "rescued", "severity": "info", "reason": None,
-                     "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x"]),
+                     "message": rescue.rescued_message(sid, info["ceiling_bits"], info["cost_x_gate"]),
                      "actions": [_doc("rescued")],
                      "rescue": info, "plain_verdict": v0}
 
@@ -577,7 +643,8 @@ def _override_record(pctx: PromptCtx, nctx: NodeCtx, plan, override: Dict[str, A
         if info is not None and (src.get("kind") or "unknown") == "unknown" and info.get("ceiling_bits") is not None:
             info["ceiling_bits"] = None              # never measured for an unknown source: not claimed
             if override["verdict"] == "rescued":
-                msg = rescue.rescued_message(info["strategy"], None, float(info.get("cost_x") or 0.0))
+                cx = info.get("cost_x_gate") or info.get("cost_x") or 0.0
+                msg = rescue.rescued_message(info["strategy"], None, float(cx))
         rec = records.build(pctx.prompt_id, nctx.uid, nctx.display, nctx.class_type, override["verdict"],
                             override["severity"], override["reason"], in_stats, out_stats, src, 0.0,
                             pctx.snap["epoch"], message=msg, actions=override["actions"],
@@ -630,6 +697,7 @@ def _make_h1(orig):
     @functools.wraps(orig, updated=())
     async def execute_async(*args, **kwargs):
         pctx = None
+        lz = False
         try:
             b = sig.bind_partial(*args, **kwargs)
             self_ = b.arguments.get("self")
@@ -637,6 +705,7 @@ def _make_h1(orig):
             prompt_id = b.arguments.get("prompt_id")
             extra = b.arguments.get("extra_data") or {}
             snap = config.snapshot()
+            lz = bool(snap.get("lanczosFloat")) and HOOKS["lanczos"]   # S5: per-prompt, independent of mode
             ov = parse_overrides(extra)
             if snap["effective_mode"] != "off" or any(v != "off" for v in ov.values()):
                 pctx = PromptCtx(str(prompt_id), snap, ov, getattr(self_, "server", None))
@@ -645,11 +714,13 @@ def _make_h1(orig):
             _log_once("H1", exc)
             pctx = None
         tok = _PROMPT.set(pctx)
+        tok_lz = lanczos_float.ACTIVE.set(lz)
         tok_in = IN_PROMPT.set(True)
         try:
             return await orig(*args, **kwargs)
         finally:
             IN_PROMPT.reset(tok_in)
+            lanczos_float.ACTIVE.reset(tok_lz)
             _PROMPT.reset(tok)
             if pctx is not None:
                 try:
@@ -697,9 +768,30 @@ def _arg(args, kwargs, i, name):
     return args[i] if len(args) > i else None
 
 
+def _lanczos_allow(args, kwargs) -> bool:
+    """S5 round 2: the executing node may get float lanczos only when H5 salts it (registry.lanczos_salt, the same
+    static test on the same dynprompt node), so no unsalted node's cached output can depend on the flag."""
+    try:
+        dynprompt = _arg(args, kwargs, 1, "dynprompt")
+        uid = _arg(args, kwargs, 3, "current_item")
+        node = dynprompt.get_node(uid)
+        return bool(registry.lanczos_salt(node.get("class_type"), node.get("inputs") or {}))
+    except Exception as exc:  # noqa: BLE001
+        _log_once("H2-lanczos", exc)
+        return False
+
+
 def _make_h2(orig):
     @functools.wraps(orig, updated=())
     async def execute(*args, **kwargs):
+        tok_lz = lanczos_float.NODE_ALLOW.set(_lanczos_allow(args, kwargs)) if lanczos_float.ACTIVE.get() else None
+        try:
+            return await _execute(*args, **kwargs)
+        finally:
+            if tok_lz is not None:
+                lanczos_float.NODE_ALLOW.reset(tok_lz)
+
+    async def _execute(*args, **kwargs):
         pctx = _PROMPT.get()
         if pctx is None:
             return await orig(*args, **kwargs)
@@ -784,8 +876,12 @@ def _make_h3(orig):
             plan = rplan = None
         tok = _IN_H3.set(True)
         try:
+            if rplan is not None:
+                _cuda_sync()                         # L9.638: pass 0 timed with its GPU work, not only its launch
             t_p0 = time.perf_counter()
             res = await orig(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+            if rplan is not None:
+                _cuda_sync()
             t_p0 = time.perf_counter() - t_p0
             override = None
             if plan is not None and rplan is not None:
@@ -794,7 +890,8 @@ def _make_h3(orig):
                     async def call_orig(ida):
                         return await orig(prompt_id, unique_id, obj, ida, *args, **kwargs)
                     try:
-                        res, override = await _repair(pctx, nctx, plan, rplan, res, t_p0, call_orig)
+                        res, override = await _repair(pctx, nctx, plan, rplan, res, t_p0, call_orig,
+                                                      t_det_s=t_in / 1000.0)
                     except _interrupt_types():
                         raise
                     except Exception as exc:  # noqa: BLE001 - the plain result is kept
@@ -874,31 +971,69 @@ def _salt(pctx: PromptCtx, dynprompt, node_id):
             float(s.get("maxCostX") or 0), registry.REGISTRY_VERSION)
 
 
+def _lanczos_salt(dynprompt, node_id):
+    """S5 (design 2.4 / 4.1): ``("__c2c_precision__", "lanczosFloat", version)`` for a lanczos caller of the registry
+    while this prompt runs with ``lanczosFloat`` on; None otherwise."""
+    if not lanczos_float.ACTIVE.get() or not dynprompt.has_node(node_id):
+        return None
+    node = dynprompt.get_node(node_id)
+    if not registry.lanczos_salt(node.get("class_type"), node.get("inputs") or {}):
+        return None
+    return ("__c2c_precision__", "lanczosFloat", lanczos_float.VERSION)
+
+
 def _make_h5(orig):
     @functools.wraps(orig, updated=())
     async def get_immediate_node_signature(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs):
         sig = await orig(self, dynprompt, node_id, ancestor_order_mapping, *args, **kwargs)
         pctx = _PROMPT.get()
-        if pctx is None:
+        if pctx is None and not lanczos_float.ACTIVE.get():
             return sig
+        if not isinstance(sig, list):
+            return sig
+        add = []
         try:
-            salt = _salt(pctx, dynprompt, node_id)
-            if salt is not None and isinstance(sig, list):
-                return sig + [salt]
+            if pctx is not None:
+                salt = _salt(pctx, dynprompt, node_id)
+                if salt is not None:
+                    add.append(salt)
         except Exception as exc:  # noqa: BLE001
             _log_once("H5", exc)
-        return sig
+        try:
+            lz = _lanczos_salt(dynprompt, node_id)
+            if lz is not None:
+                add.append(lz)
+        except Exception as exc:  # noqa: BLE001
+            _log_once("H5-lanczos", exc)
+        return sig + add if add else sig
     setattr(get_immediate_node_signature, MARK, True)
     return get_immediate_node_signature
 
 
 # ── install / uninstall ───────────────────────────────────────────────────────────────────────────────────────
-def signature_ok(fn, expected) -> bool:
+def signature_ok(fn, expected, exact: bool = False, any_name=frozenset()) -> bool:
     try:
-        names = tuple(inspect.signature(inspect.unwrap(fn)).parameters)
+        params = tuple(inspect.signature(inspect.unwrap(fn)).parameters.values())
     except (TypeError, ValueError):
         return False
-    return names[:len(expected)] == tuple(expected)
+    names = tuple(p.name for p in params)
+    if exact:
+        return names == tuple(expected)
+    if not any_name:
+        return names[:len(expected)] == tuple(expected)
+    if len(params) < len(expected):
+        return False
+    for i, want in enumerate(expected):
+        p = params[i]
+        if p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+            return False
+        if i not in any_name and p.name != want:
+            return False
+    return True
+
+
+def _make_h6(orig):
+    return lanczos_float.make_wrapper(orig, MARK)
 
 
 def _targets():
@@ -909,22 +1044,29 @@ def _targets():
         ck = getattr(_caching, "CacheKeySetInputSignature", None)
     except Exception:  # noqa: BLE001
         ck = None
+    try:
+        import comfy.utils as _cu  # type: ignore
+    except Exception:  # noqa: BLE001
+        _cu = None
     return {
         "execute_async": (pe, "execute_async", _make_h1),
         "execute": (ex, "execute", _make_h2),
         "get_output_data": (ex, "get_output_data", _make_h3),
         "get_output_from_returns": (ex, "get_output_from_returns", _make_h4),
         "cache_salt": (ck, "get_immediate_node_signature", _make_h5),
+        "lanczos": (_cu, "lanczos", _make_h6),
     }
 
 
 def _sync_repair_flag() -> None:
     need = ("execute_async", "get_output_data", "cache_salt")
     config.set_repair_hooks(all(HOOKS[k] for k in need), missing=[k for k in need if not HOOKS[k]])
+    need_lz = ("execute_async", "execute", "cache_salt", "lanczos")   # H2 sets the per-node gate
+    config.set_lanczos_hooks(all(HOOKS[k] for k in need_lz), missing=[k for k in need_lz if not HOOKS[k]])
 
 
 def install() -> Dict[str, bool]:
-    """Install H1-H4 where the signature matches. No-op under the kill switch. Idempotent."""
+    """Install H1-H6 where the signature matches (H6 lanczos: exact signature). No-op under the kill switch. Idempotent."""
     if config.killed():
         log.info("[precision] C2C_PRECISION=0: Precision Guard not installed")
         return dict(HOOKS)
@@ -944,9 +1086,10 @@ def install() -> Dict[str, bool]:
             if getattr(cur, MARK, False):
                 HOOKS[key] = True
                 continue
-            want_async = key != "get_output_from_returns"
+            want_async = key not in SYNC
             if want_async != inspect.iscoroutinefunction(inspect.unwrap(cur)) \
-                    or not signature_ok(cur, EXPECTED[key]):
+                    or not signature_ok(cur, EXPECTED[key], exact=key in EXACT,
+                                     any_name=ANY_NAME.get(key, frozenset())):
                 log.warning("[precision] core %s signature changed: hook %s skipped", attr, key)
                 continue
             _ORIG[key] = (owner, attr, cur)

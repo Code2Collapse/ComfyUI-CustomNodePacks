@@ -29,6 +29,12 @@ STAGING (this file = Stage 1):
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -335,6 +341,7 @@ def _canny_pass(image_bhwc, low, high, aperture=3):
     ap = aperture if aperture in (3, 5, 7) else 3
     out = []
     for i in range(image_bhwc.shape[0]):
+        _ic_check()  # L9.525: Stop button
         g = cv2.cvtColor(_to_u8(image_bhwc[i]), cv2.COLOR_RGB2GRAY)
         e = cv2.Canny(g, int(low), int(high), apertureSize=ap)
         out.append(torch.from_numpy(e).float() / 255.0)

@@ -24,7 +24,7 @@ import {
     attachPlayer, holdPlayerWidth, playerButton, selectionFromWidgets, widgetsFromSelection,
 } from "./c2c_video_player.js";
 import { attachCrop } from "./c2c_video_crop.js";
-import { buildSourceBar, renderSource } from "./_c2c_loader_source.js";
+import { buildSourceBar, renderSource } from "./lazy/c2c_loader_source.mjs";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import {
     RESETTABLE, SETTINGS, capEdit, capStep, describe, hints, rateNote, sizeEdit, snapCap, FORMAT_GRID,

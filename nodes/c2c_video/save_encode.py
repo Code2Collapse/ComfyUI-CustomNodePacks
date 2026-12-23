@@ -579,7 +579,7 @@ def build_preview_from_saved(paths: list[str], spec: FormatSpec) -> dict:
     return {"filename": name, "subfolder": "", "type": "temp"}
 
 
-def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dict) -> dict:
+def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dict, alpha: bool = False) -> dict:
     if spec.browser_playable and saved.get("type") != "external":
         return {
             "filename": saved["filename"],
@@ -587,14 +587,17 @@ def build_preview(images: torch.Tensor, fps: float, spec: FormatSpec, saved: dic
             "type": saved["type"],
         }
     from .._video_comparer_io import save_preview_media
-    prev = save_preview_media(images, "save_preview", fps)
+    prev = save_preview_media(images, "save_preview", fps, alpha=alpha)    # L9.404: RGBA -> VP9 yuva420p WebM
     if not prev:
         raise SaveVideoError("Could not build H.264 preview for this format.")
-    return {
+    out = {
         "filename": prev["filename"],
         "subfolder": prev["subfolder"],
         "type": prev.get("type", "temp"),
     }
+    if alpha:
+        out.update({k: prev[k] for k in ("alpha", "alpha_note") if k in prev})
+    return out
 
 
 def _encode_av_stream(
@@ -815,8 +818,9 @@ def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has
                         extras: "Extras | None" = None, interop_id: str | None = None,
                         attrs: dict | None = None) -> None:
     """One frame of a matrix image sequence (L9.40). Integer formats are clipped to 0-1 and rounded like the PNG16
-    path; DPX stores 10 / 12 bits in 16-bit words (OIIO's BitsPerSample); EXR stores premultiplied colour (Nuke's
-    Read assumes it) and TIFF / PNG straight alpha, as each format defines."""
+    path; DPX 10 / 12 / 16-bit are passed as full-range uint16 (0..65535) so OIIO's BitsPerSample packs them to
+    exact 10 / 12 / 16-bit code values (L9.629); EXR stores premultiplied colour (Nuke's Read assumes it) and
+    TIFF / PNG straight alpha, as each format defines."""
     h, w = row.shape[:2]
     alpha = has_alpha and spec.supports_alpha and row.shape[-1] >= 4
     names = ["R", "G", "B"] + (["A"] if alpha else [])
@@ -831,8 +835,10 @@ def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has
     elif bits <= 8:
         fmt, arr = oiio.UINT8, np.rint(np.clip(data, 0, 1) * 255.0).astype(np.uint8)
     else:
-        top = float((1 << bits) - 1) if spec.codec == "oiio_dpx" else 65535.0
-        fmt, arr = oiio.UINT16, np.rint(np.clip(data, 0, 1) * top).astype(np.uint16)
+        # L9.629: OIIO always interprets UINT16 buffers as full [0..65535] and shifts/quantizes to
+        # oiio:BitsPerSample (10 / 12 / 16) internally when writing DPX. Pre-scaling to (2^bits - 1)
+        # made 10-bit 64x too dark (max 0.01465, 16 levels) and 12-bit 16x too dark (max 0.06226, 256 levels).
+        fmt, arr = oiio.UINT16, np.rint(np.clip(data, 0, 1) * 65535.0).astype(np.uint16)
     ospec = oiio.ImageSpec(w, h, len(names), fmt)
     ospec.channelnames = tuple(names)
     if alpha:
@@ -1244,7 +1250,7 @@ def _encode_video(
     if getattr(images, "delivered", None) is not None and (not spec.browser_playable or external):
         preview = build_preview_from_saved(paths, spec)          # streamed: the frames are already gone
     else:
-        preview = build_preview(images, fps, spec, saved_meta)
+        preview = build_preview(images, fps, spec, saved_meta, alpha=alpha_out)
 
     return {
         "paths": paths,

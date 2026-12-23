@@ -16,7 +16,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";  // kept for future use
-import { capabilityFor, nodeColorCss, nodeHue } from "./c2c_node_taxonomy.js";
+import { capabilityFor, nodeColorCss, nodeHue } from "./lazy/c2c_node_taxonomy.mjs";
 // Lite mode: this is an AMBIENT extension (no node depends on it), so in lite
 // mode it must never register at all — its rAF loops, timers and draw hooks are
 // then never installed. See _c2c_lite.js.
@@ -69,12 +69,18 @@ function _getSetting(id, def) {
  *  Inverse:             graph  =  screen/scale - offset
  *  (Previously this used `(screen - offset)/scale` which only matches at
  *  scale=1; at any other zoom the slot hit-test missed by ~slot-radius.) */
+let _neCanvasRect = null;
+let _neCanvasRectAt = 0;
 function _toGraph(e) {
     const canvas = app.canvas;
-    const rect   = canvas.canvas.getBoundingClientRect();
-    const ds     = canvas.ds;
-    const gx = (e.clientX - rect.left) / ds.scale - ds.offset[0];
-    const gy = (e.clientY - rect.top ) / ds.scale - ds.offset[1];
+    const now = performance.now();
+    if (!_neCanvasRect || now - _neCanvasRectAt > 400) {
+        _neCanvasRect = canvas.canvas.getBoundingClientRect();
+        _neCanvasRectAt = now;
+    }
+    const ds = canvas.ds;
+    const gx = (e.clientX - _neCanvasRect.left) / ds.scale - ds.offset[0];
+    const gy = (e.clientY - _neCanvasRect.top) / ds.scale - ds.offset[1];
     return { gx, gy };
 }
 
@@ -1722,8 +1728,29 @@ app.registerExtension({
             return;
         }
 
-        canvas.addEventListener("mousemove",  _onMouseMove);
-        canvas.addEventListener("mouseleave", _onMouseLeave);
+        if (canvas.__c2cNodeExplainBound) return;
+        canvas.__c2cNodeExplainBound = true;
+        window.addEventListener("resize", () => { _neCanvasRect = null; }, { passive: true });
+        let _mmRaf = 0;
+        let _mmEv = null;
+        canvas.addEventListener("mousemove", (e) => {
+            if ((e.buttons & 1) || app.canvas?.dragging_canvas || app.canvas?.node_dragged) {
+                if (_mmRaf) { cancelAnimationFrame(_mmRaf); _mmRaf = 0; _mmEv = null; }
+                _clearDwell();
+                _nodeHovered = false;
+                if (!_panelMode()) _scheduleHide();
+                return;
+            }
+            _mmEv = e;
+            if (_mmRaf) return;
+            _mmRaf = requestAnimationFrame(() => {
+                _mmRaf = 0;
+                const ev = _mmEv;
+                _mmEv = null;
+                if (ev) _onMouseMove(ev);
+            });
+        }, { passive: true });
+        canvas.addEventListener("mouseleave", _onMouseLeave, { passive: true });
 
         // Also hide when LiteGraph fires its own drag events
         canvas.addEventListener("mousedown",  () => {

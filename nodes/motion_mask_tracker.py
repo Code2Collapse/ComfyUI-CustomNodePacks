@@ -87,6 +87,7 @@ def _remove_small_regions(mask: torch.Tensor, min_area: int) -> torch.Tensor:
     if HAS_CV2:
         results = []
         for b in range(B):
+            _ic_check()  # L9.525: Stop button
             binary = (mask[b].cpu().numpy() > 0.5).astype(np.uint8)
             n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
             filtered = np.zeros_like(binary)

@@ -419,20 +419,21 @@ app.registerExtension({
         { id: SETTING_PAUSE, name: "C2C ▸ AI ▸ Pause all AI calls",
           type: "boolean", defaultValue: false, onChange: () => refresh() },
     ],
-    async setup() {
-        // Wait for OmniBar host (up to ~4 s).
-        for (let i = 0; i < 40; i++) {
-            if (window.C2COmniBar && typeof window.C2COmniBar.register === "function") break;
-            await new Promise((r) => setTimeout(r, 100));
-        }
-        _registerChip();
-        // Initial paint + poll loop.
-        await refresh();
-        if (_pollEvery) _pollEvery.cancel();
-        _pollEvery = getRuntime().every("ai.status", POLL_MS, () => refresh(), { ambient: true });
-        // Sweep any stale legacy DOM left behind by older builds.
-        document.getElementById("c2c-ai-hud")?.remove();
-        document.getElementById("c2c-ai-hud-flyout")?.remove();
+    setup() {
+        // Non-blocking: OmniBar registers alphabetically after this extension; waiting inside
+        // setup() stalled ComfyUI's sequential extension init loop.
+        void (async () => {
+            for (let i = 0; i < 40; i++) {
+                if (window.C2COmniBar && typeof window.C2COmniBar.register === "function") break;
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            _registerChip();
+            await refresh();
+            if (_pollEvery) _pollEvery.cancel();
+            _pollEvery = getRuntime().every("ai.status", POLL_MS, () => refresh(), { ambient: true });
+            document.getElementById("c2c-ai-hud")?.remove();
+            document.getElementById("c2c-ai-hud-flyout")?.remove();
+        })();
     },
 });
 

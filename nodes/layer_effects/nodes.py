@@ -1,3 +1,4 @@
+# PORTED FROM: https://github.com/chflame163/ComfyUI_LayerStyle (MIT)
 # The eight layer effects, ported from ComfyUI_LayerStyle by chflame163
 # (MIT, https://github.com/chflame163/ComfyUI_LayerStyle): drop_shadow*,
 # inner_shadow*, outer_glow*, inner_glow*, stroke*, color_overlay*,
@@ -15,6 +16,12 @@
 # there, positive moved the shadow left. See the tooltips.
 """MEC Layer Effect nodes — torch-native, batch-correct."""
 from __future__ import annotations
+
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
 
 import torch
 
@@ -214,6 +221,7 @@ class LayerEffectDropShadowMEC:
         out_frames = []
         effect_frames = []
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             n: list[str] = []
             m = masks[i : i + 1]
             shifted = shift_mask(m, int(distance_x), int(distance_y))
@@ -265,6 +273,7 @@ class LayerEffectInnerShadowMEC(LayerEffectDropShadowMEC):
         out_frames = []
         effect_frames = []
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             n: list[str] = []
             m = masks[i : i + 1]
             # audit 2026-11-27: shift the INVERTED matte (LayerStyle / Photoshop) - shifting the matte itself shaded
@@ -459,6 +468,7 @@ class LayerEffectStrokeMEC:
             out_frames = []
             effect_frames = []
             for i in range(b):
+                _ic_check()  # L9.525: Stop button
                 n: list[str] = []
                 m = masks[i : i + 1]
                 inner_m = expand_mask(m, inner_stroke, blur, n, grow_label="stroke_grow")

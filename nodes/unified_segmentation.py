@@ -581,6 +581,7 @@ class UnifiedSegmentation:
             acc = None
             score = 0.0
             for bx in boxes_multi:
+                _ic_check()  # L9.525: Stop button
                 mk, sc = self._image(
                     model, family, image[0], pt_coords, pt_labels,
                     np.array(bx, dtype=float), neg_box, text_prompt, False, mask_index,
@@ -674,6 +675,7 @@ class UnifiedSegmentation:
             eps = 1e-4
             out = torch.empty((Bm, H, W), dtype=torch.float32, device=m.device)
             for i in range(Bm):
+                _ic_check()  # L9.525: Stop button
                 gi = min(i, guide_all.shape[0] - 1)
                 guide = guide_all[gi].to(m.device, torch.float32)
                 if guide.shape != (H, W):

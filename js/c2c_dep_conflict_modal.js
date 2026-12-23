@@ -329,8 +329,9 @@ app.registerExtension({
             const enabled = app.ui?.settings?.getSettingValue?.(
                 "c2c.depcheck.enabled", true) ?? true;
             if (!enabled) return;
-            await _bootstrapBaseline();
             _installFetchInterceptor();
+            // Do not block ComfyUI's extension setup() loop on a network roundtrip
+            setTimeout(() => { _bootstrapBaseline().catch(() => {}); }, 800);
         } catch (e) {
             console.warn("[c2c.depcheck] setup failed:", e);
         }

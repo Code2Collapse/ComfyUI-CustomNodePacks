@@ -28,6 +28,12 @@ Fibo 2, SDXL) beat cloud API models on real 2K-4K VFX plates:
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 import os
@@ -675,6 +681,7 @@ class VFXElementReplacePrepC2C:
         ctrl_guides: List[torch.Tensor] = []
 
         for i, (mx0, my0, mx1, my1) in enumerate(boxes):
+            _ic_check()  # L9.525: Stop button
             mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
             mw, mh = max(32.0, mx1 - mx0), max(32.0, my1 - my0)
             # Bias slightly upward so eyes + forehead sit inside context when masking mouth/muzzle
@@ -913,6 +920,7 @@ def _composite_outward_classic_legacy(
     shifts: List[List[float]] = []
 
     for i in range(b):
+        _ic_check()  # L9.525: Stop button
         x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
         cw, ch = max(2, x1 - x0), max(2, y1 - y0)
 
@@ -1152,6 +1160,7 @@ class VFXElementCompositeProC2C:
         shifts: List[List[float]] = []
 
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
             cw, ch = max(2, x1 - x0), max(2, y1 - y0)
 
@@ -2036,6 +2045,7 @@ class VFXLookDevFinishC2C:
         stats = []
 
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             comp = out[i]  # [H, W, 3]
             plate = original_plate[min(i, original_plate.shape[0] - 1), ..., :3].float().to(out.device)
             if tuple(plate.shape[:2]) != (h, w):

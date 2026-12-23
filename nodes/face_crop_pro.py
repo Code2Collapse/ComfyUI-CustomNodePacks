@@ -11,6 +11,12 @@ FaceCropProC2C & FaceStitchProC2C — 32-bit Float HDR-Safe Production Face Crop
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -394,6 +400,7 @@ class FaceStitchProC2C:
         out = original_image[..., :3].detach().clone().float()
 
         for i in range(b):
+            _ic_check()  # L9.525: Stop button
             x0, y0, x1, y1 = [int(v) for v in rects[min(i, len(rects) - 1)]]
             cw, ch = max(2, x1 - x0), max(2, y1 - y0)
             ef = edited_face[min(i, edited_face.shape[0] - 1) : min(i, edited_face.shape[0] - 1) + 1, ..., :3].float().movedim(-1, 1)

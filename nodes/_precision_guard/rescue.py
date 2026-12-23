@@ -8,16 +8,18 @@ the class for the session at once, a MARGINAL one only when it repeats (r2 M-1: 
 stay available).
 
 Strategies (2.2.3): R1 bit-plane split, R2 analytic bias, R3 subtractive dither (n = 4 / 16), R4 HDR slices, R7
-affine range-normalise. R5 (LUT probe) is slice S7 and not built. Allow-list (2.2.5): only entries with a measured
-level-count JSON in ``docs/evidence/L9.605/S4_levels_<class>.json`` ship.
+affine range-normalise, R5 (S7) pointwise per-channel LUT from a two-hold probe (SDR only). Allow-list (2.2.5): only
+entries with measured evidence (``docs/evidence/L9.605/S4_levels_<class>.json``, S7: ``S7/r5_measure.json``) ship.
 """
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import math
 import threading
 import time
+from collections import OrderedDict
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import torch
@@ -56,10 +58,11 @@ class Strat:
 
 
 class Entry:
-    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "ceiling_8bit", "overhead_x", "evidence")
+    __slots__ = ("sdr", "hdr", "n_q", "input_cast", "bias_lsb", "ceiling", "ceiling_8bit", "overhead_x", "evidence",
+                 "overhead_x_dev")
 
     def __init__(self, sdr=(), hdr=(), n_q=1, input_cast="truncate", bias_lsb=None, ceiling=None, overhead_x=1.15,
-                 evidence=None, ceiling_8bit=None):
+                 evidence=None, ceiling_8bit=None, overhead_x_dev=None):
         self.sdr, self.hdr = tuple(sdr), tuple(hdr)
         self.n_q, self.input_cast = n_q, input_cast
         self.bias_lsb = (0.5 * n_q) if bias_lsb is None else float(bias_lsb)
@@ -73,6 +76,9 @@ class Entry:
         # the S4_levels evidence JSON. The cost gate uses only this static number (r1 M3: deterministic verdicts).
         self.overhead_x = float(overhead_x)
         self.evidence = evidence
+        # L9.634: per-device-type prior for ONE extra pass ({"cuda": x}), MEASURED on gpu96 (L9.605 S8). A device type
+        # that is absent (cpu, mps, ...) uses ``overhead_x``, so CPU decisions are unchanged.
+        self.overhead_x_dev = {str(k): float(v) for k, v in dict(overhead_x_dev or {}).items()}
 
 
 def _first(v):
@@ -115,9 +121,11 @@ def _uncrop_no_resize(vals: Dict[str, Any]) -> bool:
 ALLOW: Dict[str, Entry] = {
     # core, float-internal, the only loss is the final clamp -> R7 (REVIEW e3, REV1 e6)
     "ImageSharpen": Entry(hdr=(Strat("R7"),), n_q=0, input_cast="float", bias_lsb=0.0,
-                          ceiling={"R7": 17.4}, overhead_x=1.6, evidence=EVIDENCE.format("ImageSharpen")),
+                          ceiling={"R7": 17.4}, overhead_x=1.6, overhead_x_dev={"cuda": 2.4},
+                          evidence=EVIDENCE.format("ImageSharpen")),
     "ImageBlend": Entry(hdr=(Strat("R7", [("blend_mode", "==", "normal")]),), n_q=0, input_cast="float",
-                        bias_lsb=0.0, ceiling={"R7": 20.9}, overhead_x=3.1, evidence=EVIDENCE.format("ImageBlend")),
+                        bias_lsb=0.0, ceiling={"R7": 20.9}, overhead_x=3.1, overhead_x_dev={"cuda": 5.0},
+                        evidence=EVIDENCE.format("ImageBlend")),
     # custom-scripts (MIT): uint8 truncating cast -> PIL LANCZOS (8-bit) -> /255. No HDR recipe (negative lobes).
     # ConstrainImage|pysssss is OUTPUT_IS_LIST: no repair for lists in v1 (4.6), so only the video variant ships.
     "ConstrainImageforVideo|pysssss": Entry(sdr=(Strat("R3"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
@@ -139,6 +147,43 @@ ALLOW: Dict[str, Entry] = {
         evidence=EVIDENCE.format("BatchUncrop")),
 }
 
+# S7 (R5): ComfyUI_LayerStyle (chflame163, MIT; only CALLED, never copied) LayerColor nodes. READ: each one maps every
+# channel through its own 1-D curve (uint8 cast via tensor2pil = truncate, then a per-channel PIL / cv2 / numpy op).
+# MEASURED (CPU, docs/evidence/L9.605/S7/r5_measure.json + r5_sweep.json): two-hold probe 0.0 LSB apart and 0.0 LSB
+# pixel spread on every row below; envelope tier ok with 0 outliers on every repaired case; steeper curves (gamma
+# < 0.8 or > 2.0, brightness 2.5, exposure >= 40, Levels gray_point >= 1.4 or white_point 100) are refused by the
+# R5_MAX_STEP_LSB guard before any change (skip, no veto). ``ceiling`` = corpus minimum ENOB (16-bit ramp 64x1024,
+# 16-bit natural-like 256x384 and 1080p) minus 0.1 bit. ENOB plain -> R5 in the comments (natural 256x384).
+# ``overhead_x`` = the largest (first run incl. the 2 probe calls / plain - 1) / 2 of two 1080p runs (a cached LUT
+# costs 1.2-2.1x the plain run there); below ~0.3 MP the node takes ~1-5 ms, so the probe's fixed cost is a larger
+# ratio (S7 json). HDR: no HDR rows - the probe covers [0, 1] only (measured: max kept 1.0 plain and R5).
+EVIDENCE_S7 = "docs/evidence/L9.605/S7/r5_measure.json"
+ALLOW.update({
+    # gamma 0.8-2.0: 6.7-6.9 -> 8.1-8.3 bits; gamma 1.0: 7.0 -> 11.8. Input truncate, output cv2.LUT round table.
+    "LayerColor: Gamma": Entry(sdr=(Strat("R5"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
+                               ceiling={"R5": 7.9}, overhead_x=2.2, evidence=EVIDENCE_S7),
+    # 16-235: 6.0 -> 8.3; 10-240 gray 1.2: 6.1 -> 8.2; red only: 6.5 -> 7.4. Truncate in, astype(uint8) out.
+    "LayerColor: Levels": Entry(sdr=(Strat("R5"),), n_q=2, input_cast="truncate", bias_lsb=1.0,
+                                ceiling={"R5": 7.3}, overhead_x=1.6, evidence=EVIDENCE_S7),
+    # float multiply, truncating output cast only. +20: 7.3 -> 8.7; +32: 7.5 -> 12.3; -20: 7.1 -> 8.4.
+    "LayerColor: Exposure": Entry(sdr=(Strat("R5"),), n_q=1, input_cast="float", bias_lsb=0.5,
+                                  ceiling={"R5": 8.3}, overhead_x=1.8, evidence=EVIDENCE_S7),
+    # integer offset per channel (exact): 7.0 -> 12.5 (R 10, G -5, B 20); 11.0-12.1 for R -100..255.
+    "LayerColor: RGB": Entry(sdr=(Strat("R5"),), n_q=1, input_cast="truncate", bias_lsb=0.5,
+                             ceiling={"R5": 10.9}, overhead_x=1.8, evidence=EVIDENCE_S7),
+    # brightness only (PIL ImageEnhance.Brightness, truncating blend). Contrast uses the image mean and saturation
+    # mixes channels: probe-hold 26 / 57 LSB apart (measured) -> those settings never take R5. 1.2: 6.1 -> 8.3.
+    "LayerColor: Brightness & Contrast": Entry(
+        sdr=(Strat("R5", [("contrast", "==", 1.0), ("saturation", "==", 1.0)]),), n_q=2, input_cast="truncate",
+        bias_lsb=1.0, ceiling={"R5": 7.5}, overhead_x=2.3, evidence=EVIDENCE_S7),
+    "LayerColor: BrightnessContrastV2": Entry(
+        sdr=(Strat("R5", [("contrast", "==", 1.0), ("saturation", "==", 1.0)]),), n_q=2, input_cast="truncate",
+        bias_lsb=1.0, ceiling={"R5": 7.5}, overhead_x=2.3, evidence=EVIDENCE_S7),
+    # per-channel gains (R, G or B), truncate in and out: -100..100 -> 6.3-6.6 -> 7.6-7.8.
+    "LayerColor: ColorTemperature": Entry(sdr=(Strat("R5"),), n_q=2, input_cast="truncate", bias_lsb=1.0,
+                                          ceiling={"R5": 7.4}, overhead_x=2.3, evidence=EVIDENCE_S7),
+})
+
 _VETO: set = set()                # {(class_type, strategy id)} - r2 M-1: per strategy, not per class
 _MARGINAL: Dict[Tuple[str, str], int] = {}    # r3: marginal envelope failures per (class_type, strategy id)
 _GOOD: Dict[Tuple[str, str], int] = {}        # L9.618: consecutive good repairs since the last marginal failure
@@ -150,6 +195,8 @@ def reset_session() -> None:
         _VETO.clear()
         _MARGINAL.clear()
         _GOOD.clear()
+        _R5_CACHE.clear()
+        _LEARNED.clear()
 
 
 def note_marginal(class_type: str, sid: str) -> bool:
@@ -291,6 +338,8 @@ def calls_for(sid: str, n: int, entry: Entry, n_slices: int = 0) -> int:
         return max(1, n_slices)
     if sid == "R7":
         return 2
+    if sid == "R5":
+        return 1 + len(R5_HOLDS)          # worst case: pass 0 + the two probe calls (none once the LUT is cached)
     return 1
 
 
@@ -433,6 +482,107 @@ def estimate_cost(class_type: str, key: str, calls: int, entry: Entry) -> float:
     return round(1.0 + max(0, calls - 1) * entry.overhead_x, 2)
 
 
+# L9.634: measure-and-learn. S8 (gpu96 CUDA) measured R7 Sharpen 5.3-7.1x and Blend 5.9-9.3x (1080p noisy, 4K stable)
+# against the static 4.1-4.2x, so the static number alone let repairs through that were slower than maxCostX. Each
+# finished repair now records its REAL multiplier per (class, strategy, device type) as the overhead of one extra
+# pass; the next gate decision uses max(prior, learned). In-process only (never written to disk), bounded LRU, O(1).
+# CUDA priors (``Entry.overhead_x_dev``) = the largest 4K per-pass overhead of the two S8 runs, rounded up to 0.1:
+# Sharpen (5.72 - 1) / 2 = 2.36 -> 2.4, Blend (5.93 - 1) / 1 = 4.93 -> 5.0 (docs/evidence/L9.605/S8/s8_gpu_cuda.json,
+# verify_independent/s8_gpu_cuda_verify.json). The FIRST run of a (class, strategy, device) can still exceed the
+# limit: its record says so (``rescue.cost_note``) and the next run is refused.
+# L9.638 (owner 2026-12-22): the measured multiplier counts the guard's detection too (input check, pass-0 output
+# check, gates, repair passes, envelope, final output check) against the plain pass 0, so ``maxCostX`` compares with
+# the real on/off node-time ratio. Before, fast 1080p GPU nodes learned 2.6-7x while their on/off ratio was 8-15x (S8).
+LEARN_MAX_ENTRIES = 256           # bounded table (LRU)
+LEARN_MAX_X = 64.0                # a measured multiplier above this is a clock glitch (suspend, debugger): not learned
+LEARN_DECAY = 0.25                # a lower sample moves the learned value 25 % of the way down; a higher one replaces
+                                  # it
+# MEASURED on gpu96 (docs/evidence/L9.634/): the FIRST repair of a class at a new size on CUDA pays one-off warm-up
+# (caching allocator, first kernel launches): ImageBlend 4K measured 17.7x on its first repair, ~6x after. So on a
+# device other than the CPU the first sample of a key is a warm-up and only counted; learning starts with the second.
+LEARN_WARMUP = {"cpu": 0}         # samples ignored per key before learning; any other device type: 1
+_LEARNED: "OrderedDict[Tuple[str, str, str], List[Any]]" = OrderedDict()     # key -> [overhead or None, samples]
+
+
+def device_type(xs: Dict[str, torch.Tensor]) -> str:
+    """Device type of the repaired IMAGE inputs ("cuda" when any is on CUDA, else the first one's type)."""
+    types = [t.device.type for t in xs.values() if isinstance(t, torch.Tensor)]
+    if "cuda" in types:
+        return "cuda"
+    return types[0] if types else "cpu"
+
+
+def learned_overhead(class_type: str, sid: str, dev: str) -> Optional[float]:
+    with _LOCK:
+        v = _LEARNED.get((class_type, sid, dev))
+        if v is None:
+            return None
+        _LEARNED.move_to_end((class_type, sid, dev))
+        return v[0]
+
+
+def gate_overhead(class_type: str, sid: str, entry: Entry, dev: str) -> Tuple[float, str]:
+    """(overhead of one extra pass, basis) for the cost gate: max(prior, learned). basis = "static" (the declared CPU
+    number), "device_prior" (the measured per-device prior) or "learned" (a previous run of this class + strategy on
+    this device type was slower than the prior)."""
+    if dev in entry.overhead_x_dev:
+        prior, basis = entry.overhead_x_dev[dev], "device_prior"
+    else:
+        prior, basis = entry.overhead_x, "static"
+    lv = learned_overhead(class_type, sid, dev)
+    if lv is not None and lv > prior + 1e-9:
+        return lv, "learned"
+    return prior, basis
+
+
+def estimate_with(overhead: float, calls: int) -> float:
+    """Same formula as ``estimate_cost`` with an explicit per-pass overhead."""
+    return round(1.0 + max(0, calls - 1) * float(overhead), 2)
+
+
+def measured_cost(t_plain_s: float, t_extra_s: float) -> Optional[float]:
+    """(plain + extra) / plain, or None when the plain time is unusable. ``t_extra_s`` = every second the guard adds
+    to the node in repair mode (detection + repair, L9.638)."""
+    try:
+        t0, t1 = float(t_plain_s), float(t_extra_s)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(t0) and math.isfinite(t1)) or t0 <= 0.0 or t1 < 0.0:
+        return None
+    return (t0 + t1) / t0
+
+
+def learn(class_type: str, sid: str, dev: str, calls: int, cost_x: Optional[float]) -> Optional[float]:
+    """Record one measured multiplier as a per-extra-pass overhead. Returns the stored value (None = not learned:
+    fewer than 2 calls, no measurement, above ``LEARN_MAX_X``, or a warm-up sample on a non-CPU device)."""
+    if cost_x is None or calls < 2 or not math.isfinite(cost_x) or cost_x > LEARN_MAX_X:
+        return None
+    o = max(0.0, (cost_x - 1.0) / (calls - 1))
+    key = (class_type, sid, dev)
+    with _LOCK:
+        ent = _LEARNED.get(key) or [None, 0]
+        ent[1] += 1
+        if ent[1] > LEARN_WARMUP.get(dev, 1):
+            old = ent[0]
+            ent[0] = o if (old is None or o >= old) else old + LEARN_DECAY * (o - old)
+        _LEARNED[key] = ent
+        _LEARNED.move_to_end(key)
+        while len(_LEARNED) > LEARN_MAX_ENTRIES:
+            _LEARNED.popitem(last=False)
+        return ent[0]
+
+
+def reset_learned() -> None:
+    """Forget every learned cost (also part of ``reset_session``)."""
+    with _LOCK:
+        _LEARNED.clear()
+
+
+def learned_size() -> int:
+    with _LOCK:
+        return len(_LEARNED)
+
+
 def _work_factor(class_type: str) -> float:
     try:
         from .. import _autobatch as AB  # type: ignore
@@ -512,12 +662,16 @@ def _check_shape(o: Dict[int, torch.Tensor], p: Dict[int, torch.Tensor]) -> None
 
 
 async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Dict[int, torch.Tensor],
-              call: Call, max_calls: Optional[int] = None) -> Tuple[Dict[int, torch.Tensor], int]:
+              call: Call, max_calls: Optional[int] = None,
+              r5_key: Optional[tuple] = None) -> Tuple[Dict[int, torch.Tensor], int]:
     """Repaired IMAGE outputs {slot: tensor} and the number of node calls INCLUDING pass 0. Works in float32 on the
     tensors' own device; ``p`` is never modified in place. ``max_calls`` (r2 L-2): the cost gate's budget; R7 skips
-    its headroom retry when the retry would exceed it (r3: then ``RescueSkip("cost")``, no veto)."""
+    its headroom retry when the retry would exceed it (r3: then ``RescueSkip("cost")``, no veto). ``r5_key`` (S7):
+    the probe-cache key from ``r5_key()`` (None = probe every run)."""
     pf = {i: t.float() for i, t in p.items()}
     b = entry.bias_lsb * LSB
+    if sid == "R5":
+        return await _run_r5(entry, xs, p, call, r5_key)
     if sid == "R2":
         return {i: torch.where(_interior(t), t + b, t).clamp_(0, 1) for i, t in pf.items()}, 1
 
@@ -589,6 +743,141 @@ async def run(sid: str, n: int, entry: Entry, xs: Dict[str, torch.Tensor], p: Di
     raise RescueFailed("error", f"unknown strategy {sid}")
 
 
+# ── R5 (S7): pointwise per-channel LUT from a two-hold probe (design 2.2.3, review item 10) ───────────────────
+# Valid ONLY for per-channel-independent pointwise ops (allow-listed by class; cross-channel ops never in v1). Probe:
+# one image of the real input's H x W; pixel i carries level k = i % 256 in channel c = (i // 256) % C at
+# min((k + R5_DELTA) / 255, 1), the other channels held at 0.25 (first call) and 0.75 (second call). Every (c, k) is on
+# several pixels. The LUT is valid only when the two holds agree within R5_HOLD_TOL_LSB and every (c, k) gives the
+# same value on all its pixels (pointwise); else ``rescue_failed`` (the class's R5 is vetoed). The LUT is cached per
+# (class, widget values, device, H, W, C). Repair = linear interpolation of the LUT at the real input (knots at k/255
+# for an 8-bit input cast, at the probe points for a float input), plus the output-cast offset; where pass 0 is
+# clipped (<= 0 or >= 1) pass 0 is kept (the node's own clip). A LUT step above R5_MAX_STEP_LSB from an unclipped
+# knot (a steep curve: the envelope's scalar bias cannot cover it, measured S7) -> ``condition`` skip, no veto.
+R5_HOLDS = (0.25, 0.75)
+R5_DELTA = 0.25                   # probe point inside the 8-bit bin, in LSB (never on a cast boundary)
+R5_HOLD_TOL_LSB = 1.0             # design 2.2.3: the two holds must agree within 1 LSB
+R5_MAX_STEP_LSB = 2.0             # S7 measured: steps <= 2 LSB pass the envelope, steeper curves fail it
+R5_CACHE_MAX = 256                # design 5: R5 LUT cache LRU 256
+_R5_CACHE: "OrderedDict[tuple, torch.Tensor]" = OrderedDict()
+
+
+def r5_key(class_type: str, values: Dict[str, Any], xs: Dict[str, torch.Tensor]) -> Optional[tuple]:
+    """Probe-cache key: class, widget values (``json.dumps(sort_keys, default=str)``), image H, W, C, device. None
+    (probe every run) when a non-IMAGE input is a tensor (its value is not in the key)."""
+    try:
+        w = {}
+        for k, v in (values or {}).items():
+            if k in xs:
+                continue
+            if isinstance(v, torch.Tensor):
+                return None
+            w[k] = v
+        x = next(iter(xs.values()))
+        return (class_type, json.dumps(w, sort_keys=True, default=str), str(x.device), tuple(x.shape[1:]))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def r5_cached(key: Optional[tuple]) -> bool:
+    """L9.634: True when the probe LUT for ``key`` is cached, so this R5 run is ONE call (pass 0 + the LUT apply)."""
+    if key is None:
+        return False
+    with _LOCK:
+        return key in _R5_CACHE
+
+
+def _r5_probe(H: int, W: int, C: int, hold: float, device) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    i = torch.arange(H * W)
+    k = i % 256
+    c = (i // 256) % C
+    img = torch.full((H * W, C), float(hold), dtype=torch.float32)
+    img[i, c] = ((k.double() + R5_DELTA) / 255.0).clamp(max=1.0).float()
+    return img.view(1, H, W, C).to(device), k, c
+
+
+def _r5_lut(out: torch.Tensor, k: torch.Tensor, c: torch.Tensor, C: int) -> Tuple[torch.Tensor, float]:
+    """(LUT [C, 256] = mean output per (channel, level), largest spread between pixels of one (c, k) in LSB)."""
+    o = out.detach().cpu().reshape(-1, out.shape[-1])
+    v = o[torch.arange(o.shape[0]), c].double()          # float64 sums: no drift on millions of pixels
+    key = c * 256 + k
+    n = C * 256
+    s = torch.zeros(n, dtype=torch.float64).index_add_(0, key, v)
+    cnt = torch.zeros(n, dtype=torch.float64).index_add_(0, key, torch.ones_like(v))
+    mx = torch.full((n,), -math.inf, dtype=torch.float64).scatter_reduce(0, key, v, "amax")
+    mn = torch.full((n,), math.inf, dtype=torch.float64).scatter_reduce(0, key, v, "amin")
+    return (s / cnt).float().view(C, 256), float((mx - mn).max()) / LSB
+
+
+def _r5_apply(x: torch.Tensor, p0: torch.Tensor, lut: torch.Tensor, grid_knots: bool,
+              off_lsb: float) -> torch.Tensor:
+    """Interpolate the LUT at ``x``. Knots (in 8-bit units): k for an 8-bit input cast (the node sees k/255), the probe
+    points k + R5_DELTA for a float input; the last knot is 255 (the probe is clamped to 1). Where pass 0 ``p0`` is
+    clipped, pass 0 is returned."""
+    dev = x.device
+    y = lut.to(device=dev, dtype=torch.float32) + off_lsb * LSB
+    kp = torch.arange(256, dtype=torch.float32, device=dev) + (0.0 if grid_knots else R5_DELTA)
+    kp[255] = 255.0
+    pos = x.float().clamp(0, 1) * 255.0
+    idx = (pos - (0.0 if grid_knots else R5_DELTA)).floor().clamp_(0, 254).long()
+    k0 = kp[idx]
+    fr = ((pos - k0) / (kp[idx + 1] - k0)).clamp_(0, 1)
+    out = torch.empty(x.shape, dtype=torch.float32, device=dev)
+    for ch in range(x.shape[-1]):
+        yc = y[ch]
+        i0 = idx[..., ch]
+        out[..., ch] = torch.lerp(yc[i0], yc[i0 + 1], fr[..., ch])
+    out.clamp_(0, 1)
+    pf = p0.to(device=dev, dtype=torch.float32)
+    return torch.where((pf <= 0) | (pf >= 1), pf, out)
+
+
+async def _run_r5(entry: Entry, xs: Dict[str, torch.Tensor], p: Dict[int, torch.Tensor], call: Call,
+                  key: Optional[tuple]) -> Tuple[Dict[int, torch.Tensor], int]:
+    if len(xs) != 1 or len(p) != 1:
+        raise RescueSkip("condition", "R5 needs one IMAGE input and one IMAGE output")
+    name, x = next(iter(xs.items()))
+    oi, p0 = next(iter(p.items()))
+    _B, H, W, C = (int(v) for v in x.shape)
+    if tuple(p0.shape) != tuple(x.shape) or H * W < 256 * C:
+        raise RescueSkip("condition", "R5 needs a same-size output and >= 256 pixels per channel")
+    calls = 1
+    with _LOCK:
+        lut = _R5_CACHE.get(key) if key is not None else None
+        if lut is not None:
+            _R5_CACHE.move_to_end(key)
+    if lut is None:
+        luts, spread = [], 0.0
+        for h in R5_HOLDS:
+            img, k, c = _r5_probe(H, W, C, h, x.device)
+            o = await call({name: img})
+            calls += 1
+            t = o.get(oi)
+            if not isinstance(t, torch.Tensor) or tuple(t.shape) != tuple(img.shape):
+                raise RescueFailed("shape", "an R5 probe pass returned a different shape")
+            y, sp = _r5_lut(t, k, c, C)
+            luts.append(y)
+            spread = max(spread, sp)
+        hold = float((luts[0] - luts[1]).abs().max()) / LSB
+        if not (hold <= R5_HOLD_TOL_LSB + 1e-6 and spread <= R5_HOLD_TOL_LSB + 1e-6):
+            raise RescueFailed("envelope", f"R5 probe: not per-channel pointwise (hold {hold:.2f}, spread "
+                                           f"{spread:.2f} LSB)")
+        lut = luts[0]
+        if key is not None:
+            with _LOCK:
+                _R5_CACHE[key] = lut
+                while len(_R5_CACHE) > R5_CACHE_MAX:
+                    _R5_CACHE.popitem(last=False)
+    left = lut[:, :-1]
+    steps = (lut[:, 1:] - left).abs()[(left > 0) & (left < 1)]   # a step from a clipped knot keeps pass 0
+    step = float(steps.max()) / LSB if steps.numel() else 0.0
+    if step > R5_MAX_STEP_LSB + 1e-3:
+        raise RescueSkip("condition", f"R5: the curve is too steep for a verified repair ({step:.1f} LSB per level)")
+    # output offset: the plain result's 0.5 LSB per truncating cast, minus the input cast's half step (the LUT
+    # interpolation itself replaces the truncated input)
+    off = entry.bias_lsb - (0.5 if entry.input_cast == "truncate" else 0.0)
+    return {oi: _r5_apply(x, p0, lut, entry.input_cast != "float", off)}, calls
+
+
 def envelope(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tuple[int, float]:
     """(violations of 4096 samples, max |r - (p + b)| in LSB8 where p is inside (0,1)). Design 2.2.4."""
     ps = detect.sample(p, key).float()
@@ -630,8 +919,8 @@ def env_bias(sid: str, entry: Entry) -> float:
     R2/R3 add the node's measured bias; R4/R7 match pass 0 inside (0,1)."""
     if sid == "R1":
         return 0.5
-    if sid in ("R2", "R3"):
-        return entry.bias_lsb
+    if sid in ("R2", "R3", "R5"):
+        return entry.bias_lsb             # R5: the plain result's 0.5-LSB-per-truncating-cast offset (S7, measured)
     return 0.0
 
 
@@ -657,7 +946,10 @@ SKIP_MESSAGES = {
 }
 
 
-def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None) -> str:
+def skip_message(reason: str, est: Optional[float] = None, max_x: Optional[float] = None,
+                 basis: Optional[str] = None) -> str:
+    if reason == "cost" and est is not None and basis == "learned":
+        return f"Not repaired: this repair took ~{est:.1f}x this node's time on an earlier run; the limit is {max_x:g}x."
     if reason == "cost" and est is not None:
         return f"Not repaired: repair would take ~{est:.1f}x this node's time; the limit is {max_x:g}x."
     return SKIP_MESSAGES.get(reason, "Not repaired.")

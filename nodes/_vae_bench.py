@@ -8,6 +8,12 @@ dtype change on the caller's VAE).
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 import time
 from typing import Dict, Iterable, List, Optional
@@ -102,7 +108,9 @@ def reconstruction_suite(vae, resolutions=(64, 128), types: Optional[Iterable[st
     cases, errors = [], []
     with torch.no_grad():
         for r in res:
+            _ic_check()  # L9.525: Stop button
             for name, img in synthetic_images(r, types).items():
+                _ic_check()  # L9.525: Stop button
                 try:
                     st = _stats(img, _roundtrip(vae, img))
                 except Exception as exc:  # noqa: BLE001 - reported per case, never a fake number
@@ -130,7 +138,9 @@ def latent_suite(vae, resolution: int = 64) -> dict:
             return {"error": f"encode failed: {type(exc).__name__}: {str(exc)[:200]}"}
         rows = []
         for seed in (0, 1, 2):
+            _ic_check()  # L9.525: Stop button
             for scale in (0.5, 1.0):
+                _ic_check()  # L9.525: Stop button
                 g = torch.Generator().manual_seed(seed)
                 z = (torch.randn(tuple(lat.shape), generator=g) * scale).to(dtype=lat.dtype, device=lat.device)
                 try:

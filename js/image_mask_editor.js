@@ -3,13 +3,13 @@
  */
 import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
-import { resolveEditorSource } from "./image_mask_editor/source.js";
+import { resolveEditorSource } from "./lazy/ime/source.mjs";
 import { thumbMax } from "./image_mask_editor/thumb.js";
-import { fetchState, apiUrl } from "./image_mask_editor/api.js";
-import { ensureEditorId, dedupeOnConfigure } from "./image_mask_editor/id.js";
-import { openModal } from "./image_mask_editor/modal.js";
+import { fetchState, apiUrl } from "./lazy/ime/api.mjs";
+import { ensureEditorId, dedupeOnConfigure } from "./lazy/ime/id.mjs";
+const openModal = (...args) => import("./lazy/ime/modal.mjs").then((m) => m.openModal(...args));
 import { registerWindowEditor } from "./c2c_ui/editor.js";
-import { C, hexToRgb } from "./image_mask_editor/palette.js";
+import { C, hexToRgb } from "./lazy/ime/palette.mjs";
 import { setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
 
 const NODE_NAME = "ImageMaskEditorC2C";

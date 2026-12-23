@@ -22,6 +22,12 @@ English — no raw tracebacks.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import base64
 import io
 import json
@@ -460,6 +466,7 @@ class NanoBananaC2C:
 
         partial = ""
         for b in range(int(batch_count)):
+            _ic_check()  # L9.525: Stop button
             try:
                 body = json.dumps(payload).encode()
                 req = urllib.request.Request(

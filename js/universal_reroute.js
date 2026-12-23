@@ -17,7 +17,7 @@ import { app } from "../../scripts/app.js";
 import { C } from './_c2c_theme.js';
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { legacyCanvasMenu } from "./_c2c_compat.js";
-import { asOneUndoStep } from "./_c2c_undo_scope.js";
+import { asOneUndoStep } from "./lazy/c2c_undo_scope.mjs";
 // Optional: noodle-style helpers (separate extension). Import is lazy /
 // non-fatal — if the file is missing or the extension hasn't registered
 // yet, we degrade gracefully and just don't show the noodle submenu.

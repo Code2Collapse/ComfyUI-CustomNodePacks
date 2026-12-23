@@ -6,6 +6,12 @@ has a single peak at their relative translation). torch only; no model, no downl
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 
 import torch
@@ -103,6 +109,7 @@ def max_global_shift(frames_bhw: torch.Tensor, *, max_side: int = 512) -> float:
         small = F.avg_pool2d(small.unsqueeze(1), f, stride=f).squeeze(1)
     worst = 0.0
     for t in range(1, int(small.shape[0])):
+        _ic_check()  # L9.525: Stop button
         dy, dx = phase_correlate(small[t - 1], small[t])
         worst = max(worst, abs(dy) * f, abs(dx) * f)
     return worst

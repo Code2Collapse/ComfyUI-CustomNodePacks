@@ -113,12 +113,15 @@ def load_media(path, max_long: int = 512, max_frames: int = 64) -> torch.Tensor:
             raise ImportError(f"reading video needs opencv-python (cv2): {exc}") from exc
         cap = cv2.VideoCapture(str(p))
         out = []
-        while True:
-            ok, fr = cap.read()
-            if not ok:
-                break
-            out.append(torch.from_numpy(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0))
-        cap.release()
+        try:  # L9.525: Stop releases the capture
+            while True:
+                _ic_check()  # L9.525: Stop button
+                ok, fr = cap.read()
+                if not ok:
+                    break
+                out.append(torch.from_numpy(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0))
+        finally:
+            cap.release()
         if not out:
             raise ValueError(f"no frames decoded from {p}")
         if len(out) > max_frames:
@@ -609,6 +612,7 @@ def score(pairs: List[Pair], references: Optional[Sequence] = None, embedders: O
         per.setdefault(name, {}).setdefault(pid, []).append(float(val))
 
     for p in pairs:
+        _ic_check()  # L9.525: Stop button
         fw = load_media(p.with_path, st.max_long, st.max_frames)
         fo = load_media(p.without_path, st.max_long, st.max_frames)
         if fw.shape != fo.shape:
@@ -673,6 +677,7 @@ def score(pairs: List[Pair], references: Optional[Sequence] = None, embedders: O
     # diversity: one value per prompt (needs >= 2 seeds)
     div_src = None
     for pid in per_prompt_emb if lp is None else per_prompt_frames:
+        _ic_check()  # L9.525: Stop button
         if lp is not None:
             w, o = per_prompt_frames[pid]["w"], per_prompt_frames[pid]["o"]
             dist = lambda xs: np.mean([lp(xs[i], xs[j]) for i in range(len(xs)) for j in range(i + 1, len(xs))])

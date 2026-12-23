@@ -74,7 +74,7 @@ let _cfg = {
     repairLevel: "balanced",
     hdrRescue: true,
     maxCostX: 6,
-    lanczosFloat: false,
+    lanczosFloat: true,
     ioAdvisor: true,
     env_locked: [],
 };
@@ -127,7 +127,15 @@ function ensureStyles() {
 .c2c-pg-pop__why{padding:6px 8px;border-radius:5px;background:#120d21;border:1px solid #2a1e47;
   color:#c8bce6;font-size:11px;margin-bottom:8px}
 .c2c-pg-pop__meta{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;font:600 10px/1 ui-monospace,monospace;color:#a598c9}
-.c2c-pg-pop__meta span{padding:2px 5px;border-radius:4px;background:#151026;border:1px solid #2b2049}
+.c2c-pg-pop__meta>span{display:inline-flex;align-items:center;gap:4px;padding:2px 5px;border-radius:4px;background:#151026;border:1px solid #2b2049}
+.c2c-pg-pop__meta>span.c2c-pg-pop__cost--warn{border-color:rgba(245,194,107,.55);color:#ffdca0}
+.c2c-pg-pop__basis{display:inline-flex;align-items:center;gap:3px;padding:1px 4px;border-radius:3px;
+  font:700 9px/1.1 ui-monospace,monospace;letter-spacing:.03em;text-transform:lowercase;
+  background:rgba(155,92,255,.14);border:1px solid rgba(155,92,255,.35);color:#cfc0f5}
+.c2c-pg-pop__basis--learned{background:rgba(168,85,247,.26);border-color:#a855f7;color:#f2e6ff}
+.c2c-pg-pop__basis--prior{background:rgba(110,96,158,.18);border-color:#4b3d75;color:#c3b6e8}
+.c2c-pg-pop__basis--static{background:rgba(255,255,255,.04);border-color:#2e244a;color:#9a8ec0}
+.c2c-pg-pop__basis svg{width:9px;height:9px;flex:0 0 auto;display:block}
 .c2c-pg-pop__acts{display:flex;flex-wrap:wrap;gap:5px}
 .c2c-pg-btn{height:24px;padding:0 9px;border-radius:5px;border:1px solid #3c2966;background:#18102d;
   color:#e9dfff;font:600 11px/1 system-ui,sans-serif;cursor:pointer;transition:all .12s}
@@ -311,7 +319,13 @@ function tooltipFor(ev, node) {
     const parts = [ev.message || ""];
     if (ev.rescue) {
         const env = ev.rescue.envelope_check ? `, check: ${ev.rescue.envelope_check}` : "";
-        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (~${ev.rescue.ceiling_bits ?? "?"}-bit, ${ev.rescue.cost_x ?? "?"}×${env})`);
+        const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x ?? "?";
+        const basis = ev.rescue.cost_basis ? ` [${ev.rescue.cost_basis}]` : "";
+        const meas = ev.rescue.cost_x_measured != null ? `, measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
+        const det = ev.rescue.cost_detect_ms != null ? ` (detect ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms)` : "";
+        const ceil = ev.rescue.ceiling_bits != null ? `~${Math.round(Number(ev.rescue.ceiling_bits))}-bit, ` : "";
+        parts.push(`Rescue: ${ev.rescue.strategy || "?"} (${ceil}${gateX}×${basis}${meas}${det}${env})`);
+        if (ev.rescue.cost_note) parts.push(ev.rescue.cost_note);
     }
     if (ev.source?.kind === "unknown") parts.push("source depth unknown");
     const ov = node?.properties?.c2c_precision;
@@ -546,8 +560,38 @@ function openPopover(ev, node, clientX, clientY) {
     }
     if (ev.rescue) {
         const sp = document.createElement("span");
+        if (ev.rescue.cost_note) {
+            sp.className = "c2c-pg-pop__cost--warn";
+            sp.title = ev.rescue.cost_detect_ms != null
+                ? `${ev.rescue.cost_note} (detection: ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms)`
+                : ev.rescue.cost_note;
+        } else if (ev.rescue.cost_detect_ms != null) {
+            sp.title = `Includes ${Number(ev.rescue.cost_detect_ms).toFixed(1)} ms detection time`;
+        }
         const env = ev.rescue.envelope_check ? ` · ${ev.rescue.envelope_check}` : "";
-        sp.textContent = `${ev.rescue.strategy} ~${ev.rescue.ceiling_bits}b (${ev.rescue.cost_x}×${env})`;
+        const gateX = ev.rescue.cost_x_gate ?? ev.rescue.cost_x;
+        const meas = ev.rescue.cost_x_measured != null ? ` · measured ${Number(ev.rescue.cost_x_measured).toFixed(1)}×` : "";
+        const ceil = ev.rescue.ceiling_bits != null ? ` ~${Math.round(Number(ev.rescue.ceiling_bits))}b` : "";
+        const head = document.createTextNode(`${ev.rescue.strategy || "?"}${ceil} (${gateX}×`);
+        sp.appendChild(head);
+        const basis = ev.rescue.cost_basis;
+        if (basis) {
+            const bTag = document.createElement("span");
+            const bMod = basis === "learned" ? "learned" : (basis === "device_prior" ? "prior" : "static");
+            bTag.className = `c2c-pg-pop__basis c2c-pg-pop__basis--${bMod}`;
+            const devHint = ev.rescue.device ? ` on ${ev.rescue.device}` : "";
+            const basisDesc = basis === "learned"
+                ? `Learned from prior repair timing${devHint}`
+                : (basis === "device_prior" ? `Device prior estimate${devHint}` : "Static baseline estimate");
+            bTag.title = ev.rescue.cost_note ? `${basisDesc} — ${ev.rescue.cost_note}` : basisDesc;
+            if (basis === "learned") {
+                bTag.innerHTML = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="4.6"/><path d="M6 3.4V6l1.8 1.1"/></svg>`;
+            }
+            const lbl = document.createTextNode(basis === "device_prior" ? "device prior" : basis);
+            bTag.appendChild(lbl);
+            sp.appendChild(bTag);
+        }
+        sp.appendChild(document.createTextNode(`${meas}${env})`));
         meta.appendChild(sp);
     }
     const ov = node?.properties?.c2c_precision;
@@ -555,6 +599,12 @@ function openPopover(ev, node, clientX, clientY) {
         const sp = document.createElement("span"); sp.textContent = `override: ${ov}`; meta.appendChild(sp);
     }
     if (meta.childElementCount) pop.appendChild(meta);
+    if (ev.rescue?.cost_note) {
+        const cn = document.createElement("div");
+        cn.style.cssText = "margin:4px 0 6px;padding:4px 7px;border-radius:5px;border:1px solid rgba(245,194,107,.55);background:rgba(245,194,107,.12);color:#ffdca0;font-size:11px;line-height:1.35";
+        cn.textContent = ev.rescue.cost_note;
+        pop.appendChild(cn);
+    }
 
     // 2. Why it was not fixed
     if (ev.reason) {
@@ -713,6 +763,8 @@ function syncAllNodes20Badges() {
 
 function drawLiteGraphBadge(node, ctx) {
     if (!node || window.LiteGraph?.vueNodesMode) return;
+    const st = _graphStores.get(rootGraphOf(node.graph));
+    if (!st || (!st.byDisplay.size && !st.byExecId.size)) return;
     const ev = resolveEventForNode(node);
     if (!ev) { _badgeRects.delete(node); return; }
     const badge = badgeForEvent(ev);
@@ -803,6 +855,7 @@ function scheduleNodes20Sync() {
 }
 
 let _initialConfigureDone = false;
+let _lastActiveGraph = null;
 
 function patchLiteGraphDraw() {
     const rt = getRuntime();
@@ -823,6 +876,7 @@ function patchLiteGraphDraw() {
             "setGraph",
             (orig) => function () {
                 const r = orig.apply(this, arguments);
+                _lastActiveGraph = app.canvas?.graph || app.graph || null;
                 closePopover();
                 scheduleNodes20Sync();
                 return r;
@@ -834,7 +888,13 @@ function patchLiteGraphDraw() {
     if (typeof rt.onGraphChange === "function") {
         rt.onGraphChange(() => {
             attachCanvasPointerHook();
-            closePopover();
+            const cur = app.canvas?.graph || app.graph || null;
+            // R7: rt.onGraphChange fires on debounced pointer/mutation ticks too (~250ms after
+            // entering a subgraph). Only dismiss the popover when the active graph actually changed.
+            if (cur !== _lastActiveGraph) {
+                _lastActiveGraph = cur;
+                closePopover();
+            }
             scheduleNodes20Sync();
         });
     }
@@ -962,24 +1022,28 @@ async function pushConfigChange(settingId, value) {
     } catch (_e) { /* offline */ }
 }
 
+function handleSettingChange(id, newVal, oldVal) {
+    if (id === "c2c.precision.badges") {
+        _badgesPref = String(newVal || "warnings");
+        app.graph?.setDirtyCanvas?.(true, true);
+        syncAllNodes20Badges();
+    } else if (newVal !== oldVal && !_syncingFromServer) {
+        pushConfigChange(id, newVal);
+    }
+}
+
 function hookSettingsChanges() {
     const settingsObj = app.extensionManager?.setting?.settings;
     if (!settingsObj) return;
     const allIds = [...Object.keys(CONFIG_FIELD_BY_SETTING), "c2c.precision.badges"];
     for (const id of allIds) {
         const def = settingsObj[id];
-        if (!def || def.__c2cPgHooked) continue;
+        if (!def || def.__c2cPgHooked || typeof def.onChange === "function") continue;
         def.__c2cPgHooked = true;
         const prev = def.onChange;
         def.onChange = function (newVal, oldVal) {
             const r = prev?.apply(this, arguments);
-            if (id === "c2c.precision.badges") {
-                _badgesPref = String(newVal || "warnings");
-                app.graph?.setDirtyCanvas?.(true, true);
-                syncAllNodes20Badges();
-            } else if (newVal !== oldVal && !_syncingFromServer) {
-                pushConfigChange(id, newVal);
-            }
+            handleSettingChange(id, newVal, oldVal);
             return r;
         };
     }
@@ -994,6 +1058,7 @@ async function hydrateFromLast() {
         const r = await api.fetchApi(`/c2c/precision/last${qs}`);
         if (!r.ok) return; // 404 before first run / different workflow, or 403 remote — ignore cleanly
         const data = await r.json();
+        if (!data || data.last === null) return; // Contract v1.3.2: 200 {"last": null} means no run yet
         if (wfId && data?.workflow_id && String(data.workflow_id) !== String(wfId)) return;
         for (const rec of data?.records || []) recordEvent(rec, app.graph);
         app.graph?.setDirtyCanvas?.(true, true);
@@ -1002,6 +1067,32 @@ async function hydrateFromLast() {
 }
 
 // ── Extension Registration (including native getNodeMenuItems hook) ──────────────────────────
+
+// Register API listeners eagerly at module evaluation (before WebSocket boot events) so ComfyUI's
+// api.js never logs "Unknown message type c2c.precision.config" during early startup (L9.02).
+let _wsListenersBound = false;
+function bindWsListenersOnce() {
+    if (_wsListenersBound) return;
+    _wsListenersBound = true;
+    try {
+        api.addEventListener("c2c.precision.node", (e) => {
+            const ev = e?.detail;
+            const dispKey = recordEvent(ev);
+            if (!dispKey) return;
+            if (ev?.late && _popover) closePopover();
+            app.graph?.setDirtyCanvas?.(true, true);
+            syncSingleNode20Badge(dispKey);
+        });
+        api.addEventListener("c2c.precision.summary", () => {
+            app.graph?.setDirtyCanvas?.(true, true);
+            syncAllNodes20Badges();
+        });
+        api.addEventListener("c2c.precision.config", (e) => {
+            if (e?.detail) applyConfigSnapshot(e.detail, true);
+        });
+    } catch (_e) { /* api may not be ready in unit-test shims */ }
+}
+bindWsListenersOnce();
 
 app.registerExtension({
     name: "C2C.PrecisionGuard",
@@ -1015,6 +1106,7 @@ app.registerExtension({
             options: ["off", "detect", "repair"],
             category: ["C2C", "Colour management", "Precision guard"],
             tooltip: "Checks every node with an image input and output for lost precision (8-bit snapping, clipped HDR) and badges it. off: no checks. detect: check only, never changes a pixel. repair (experimental): also re-runs listed nodes to recover lost bits, checked against the plain result. C2C_PRECISION=0 removes the guard entirely.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.mode", v, prev),
         },
         {
             id: "c2c.precision.repairLevel",
@@ -1023,7 +1115,8 @@ app.registerExtension({
             defaultValue: "balanced",
             options: ["fast", "balanced", "max"],
             category: ["C2C", "Colour management", "Precision guard: repair quality"],
-            tooltip: "How hard repair works: fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+            tooltip: "How hard repair works (experimental, up to ~9x on GPU): fast = 1 run (bias fix), balanced = 4 runs (~10 bits), max = 16 runs (~11-12 bits).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.repairLevel", v, prev),
         },
         {
             id: "c2c.precision.hdrRescue",
@@ -1032,6 +1125,7 @@ app.registerExtension({
             defaultValue: true,
             category: ["C2C", "Colour management", "Precision guard: keep HDR"],
             tooltip: "Lets repair keep values above 1 on nodes that clip HDR (Sharpen, Blend, Batch Uncrop).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.hdrRescue", v, prev),
         },
         {
             id: "c2c.precision.maxCostX",
@@ -1040,15 +1134,17 @@ app.registerExtension({
             defaultValue: 6,
             attrs: { min: 1, max: 32, step: 1 },
             category: ["C2C", "Colour management", "Precision guard: max run-time multiplier"],
-            tooltip: "Repair is skipped when it would make a node slower than this many times (predicted from measured costs).",
+            tooltip: "Repair (experimental, up to ~9x on GPU) is skipped when it would make a node slower than this many times (predicted from measured costs).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.maxCostX", v, prev),
         },
         {
             id: "c2c.precision.lanczosFloat",
-            name: "Precision guard: float lanczos resize (experimental)",
+            name: "Precision guard: float lanczos resize",
             type: "boolean",
-            defaultValue: false,
+            defaultValue: true,
             category: ["C2C", "Colour management", "Precision guard: float lanczos"],
-            tooltip: "Replaces core's 8-bit lanczos resize with a float one (not available yet).",
+            tooltip: "Replaces core's 8-bit lanczos resize with a 32-bit float one (on by default; C2C_PRECISION_LANCZOS=0 or C2C_PRECISION=0 disables it).",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.lanczosFloat", v, prev),
         },
         {
             id: "c2c.precision.ioAdvisor",
@@ -1057,6 +1153,7 @@ app.registerExtension({
             defaultValue: true,
             category: ["C2C", "Colour management", "Precision guard: check loaders and savers"],
             tooltip: "Flags loaders and savers that read or write fewer bits than the source has.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.ioAdvisor", v, prev),
         },
         {
             id: "c2c.precision.badges",
@@ -1066,6 +1163,7 @@ app.registerExtension({
             options: ["off", "warnings", "all"],
             category: ["C2C", "Colour management", "Precision guard: badges"],
             tooltip: "Which precision badges the canvas shows: warnings only (default), all, or none. The check itself always records.",
+            onChange: (v, prev) => handleSettingChange("c2c.precision.badges", v, prev),
         },
     ],
 
@@ -1097,25 +1195,7 @@ app.registerExtension({
 
     async setup() {
         _badgesPref = String(getSetting("c2c.precision.badges", "warnings"));
-
-        // Register API listeners BEFORE awaiting network calls so boot events are never dropped (#12)
-        api.addEventListener("c2c.precision.node", (e) => {
-            const ev = e?.detail;
-            const dispKey = recordEvent(ev);
-            if (!dispKey) return;
-            if (ev?.late && _popover) closePopover();
-            app.graph?.setDirtyCanvas?.(true, true);
-            syncSingleNode20Badge(dispKey);
-        });
-
-        api.addEventListener("c2c.precision.summary", () => {
-            app.graph?.setDirtyCanvas?.(true, true);
-            syncAllNodes20Badges();
-        });
-
-        api.addEventListener("c2c.precision.config", (e) => {
-            if (e?.detail) applyConfigSnapshot(e.detail, true);
-        });
+        bindWsListenersOnce();
 
         patchLiteGraphDraw();
         hookSettingsChanges();

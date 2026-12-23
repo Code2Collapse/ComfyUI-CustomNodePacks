@@ -1245,6 +1245,12 @@ try:
         _c2c_precision.register_routes(_ps)
     except Exception as _pg:  # noqa: BLE001 - the pack keeps loading without it
         print(f"[C2C] precision guard unavailable: {_pg}")
+    try:  # L9.632 Universal Mask Finish: node.properties.c2c_mask_finish hooks (C2C_MASK_FINISH_DISABLE=1 = off)
+        from .nodes import _mask_finish as _c2c_mask_finish
+        _c2c_mask_finish.install()
+        _c2c_mask_finish.register_routes(_ps)
+    except Exception as _mf:  # noqa: BLE001 - the pack keeps loading without it
+        print(f"[C2C] mask finish unavailable: {_mf}")
     try:
         from .nodes.mec_diagnostics_api import (
             register_routes as _register_mec_diag_routes,

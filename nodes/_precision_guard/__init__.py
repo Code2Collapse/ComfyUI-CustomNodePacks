@@ -8,7 +8,8 @@ the cache or the global RNG. Default mode ``off``; kill switch ``C2C_PRECISION=0
 S3 adds the L3 I/O advisor (``advisor.py``: reader probes with the 20 ms budget / late re-send, writer checks,
 verified replace_node / set_widget / insert_after actions), GET /c2c/precision/registry, POST /c2c/precision/classes
 and the user deny file. S4 adds the opt-in EXPERIMENTAL L2 repair (``rescue.py``; mode ``repair`` only, allow-listed
-recipes, verified against the plain pass, H5 cache-key salt). Float lanczos (S5) and video work (S6) are not built.
+recipes, verified against the plain pass, H5 cache-key salt). S5 adds the float replacement of
+core ``comfy.utils.lanczos`` (``lanczos_float.py``, setting ``lanczosFloat``, on by default since L9.635). Video work (S6) is not built.
 """
 from __future__ import annotations
 

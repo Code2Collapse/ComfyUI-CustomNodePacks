@@ -10,6 +10,12 @@ with pure 32-bit float GPU execution, video-batch [B, H, W, 3] support, and prot
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 from typing import List, Optional
 
@@ -137,6 +143,7 @@ class VFXMergeProC2C:
         out_chunks: List[torch.Tensor] = []
 
         for s in range(0, b, 16):
+            _ic_check()  # L9.525: Stop button
             e = min(b, s + 16)
             bs = e - s
             B = _match_batch(background_B[..., :3], b)[s:e].detach().to(dev, dtype=torch.float32)
@@ -456,6 +463,7 @@ class OpticalLensDistortC2C:
 
         img_chunks, m_chunks = [], []
         for s in range(0, b, 16):
+            _ic_check()  # L9.525: Stop button
             e = min(b, s + 16)
             bs = e - s
             x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32).movedim(-1, 1)
@@ -550,6 +558,7 @@ class OpticalDefocusProC2C:
 
         out_chunks: List[torch.Tensor] = []
         for s in range(0, b, 8):
+            _ic_check()  # L9.525: Stop button
             e = min(b, s + 8)
             bs = e - s
             src = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32)

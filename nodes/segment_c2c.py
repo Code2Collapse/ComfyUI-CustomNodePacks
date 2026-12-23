@@ -16,6 +16,12 @@ Apache-2.0, C2C.
 """
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import json
 import logging
 import re
@@ -394,6 +400,7 @@ class SegmentC2C:
                 # Audit 2026-11-27: "word:N" keeps at most N detections of that word (the count was read by nobody)
                 objs = []
                 for t in terms:
+                    _ic_check()  # L9.525: Stop button
                     word, n = _word_count(t)
                     found = sorted(det.detect(frames[b], word, [], [], []), key=lambda o: -float(o.get("score", 0.0)))
                     objs += [{**o, "label": t} for o in (found[:n] if n else found)]
@@ -405,6 +412,7 @@ class SegmentC2C:
                 objs = [o for o in objs if float(o.get("score", 0.0)) >= score_threshold]
             objs = sorted(objs, key=lambda o: -float(o.get("score", 0.0)))[: int(max_objects)]
             for o in objs:
+                _ic_check()  # L9.525: Stop button
                 o["mask"] = _to_hw(o["mask"], H, W)
                 if refine and can_refine:
                     o["mask"], o["refine"] = _refine(det, frames[b], o["mask"])
@@ -437,6 +445,7 @@ class SegmentC2C:
                     seed_init = init
                     cursor = k
                     for f in later:                             # L9.172: corrections - track up to f, fix f, go on
+                        _ic_check()  # L9.525: Stop button
                         seg = det.track(image[cursor:f + 1], init)
                         for t in range(1, f - cursor + 1):
                             obj[cursor + t] = _to_hw_stack(seg.frame(t), H, W)
@@ -454,10 +463,12 @@ class SegmentC2C:
                     if cursor < B - 1:                          # one tracking state forward to the end ...
                         fwd = det.track(image[cursor:], init)
                         for t in range(1, B - cursor):
+                            _ic_check()  # L9.525: Stop button
                             obj[cursor + t] = _to_hw_stack(fwd.frame(t), H, W)
                     if k > 0:                                   # ... and one backward to frame 0
                         bwd = det.track(image[: k + 1].flip(0), seed_init)
                         for t in range(1, k + 1):
+                            _ic_check()  # L9.525: Stop button
                             obj[k - t] = _to_hw_stack(bwd.frame(t), H, W)
                 elif later:
                     notes.append(f"Nothing was found on seed_frame {k}, so the corrections on frame(s) {later} had "
@@ -492,6 +503,7 @@ class SegmentC2C:
                 union = np.zeros((B, H, W), np.float32)
                 first, per_frame = [], []
                 for b in range(B):
+                    _ic_check()  # L9.525: Stop button
                     rows = []
                     for o in detect(b, None if terms else fpicks.get(b)):
                         m = o["mask"]
@@ -543,6 +555,7 @@ class SegmentC2C:
         report = {"objects": []}
         term_set = set(terms)
         for n, o in enumerate(seed):
+            _ic_check()  # L9.525: Stop button
             label = str(o.get("label", ""))
             seed_area = float(obj[k, n].sum())
             lost = [t for t in range(B) if t != k and seed_area > 0 and float(obj[t, n].sum()) < 0.05 * seed_area]
@@ -550,6 +563,7 @@ class SegmentC2C:
             if lost and label in term_set:
                 bad = set(lost)
                 for t in lost:
+                    _ic_check()  # L9.525: Stop button
                     ref_t = next((s for s in range(t - 1, -1, -1) if s not in bad), None)
                     if ref_t is None:
                         ref_t = next((s for s in range(t + 1, B) if s not in bad), None)

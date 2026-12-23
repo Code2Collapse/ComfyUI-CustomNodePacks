@@ -439,6 +439,7 @@ def _flow_stream(gray: np.ndarray, ts: Sequence[int], need: Sequence[bool]):
     workers = max(1, min(FLOW_THREADS, len(todo)))
     if workers == 1:
         for t, n in zip(ts, need):
+            ic_check()  # L9.525: Stop button
             yield t, (_flow(gray[t - 1], gray[t]) if n else None)
         return
     from collections import deque

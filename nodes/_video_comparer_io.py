@@ -23,6 +23,12 @@ No stub paths. Each codec branch is fully wired and returns real tensors.
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from ._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import os
 from typing import Optional
 
@@ -204,19 +210,22 @@ def _try_extract_audio_from_video(path: str) -> tuple[Optional[np.ndarray], int]
             return None, 0
         sr = int(astream.rate or 48000)
         chunks: list[np.ndarray] = []
-        for frame in container.decode(audio=0):
-            a = frame.to_ndarray()
-            if a.ndim == 1:
-                a = a[None, :]
-            n_ch = len(frame.layout.channels) if getattr(frame, "layout", None) is not None else a.shape[0]
-            if getattr(frame.format, "is_packed", False) and a.shape[0] == 1 and n_ch > 1:
-                a = a.reshape(-1, n_ch).T                       # interleaved L R L R ... -> [channels, samples]
-            # audit (c2c_backend_audit _video_comparer_io.py:198-206): the chunks were cast to float32 BEFORE the
-            # integer check, so 16-bit PCM stayed at +-32767 (about +90 dB). Scale each chunk by its own int range.
-            if np.issubdtype(a.dtype, np.integer):
-                a = a.astype(np.float32) / float(np.iinfo(a.dtype).max)
-            chunks.append(a.astype(np.float32))
-        container.close()
+        try:  # L9.525: a Stop inside the decode loop still closes the container
+            for frame in container.decode(audio=0):
+                _ic_check()  # L9.525: Stop button
+                a = frame.to_ndarray()
+                if a.ndim == 1:
+                    a = a[None, :]
+                n_ch = len(frame.layout.channels) if getattr(frame, "layout", None) is not None else a.shape[0]
+                if getattr(frame.format, "is_packed", False) and a.shape[0] == 1 and n_ch > 1:
+                    a = a.reshape(-1, n_ch).T                       # interleaved L R L R ... -> [channels, samples]
+                # audit (c2c_backend_audit _video_comparer_io.py:198-206): the chunks were cast to float32 BEFORE the
+                # integer check, so 16-bit PCM stayed at +-32767 (about +90 dB). Scale each chunk by its own int range.
+                if np.issubdtype(a.dtype, np.integer):
+                    a = a.astype(np.float32) / float(np.iinfo(a.dtype).max)
+                chunks.append(a.astype(np.float32))
+        finally:
+            container.close()
         if not chunks:
             return None, sr
         return np.concatenate(chunks, axis=-1).astype(np.float32), sr
@@ -364,6 +373,7 @@ def _to_uint8_frames(images: torch.Tensor, max_frames: int, max_long: int) -> np
     nw, nh = _even_scale(w, h, max_long)
     out = np.empty((n, nh, nw, 3), np.uint8)                  # filled a few frames at a time: one copy, not two
     for s0 in range(0, n, 8):
+        _ic_check()  # L9.525: Stop button
         frames, why = preview_frames(images[s0:min(n, s0 + 8), ..., :3], size=(nw, nh))
         if frames is None:
             raise RuntimeError(why)
@@ -372,12 +382,195 @@ def _to_uint8_frames(images: torch.Tensor, max_frames: int, max_long: int) -> np
     return out
 
 
-def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24.0) -> Optional[dict]:
+# L9.404 (2026-12-22): previews of frames WITH alpha. The browser plays VP9 yuva420p in WebM with transparency
+# (libvpx writes the alpha as BlockAdditional + alpha_mode=1), so Save Video's preview / A-B source of RGBA frames is
+# written that way instead of an opaque H.264 MP4 (black covered the player's checkerboard). Same encoder, pixel format
+# and settings as Load Video's alpha proxy (c2c_video/routes.py _encode_alpha_preview). When this PyAV/FFmpeg build
+# cannot write it (routes._alpha_encoder_available) the opaque H.264 preview of today is written and the caller says so.
+ALPHA_FALLBACK_NOTE = ("alpha preview: this PyAV/FFmpeg build has no VP9 encoder for yuva420p (libvpx-vp9), so the "
+                       "preview is shown opaque (H.264); the written file keeps its alpha.")
+
+
+def alpha_preview_available() -> bool:
+    """True when VP9 yuva420p WebM can be written (the same check Load Video's alpha proxy uses)."""
+    try:
+        from .c2c_video.routes import _alpha_encoder_available
+    except ImportError:  # loaded top-level (tests)
+        try:
+            from c2c_video.routes import _alpha_encoder_available  # type: ignore
+        except ImportError:
+            return False
+    try:
+        return bool(_alpha_encoder_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def encode_alpha_webm(path: str, rows, width: int, height: int, fps: float, check=None) -> int:
+    """Encode RGBA uint8 frames (an iterable of HxWx4 arrays at width x height) as VP9 yuva420p WebM at ``path``.
+    BT.709 limited, tagged, as every C2C proxy. Returns the number of frames written; raises on any failure (the
+    caller removes the partial file). ``check`` is called before each frame (the Stop button)."""
+    from fractions import Fraction
+
+    import av  # type: ignore
+
+    from .c2c_video.routes import _ALPHA_CODEC, _ALPHA_PIX, _PREVIEW_GOP
+    from .c2c_video.testmedia import _rgb_to_yuv, _tag_bt709
+
+    container = av.open(path, mode="w", format="webm")
+    k = 0
+    try:
+        stream = container.add_stream(_ALPHA_CODEC, rate=Fraction(float(fps or 24.0)).limit_denominator(1_000_000))
+        stream.width, stream.height, stream.pix_fmt = int(width), int(height), _ALPHA_PIX
+        _tag_bt709(stream)
+        stream.codec_context.gop_size = _PREVIEW_GOP
+        stream.options = {"crf": "32", "b": "0", "deadline": "realtime", "cpu-used": "8",
+                          "g": str(_PREVIEW_GOP), "auto-alt-ref": "0"}
+        for row in rows:
+            if check is not None:
+                check()
+            row = np.ascontiguousarray(row)
+            if row.shape[-1] < 4:                              # an opaque frame in an alpha clip
+                row = np.dstack([row[..., :3], np.full(row.shape[:2], 255, np.uint8)])
+            vf = _rgb_to_yuv(row, _ALPHA_PIX)
+            vf.pts = k
+            k += 1
+            for packet in stream.encode(vf):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    finally:
+        container.close()
+    return k
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _save_alpha_preview_media(images: torch.Tensor, tag: str, fps: float) -> tuple[Optional[dict], str]:
+    """The RGBA preview of save_preview_media: one frame -> RGBA PNG, a batch -> VP9 yuva420p WebM.
+    -> (result, "") or (None, why) when the opaque preview has to be written instead."""
+    import hashlib
+    import time as _time
+
+    from PIL import Image
+
+    try:
+        from ._c2c_preview_encode import iter_preview_frames, preview_frames
+        from ._temp_retire import prefixed, retire
+    except ImportError:  # loaded top-level (tests)
+        from _c2c_preview_encode import iter_preview_frames, preview_frames
+        from _temp_retire import prefixed, retire
+    n = min(int(images.shape[0]), int(PREVIEW_MAX_FRAMES))
+    if n > 1 and not alpha_preview_available():
+        return None, ALPHA_FALLBACK_NOTE
+    out_dir, sub = _preview_dir()
+    nw, nh = _even_scale(int(images.shape[2]), int(images.shape[1]), PREVIEW_MAX_LONG)
+    rgba = images[:n, ..., :4]                                  # a view: no copy
+    prefix = prefixed(tag)
+    stem = f"{prefix}{hashlib.sha1(f'{_time.time_ns()}|{tag}|{(n, nh, nw, 4)}'.encode()).hexdigest()[:12]}"
+    meta = {"subfolder": sub, "type": "temp", "frames": n, "fps": float(fps or 24.0), "alpha": True}
+    if n == 1:
+        frames, why = preview_frames(rgba[:1], size=(nw, nh))
+        if frames is None:
+            return None, f"alpha preview: {why}"
+        name = f"{stem}.png"
+        Image.fromarray(np.ascontiguousarray(frames[0]), "RGBA").save(os.path.join(out_dir, name), compress_level=1)
+        retire(out_dir, prefix)
+        return {**meta, "filename": name, "kind": "image", "frames": 1}, ""
+    name = f"{stem}.webm"
+    path = os.path.join(out_dir, name)
+    try:
+        encode_alpha_webm(path, (row for _i, row in iter_preview_frames(rgba, chunk=8, size=(nw, nh))),
+                          nw, nh, meta["fps"])
+    except BaseException as exc:  # noqa: BLE001 - the opaque preview is written instead, and the node says why
+        _remove_quietly(path)                       # L9.525: a stopped / failed write leaves no partial preview
+        if not isinstance(exc, Exception):
+            raise                                   # Stop button / KeyboardInterrupt keep their meaning
+        return None, f"alpha preview failed ({type(exc).__name__}: {exc})"[:240] + " - shown opaque."
+    retire(out_dir, prefix)
+    return {**meta, "filename": name, "kind": "video"}, ""
+
+
+def write_alpha_proxy(images, fps: float, tag: str) -> tuple[Optional[dict], str]:
+    """L9.404: Save Video's preview-first / A-B source proxy of RGBA frames as VP9 yuva420p WebM - the alpha twin of
+    c2c_video.save_encode.write_proxy (same folder, size cap, frame cap, per-node names and Stop check).
+    -> (proxy dict with "alpha": True, "") or (None, why) when the caller should write the opaque proxy instead."""
+    import uuid
+
+    from .c2c_video import save_encode as SE
+
+    n = int(images.shape[0])
+    if n == 0 or n > SE.PROXY_MAX_FRAMES:
+        return None, ""
+    if not alpha_preview_available():
+        return None, ALPHA_FALLBACK_NOTE
+    fp = SE._import_folder_paths()
+    sub = "c2c_save_video"
+    out_dir = os.path.join(fp.get_temp_directory(), sub)
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        from ._temp_retire import prefixed, retire
+    except ImportError:  # loaded top-level (tests)
+        from _temp_retire import prefixed, retire
+    prefix = prefixed(tag)
+    name = f"{prefix}{uuid.uuid4().hex[:12]}.webm"
+    _, h, w, _ = images.shape
+    scale = min(1.0, SE.PROXY_MAX_LONG / float(max(h, w)))
+    nw, nh = max(2, int(round(w * scale / 2)) * 2), max(2, int(round(h * scale / 2)) * 2)
+    path = os.path.join(out_dir, name)
+
+    def rows():
+        for a in range(0, n, 32):
+            _ic_check()  # L9.525: Stop button
+            x = images[a:min(n, a + 32)]
+            x = x.detach().float().cpu() if torch.is_tensor(x) else torch.as_tensor(np.asarray(x), dtype=torch.float32)
+            x = torch.nan_to_num(x[..., :4], nan=0.0, posinf=1.0, neginf=0.0).clamp(0, 1)
+            if x.shape[-1] < 4:
+                x = torch.cat([x[..., :3], torch.ones_like(x[..., :1])], dim=-1)
+            if (nh, nw) != tuple(x.shape[1:3]):
+                x = torch.nn.functional.interpolate(x.permute(0, 3, 1, 2), size=(nh, nw), mode="area"
+                                                    ).permute(0, 2, 3, 1)
+            yield from (x * 255.0 + 0.5).to(torch.uint8).numpy()
+
+    try:
+        encode_alpha_webm(path, rows(), nw, nh, fps, check=SE._ic_check)
+    except BaseException as exc:
+        _remove_quietly(path)                       # L9.584: a stopped / failed write leaves no partial proxy
+        if not isinstance(exc, Exception):
+            raise                                   # Stop button / KeyboardInterrupt keep their meaning
+        try:
+            from comfy.model_management import InterruptProcessingException  # type: ignore
+            if isinstance(exc, InterruptProcessingException):
+                raise
+        except ImportError:
+            pass
+        return None, f"alpha preview failed ({type(exc).__name__}: {exc})"[:240] + " - shown opaque."
+    retire(out_dir, prefix)
+    return {"filename": name, "subfolder": sub, "type": "temp", "frames": n, "width": nw, "height": nh,
+            "alpha": True}, ""
+
+
+def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24.0,
+                       alpha: bool = False) -> Optional[dict]:
     """Write a preview of an IMAGE batch the browser can show: one frame -> PNG, a batch -> H.264 MP4 (WebM when
     no H.264 encoder exists, PNG of the first frame as the last resort). Returns ComfyUI's {filename, subfolder,
-    type} plus {kind, frames, fps}, or None when there is nothing to show."""
+    type} plus {kind, frames, fps}, or None when there is nothing to show.
+    L9.404: alpha=True with RGBA frames writes VP9 yuva420p WebM (one frame: RGBA PNG) and adds "alpha": True; when
+    that cannot be written the opaque preview below comes back with "alpha": False and the reason in "alpha_note".
+    alpha=False (the default) is exactly the previous behaviour: same file, same fields."""
     if images is None or not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[0] == 0:
         return None
+    if alpha and int(images.shape[-1]) >= 4:
+        res, why = _save_alpha_preview_media(images, tag, fps)
+        if res is not None:
+            return res
+        out = save_preview_media(images, tag, fps)
+        return None if out is None else {**out, "alpha": False, "alpha_note": why}
     import hashlib
     import time as _time
 
@@ -423,6 +616,7 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
                 if codec == "libx264":
                     stream.options = {"crf": "18", "preset": "veryfast"}
                 for i, row in iter_preview_frames(rgb, chunk=8, size=(nw, nh)):
+                    _ic_check()  # L9.525: Stop button
                     vf = _rgb_to_yuv(np.ascontiguousarray(row), "yuv420p")
                     vf.pts = i
                     for packet in stream.encode(vf):
@@ -433,12 +627,14 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
                 container.close()
             retire(out_dir, prefix)
             return {**meta, "filename": name, "kind": "video"}
-        except Exception:  # noqa: BLE001 - no encoder: still show the first frame
+        except BaseException as exc:  # noqa: BLE001 - no encoder: still show the first frame
             if name:
                 try:
                     os.remove(os.path.join(out_dir, name))     # a half-written file must not linger
                 except OSError:
                     pass
+            if not isinstance(exc, Exception):
+                raise                                       # L9.525: Stop button / KeyboardInterrupt keep their meaning
     first = _to_uint8_frames(rgb[:1], 1, PREVIEW_MAX_LONG)[0]
     name = f"{stem}.png"
     Image.fromarray(first).save(os.path.join(out_dir, name), compress_level=1)

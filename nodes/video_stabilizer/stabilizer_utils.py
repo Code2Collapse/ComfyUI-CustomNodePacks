@@ -4,6 +4,12 @@
 
 from __future__ import annotations
 
+try:  # L9.525: Stop-button check (no-op without ComfyUI)
+    from .._interrupt_check import check as _ic_check
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
+
 import math
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Literal, Sequence, Tuple
@@ -968,6 +974,7 @@ def _apply_inverse_stabilization(
     frame_border_value: Any = float(np.mean(padding_array)) if context.channels == 1 else padding_array.tolist()
 
     for idx, (frame, entry) in enumerate(zip(context.frames, per_frame, strict=True)):
+        _ic_check()  # L9.525: Stop button
         matrix = _read_applied_matrix(entry, idx)
         try:
             inverse_matrix = np.linalg.inv(matrix)
