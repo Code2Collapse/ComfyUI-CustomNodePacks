@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="#installation">Installation</a> •
-  <a href="#node-reference">Node Reference</a> •
+  <a href="#nodes">Node Reference</a> •
   <a href="#workflows">Workflows</a> •
   <a href="#troubleshooting">Troubleshooting</a> •
   <a href="#acknowledgements">Acknowledgements</a> •
