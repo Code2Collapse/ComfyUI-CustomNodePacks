@@ -34,21 +34,21 @@ let _n20Timer = 0;
 
 function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
-    for (const oldId of ["c2c-mask-finish-v1", "c2c-mask-finish-v2"]) {
+    for (const oldId of ["c2c-mask-finish-v1", "c2c-mask-finish-v2", "c2c-mask-finish-v3"]) {
         document.getElementById(oldId)?.remove();
     }
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-mf-v2{position:absolute;top:-27px;left:50%;transform:translateX(-50%);z-index:24;height:22px;padding:0 10px;border-radius:6px;cursor:pointer;
-  display:inline-flex;align-items:center;gap:5px;
-  font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
-  border:1.5px solid #7c4dff;background:#100b1e;color:#e8dcff;
+.c2c-mf-v2{position:absolute;top:-24px;left:8px;transform:none;z-index:24;height:20px;padding:0 8px;border-radius:5px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;
+  font:700 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
+  border:1px solid rgba(225,29,72,.45);background:#120d11;color:#f4d5dc;
   transition:border-color .12s,background .12s,color .12s}
-.c2c-mf-v2:hover{border-color:#c084fc;background:#241442;color:#fff}
-.c2c-mf-v2--hard{border-color:#ff2a55;background:#200914;color:#ffb0c0}
-.c2c-mf-v2--soft{border-color:#a855f7;background:#180d30;color:#f0e0ff}
-.c2c-mf-v2--core{border-color:#e879f9;background:#200c2e;color:#fae0ff}
+.c2c-mf-v2:hover{border-color:#ff2a4b;background:#261018;color:#fff}
+.c2c-mf-v2--hard{border-color:#ff2a4b;background:#290b13;color:#ffc4cf}
+.c2c-mf-v2--soft{border-color:#fb7185;background:#220e15;color:#ffe0e6}
+.c2c-mf-v2--core{border-color:#f43f5e;background:#260d15;color:#ffd0da}
 `;
     document.head.appendChild(s);
 }
@@ -198,19 +198,19 @@ function drawLiteGraphBadge(node, ctx) {
     const y = -titleH - boxH - 4;
     const isHover = _hoveredNodeId !== null && _hoveredNodeId === node.id;
 
-    let fill = isHover ? "#22143e" : "#100b1e";
-    let stroke = isHover ? "#c084fc" : "#7c4dff";
-    let dot = "#9b5cff";
-    let ink = isHover ? "#ffffff" : "#e8dcff";
+    let fill = isHover ? "#28151d" : "#151016";
+    let stroke = isHover ? "#ff4d6a" : "#e11d48";
+    let dot = "#e11d48";
+    let ink = isHover ? "#ffffff" : "#f5e6ea";
     if (spec.tone === "hard") {
-        fill = isHover ? "#340c1e" : "#200914";
-        stroke = "#ff2a55"; dot = "#ff2a55"; ink = "#ffb8c7";
+        fill = isHover ? "#3b0c1c" : "#220a12";
+        stroke = "#ff2a4b"; dot = "#ff2a4b"; ink = "#ffc2ce";
     } else if (spec.tone === "soft") {
-        fill = isHover ? "#26124a" : "#180d30";
-        stroke = "#a855f7"; dot = "#c084fc"; ink = "#f2e4ff";
+        fill = isHover ? "#2d1422" : "#1a0e16";
+        stroke = "#fb7185"; dot = "#fda4af"; ink = "#ffe4e9";
     } else if (spec.tone === "core") {
-        fill = isHover ? "#301044" : "#200c2e";
-        stroke = "#e879f9"; dot = "#e879f9"; ink = "#fae2ff";
+        fill = isHover ? "#361124" : "#210c17";
+        stroke = "#f43f5e"; dot = "#f43f5e"; ink = "#ffe4e9";
     }
 
     // PERF: zero ctx.shadowBlur (software blur per node per frame stalls 200-node workflows)

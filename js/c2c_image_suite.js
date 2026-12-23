@@ -5,4 +5,8 @@ const TARGETS = new Set([
     "SaveImageC2C", "MaskByTouchC2C", "MaskByNameC2C",
     "RealignToSourceC2C", "ImageToolboxC2C", "LaMaInpaintC2C",
 ]);
+// These bespoke Image Suite nodes own 100% of their widget layout (card disclosures + studio panels);
+// register as visibility owners so _c2c_node_layout.js never injects a redundant "More: Advanced" bar.
+globalThis.__c2cVisibilityOwners = globalThis.__c2cVisibilityOwners || new Set();
+for (const t of TARGETS) globalThis.__c2cVisibilityOwners.add(t);
 registerLazyNodeExtension({ name: "C2C.ImageSuite", match: (d) => TARGETS.has(d?.name), load: () => import("./lazy/c2c_image_suite.mjs") });

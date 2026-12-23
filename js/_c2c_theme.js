@@ -85,29 +85,27 @@ import { reportFailure as __c2cReport } from "./_c2c_report.js";
 // from 23 to 2. Adding a palette is now 75 considered colours, not 183.
 
 const CORE = {
-    // LONE WOLF OBSIDIAN (owner decision 2026-12-14): the default house identity.
-    // Pure obsidian black void (#030206 / #05040a / #09070f), dark violet-slate surfaces (#120e1e / #211936),
-    // deep lone-wolf violet accent (#a855f7 / #8b5cf6), blood crimson signal (#ff2a4b / #e11d48), zero rainbow.
+    // OBSIDIAN CRIMSON (user signature palette): matte obsidian charcoal void + blood crimson accent.
     lone_wolf: {
-        bg: "#09070f", bg2: "#05040a", bg3: "#030206", surface0: "#120e1e",
-        surface1: "#211936", surface2: "#2f244a", overlay0: "#433466", overlay1: "#5b4886",
-        overlay2: "#7964a8", fg: "#ece9f6", sub: "#b4acc9", subtext1: "#cfc9e2",
-        dim: "#8e86a8", border: "#241b3b", highlightBase: "#ffffff", shadowBase: "#000000",
-        mauve: "#a855f7", blue: "#7c6cf0", sky: "#8e7cc3", sapphire: "#6d5bd0",
-        teal: "#6e7f91", green: "#6ec99b", yellow: "#c9a86a", peach: "#c77d73",
-        red: "#ff2a4b", pink: "#d9468f", lavender: "#c4b5fd", rosewater: "#e6d8e4",
-        flamingo: "#d8a8be", maroon: "#be123c", panelBg: "#0e0b18", panelBgAlt: "#140f24",
-        panelTint: "#0b0813", panelHi: "#120e1e", panelHi2: "#0a0812", scrimDark: "#05040a",
-        scrimDark2: "#030206", accentSoft: "#8b5cf6", accentSoft2: "#7c3aed", accentLink: "#c084fc",
-        accentLight: "#ddd6fe", accentLight2: "#c8bfe0", accentBright: "#f3e8ff", accentText: "#e9d5ff",
-        accentNeutral: "#e4e0ef", accentMuted: "#7d7496", accentMuted2: "#6f6688", ok: "#6ec99b",
-        okBright: "#4ade80", okSoft: "#86d9ae", okSoft2: "#5bbf8d", okMute: "#367d5b",
+        bg: "#0c0a0e", bg2: "#08060a", bg3: "#050406", surface0: "#161219",
+        surface1: "#261d24", surface2: "#362730", overlay0: "#4c3642", overlay1: "#664857",
+        overlay2: "#856072", fg: "#f5f0f2", sub: "#b8abb1", subtext1: "#d6cad0",
+        dim: "#8e7f87", border: "#2b2028", highlightBase: "#ffffff", shadowBase: "#000000",
+        mauve: "#e11d48", blue: "#f43f5e", sky: "#fb7185", sapphire: "#be123c",
+        teal: "#738290", green: "#52c48c", yellow: "#d4a65a", peach: "#e07a68",
+        red: "#ff2a4b", pink: "#fb7185", lavender: "#fda4af", rosewater: "#f4d9df",
+        flamingo: "#e5a3b0", maroon: "#9f1239", panelBg: "#110e14", panelBgAlt: "#17121b",
+        panelTint: "#0e0b10", panelHi: "#18131c", panelHi2: "#0c090e", scrimDark: "#060408",
+        scrimDark2: "#030204", accentSoft: "#e11d48", accentSoft2: "#be123c", accentLink: "#ff4d6a",
+        accentLight: "#fecdd3", accentLight2: "#d9bfc7", accentBright: "#ffe4e6", accentText: "#fda4af",
+        accentNeutral: "#ece4e7", accentMuted: "#877780", accentMuted2: "#73646c", ok: "#52c48c",
+        okBright: "#4ade80", okSoft: "#7cd6a8", okSoft2: "#4cb380", okMute: "#2d6e4f",
         warn: "#d9a962", warnSoft: "#e5be82", warnBright: "#e8b04a", warnTint: "#edd8b4",
         danger: "#ff2a4b", dangerSoft: "#ff5c75", dangerTint: "#ff99a8", dangerStrong: "#e11d48",
-        violet: "#9333ea", violetSoft: "#c084fc", violetTint: "#d8b4fe", white: "#ffffff",
-        black: "#000000", gray100: "#e2dfec", gray200: "#cbc6da", gray300: "#a7a0bc",
-        gray400: "#847c9b", gray500: "#635c79", gray600: "#514a66", gray700: "#3e3852",
-        gray800: "#2c273c", gray900: "#1e1a2b", gray950: "#120f1c",
+        violet: "#e11d48", violetSoft: "#fb7185", violetTint: "#fecdd3", white: "#ffffff",
+        black: "#000000", gray100: "#eae4e7", gray200: "#d0c7cc", gray300: "#aba0a6",
+        gray400: "#877c82", gray500: "#665c62", gray600: "#52494f", gray700: "#3e373c",
+        gray800: "#2b252a", gray900: "#1d181c", gray950: "#120f12",
     },
     // NIGHTCALL CRIMSON (owner decision 2026-12-03, L9.422/L9.423; docs/research/agy_neon_round2_sheet_2026-12-03.md
     // section 3, direction A): the default. Ground #07081a, node body #131433, panel #1e1f47, sunken field #0a0b20,

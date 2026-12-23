@@ -44,30 +44,26 @@ import { app } from "../../scripts/app.js";
 // title gradient, used where only one colour can be given (collapsed nodes,
 // menus, the Nodes 2.0 wrapper).
 export const BRAND = Object.freeze({
-    // NIGHTCALL CRIMSON (owner decision 2026-12-03, L9.422; docs/research/agy_neon_round2_sheet_2026-12-03.md s3):
-    // every shade is a step of the `crimson` ramp in _c2c_theme.js. Default chrome: flat header, a crisp 1px rim in
-    // the pack's colour and the wolf disc; the 2px left bar + selected glow is the opt-in "accent chrome" setting.
-    title: "#1b1642",           // crimson panelBgAlt: header, collapsed nodes, menus, Nodes 2.0 header
-    body: "#131433",            // crimson bg: node body
-    ink: "#eceaf8",             // crimson fg (15.05:1 on the body)
-    ink2: "#bab7db",            // crimson sub (9.26:1)
-    titleTop: "#1b1642",        // flat header (top == bottom: no gradient)
-    titleBottom: "#1b1642",
-    badge: "#07081a",           // crimson bg3: wolf badge disc
-    widgetBg: "#0a0b20",        // crimson bg2: sunken fields
-    widgetOutline: "#2e2c61",   // crimson surface1: a quiet NEUTRAL field rim (never pack-tinted)
-    widgetText: "#eceaf8",      // crimson fg
-    widgetText2: "#9c99cc",     // crimson dim (6.67:1 on the body, 7.25:1 on a field)
-    signal: "#ff1e38",          // crimson dangerStrong: non-text marks only (4.67:1 is under the 4.8 text floor)
+    // OBSIDIAN CRIMSON (user signature palette): matte stealth obsidian charcoal + blood crimson accent.
+    title: "#16121a",           // header, collapsed nodes, menus, Nodes 2.0 header
+    body: "#0f0d12",            // matte obsidian charcoal node body (zero purple wash)
+    ink: "#f5f0f2",             // crisp high-contrast white ink
+    ink2: "#b5a8af",            // warm neutral sub-ink
+    titleTop: "#16121a",        // flat matte header
+    titleBottom: "#16121a",
+    badge: "#09070b",           // wolf badge disc
+    widgetBg: "#0b090d",        // sunken fields
+    widgetOutline: "#2d232a",   // quiet charcoal field rim
+    widgetText: "#f5f0f2",      // crisp ink
+    widgetText2: "#8f8189",     // dim label ink
+    signal: "#ff2a4b",          // vibrant crimson signal
 });
 
 // Colours this file handed out before. A workflow saved since then stores
 // them on each node; they are ours, not a choice the user made, so they are
 // upgraded rather than preserved.
-// + the night-era (indigo) colours, so a workflow saved then moves to nightcall; a colour the user picked still wins
-// + the 2026-11-28 nightcall-blue colours (#0c1021 / #080b17), so a workflow saved then comes up in Nightcall Crimson
-const LEGACY_TITLES = new Set(["#26275a", "#33357c", "#11122b", "#12132f", "#0c1021"]);
-const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23", "#080b17"]);
+const LEGACY_TITLES = new Set(["#26275a", "#33357c", "#11122b", "#12132f", "#0c1021", "#1b1642"]);
+const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23", "#080b17", "#131433"]);
 
 // One restrained accent per pack (NIGHTCALL, a night drive): the 1px rim, the wolf disc ring, focus and active
 // controls inside the node. Dark-theme values; PACK_STRIPE_LIGHT is the same hue for a light ground (>= 5.16:1).
@@ -86,12 +82,12 @@ const PACK_STRIPE = [
     ["omniscale", "#b87896"], ["magnific", "#b87896"],            // side-mirror rose
 ];
 export const PACK_STRIPE_LIGHT = Object.freeze({
-    "#b494ff": "#7438ff", "#ff9f43": "#a45000", "#7fe0ab": "#1d7645", "#ff3b9a": "#cc0063", "#4de1ff": "#007188",
+    "#e11d48": "#be123c", "#b494ff": "#7438ff", "#ff9f43": "#a45000", "#7fe0ab": "#1d7645", "#ff3b9a": "#cc0063", "#4de1ff": "#007188",
     "#ff2a4b": "#d00020", "#c77dff": "#9408ff",
     "#9b7eb8": "#65458a", "#79a37b": "#356938", "#b5a05e": "#735e19", "#b87896": "#8a3d62",
 });
-/** Where a pack colour is too thin for SMALL text (H2Vault #ff2a4b is 4.84:1), the text-safe shade of the same hue. */
-export const PACK_INK = Object.freeze({ "#ff2a4b": "#ff4d6a" });
+/** Where a pack colour is too thin for SMALL text (H2Vault #ff2a4b / CNP #e11d48), the text-safe shade of the same hue. */
+export const PACK_INK = Object.freeze({ "#ff2a4b": "#ff4d6a", "#e11d48": "#ff4d6a" });
 export const inkFor = (stripe) => PACK_INK[stripe] || stripe;
 /** "#rrggbb" + alpha -> "rgba(r,g,b,a)" (canvas cannot take var(), and the
  *  pack colour is needed at several strengths). */
@@ -104,7 +100,7 @@ export function rgba(hex, a) {
 export function stripeFor(folder) {
     const f = String(folder || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     for (const [key, hue] of PACK_STRIPE) if (f.includes(key)) return hue;
-    return "#b494ff";   // CustomNodePacks and anything unknown: the house violet (7.33:1)
+    return "#e11d48";   // CustomNodePacks: signature Obsidian Crimson red
 }
 
 // The wolf mark (same outline as c2c_ui/wolf.js), in a 48-unit box.
@@ -400,7 +396,7 @@ export function drawUnderlay(node, ctx, th, scale, stripe) {
 
 /** On top: a crisp, flat 1px rim in the pack's colour at 0.75 (>= 3.3:1 on the body for every pack, WCAG 1.4.11);
  *  LiteGraph draws its own selection outline over it. */
-function drawOutline(node, ctx, th, scale, stripe = "#b494ff") {
+function drawOutline(node, ctx, th, scale, stripe = "#e11d48") {
     if (scale < 0.5 || !wearsBrand(node)) return;
     ctx.save();
     ctx.strokeStyle = rgba(stripe, node.is_selected ? 0.95 : 0.75);
@@ -477,7 +473,7 @@ export function packKey(folder) {
     return PACK_KEYS.find((k) => f.includes(k)) || "core";
 }
 
-const VUE_STRIPES = [["core", "#b494ff"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
+const VUE_STRIPES = [["core", "#e11d48"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
     ["minimax", "#ff3b9a"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
     ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"], ["h2vault", "#ff2a4b"],
     ["magi", "#c77dff"]];
