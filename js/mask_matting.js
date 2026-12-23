@@ -869,7 +869,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (Array.isArray(cuts) && cuts.length) {
             const localOnly = cuts.filter((c) => c?.local_only).length;
             const rejFrames = cuts.reduce((acc, c) => acc + (Array.isArray(c?.rejected) ? c.rejected.length : 0), 0);
-            const col = localOnly ? "#f59e0b" : "#a855f7";
+            const col = localOnly ? "#f59e0b" : "#f43f5e";
             const lbl = `Cuts: ${cuts.length} tracked${localOnly ? ` · ${localOnly} local-only` : ""}${rejFrames ? ` · ${rejFrames} guarded` : ""}`;
             const tip = cuts.map((c) =>
                 `obj ${c.obj_id} (cuts [${(c.cuts || []).join(",")}]): seed ${c.seed_area}px, ${c.tracked_frames}f`
@@ -895,7 +895,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         }
         const usedKfs = onyx?.keyframes_used || onyx?.anchors_used;
         if (Array.isArray(usedKfs) && usedKfs.length) {
-            p0cutRow.appendChild(mkPill(`Keyframes: ${usedKfs.map((f) => `F${f}`).join(", ")}`, "#a855f7",
+            p0cutRow.appendChild(mkPill(`Keyframes: ${usedKfs.map((f) => `F${f}`).join(", ")}`, "#f43f5e",
                 "Keyframes/anchors that re-prompted SAM 3.1 during this run."));
         }
         p0cutRow.hidden = p0cutRow.childElementCount === 0;
@@ -1267,7 +1267,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const pTarget = document.createElement("div");
     pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const pickTip = document.createElement("div");
-    pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#a855f7);";
+    pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#f43f5e);";
     pickTip.textContent = "Tip: Pick (W) = SAM whole object. For a small skin patch / forearm / area between beads, paint with Brush (B) or Pen (N) and pick 'Patch Roto (CT3)' (CoTracker3) or use 2 Sapiens2!";
     const targetPipeRow = mkSelect("Track / Pipeline Mode", "sapiens_pipeline");
     const plateMaxF = Math.max(1, (node.__c2cViewer?.getFrameCount?.() || 1001) - 1);
@@ -1680,7 +1680,7 @@ function openMaskOpsWindow(node, initialStep = null) {
                     const paintTog = () => {
                         tog.style.cssText = `display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 7px; border-radius:4px; cursor:pointer; font:600 10px/1 ui-monospace,monospace; `
                             + (p.enabled
-                                ? "border:1px solid #a855f7; background:rgba(155,92,255,.26); color:#f4ecff;"
+                                ? "border:1px solid #f43f5e; background:rgba(225, 29, 72,.26); color:#f4ecff;"
                                 : "border:1px solid #2c2146; background:#0c0916; color:#776a9c; opacity:.7;");
                     };
                     const sw = document.createElement("span");
@@ -1854,7 +1854,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const b = document.createElement("button");
         b.type = "button";
         b.dataset.tok = token;
-        b.style.cssText = "display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer; border:1px solid rgba(168,85,247,0.3); background:rgba(20,16,32,0.9); color:#d8d0ec;";
+        b.style.cssText = "display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer; border:1px solid rgba(251, 113, 133,0.3); background:rgba(20,16,32,0.9); color:#d8d0ec;";
         if (colorHex) {
             const dot = document.createElement("span");
             dot.style.cssText = `width:8px; height:8px; border-radius:50%; background:${colorHex}; flex:0 0 auto;`;
@@ -1881,15 +1881,15 @@ function openMaskOpsWindow(node, initialStep = null) {
         for (const b of chipEls) {
             const st = map.get(String(b.dataset.tok || "").toLowerCase());
             if (st === "pos") {
-                b.style.borderColor = "#a855f7";
-                b.style.background = "rgba(168,85,247,0.28)";
+                b.style.borderColor = "#f43f5e";
+                b.style.background = "rgba(251, 113, 133,0.28)";
                 b.style.color = "#f5ecff";
             } else if (st === "neg") {
                 b.style.borderColor = "#ff2a4b";
                 b.style.background = "rgba(255,42,75,0.24)";
                 b.style.color = "#ffd6de";
             } else {
-                b.style.borderColor = "rgba(168,85,247,0.28)";
+                b.style.borderColor = "rgba(251, 113, 133,0.28)";
                 b.style.background = "rgba(20,16,32,0.9)";
                 b.style.color = "#d8d0ec";
             }

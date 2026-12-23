@@ -384,7 +384,7 @@ function buildQuadPanel(node, io) {
     const kfAddBtn = document.createElement("button");
     kfAddBtn.type = "button";
     kfAddBtn.textContent = "+ Keyframe Quad";
-    kfAddBtn.style.cssText = "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid rgba(155,92,255,.55);background:rgba(155,92,255,.16);color:#e4d0ff;font:600 9.5px ui-monospace,monospace";
+    kfAddBtn.style.cssText = "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid rgba(225, 29, 72,.55);background:rgba(225, 29, 72,.16);color:#e4d0ff;font:600 9.5px ui-monospace,monospace";
     const kfNote = document.createElement("span");
     kfNote.style.cssText = "font-size:9.5px;color:#ff8ba3";
     const kfChips = document.createElement("div");
@@ -478,12 +478,12 @@ function buildQuadPanel(node, io) {
                 }
                 for (const sf of samFrames) {
                     const px = Math.max(4, Math.min(W - 4, (sf / Math.max(1, vals.length - 1)) * W));
-                    dctx.fillStyle = "#a855f7";
+                    dctx.fillStyle = "#f43f5e";
                     dctx.fillRect(px - 1, 0, 2, H);
                     dctx.beginPath();
                     dctx.moveTo(px, 2); dctx.lineTo(px + 4, 6); dctx.lineTo(px, 10); dctx.lineTo(px - 4, 6);
                     dctx.closePath();
-                    dctx.fillStyle = "#d8b4fe"; dctx.fill();
+                    dctx.fillStyle = "#fda4af"; dctx.fill();
                     dctx.strokeStyle = "#7e22ce"; dctx.lineWidth = 1; dctx.stroke();
                 }
                 for (const ff of dr.reanchor_failed_frames || []) {
@@ -499,7 +499,7 @@ function buildQuadPanel(node, io) {
                     dctx.fillStyle = "rgba(255, 42, 85, 0.7)"; dctx.fillRect(px - 1, H - 7, 2, 7);
                 }
                 if (samFrames.size) {
-                    dctx.fillStyle = "#e9d5ff";
+                    dctx.fillStyle = "#ffe4e9";
                     dctx.font = "700 8.5px ui-monospace,monospace";
                     dctx.fillText(`SAM×${samFrames.size}`, 4, 9);
                 }

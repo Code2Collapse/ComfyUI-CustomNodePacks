@@ -76,9 +76,9 @@ function ensureStyles() {
 .c2c-fp-zone{padding:4px 8px;border-radius:6px;border:1px solid var(--cu-edge,#2e2c61);
   background:var(--cu-ground,#07081a);color:var(--cu-ink-soft,#bab7db);cursor:pointer;
   font:600 10.5px/1.2 var(--cu-font-ui,sans-serif);transition:border-color .12s,background .12s,color .12s}
-.c2c-fp-zone:hover{color:var(--cu-ink,#eceaf8);border-color:color-mix(in srgb,var(--cu-accent,#a855f7) 60%,var(--cu-edge,#2e2c61))}
-.c2c-fp-zone.is-active{background:color-mix(in srgb,var(--cu-accent,#a855f7) 26%,#0d0a1a);
-  border-color:var(--cu-accent,#a855f7);color:#f8f5ff;box-shadow:0 0 8px color-mix(in srgb,var(--cu-accent,#a855f7) 30%,transparent)}
+.c2c-fp-zone:hover{color:var(--cu-ink,#eceaf8);border-color:color-mix(in srgb,var(--cu-accent,#f43f5e) 60%,var(--cu-edge,#2e2c61))}
+.c2c-fp-zone.is-active{background:color-mix(in srgb,var(--cu-accent,#f43f5e) 26%,#0d0a1a);
+  border-color:var(--cu-accent,#f43f5e);color:#f8f5ff;box-shadow:0 0 8px color-mix(in srgb,var(--cu-accent,#f43f5e) 30%,transparent)}
 .c2c-fp-lock{font:500 10px/1.35 var(--cu-font-mono,monospace);color:var(--cu-ink-dim,#9c99cc);
   padding:4px 7px;border-radius:5px;background:color-mix(in srgb,var(--cu-sunken,#0a0b20) 85%,#000);
   border:1px solid color-mix(in srgb,var(--cu-edge,#2e2c61) 65%,transparent)}

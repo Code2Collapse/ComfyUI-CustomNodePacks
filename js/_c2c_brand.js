@@ -72,7 +72,7 @@ const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23", "#080
 const PACK_STRIPE = [
     ["nukemax", "#ff9f43"], ["nukenode", "#ff9f43"],              // amber (8.76:1)
     ["ltxenhanced", "#7fe0ab"], ["ltxe", "#7fe0ab"],              // mint (11.19:1)
-    ["minimax", "#ff3b9a"],                                       // magenta (5.40:1)
+    ["minimax", "#e11d48"],                                       // magenta (5.40:1)
     ["wannodeexperiments", "#4de1ff"],                            // icy cyan (11.51:1)
     ["h2vault", "#ff2a4b"],                                       // crimson (4.84:1 - thin; its text uses PACK_INK)
     ["magi", "#c77dff"],                                          // electric orchid (6.64:1)
@@ -474,7 +474,7 @@ export function packKey(folder) {
 }
 
 const VUE_STRIPES = [["core", "#e11d48"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
-    ["minimax", "#ff3b9a"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
+    ["minimax", "#e11d48"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
     ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"], ["h2vault", "#ff2a4b"],
     ["magi", "#c77dff"]];
 

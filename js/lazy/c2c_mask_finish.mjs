@@ -38,7 +38,7 @@ function ensurePopStyles() {
     s.id = POP_STYLE_ID;
     s.textContent = `
 .c2c-mf-pop{position:fixed;z-index:99999;width:380px;padding:14px 16px;border-radius:11px;box-sizing:border-box;
-  background:#08070f;border:1.5px solid #553599;box-shadow:0 18px 44px rgba(0,0,0,.85),0 0 26px rgba(155,92,255,.28);
+  background:#08070f;border:1.5px solid #553599;box-shadow:0 18px 44px rgba(0,0,0,.85),0 0 26px rgba(225, 29, 72,.28);
   color:#f2eeff;font:500 12.5px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
 .c2c-mf-pop__hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px}
 .c2c-mf-pop__title{font:700 12.5px/1.2 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#e2c6ff}
@@ -52,11 +52,11 @@ function ensurePopStyles() {
 .c2c-mf-pop__row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .c2c-mf-pop__btn{padding:7px 8px;border-radius:6px;cursor:pointer;font:600 11.5px/1.2 system-ui,sans-serif;
   border:1px solid #382e60;background:#141026;color:#dbd3f5;text-align:center;transition:all .12s}
-.c2c-mf-pop__btn:hover{border-color:#a855f7;background:rgba(155,92,255,.26);color:#fff}
+.c2c-mf-pop__btn:hover{border-color:#f43f5e;background:rgba(225, 29, 72,.26);color:#fff}
 .c2c-mf-pop__btn.is-active{border-color:#ff2a55;background:rgba(255,42,85,.28);color:#fff;box-shadow:0 0 10px rgba(255,42,85,.28)}
-.c2c-mf-pop__btn--soft.is-active{border-color:#a855f7;background:rgba(155,92,255,.34);color:#fff;box-shadow:0 0 10px rgba(155,92,255,.3)}
+.c2c-mf-pop__btn--soft.is-active{border-color:#f43f5e;background:rgba(225, 29, 72,.34);color:#fff;box-shadow:0 0 10px rgba(225, 29, 72,.3)}
 .c2c-mf-pop__slider{display:grid;grid-template-columns:92px 1fr 48px;align-items:center;gap:8px;margin-bottom:8px}
-.c2c-mf-pop__slider input[type=range]{width:100%;height:6px;accent-color:#a855f7;cursor:pointer}
+.c2c-mf-pop__slider input[type=range]{width:100%;height:6px;accent-color:#f43f5e;cursor:pointer}
 .c2c-mf-pop__val{font:700 12px ui-monospace,monospace;text-align:right;color:#f3eeff}
 .c2c-mf-pop__chk{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:#dfd8f7}
 .c2c-mf-pop__chk input{width:15px;height:15px;accent-color:#ff2a55;cursor:pointer}

@@ -187,8 +187,14 @@ export const CARDS = {
     LatentMaskOpsC2C: (d) => autoRows(d, {
         units: {
             despeckle_px: "px", close_gaps_px: "px", temporal_expand: "f", temporal_smooth: "f",
-            expand_px: "px", feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f",
+            expand_px: "px", feather_px: "px", bead_feather_px: "px", custom_spatial_stride: "px", custom_temporal_stride: "f",
         },
+        more: [
+            "black_point", "white_point", "despeckle_px", "fill_holes", "close_gaps_px",
+            "temporal_expand", "temporal_smooth", "edge_low", "edge_high",
+            "min_denoise", "max_denoise", "custom_spatial_stride", "custom_temporal_stride", "bead_feather_px",
+        ],
+        moreLabel: "Advanced Mask, Denoise & Stride",
     }),
     // MiniMax H3 Suite — daily-driver VFX control, scheduling, and finishing nodes
     MiniMaxH3_SwapControl: (d) => autoRows(d, {

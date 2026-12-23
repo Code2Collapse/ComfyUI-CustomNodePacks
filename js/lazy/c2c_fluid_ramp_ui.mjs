@@ -83,11 +83,11 @@ function ensureStyles() {
   border:1px solid color-mix(in srgb,var(--cu-edge,#342a57) 90%,transparent);
   background:color-mix(in srgb,var(--cu-raised,#131024) 92%,transparent);color:#cbc3ea;
   transition:border-color .12s,background .12s,color .12s}
-.c2c-fr__btn:hover{border-color:#9b5cff;background:rgba(155,92,255,.22);color:#fff}
+.c2c-fr__btn:hover{border-color:#9b5cff;background:rgba(225, 29, 72,.22);color:#fff}
 .c2c-fr__btn.is-active{border-color:#ff2a55;background:rgba(255,42,85,.22);color:#fff}
 .c2c-fr__sp{flex:1}
 .c2c-fr__pill{padding:2px 6px;border-radius:4px;font:700 9.5px/1.2 var(--cu-font-mono,monospace);
-  border:1px solid rgba(155,92,255,.5);background:rgba(155,92,255,.15);color:#d8b4fe;white-space:nowrap}
+  border:1px solid rgba(225, 29, 72,.5);background:rgba(225, 29, 72,.15);color:#fda4af;white-space:nowrap}
 .c2c-fr__pill--crim{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ff9ab0}
 .c2c-fr__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
 .c2c-fr__stage{position:relative;flex:1;min-height:112px;width:100%;border-radius:6px;overflow:hidden;
@@ -311,7 +311,7 @@ function mountEncoderUI(node) {
         ctx.textBaseline = "middle";
         for (const [spd, lbl] of [[1.0, "1x"], [0.5, "2x"], [0.25, "4x"], [0.125, "8x"]]) {
             const [, y] = toXY(0, spd, cssW, cssH, maxF);
-            ctx.strokeStyle = spd === 1.0 ? "rgba(155,92,255,.25)" : "rgba(120,110,165,.14)";
+            ctx.strokeStyle = spd === 1.0 ? "rgba(225, 29, 72,.25)" : "rgba(120,110,165,.14)";
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(padL, y);
@@ -342,7 +342,7 @@ function mountEncoderUI(node) {
             if (Array.isArray(tel.inserts) && tel.inserts.length) {
                 const maxIns = Math.max(1, ...tel.inserts.map((v) => Number(v) || 0));
                 const barW = Math.max(2, plotW / Math.max(1, tel.inserts.length));
-                ctx.fillStyle = "rgba(155,92,255,0.22)";
+                ctx.fillStyle = "rgba(225, 29, 72,0.22)";
                 tel.inserts.forEach((ins, i) => {
                     const n = Number(ins) || 0;
                     if (n <= 0) return;
