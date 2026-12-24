@@ -160,10 +160,13 @@ def _auto_protect_eyes_brows_lips(img_f32: np.ndarray) -> np.ndarray:
     h, w = img_f32.shape[:2]
     prot = np.zeros((h, w), dtype=np.float32)
     try:
-        from .vfx_element_replace_pro import _detect_68_on_crop, _get_fp_detector
+        from .vfx_element_replace_pro import _detect_68_on_crop, _get_fp_detector, _park_fp_detector
         det = _get_fp_detector()
         u8 = np.clip(img_f32 * 255.0, 0, 255).round().astype(np.uint8)
-        pts = _detect_68_on_crop(det, u8)
+        try:
+            pts = _detect_68_on_crop(det, u8)
+        finally:
+            _park_fp_detector()   # L9.648: do not leave the detector resident on the GPU
         if pts is not None and pts.shape == (68, 2):
             ipd = max(12.0, float(np.linalg.norm(pts[42:48].mean(0) - pts[36:42].mean(0))))
             for group in (

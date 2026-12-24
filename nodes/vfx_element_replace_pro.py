@@ -1588,12 +1588,6 @@ class VFXAnatomyAlignGuideC2C:
             },
         }
 
-    def execute(self, *args, **kwargs):
-        try:
-            return self._execute_impl(*args, **kwargs)
-        finally:
-            _park_fp_detector()   # L9.648: do not keep the detector resident on the GPU
-
     def _execute_impl(
         self,
         plate_crop: torch.Tensor,
@@ -2194,6 +2188,29 @@ class VFXLookDevFinishC2C:
             "frames": stats,
         }, indent=2)
         return (out, report)
+
+
+def _install_park_after_execute(cls):
+    """L9.648: run execute, then park the Facepoints detector off the GPU. functools.wraps keeps the
+    real signature visible to inspect.signature (vault _declared_only, _autobatch), so undeclared keys
+    are still filtered out."""
+    import functools
+    impl = cls._execute_impl
+
+    @functools.wraps(impl)
+    def execute(self, *args, **kwargs):
+        try:
+            return impl(self, *args, **kwargs)
+        finally:
+            _park_fp_detector()
+
+    execute.__name__ = "execute"
+    execute.__qualname__ = cls.__qualname__ + ".execute"
+    cls.execute = execute
+    return cls
+
+
+_install_park_after_execute(VFXAnatomyAlignGuideC2C)
 
 
 NODE_CLASS_MAPPINGS = {
