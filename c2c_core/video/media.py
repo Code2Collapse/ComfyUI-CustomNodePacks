@@ -118,6 +118,12 @@ def probe_media(path: str, *, mode: str = "auto", layer: str = "auto", sequence_
         h = probe_file(path)
         return h, MediaFacts(kind="video", mode=mode, path=path, fps=Fraction(h.fps), fps_from="file")
     if ext.lstrip(".") in VIDEO_EXTENSIONS and ext not in images:   # L9.651: a movie never enters the frame path
+        if not pattern and os.path.isfile(path):  # a digit stem (shot_3164.mov) is still one movie, in any mode
+            h = probe_file(path)
+            note = () if mode == "auto" else (f"source_mode '{mode}': {os.path.basename(path)} is a movie file - "
+                                              f"loaded as a video",)
+            return h, MediaFacts(kind="video", mode=mode, path=path, fps=Fraction(h.fps), fps_from="file",
+                                 warnings=note)
         raise ValueError(f"{os.path.basename(path)} is a movie file ({ext}), not an image or a sequence of frames - "
                          f"pick the movie file itself with source_mode auto or video file")
     if mode == "auto" and not pattern and ext not in images:
