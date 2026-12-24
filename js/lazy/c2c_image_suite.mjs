@@ -369,15 +369,24 @@ function fillStageWidget(node, domW, root, { minW = 320, minH = 260 } = {}) {
     return domW;
 }
 
-/** AusBoss-grade compact pinned widget: auto-measures exact content height & never stretches in Nodes 2.0. */
+/** AusBoss-grade compact pinned widget: sizes ONCE on mount & explicit toggles — 0px drift on pan/zoom! */
 function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
     domW.serialize = false;
     if (domW.options) domW.options.serialize = false;
     let measuredH = fallbackH;
+    let fittedOnce = false;
+    const isVue = () => Boolean(window.LiteGraph?.vueNodesMode || app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled"));
     const ensureSize = () => {
         if (app.configuringGraph || !node?.size) return;
+        if ((app?.canvas?.ds?.scale ?? 1) < 0.5) return;
         const wantW = Math.max(minW, Number(node.size[0]) || 0);
-        // Compute tight height from ONLY visible widgets (never let hidden/multiline widgets inflate bottom void!)
+        if (node.size[0] < wantW - 1) node.size[0] = wantW;
+        try { vueSyncNodeWidgets(node); } catch (_e) { /* ignore */ }
+        if (isVue()) {
+            // Single source of truth in Nodes 2.0: let vueFitNodeHeight shrink-wrap once (never ping-pong with setSize!)
+            try { vueFitNodeHeight(node); } catch (_e) { /* ignore */ }
+            return;
+        }
         const slotCount = Math.max(node.inputs?.length || 0, node.outputs?.length || 0);
         let visH = slotCount * 20 + 42;
         for (const w of node.widgets || []) {
@@ -387,29 +396,24 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
             if (Number.isFinite(wh) && wh > 0) visH += wh + 6;
         }
         const wantH = Math.max(Math.ceil(visH), 120);
-        if (node.min_size && Array.isArray(node.min_size)) {
-            node.min_size[0] = Math.min(node.min_size[0] || wantW, minW);
-            node.min_size[1] = Math.min(node.min_size[1] || wantH, wantH);
-        }
-        try { vueSyncNodeWidgets(node); } catch (_e) { /* ignore */ }
-        if (node.size[0] < wantW - 1 || Math.abs((node.size[1] || 0) - wantH) > 8) {
-            node.size[0] = wantW;
-            node.size[1] = wantH;
+        if (Math.abs((node.size[1] || 0) - wantH) > 8) {
             node.setSize?.([wantW, wantH]);
-            // Guard against LiteGraph/Nodes 2.0 computeSize clamping back up from stale hidden-widget cache
-            if (node.size[1] > wantH + 24) node.size[1] = wantH;
-            try { vueFitNodeHeight(node); } catch (_e) { /* ignore */ }
             node.setDirtyCanvas?.(true, true);
         }
     };
-    const measure = () => {
+    const measure = (force = false) => {
+        if (app.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;
+        if (!root.isConnected || root.offsetParent === null || root.offsetWidth < 120) return;
         const sh = Math.ceil(root.scrollHeight || 0);
         if (sh > 16) {
-            const next = sh + 16;
-            const changed = Math.abs(next - measuredH) >= 2;
+            const next = sh + 12;
+            const changed = Math.abs(next - measuredH) >= 4;
             if (changed) measuredH = next;
-            ensureSize();
-            if (changed) node.setDirtyCanvas?.(true, true);
+            if (changed || !fittedOnce || force) {
+                fittedOnce = true;
+                ensureSize();
+                node.setDirtyCanvas?.(true, true);
+            }
         }
     };
     domW.computeSize = (w) => [Math.max(minW, Number(w) || minW), measuredH];
@@ -419,16 +423,11 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
         domW.options.getMaxHeight = () => measuredH;
     }
     if (!app.configuringGraph && node?.size && node.size[0] < minW) {
-        node.setSize?.([minW, Math.max(node.size[1] || 0, fallbackH + 90)]);
+        node.size[0] = minW;
     }
-    if (typeof ResizeObserver === "function") {
-        const ro = new ResizeObserver(measure);
-        ro.observe(root);
-        const origRem = node.onRemoved;
-        node.onRemoved = function () { ro.disconnect(); return origRem?.apply(this, arguments); };
-    }
-    requestAnimationFrame(() => { measure(); ensureSize(); });
-    setTimeout(() => { measure(); ensureSize(); }, 140);
+    // Size ONCE after initial layout settles — NO permanent ResizeObserver calling setSize on pan/zoom!
+    requestAnimationFrame(() => measure(true));
+    setTimeout(() => { if (!fittedOnce) measure(true); }, 180);
     return { domW, measure };
 }
 

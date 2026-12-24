@@ -79,7 +79,10 @@ function whenLaidOut(panel, name, task) {
   if (!panel[WATCHED]) {
     const tasks = new Map();
     panel[WATCHED] = tasks;
-    new ResizeObserver(() => { for (const run of tasks.values()) run(); }).observe(panel);
+    new ResizeObserver(() => {
+      if (window.app?.configuringGraph || (window.app?.canvas?.ds?.scale ?? 1) < 0.5 || panel.offsetParent === null) return;
+      for (const run of tasks.values()) run();
+    }).observe(panel);
   }
   panel[WATCHED].set(name, task);
 }

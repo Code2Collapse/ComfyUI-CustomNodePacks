@@ -737,9 +737,10 @@ reading…`;
                 getMinHeight: () => (_sp.active ? playerNeed() : 252),
             });
             const growToPlayer = () => {
-                if (!_sp.active) return;
+                if (!_sp.active || app?.configuringGraph || (app?.canvas?.ds?.scale ?? 1) < 0.5) return;
+                if (!playerHost.isConnected || playerHost.offsetParent === null || playerHost.offsetWidth < 120) return;
                 const need = node.computeSize?.()?.[1];
-                if (need && node.size[1] < need - 1) { node.setSize([node.size[0], need]); node.setDirtyCanvas?.(true, true); }
+                if (need && node.size[1] < need - 4) { node.setSize([node.size[0], need]); node.setDirtyCanvas?.(true, true); }
             };
             node._VC_grow = growToPlayer;
             if (typeof ResizeObserver === "function") {

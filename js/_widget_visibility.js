@@ -178,14 +178,17 @@ function _vueChromeHeight(el) {
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
 export function vueFitNodeHeight(node) {
     if (!node || !_vueNodesActive() || node.__mecVueFitPending) return;
+    if (window.app?.configuringGraph) return;
+    if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) return;
     node.__mecVueFitPending = true;
     let wait = 60, settle = 2;
     const done = () => { node.__mecVueFitPending = false; };
     const step = () => {
+        if (window.app?.configuringGraph || (window.app?.canvas?.ds?.scale ?? 1) < 0.5) { done(); return; }
         const el = _vueNodeEl(node);
         if ((!el || node.__mecVueNudgePending) && --wait > 0) { requestAnimationFrame(step); return; }
         if (--settle > 0) { requestAnimationFrame(step); return; }
-        if (!el || !node.graph) { done(); return; }
+        if (!el || !node.graph || el.offsetParent === null || el.offsetWidth < 120) { done(); return; }
         const width = node.size[0];
         const before = node.size[1];
         const chrome = _vueChromeHeight(el);
@@ -204,7 +207,7 @@ export function vueFitNodeHeight(node) {
         try {
             if (!node.graph) return;
             const nextH = targetH > 0 ? targetH : before;
-            if (Math.abs(nextH - before) >= 3) {
+            if (Math.abs(nextH - before) >= 4) {
                 node.setSize([width, nextH]);
                 node.setDirtyCanvas?.(true, true);
             }
