@@ -570,6 +570,10 @@ class LatentMaskOpsC2C:
                     "default": 0.5, "min": 0.0, "max": 8.0, "step": 0.25,
                     "tooltip": "Sub-pixel optical anti-alias feather (px) on protect_mask edges in comp_mask so restored beads sit naturally on generated skin.",
                 }),
+                "latent_from_comp_mask": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "ON = reduce the latent_mask from the final feathered + edge-remapped comp_mask (after protect subtraction), so the latent grid matches the pixel mask you see. OFF (default, legacy) = reduce from the unfeathered shaped mask.",
+                }),
             },
         }
 
@@ -604,6 +608,7 @@ class LatentMaskOpsC2C:
         model: Any = None,
         small_detail_mode: str = "subtoken_hybrid (VFX comp)",
         bead_feather_px: float = 0.5,
+        latent_from_comp_mask: bool = False,
     ):
         dev = _mm.get_torch_device() if _mm is not None else (
             torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
@@ -685,7 +690,7 @@ class LatentMaskOpsC2C:
         groups = _temporal_groups(B, target_t, model_preset, int(custom_temporal_stride),
                                   vae_pattern=vae_pat, vae_temporal=vae_t)
         lat_mask, _prot_lat, subtoken_restore, stats = reduce_to_latent_mask(
-            m_work, prot,
+            comp_mask if bool(latent_from_comp_mask) else m_work, prot,
             lh=lh, lw=lw, groups=groups,
             pooling_mode=str(pooling_mode),
             temporal_mode=str(temporal_mode),
@@ -700,6 +705,8 @@ class LatentMaskOpsC2C:
         stats["input_shape"] = [B, H, W]
         stats["device"] = str(dev)
         stats["auto_detect_holes"] = bool(auto_detect_holes)
+        if bool(latent_from_comp_mask):
+            stats["latent_from_comp_mask"] = True
 
         if isinstance(latent, dict) and "samples" in latent:
             out_latent = {k: v for k, v in latent.items() if k != "noise_mask"}
