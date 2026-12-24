@@ -1404,20 +1404,52 @@ def _find_facepoints_dir() -> Optional[str]:
     return None
 
 
+def _fp_compute_device() -> str:
+    try:
+        import comfy.model_management as mm  # type: ignore
+        return str(mm.get_torch_device())
+    except Exception:
+        return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def _get_fp_detector():
     global _CACHED_FP_DET
     if _CACHED_FP_DET is not None:
+        dev = _fp_compute_device()
+        if torch.device(_CACHED_FP_DET.device) != torch.device(dev):   # parked on CPU by _park_fp_detector
+            try:
+                _CACHED_FP_DET.to(dev)
+            except Exception:
+                pass
         return _CACHED_FP_DET
     fp_dir = _find_facepoints_dir()
     if fp_dir is None:
         return None
     try:
         from .facepoints_engine.detect import Detector
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        _CACHED_FP_DET = Detector(fp_dir, device=dev)
+        _CACHED_FP_DET = Detector(fp_dir, device=_fp_compute_device())
         return _CACHED_FP_DET
     except Exception:
         return None
+
+
+def _park_fp_detector() -> bool:
+    """L9.648: move the cached Facepoints detector off the accelerator after a node ends (it stayed resident,
+    +429 MB measured) and return the freed pool. The weights move unchanged, so the next run's landmarks match."""
+    det = _CACHED_FP_DET
+    if det is None or torch.device(det.device).type == "cpu":
+        return False
+    try:
+        try:
+            import comfy.model_management as mm  # type: ignore
+            off, soft = mm.unet_offload_device(), mm.soft_empty_cache
+        except Exception:
+            off, soft = torch.device("cpu"), (torch.cuda.empty_cache if torch.cuda.is_available() else (lambda: None))
+        det.to(off)
+        soft()
+        return True
+    except Exception:
+        return False
 
 
 def _estimate_yaw_deg_from_68(pts68: np.ndarray) -> float:
@@ -1556,7 +1588,13 @@ class VFXAnatomyAlignGuideC2C:
             },
         }
 
-    def execute(
+    def execute(self, *args, **kwargs):
+        try:
+            return self._execute_impl(*args, **kwargs)
+        finally:
+            _park_fp_detector()   # L9.648: do not keep the detector resident on the GPU
+
+    def _execute_impl(
         self,
         plate_crop: torch.Tensor,
         ref_crop: torch.Tensor,
