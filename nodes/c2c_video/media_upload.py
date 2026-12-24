@@ -274,7 +274,8 @@ class Staging:
         found = [s for s in seqs if s.count > 1 and mine & {os.path.basename(f) for f in s.files}]
         if len(out) == 1:
             value = prefix + out[0]["name"]
-            first, _rel = detect_from_file(os.path.join(target_dir, out[0]["name"]))
+            first, _rel = detect_from_file(os.path.join(target_dir, out[0]["name"]),
+                                           exts=MEDIA.image_extensions())   # L9.651: a movie is never a frame
             if first is not None and first.count > 1:
                 value = prefix + first.pattern          # one frame of a sequence that is already there: the sequence
         elif found:

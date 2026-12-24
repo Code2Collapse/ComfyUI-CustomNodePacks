@@ -117,6 +117,9 @@ def probe_media(path: str, *, mode: str = "auto", layer: str = "auto", sequence_
                              f"choose auto, image sequence or single image")
         h = probe_file(path)
         return h, MediaFacts(kind="video", mode=mode, path=path, fps=Fraction(h.fps), fps_from="file")
+    if ext.lstrip(".") in VIDEO_EXTENSIONS and ext not in images:   # L9.651: a movie never enters the frame path
+        raise ValueError(f"{os.path.basename(path)} is a movie file ({ext}), not an image or a sequence of frames - "
+                         f"pick the movie file itself with source_mode auto or video file")
     if mode == "auto" and not pattern and ext not in images:
         if os.path.isfile(path):                  # an unknown extension: let the movie demuxer have a go
             h = probe_file(path)
