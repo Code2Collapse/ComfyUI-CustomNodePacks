@@ -59,6 +59,11 @@ log = logging.getLogger("MEC.ProPainter")
 # ────────────────────────────────────────────────────────────────────────
 # Lazy helper getters (no import cost unless the mode is actually used).
 # ────────────────────────────────────────────────────────────────────────
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _get_temporal_cls():
     from .propainter_temporal_inpaint import ProPainterTemporalMEC
     return ProPainterTemporalMEC
@@ -288,6 +293,7 @@ def _as_stitch_data(sd):
     }
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class ProPainterMEC:
     """Unified ProPainter dispatcher — one node, five modes."""
 

@@ -40,6 +40,11 @@ ASPECT_PRESETS = {
 }
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _snap(val: float, grid_snap: str) -> int:
     v = max(2, int(round(float(val))))
     if grid_snap == "multiple_of_32":
@@ -153,6 +158,7 @@ def _box_from_mask_frame(m_hw: torch.Tensor) -> Optional[Tuple[float, float, flo
     return (x0, y0, x1, y1)
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class FaceCropProC2C:
     """32-bit float HDR-safe Face Crop to ANY aspect ratio & resolution with stitch-back metadata."""
 

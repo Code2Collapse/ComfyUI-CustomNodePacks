@@ -83,6 +83,11 @@ _BLEND_MODES = ("screen", "lighten_max", "linear_dodge", "multiply", "average", 
 
 
 # ----------------------------------------------------------------- tensor utils
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _as_bhwc3(t):
     if t is None:
         return None
@@ -424,6 +429,7 @@ _CONTROL_AOV_LAYOUT = {
 
 
 # ----------------------------------------------------------------- the node
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class ControlAOVC2C:
     CATEGORY = "C2C/Control"
     DESCRIPTION = ("VFX-AOV control fusion: emit depth/canny/pose/normal/motion/ID as separate passes, "

@@ -28,6 +28,13 @@ from .propainter_flow_refine import compute_flow
 log = logging.getLogger("MEC.optical_flow")
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune, wanted as _c2c_wanted, placeholder_like as _c2c_ph
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+    _c2c_wanted = lambda _i: True  # noqa: E731
+    _c2c_ph = None
+
 def _grid_from_flow(flow_bchw: torch.Tensor) -> torch.Tensor:
     B, _, H, W = flow_bchw.shape
     yy, xx = torch.meshgrid(
@@ -50,6 +57,7 @@ _BACKENDS = {
 }
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class OpticalFlowMEC:
     DESCRIPTION = ("Dense optical flow re-vector. RAFT primary, LK pyramid fallback. "
                    "Re-vectoring is restricted to the mask region; rest is untouched.")
@@ -119,6 +127,8 @@ class OpticalFlowMEC:
         else:
             re_vectored = warped_bhwc
 
+        if not _c2c_wanted(1):  # L9.649: flow_rgb unwired -> not built
+            return (re_vectored, _c2c_ph(flow_bhw2[..., :1].expand(*flow_bhw2.shape[:3], 3)), consistency)
         # Pack flow into IMAGE for downstream visualization (R=u, G=v, B=mag).
         u = flow_bhw2[..., 0]
         v = flow_bhw2[..., 1]

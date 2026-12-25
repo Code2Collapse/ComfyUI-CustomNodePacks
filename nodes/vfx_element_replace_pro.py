@@ -60,6 +60,11 @@ from .face_crop_pro import (
 )
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _detect_face_box_robust(
     rgb_u8: np.ndarray,
     face_index: int = 0,
@@ -561,6 +566,7 @@ def _match_sensor_grain(
     return (edit_hwc + delta).clamp(min(0.0, float(plate_hwc.min().item())), max(1.0, float(plate_hwc.max().item())))
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class VFXElementReplacePrepC2C:
     """
     Production 32-bit float prep for pinpoint Face / Mouth / Element Replacement.
@@ -2211,6 +2217,7 @@ def _install_park_after_execute(cls):
 
 
 _install_park_after_execute(VFXAnatomyAlignGuideC2C)
+_c2c_prune()(VFXAnatomyAlignGuideC2C)  # L9.649: after execute exists
 
 
 NODE_CLASS_MAPPINGS = {

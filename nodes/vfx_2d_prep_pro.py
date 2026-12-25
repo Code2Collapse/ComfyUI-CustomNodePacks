@@ -37,6 +37,11 @@ except Exception:
     _HAS_C2C_RUST = False
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _interrupt_check() -> None:
     """L9.607 X14: ComfyUI's cancel, checked once per frame (no-op outside ComfyUI)."""
     try:
@@ -276,6 +281,7 @@ def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smoo
     return out
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class VFXCleanPlateProC2C:
     """
     Production 32-bit Float Click Clean-Plate Pro (Rust Accelerated).
@@ -479,6 +485,7 @@ class VFXCleanPlateProC2C:
         return (out, masks_out, diffs_out, report)
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class VFXBeautySkinPrepC2C:
     """
     Production 32-bit Float 2D Beauty Skin Soften & Nearby-Pixel Surface Blend Pro (Rust Accelerated).

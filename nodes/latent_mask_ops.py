@@ -65,6 +65,11 @@ SMALL_DETAIL_MODES = [
 ]
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _norm_mask_bhw(mask: torch.Tensor) -> torch.Tensor:
     m = mask.detach().float()
     if m.ndim == 2:
@@ -469,6 +474,7 @@ def reduce_to_latent_mask(
     return lat_m.clamp(0.0, 1.0), t_prot.clamp(0.0, 1.0), subtoken_restore, stats
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class LatentMaskOpsC2C:
     """Universal NKD-Grade GPU Mask Ops + Protect-Aware Latent Mask Reducer for ANY video/image diffusion model."""
 

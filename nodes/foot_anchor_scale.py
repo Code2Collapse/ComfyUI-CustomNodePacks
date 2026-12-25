@@ -63,6 +63,11 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (0
 
 # ── keypoint helpers ──────────────────────────────────────────────────────────────────────────────────────────
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _arr(flat) -> Optional[np.ndarray]:
     if not flat or len(flat) < 3:
         return None
@@ -415,6 +420,7 @@ def reveal_of(hole, occluder_mask) -> torch.Tensor:
     return (hole * (1.0 - torch.from_numpy(np.clip(o, 0, 1).astype(np.float32)))).clamp(0, 1)
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class FootAnchoredPoseAndMaskScaleMEC:
     DESCRIPTION = ("Scale ONE person's pose (e.g. 1.15x taller) around the foot they stand on, frame by frame: feet "
                    "stay planted, other people keep their size, the skeleton is re-drawn crisp, and the "

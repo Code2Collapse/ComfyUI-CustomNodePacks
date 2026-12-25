@@ -36,6 +36,11 @@ except Exception:
     _mm = None
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _interrupt_check() -> None:
     """L9.607 X14: ComfyUI's cancel, checked once per chunk / frame (no-op outside ComfyUI)."""
     try:
@@ -238,6 +243,7 @@ class VFXMergeProC2C:
 
 # ── 2. AlphaDespillEdgeProC2C (32-bit float Despill + Nuke Edge Color Extend) ─────────────────
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class AlphaDespillEdgeProC2C:
     CATEGORY = "C2C/Compositing"
     FUNCTION = "execute"

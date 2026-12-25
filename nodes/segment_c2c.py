@@ -40,6 +40,11 @@ PARSE_MODES = ["each class", "classes together"]
 _PARSERS = {"face parts": ("segformer_face", "skin,hair"), "clothes": ("segformer_clothes", "upper_clothes")}
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _parse_picks(raw: str, W: int, H: int) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]], List[Tuple]]:
     """picks JSON -> (positive points, negative points, boxes) in frame pixels.
     {"positive": [[x, y], ...], "negative": [[x, y], ...], "boxes": [[x0, y0, x1, y1], ...]}; an empty string = none."""
@@ -214,6 +219,7 @@ def _bbox_of(m: np.ndarray) -> List[int]:
     return [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class SegmentC2C:
     DESCRIPTION = ("Segment (C2C): find objects by words, clicks or boxes with ComfyUI's own SAM 3 / 3.1 and get one "
                    "mask per object plus their union and boxes. Words: 'person', 'person:3, dog' (word:N = at most N "

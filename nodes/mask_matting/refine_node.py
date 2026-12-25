@@ -55,6 +55,11 @@ except Exception:
     _HAS_C2C_RUST = False
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from .._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _rs_parity() -> bool:
     """L9.607 X12: the native primitives replace the Python ones only when the installed c2c_rust_core is a parity
     build (PARITY_VERSION >= 2: same values as the Python reference). Older wheels clamp where Python does not, so
@@ -739,6 +744,7 @@ def _apply_overrides(text, cfg: dict, quiet: bool = False) -> list:
     return ignored
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class MaskRefineMEC:
     """Single training-free mask refinement node — all SOTA primitives."""
 

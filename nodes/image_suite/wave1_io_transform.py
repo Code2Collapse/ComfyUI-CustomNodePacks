@@ -67,6 +67,11 @@ _FORMAT_EXT = {
 }
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from .._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 class LoadImageC2C:
     """Single image + straight-alpha loader (PNG 8/16, WebP, JPG, JXL, TIFF, EXR 16f/32f)
     with optional integrated Crop / Rotate / Pad and reversible STITCHER output.
@@ -325,6 +330,7 @@ class SaveImageC2C:
         }
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class ImageCropRotatePadC2C:
     """Float32 / HDR-safe Crop + Rotate + Pad on any [B, H, W, C] image batch,
     returning a reversible STITCHER compatible with InpaintStitchProMEC(undo_transform=True).

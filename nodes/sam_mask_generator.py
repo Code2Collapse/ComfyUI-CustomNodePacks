@@ -36,6 +36,11 @@ _OBJECTS_FORMAT = ('objects_json must be a JSON list like [{"name": "cup", "fram
 _NO_PROPAGATION = ("frames without a prompt are empty; use Segment (C2C) / Mask Track to propagate")
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _erode3(fg: np.ndarray) -> np.ndarray:
     """3x3 binary erosion (outside the frame counts as background), numpy only."""
     p = np.pad(fg, 1, mode="constant", constant_values=False)
@@ -222,6 +227,7 @@ def parse_objects_json(raw, batch: int) -> list:
     return out
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class SAMMaskGeneratorMEC:
     """Run SAM inference with point prompts + bounding box prompts.
     Handles automatic GPU offload if the model was loaded with offload mode.

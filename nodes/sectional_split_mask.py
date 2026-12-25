@@ -28,6 +28,11 @@ import torch
 import torch.nn.functional as F
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _batch(m, like: torch.Tensor | None = None) -> torch.Tensor | None:
     if m is None:
         return None
@@ -85,6 +90,7 @@ def _feather(m: torch.Tensor, px: float) -> torch.Tensor:
     return torch.from_numpy(np.stack(out)).clamp(0.0, 1.0)
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class SectionalSplitMaskMEC:
     DESCRIPTION = ("Body mask + 'don't touch' masks -> a patch-aligned LATENT regen mask (cuts only large regions) and "
                    "a feathered PIXEL composite mask (cuts beads, threads, dhoti, the other actor at full resolution).")

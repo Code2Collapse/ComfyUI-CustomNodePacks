@@ -59,6 +59,11 @@ except Exception:  # noqa: BLE001
     _CV2_OK = False
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _to_np_image(t) -> np.ndarray:
     """(B,H,W,3) float 0..1 numpy from an IMAGE tensor/array."""
     if t is None:
@@ -860,6 +865,7 @@ def _stretch_cutout(alpha: np.ndarray, rgb: Optional[np.ndarray], scale: Dict[st
     return a, r, (ox, oy), info
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class MaskPlacementMEC:
     DESCRIPTION = (
         "Universal mask placement: source an alpha (wire a mask, or give a text "

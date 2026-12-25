@@ -87,6 +87,11 @@ _STRENGTH_TOOLTIP = (
 PREVIEW_MAX_SIDE = 640
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from .._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 def _preview_ui(image, hf, lf, mode, method, radius, detail, linear):
     """L9.39 (row 15: the live preview was dropped): the first frame's input, base and detail as small temp PNGs
     plus the settings that made them. The node's preview widget shows these, and recomputes a Gaussian
@@ -129,6 +134,7 @@ _SEPARATE_LAYOUT = {"edge_threshold": {"c2c_show_if": {"method": ["Guided", "Rol
 _COMBINE_LAYOUT = {"mask_feather": {"c2c_show_if_linked": ["mask"]}}
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class FrequencySeparateMEC:
     @classmethod
     def INPUT_TYPES(cls):

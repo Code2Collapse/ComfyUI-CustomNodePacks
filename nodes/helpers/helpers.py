@@ -32,6 +32,11 @@ log = logging.getLogger("C2C.helpers")
 _ANY = "STRING,INT,FLOAT,BOOLEAN,IMAGE,MASK,LATENT,CONDITIONING,MODEL,CLIP,VAE,SHOTLIST"
 
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from .._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 class _AnyType(str):
     """Wildcard input/output type — equals any other type for combo matching."""
     def __ne__(self, other):  # pragma: no cover - matched by ComfyUI internals
@@ -711,6 +716,7 @@ def _mask_coverage(mask: torch.Tensor, threshold: float) -> tuple[str, float, fl
     return report, cmean, cmin, cmax
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class ImageStatsProbeMEC:
     """Probe (L7.65 P24): reports on whatever is wired in - image, mask and/or latent - and passes each through.
     Mask Area Probe and VAE Latent Inspector were merged in; every one of their outputs kept its place here (owner

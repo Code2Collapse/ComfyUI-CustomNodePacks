@@ -18,6 +18,11 @@ import torch
 
 # ── 1. GroupSwitchDashboardC2C ─────────────────────────────────────────────────────────────────
 
+try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
+    from ._output_pruning import prune_unwired_outputs as _c2c_prune
+except ImportError:  # loaded by file path (no parent package): behave exactly as before
+    _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
 class GroupSwitchDashboardC2C:
     """Canvas Group Mute / Bypass / Solo Dashboard with named Workflow Scene Presets."""
 
@@ -168,6 +173,7 @@ def _snap_crop_dim(val: int, grid_snap: str, max_val: int) -> int:
     return min(max_val, max(2, v))
 
 
+@_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class OlmDragCropC2C:
     """32-bit float HDR-safe interactive drag/resize crop node with H3 32px grid snap & lossless crop_json."""
 
