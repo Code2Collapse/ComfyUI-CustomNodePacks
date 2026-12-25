@@ -112,7 +112,7 @@ function storeFor(g) {
 const _badgeRects = new WeakMap(); // node -> { x, y, w, h, ev } in node-local coords
 const _widthCache = new Map();
 let _popover = null;
-let _canvasHooked = false;
+let _hookedCanvasEl = null;
 
 function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -483,8 +483,9 @@ async function runAction(action, ev, targetNode) {
                 const link = getLinkObj(g, inp.link);
                 if (!link) continue;
                 const src = g.getNodeById?.(link.origin_id);
-                const dstIdx = (newN.inputs || []).findIndex((ni) => ni.name === inp.name || ni.type === inp.type);
-                if (src && dstIdx >= 0) src.connect(link.origin_slot, newN, dstIdx);
+                const dstIdx = (newN.inputs || []).findIndex((ni) => ni.name === inp.name);
+                const resolvedDst = dstIdx >= 0 ? dstIdx : (newN.inputs || []).findIndex((ni) => ni.type === inp.type);
+                if (src && resolvedDst >= 0) src.connect(link.origin_slot, newN, resolvedDst);
                 else unmapped.push(inp.name);
             }
             // Collect outgoing links via graph links (avoid deprecated output.links mutation)
@@ -495,7 +496,8 @@ async function runAction(action, ev, targetNode) {
             }
             for (const link of outLinks) {
                 const oldOut = oldN.outputs?.[link.origin_slot];
-                const newOi = (newN.outputs || []).findIndex((no) => (oldOut && no.name === oldOut.name) || (oldOut && no.type === oldOut.type));
+                const byName = oldOut ? (newN.outputs || []).findIndex((no) => no.name === oldOut.name) : -1;
+                const newOi = byName >= 0 ? byName : (oldOut ? (newN.outputs || []).findIndex((no) => no.type === oldOut.type) : -1);
                 const dst = g.getNodeById?.(link.target_id);
                 if (newOi >= 0 && dst) newN.connect(newOi, dst, link.target_slot);
             }
@@ -1001,10 +1003,9 @@ function drawLiteGraphBadge(node, ctx) {
 }
 
 function attachCanvasPointerHook() {
-    if (_canvasHooked) return;
     const el = app.canvas?.canvas;
-    if (!el) return;
-    _canvasHooked = true;
+    if (!el || _hookedCanvasEl === el) return;
+    _hookedCanvasEl = el;
     // Capture-phase pointerdown fires BEFORE LiteGraph's bound processMouseDown so clicking the badge
     // opens the popover instead of collapsing or dragging the node.
     el.addEventListener("pointerdown", (e) => {
@@ -1137,11 +1138,11 @@ async function fetchConfig() {
     try {
         const r = await api.fetchApi("/c2c/precision/config");
         if (!r.ok) return;
-        applyConfigSnapshot(await r.json(), true);
+        await applyConfigSnapshot(await r.json(), true);
     } catch (_e) { /* server may be older */ }
 }
 
-function applyConfigSnapshot(data, mirrorToSettings = false) {
+async function applyConfigSnapshot(data, mirrorToSettings = false) {
     if (!data || typeof data !== "object") return;
     _cfg = { ..._cfg, ...data };
     applySettingLocks();
@@ -1150,7 +1151,7 @@ function applyConfigSnapshot(data, mirrorToSettings = false) {
         try {
             for (const [id, field] of Object.entries(CONFIG_FIELD_BY_SETTING)) {
                 if (field in data && getSetting(id) !== data[field]) {
-                    setSetting(id, data[field]);
+                    await setSetting(id, data[field]);
                 }
             }
         } finally {
@@ -1171,7 +1172,8 @@ function applySettingLocks() {
         const repairLvlBlocked = (id === "c2c.precision.repairLevel") && !_cfg.repairAvailable;
         def.attrs = { ...(def.attrs || {}), disabled: isEnvLocked || lanczosBlocked || repairLvlBlocked };
         if (isEnvLocked) def.tooltip = "Set by environment variable";
-        else if ((lanczosBlocked || repairLvlBlocked) && _cfg.repairReason) def.tooltip = _cfg.repairReason;
+        else if (lanczosBlocked && _cfg.lanczosFloatReason) def.tooltip = _cfg.lanczosFloatReason;
+        else if (repairLvlBlocked && _cfg.repairReason) def.tooltip = _cfg.repairReason;
         // Drop "repair" option from c2c.precision.mode while !repairAvailable
         if (id === "c2c.precision.mode" && Array.isArray(def.options)) {
             def.options = _cfg.repairAvailable ? ["off", "detect", "repair"] : ["off", "detect"];
@@ -1199,7 +1201,7 @@ async function pushConfigChange(settingId, value) {
             body: JSON.stringify({ [field]: value }),
         });
         if (r.ok) {
-            applyConfigSnapshot(await r.json(), false);
+            await applyConfigSnapshot(await r.json(), false);
         } else {
             const err = await r.json().catch(() => ({}));
             if (r.status === 403) {
@@ -1284,7 +1286,7 @@ function bindWsListenersOnce() {
             syncAllNodes20Badges();
         });
         api.addEventListener("c2c.precision.config", (e) => {
-            if (e?.detail) applyConfigSnapshot(e.detail, true);
+            if (e?.detail) void applyConfigSnapshot(e.detail, true);
         });
     } catch (_e) { /* api may not be ready in unit-test shims */ }
 }

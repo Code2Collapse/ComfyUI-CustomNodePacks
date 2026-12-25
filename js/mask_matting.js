@@ -9,7 +9,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
@@ -394,20 +394,26 @@ function refreshVisibility(node) {
     }
 
     vueSyncNodeWidgets(node);
-    const sz = node.computeSize();
-    // 30+ visible params: LiteGraph's title-derived default width (~253px)
-    // truncates almost every label. 340px fits the longest label + value.
-    node.setSize([Math.max(node.size[0], sz[0], 340), sz[1]]);
-    vueFitNodeHeight(node);   // Nodes 2.0: the content height (core folds the advanced rows computeSize counts)
+    if (vueNodesActive()) {
+        vueFitNodeHeight(node);   // Nodes 2.0: the content height (core folds the advanced rows computeSize counts)
+    } else {
+        const sz = node.computeSize();
+        // 30+ visible params: LiteGraph's title-derived default width (~253px)
+        // truncates almost every label. 340px fits the longest label + value.
+        node.setSize([Math.max(node.size[0], sz[0], 340), sz[1]]);
+    }
     node.setDirtyCanvas(true, true);
 }
 
 /** The node grows to its content height (the viewer's height follows the plate's aspect). */
 function fitHeight(node) {
     vueSyncNodeWidgets(node);
-    const sz = node.computeSize();
-    node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);
-    vueFitNodeHeight(node);
+    if (vueNodesActive()) {
+        vueFitNodeHeight(node);
+    } else {
+        const sz = node.computeSize();
+        node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);
+    }
     node.setDirtyCanvas(true, true);
 }
 
@@ -451,11 +457,13 @@ function mountViewer(node) {
         serialize: false,
         margin: 4,
         getMinHeight: () => v.heightFor(nodeWidth()) + 8,
+        getMaxHeight: () => v.heightFor(nodeWidth()) + 8,
     });
     widget.serialize = false;
     // the node's ACTUAL width: node.computeSize() passes its own minimum width here (measured 255 px on a 460 px
     // node), which sized the view for a narrow node and clipped the bottom rows (live check 2026-10-29)
     widget.computeSize = (w) => [w, v.heightFor(Math.max(w || 0, nodeWidth())) + 8];
+    widget.computeLayoutSize = undefined;
     tagDomWidget(widget);              // Nodes 2.0 inside a new subgraph shows a stale copy; _vue_dom_rebind swaps ours in
     const i = node.widgets.indexOf(widget);
     if (i > 0) { node.widgets.splice(i, 1); node.widgets.unshift(widget); }
@@ -2051,7 +2059,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         tabBtns.set(s.id, b);
     }
 
-    stepContainer.append(pTarget, pProtect, pMatting, pFinish, pAll);
+    stepContainer.append(pTarget, pSapiens, pProtect, pFinish, pAll);
     right.append(tabBar, stepContainer);
     setStep(activeStep);
 

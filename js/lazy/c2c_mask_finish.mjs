@@ -147,9 +147,19 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
         b.dataset.id = m.id;
         b.onclick = () => {
             state.mode = m.id;
-            if (m.id === "soft" && state.feather_px <= 0) state.feather_px = 3;
-            if (m.id === "core_hard_edge_soft" && state.feather_px <= 0) state.feather_px = 3;
-            if (m.id === "hard_binary") state.feather_px = 0;
+            if (m.id === "pass_through") {
+                // Original = 100% untouched node mask (clear any leftover threshold/expand/feather/invert!)
+                state.threshold = 0.5;
+                state.expand_px = 0;
+                state.feather_px = 0;
+                state.invert = false;
+            } else if (m.id === "soft" && state.feather_px <= 0) {
+                state.feather_px = 3;
+            } else if (m.id === "core_hard_edge_soft" && state.feather_px <= 0) {
+                state.feather_px = 3;
+            } else if (m.id === "hard_binary") {
+                state.feather_px = 0;
+            }
             commit();
         };
         modeGrid.appendChild(b);
@@ -221,6 +231,7 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
         return {
             row,
             labelEl: l,
+            inputEl: inp,
             sync: () => {
                 inp.value = String(get());
                 val.textContent = fmt(get());
@@ -266,7 +277,14 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
         applySelBtn.style.marginBottom = "6px";
         applySelBtn.textContent = `Apply to all ${selectedMaskNodes.length} selected MASK nodes`;
         applySelBtn.onclick = () => {
-            for (const n of selectedMaskNodes) writeMaskFinish(n, state);
+            for (const n of selectedMaskNodes) {
+                const ns = nodeMaskSlots(n);
+                let apply_to = state.apply_to;
+                if (apply_to === "output" && !ns.hasOut) apply_to = "input";
+                else if (apply_to === "input" && !ns.hasIn) apply_to = "output";
+                else if (apply_to === "both" && !(ns.hasIn && ns.hasOut)) apply_to = ns.hasOut ? "output" : "input";
+                writeMaskFinish(n, { ...state, apply_to });
+            }
             applySelBtn.textContent = `Applied to ${selectedMaskNodes.length} nodes`;
         };
     }
@@ -286,15 +304,35 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
     pop.appendChild(foot);
 
     const syncUI = () => {
+        const isOrig = state.mode === "pass_through";
         for (const b of modeBtns) b.classList.toggle("is-active", b.dataset.id === state.mode);
-        for (const b of appBtns) b.classList.toggle("is-active", b.dataset.id === state.apply_to);
+        for (const b of appBtns) {
+            const id = b.dataset.id;
+            const slotOk = (id === "output" && slots.hasOut)
+                || (id === "input" && slots.hasIn)
+                || (id === "both" && slots.hasIn && slots.hasOut);
+            b.classList.toggle("is-active", id === state.apply_to);
+            b.disabled = isOrig || !slotOk;
+            b.style.opacity = (!slotOk && !isOrig) ? "0.35" : "";
+            b.title = !slotOk ? `This node has no MASK ${id === "both" ? "input and output" : id} slot` : "";
+        }
+        secApp.style.opacity = isOrig ? "0.42" : "1";
         sThr.labelEl.textContent = state.mode === "soft" ? "Center" : "Threshold";
         sThr.sync();
         sExp.sync();
         sFth.sync();
         invChk.checked = Boolean(state.invert);
-        sThr.row.style.opacity = state.mode === "pass_through" ? "0.45" : "1";
-        sFth.row.style.opacity = (state.mode === "hard_binary" || state.mode === "pass_through") ? "0.45" : "1";
+        invChk.disabled = isOrig;
+        invLbl.style.opacity = isOrig ? "0.42" : "1";
+        sThr.inputEl.disabled = isOrig;
+        sExp.inputEl.disabled = isOrig;
+        sFth.inputEl.disabled = isOrig || state.mode === "hard_binary";
+        sThr.row.style.opacity = isOrig ? "0.42" : "1";
+        sExp.row.style.opacity = isOrig ? "0.42" : "1";
+        sFth.row.style.opacity = (isOrig || state.mode === "hard_binary") ? "0.42" : "1";
+        tipEl.textContent = isOrig
+            ? "Original: leaves this node's mask 100% untouched (zero override, zero cache salt). Pick Hard Binary / Soft / Core+Soft to override."
+            : "Applies to MASK socket data (downstream sees finished mask). Soft with 0 px feather remaps center without blur.";
     };
 
     const commit = (reSync = true) => {

@@ -69,6 +69,7 @@ const resolveWidth = (value) => {
 // renderers, so the two never fight over one node.
 const FLOORS = Symbol("ausboss.widthFloors");
 const WATCHED = Symbol("ausboss.floorWatched");
+const WATCHED_RO = Symbol("ausboss.floorWatchedRO");
 
 // A Nodes 2.0 node element only exists around a panel once the panel is
 // laid out inside it, and the panel's first size arrives at that moment. So
@@ -79,10 +80,18 @@ function whenLaidOut(panel, name, task) {
   if (!panel[WATCHED]) {
     const tasks = new Map();
     panel[WATCHED] = tasks;
-    new ResizeObserver(() => {
+    const ro = new ResizeObserver(() => {
+      if (!panel.isConnected) {
+        ro.disconnect();
+        delete panel[WATCHED];
+        delete panel[WATCHED_RO];
+        return;
+      }
       if (window.app?.configuringGraph || (window.app?.canvas?.ds?.scale ?? 1) < 0.5 || panel.offsetParent === null) return;
       for (const run of tasks.values()) run();
-    }).observe(panel);
+    });
+    panel[WATCHED_RO] = ro;
+    ro.observe(panel);
   }
   panel[WATCHED].set(name, task);
 }

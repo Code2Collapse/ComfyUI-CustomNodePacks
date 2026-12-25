@@ -26,7 +26,7 @@ const _activeBadgeNodes = new Set();
 const _specCache = new WeakMap();
 const _widthCache = new Map();
 let _hoveredNodeId = null;
-let _canvasHooked = false;
+let _hookedCanvasEl = null;
 let _lastActiveGraph = null;
 let _popMod = null;
 let _n20Raf = 0;
@@ -79,25 +79,40 @@ export function readMaskFinish(node) {
             active: false,
         };
     }
-    const mode = ["pass_through", "hard_binary", "soft", "core_hard_edge_soft"].includes(raw.mode)
-        ? raw.mode : "pass_through";
+    const rawMode = String(raw.mode || "pass_through");
+    const mode = rawMode === "original"
+        ? "pass_through"
+        : (["pass_through", "hard_binary", "soft", "core_hard_edge_soft"].includes(rawMode)
+            ? rawMode : "pass_through");
+    if (mode === "pass_through") {
+        return {
+            mode: "pass_through",
+            apply_to: defApply,
+            threshold: 0.5,
+            expand_px: 0,
+            feather_px: 0,
+            invert: false,
+            active: false,
+        };
+    }
     const apply_to = ["output", "input", "both"].includes(raw.apply_to) ? raw.apply_to : defApply;
     const threshold = Math.max(0, Math.min(1, Number.isFinite(Number(raw.threshold)) ? Number(raw.threshold) : 0.5));
     const expand_px = Math.max(-64, Math.min(64, Math.round(Number(raw.expand_px) || 0)));
     const feather_px = Math.max(0, Math.min(64, Number.isFinite(Number(raw.feather_px)) ? Number(raw.feather_px) : 0));
     const invert = Boolean(raw.invert);
-    const active = mode !== "pass_through" || invert || expand_px !== 0 || feather_px > 0;
-    return { mode, apply_to, threshold, expand_px, feather_px, invert, active };
+    return { mode, apply_to, threshold, expand_px, feather_px, invert, active: true };
 }
 
 export function writeMaskFinish(node, cfg) {
     if (!node) return;
     node.properties = node.properties || {};
-    const mode = cfg?.mode || "pass_through";
+    const rawMode = String(cfg?.mode || "pass_through");
+    const mode = rawMode === "original" ? "pass_through" : rawMode;
     const expand = Math.round(Number(cfg?.expand_px) || 0);
     const feather = Number(cfg?.feather_px) || 0;
     const invert = Boolean(cfg?.invert);
-    if (mode === "pass_through" && !invert && expand === 0 && feather <= 0) {
+    // "Original" (pass_through) ALWAYS removes the override completely so the node's own mask passes through untouched!
+    if (mode === "pass_through") {
         delete node.properties[PROP_KEY];
     } else {
         const rawApply = String(cfg?.apply_to || "");
@@ -175,7 +190,13 @@ function closeEditor() {
 }
 
 function drawLiteGraphBadge(node, ctx) {
-    if (!node || node.flags?.collapsed || window.LiteGraph?.vueNodesMode) return;
+    if (!node || node.flags?.collapsed || window.LiteGraph?.vueNodesMode) {
+        if (node && (_badgeRects.has(node) || _activeBadgeNodes.has(node))) {
+            _badgeRects.delete(node);
+            _activeBadgeNodes.delete(node);
+        }
+        return;
+    }
     const scale = app.canvas?.ds?.scale ?? 1;
     if (scale < 0.42) return;
     const spec = badgeSpecFor(node);
@@ -253,7 +274,7 @@ function getCanvasRect(el) {
 }
 
 function hitBadgeAt(e, el, freshRect) {
-    if (!_activeBadgeNodes.size) return null;
+    if (_badgesPref === "off" || !_activeBadgeNodes.size) return null;
     const c = app.canvas;
     const g = c?.graph;
     if (!c || !g) return null;
@@ -274,7 +295,13 @@ function hitBadgeAt(e, el, freshRect) {
         return null;
     }
     for (const n of _activeBadgeNodes) {
-        if (n.graph !== g) continue;
+        if (n.graph !== g || n.flags?.collapsed || (Array.isArray(g._nodes) && !g._nodes.includes(n))) {
+            if (!n.graph || n.flags?.collapsed || (n.graph === g && Array.isArray(g._nodes) && !g._nodes.includes(n))) {
+                _badgeRects.delete(n);
+                _activeBadgeNodes.delete(n);
+            }
+            continue;
+        }
         const rect = _badgeRects.get(n);
         if (!rect) continue;
         const lx = gx - n.pos[0], ly = gy - n.pos[1];
@@ -286,10 +313,9 @@ function hitBadgeAt(e, el, freshRect) {
 }
 
 function attachCanvasPointerHook() {
-    if (_canvasHooked) return;
     const el = app.canvas?.canvas;
-    if (!el) return;
-    _canvasHooked = true;
+    if (!el || _hookedCanvasEl === el) return;
+    _hookedCanvasEl = el;
     window.addEventListener("resize", () => { _cachedRect = null; }, { passive: true });
     el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 || window.LiteGraph?.vueNodesMode) return;
