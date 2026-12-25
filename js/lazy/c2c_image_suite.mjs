@@ -2156,6 +2156,8 @@ function attachSaveImageStudio(node) {
     hud.hidden = true;
 
     let savedInfo = null;
+    let pinned = null;
+    thumb.onload = () => pinned?.measure?.(true);
     const LOSSY_FMTS = new Set(["JPEG", "WebP (lossy)", "JPEG XL (.jxl)"]);
     const sync = () => {
         const sub = String(getW(node, "subfolder")?.value || "").trim();
@@ -2166,7 +2168,9 @@ function attachSaveImageStudio(node) {
         if (document.activeElement !== nameInp) nameInp.value = pref;
         for (const [v, b] of fmtBtns) b.classList.toggle("is-on", v === fmt);
         for (const [k, b] of togBtns) b.classList.toggle("is-on", Boolean(getW(node, k)?.value));
+        const prevQualDisp = qualRow.style.display;
         qualRow.style.display = LOSSY_FMTS.has(fmt) ? "flex" : "none";
+        const prevHudHidden = hud.hidden;
         qualSlider.value = String(qual);
         qualVal.textContent = `${qual}%`;
 
@@ -2190,6 +2194,9 @@ function attachSaveImageStudio(node) {
             const ov = Boolean(getW(node, "overwrite")?.value);
             termSub.textContent = sub ? `ComfyUI/output/${sub}/` : "ComfyUI/output/";
             termName.textContent = `${pref}${ov ? "" : "_00001"}${ext}`;
+        }
+        if (prevQualDisp !== qualRow.style.display || prevHudHidden !== hud.hidden) {
+            pinned?.measure?.(true);
         }
     };
 
@@ -2218,7 +2225,7 @@ function attachSaveImageStudio(node) {
     const domW = node.addDOMWidget("c2c_save_image_studio", "c2c_save_image_studio", root, {
         serialize: false, hideOnZoom: false,
     });
-    const pinned = pinCompactWidget(node, domW, root, 370, 440);
+    pinned = pinCompactWidget(node, domW, root, 370, 440);
     node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
     for (const k of ["subfolder", "filename_prefix", "format", "quality", "embed_metadata", "save_alpha", "overwrite", "clamp_sdr"]) {
@@ -2237,6 +2244,7 @@ function attachSaveImageStudio(node) {
             emptyStage.hidden = true;
         }
         sync();
+        pinned?.measure?.(true);
     };
     sync();
 }
@@ -2347,8 +2355,8 @@ function attachMaskByTouchStudio(node) {
     let stageGeom = null;
     const draw = () => {
         const r = canvas.getBoundingClientRect();
-        const W = Math.max(140, Math.round(r.width || 320));
-        const H = Math.max(140, Math.round(r.height || 250));
+        const W = Math.max(140, Math.round(canvas.clientWidth || r.width || 320));
+        const H = Math.max(140, Math.round(canvas.clientHeight || r.height || 250));
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
             canvas.width = Math.round(W * dpr);
@@ -2474,8 +2482,12 @@ function attachMaskByTouchStudio(node) {
     const normCoords = (ev) => {
         if (!stageGeom) return null;
         const r = canvas.getBoundingClientRect();
-        const x = (ev.clientX - r.left - stageGeom.ox) / Math.max(1, stageGeom.dw);
-        const y = (ev.clientY - r.top - stageGeom.oy) / Math.max(1, stageGeom.dh);
+        const sx = (canvas.clientWidth || r.width || 1) / Math.max(1, r.width);
+        const sy = (canvas.clientHeight || r.height || 1) / Math.max(1, r.height);
+        const cx = (ev.clientX - r.left) * sx;
+        const cy = (ev.clientY - r.top) * sy;
+        const x = (cx - stageGeom.ox) / Math.max(1, stageGeom.dw);
+        const y = (cy - stageGeom.oy) / Math.max(1, stageGeom.dh);
         if (x < 0 || x > 1 || y < 0 || y > 1) return null;
         return [Number(x.toFixed(4)), Number(y.toFixed(4))];
     };
@@ -2502,11 +2514,15 @@ function attachMaskByTouchStudio(node) {
         if (autoSegment && srcRef) runLivePreview();
     });
     canvas.addEventListener("pointermove", (ev) => {
-        if (!boxDrag) return;
+        if (!boxDrag || !stageGeom) return;
         ev.stopPropagation();
         const r = canvas.getBoundingClientRect();
-        boxDrag.x2 = Math.max(0, Math.min(1, Number(((ev.clientX - r.left - stageGeom.ox) / Math.max(1, stageGeom.dw)).toFixed(4))));
-        boxDrag.y2 = Math.max(0, Math.min(1, Number(((ev.clientY - r.top - stageGeom.oy) / Math.max(1, stageGeom.dh)).toFixed(4))));
+        const sx = (canvas.clientWidth || r.width || 1) / Math.max(1, r.width);
+        const sy = (canvas.clientHeight || r.height || 1) / Math.max(1, r.height);
+        const cx = (ev.clientX - r.left) * sx;
+        const cy = (ev.clientY - r.top) * sy;
+        boxDrag.x2 = Math.max(0, Math.min(1, Number(((cx - stageGeom.ox) / Math.max(1, stageGeom.dw)).toFixed(4))));
+        boxDrag.y2 = Math.max(0, Math.min(1, Number(((cy - stageGeom.oy) / Math.max(1, stageGeom.dh)).toFixed(4))));
         draw();
     });
     canvas.addEventListener("pointerup", (ev) => {
@@ -2643,6 +2659,7 @@ function attachMaskByNameStudio(node) {
         serialize: false, hideOnZoom: false,
     });
     const pinned = pinCompactWidget(node, domW, root, 360, 100);
+    thumb.onload = () => pinned?.measure?.(true);
     node.__c2cImageSuiteSync = () => { hideRedundantSectionBar(node); sync(); pinned.measure(); };
 
     watchW(node, "prompt", sync);
@@ -2660,6 +2677,7 @@ function attachMaskByNameStudio(node) {
         hud.textContent = "";
         hud.appendChild(mkEl("span", "c2c-is__hud-badge c2c-is__hud-badge--violet", `Found: ${info.found ?? 0}`));
         hud.appendChild(mkEl("span", "c2c-is__hud-badge", `${info.coverage_pct ?? 0}% coverage`));
+        pinned?.measure?.(true);
     };
     sync();
 }

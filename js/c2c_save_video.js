@@ -21,7 +21,8 @@ import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { measureRootContent, installResizeFloor } from "./c2c_ui/index.js";
-import { setHidden, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { setHidden, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { afterRender, rebindNode } from "./_vue_dom_rebind.js";
 import { sectionOf, sectionOpen, updateSectionBar } from "./_c2c_sections.js";
 import {
     MARGIN,
@@ -400,6 +401,12 @@ function mountSaveWidget(node) {
     const nodeWidth = () => node.size?.[0] || 360;
     const getReserved = (w) => reservedHeight(w || nodeWidth(), shown, aspect, ui);
     const fitNode = () => requestAnimationFrame(() => {
+        if (!node.graph) return;
+        if (vueNodesActive()) {
+            vueFitNodeHeight(node);
+            node.setDirtyCanvas?.(true, true);
+            return;
+        }
         const need = node.computeSize?.();
         if (!need || !node.setSize) return;
         node.setSize([node.size[0], need[1]]);
@@ -717,15 +724,31 @@ function mountSaveWidget(node) {
     };
     node._c2cSaveShowResult = showResult;
 
+    let teardownTimer = null;
+    let tornDown = false;
     const origRemoved = node.onRemoved;
     node.onRemoved = function (...args) {
         clearTimeout(pathTimer);
-        player.destroy();
-        ab.destroy();
-        cleanupVideo();
-        uninstallFloor();
-        offGraph();
+        try { ui.video?.pause(); } catch (_e) { /* ignore */ }
+        if (teardownTimer) clearTimeout(teardownTimer);
+        teardownTimer = setTimeout(() => {
+            teardownTimer = null;
+            if (node.graph || tornDown) return;         // moved (into or out of a subgraph), not deleted
+            tornDown = true;
+            player.destroy();
+            ab.destroy();
+            cleanupVideo();
+            uninstallFloor();
+            offGraph();
+        }, 2000);
         return origRemoved?.apply(this, args);
+    };
+    const origAdded = node.onAdded;
+    node.onAdded = function (...args) {
+        const r = origAdded?.apply(this, args);
+        if (teardownTimer) { clearTimeout(teardownTimer); teardownTimer = null; }
+        afterRender(() => rebindNode(node));
+        return r;
     };
     return { refreshFormat, schedulePath, refreshLink };
 }

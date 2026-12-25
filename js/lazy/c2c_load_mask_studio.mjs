@@ -1273,6 +1273,7 @@ export async function openLoadImageMaskStudio(opts) {
         toolCardBody.textContent = "";
         if (id === "brush" || id === "eraser") {
             toolCardTitle.textContent = id === "brush" ? "Brush Settings" : "Eraser Settings";
+            if (ctlSize.wrap.parentNode !== brushPanel) brushPanel.prepend(ctlSize.wrap);
             toolCardBody.appendChild(brushPanel);
         } else if (id === "sam") {
             toolCardTitle.textContent = "AI Smart Select (SAM)";
@@ -1759,18 +1760,24 @@ export async function openLoadImageMaskStudio(opts) {
             ctx.drawImage(maskVisCanvas, 0, 0);
         }
 
-        // Refine trimap band live stroke overlay (amber)
+        // Refine trimap band live stroke overlay (amber) — reuse cached offscreen canvas/ImageData
         if (st.refineBand) {
-            const rc = document.createElement("canvas"); rc.width = W; rc.height = H;
-            const rcx = rc.getContext("2d");
-            const rid = rcx.createImageData(W, H);
+            if (!st._refineCanvas || st._refineCanvas.width !== W || st._refineCanvas.height !== H) {
+                st._refineCanvas = document.createElement("canvas");
+                st._refineCanvas.width = W;
+                st._refineCanvas.height = H;
+                st._refineCtx = st._refineCanvas.getContext("2d");
+                st._refineImgData = st._refineCtx.createImageData(W, H);
+            }
+            const rid = st._refineImgData;
+            rid.data.fill(0);
             for (let p = 0, n = W * H; p < n; p++) {
                 if (st.refineBand[p] > 0) {
                     rid.data[p * 4] = 251; rid.data[p * 4 + 1] = 191; rid.data[p * 4 + 2] = 36; rid.data[p * 4 + 3] = 140;
                 }
             }
-            rcx.putImageData(rid, 0, 0);
-            ctx.drawImage(rc, 0, 0);
+            st._refineCtx.putImageData(rid, 0, 0);
+            ctx.drawImage(st._refineCanvas, 0, 0);
         }
 
         // Nuke-grade pixel grid when zoomed >= 600%
