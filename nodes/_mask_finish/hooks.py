@@ -107,6 +107,8 @@ def normalise(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         raise ValueError(f"expected an object, got {type(raw).__name__}")
     mode = raw.get("mode", "pass_through")
+    if mode == "original":                  # the front end's alias (readMaskFinish)
+        mode = "pass_through"
     if mode not in finish.MODES:
         raise ValueError(f"unknown mode {mode!r}")
     apply_to = raw.get("apply_to")
@@ -119,7 +121,7 @@ def normalise(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(inv, bool) and inv not in (0, 1):
         raise ValueError(f"invert must be true/false, got {inv!r}")
     inv = bool(inv)
-    if mode == "pass_through" and not inv and exp == 0 and fth <= 0:
+    if mode == "pass_through":              # L9.657: "Original" never changes a mask, whatever values are left over
         return None
     return {"mode": mode, "apply_to": apply_to, "threshold": thr, "expand_px": exp, "feather_px": fth,
             "invert": inv}

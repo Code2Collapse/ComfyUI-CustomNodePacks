@@ -11,7 +11,8 @@ element of side ``2r+1`` -> mode -> invert -> clamp [0,1] -> cast back to the or
   fixed, the "gentle threshold centering" of the spec); then, if ``feather_px > 0``, a separable Gaussian blur with
   ``sigma = max(0.5, feather_px / 2)``.
 * ``core_hard_edge_soft``: ``x >= threshold`` first, then the same Gaussian blur (``feather_px > 0``).
-* ``pass_through``: only expand / erode, invert and the clamp.
+* ``pass_through`` ("Original" in the UI): the tensor is returned untouched; leftover expand / invert / feather values
+  are ignored (L9.657), as the front end does.
 
 The Gaussian has radius ``ceil(3 sigma)``, uses replicate padding (a mask touching the frame edge stays solid
 there) and snaps results within 1e-6 of 0 / 1 to exactly 0 / 1 (float summation error, so a solid core is 1.0). Shapes ``[H,W]`` and ``[B,H,W]`` are kept; any other rank, a non-float dtype or an empty tensor is returned
@@ -56,14 +57,16 @@ def gaussian_blur(x4: torch.Tensor, sigma: float) -> torch.Tensor:
 
 
 def morph(x4: torch.Tensor, r: int) -> torch.Tensor:
-    """Dilate (r > 0) / erode (r < 0) by |r| px with a square structuring element (single kernel)."""
+    """Dilate (r > 0) / erode (r < 0) by |r| px with a square structuring element. L9.657: a row pass then a column
+    pass; a square window's max is the max of its rows' maxima, so the values are bit-identical to the k x k pool."""
     if r == 0:
         return x4
     a = abs(int(r))
     k = 2 * a + 1
-    if r > 0:
-        return F.max_pool2d(x4, kernel_size=k, stride=1, padding=a)
-    return -F.max_pool2d(-x4, kernel_size=k, stride=1, padding=a)
+    y = x4 if r > 0 else -x4
+    y = F.max_pool2d(y, kernel_size=(1, k), stride=1, padding=(0, a))
+    y = F.max_pool2d(y, kernel_size=(k, 1), stride=1, padding=(a, 0))
+    return y if r > 0 else -y
 
 
 def center_threshold(x: torch.Tensor, t: float) -> torch.Tensor:
@@ -76,7 +79,7 @@ def center_threshold(x: torch.Tensor, t: float) -> torch.Tensor:
 
 def apply(t: torch.Tensor, cfg: Dict[str, Any]) -> torch.Tensor:
     """Finished copy of MASK tensor ``t`` under the normalised ``cfg`` (see ``hooks.normalise``)."""
-    if not supported(t):
+    if not supported(t) or cfg.get("mode", "pass_through") == "pass_through":
         return t
     dtype = t.dtype
     squeeze = t.dim() == 2

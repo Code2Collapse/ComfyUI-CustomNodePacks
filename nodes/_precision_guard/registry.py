@@ -59,6 +59,11 @@ LANCZOS_CALLERS: Dict[str, Optional[str]] = {
     "MiniMaxH3ImageConditioning": None, "PH3ImageConditioning": None,
     "Trellis2Conditioning": None, "Pixal3DConditioning": None, "Pixal3DMultiViewConditioning": None,
     "TripoSplatPreprocessImage": None, "DA3Inference": None,
+    # L9.657: third-party callers of comfy.utils.common_upscale(..., "lanczos") (READ: KJNodes image_nodes.py resize();
+    # MaskVidExperiments nodes_subject_crop.py _resize_image). Checked and NOT listed: MiniMaxH3_SubjectCrop / Uncrop
+    # (the Suite resamples in float itself, mmx_utils/resample.py) and core CropByBBoxes (hard-coded "area").
+    "ImageResizeKJv2": "upscale_method",
+    "MVEx_SubjectCrop": None, "MVEx_SubjectCropAdvanced": None, "MVEx_SubjectUncrop": None,
 }
 # Not listed on purpose: samplers (HiDream-O1 conditioning resizes with lanczos inside model extra_conds at sample
 # time). Salting every sampler would re-run sampling on each toggle; instead the H2 node gate (lanczos_float.NODE_ALLOW)

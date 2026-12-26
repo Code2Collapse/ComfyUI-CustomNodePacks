@@ -591,6 +591,16 @@ def _vhs_pix(main_pass: list, pi: Dict[str, Any]) -> Tuple[Optional[str], Option
     return (str(pix) if pix is not None else None), codec
 
 
+def _c2c_custom_exr(SM, pi: Dict[str, Any]) -> bool:
+    """Whether SaveVideoC2C's five controls write EXR: a subformat fixes the codec (``SM.choice_for_subformat``), else
+    the ``codec`` widget decides. EXR is a float file at both of its depths (16 = half, 32 = float)."""
+    sub = _val(pi, "subformat", None)
+    entry = (getattr(SM, "SUBFORMATS", {}) or {}).get(sub) if isinstance(sub, str) else None
+    codec = entry["choice"].codec if entry else _val(pi, "codec", None)
+    c = (getattr(SM, "CODECS", {}) or {}).get(codec) if isinstance(codec, str) else None
+    return str(getattr(c, "enc", "")).startswith("oiio_exr")
+
+
 def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict[str, Any]]:
     """{'bits', 'float', 'clamps', 'fake', 'pbits', 'fix_8bit', 'fix_hdr', 'fix_fake'} or None (unknown format)."""
     if check == "png8":
@@ -673,7 +683,7 @@ def _writer_info(check: str, cls, pi: Dict[str, Any], uid: str) -> Optional[Dict
             return None
         if label == getattr(SM, "CUSTOM", None):
             bd = str(_val(pi, "bit_depth", getattr(getattr(SM, "DEFAULT_CHOICE", None), "bit_depth", "8")))
-            is_float = "float" in bd
+            is_float = "float" in bd or _c2c_custom_exr(SM, pi)      # L9.657: EXR "16" is half FLOAT, keeps HDR
             bits = 32 if is_float else int(re.match(r"\d+", bd).group(0)) if re.match(r"\d+", bd) else None
         else:
             spec = (getattr(SM, "FORMATS", {}) or {}).get(label.replace("  [unavailable]", "").strip())
