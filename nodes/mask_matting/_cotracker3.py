@@ -26,6 +26,18 @@ logger = logging.getLogger(__name__)
 _COTRACKER_CACHE: Dict[str, Any] = {}
 
 
+def release() -> None:
+    """Drop the cached tracker. A run in progress keeps its own reference and finishes; the next one loads it again."""
+    _COTRACKER_CACHE.clear()
+
+
+try:  # L9.655: the cache kept CoTracker3 on the GPU for good; ComfyUI making room for another model now drops it
+    from .._c2c_memguard import register as _c2c_mem_register
+    _c2c_mem_register("cnp.cotracker3", release, lambda: bool(_COTRACKER_CACHE))
+except Exception:  # noqa: BLE001 - the guard is optional
+    pass
+
+
 def _load_cotracker3(device: torch.device, auto_download: bool = False):
     """Load Meta CoTracker3 offline predictor (cached per device), respecting auto_download."""
     key = str(device)

@@ -2269,6 +2269,9 @@ def _onyx_edge(img_bhwc, coarse, *, B, matter_key, matter_model, matter_cls, dev
             matter, img_bhwc, trimaps, coarse, matte_tile=int(matte_tile), progress=progress,
         )
         t0 = _stage_done("matte", t0, f"{_label_of(matter)}, {O} objects x {int(B)} frames")
+        if matter_instance is None and str(offload or "none").lower() != "none":      # L9.655: ours to free
+            from .utils import unload_matter
+            unload_matter(matter)
     else:
         alpha_o = coarse.clone()
     alpha_o = _post_refine(img_bhwc, alpha_o, post_refine, refine_radius, refine_iterations)

@@ -178,6 +178,11 @@ class MatAnyone2Matter(BaseMatter):
         from ...sec_matanyone_pipeline import SeCMatAnyonePipelineMEC
         self._model = SeCMatAnyonePipelineMEC()
 
+    def unload(self) -> None:
+        super().unload()
+        from ...model_manager import clear_cache      # L9.655: the network lives in the model manager's cache
+        clear_cache("matanyone2")
+
     @torch.no_grad()
     def matte(self, image_bhwc: torch.Tensor, coarse_mask: Optional[torch.Tensor], *,
               trimap: Optional[torch.Tensor] = None, edge_radius: int = 4, memory_size: int = 8,

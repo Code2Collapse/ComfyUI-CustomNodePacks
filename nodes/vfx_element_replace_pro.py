@@ -51,6 +51,7 @@ except Exception:
     _rs_vfx = None
     _HAS_RUST_VFX = False
 
+from ._value_range import value_range
 from .face_crop_pro import (
     _box_from_mask_frame,
     _detect_face_box_np,
@@ -314,6 +315,8 @@ def _transfer_plate_lighting_shadows(
     32-bit float Intrinsic Spatial Illumination, Shadow & Skin-Tone Transfer (universal for faces, 3D, & FX!).
     Preserves plate_hwc's EXACT spatial key-light direction, shadow falloff, white balance, and skin/surface tone,
     while keeping fg_hwc's crisp mid+high-frequency 3D sculpted anatomy / FX detail.
+    OpenCV's Lab conversion only holds 0..1, so the transfer runs on that part and what fg_hwc has outside it (HDR
+    highlights, negative values) is added back unchanged (L9.655; nothing to add for an SDR fg_hwc).
     """
     ls = float(max(0.0, min(1.0, lighting_strength)))
     cs = float(max(0.0, min(1.0, chroma_strength)))
@@ -321,7 +324,8 @@ def _transfer_plate_lighting_shadows(
         return fg_hwc
     h, w = int(plate_hwc.shape[0]), int(plate_hwc.shape[1])
     p_np = plate_hwc.detach().cpu().float().clamp(0.0, 1.0).numpy()
-    f_np = fg_hwc.detach().cpu().float().clamp(0.0, 1.0).numpy()
+    f_src = fg_hwc.detach().cpu().float()
+    f_np = f_src.clamp(0.0, 1.0).numpy()
     p_lab = cv2.cvtColor(p_np, cv2.COLOR_RGB2LAB)  # float32: L in [0..100], a,b in [-127..127]
     f_lab = cv2.cvtColor(f_np, cv2.COLOR_RGB2LAB)
 
@@ -362,7 +366,10 @@ def _transfer_plate_lighting_shadows(
             out_lab[..., ch] = np.clip(f_c_low * (1.0 - cs) + c_target * cs + f_c_det * 0.85, -127.0, 127.0)
 
     out_rgb = cv2.cvtColor(out_lab.astype(np.float32), cv2.COLOR_LAB2RGB)
-    return torch.from_numpy(out_rgb).to(device=fg_hwc.device, dtype=torch.float32).clamp(0.0, 1.0)
+    out = torch.from_numpy(out_rgb).clamp(0.0, 1.0)
+    if value_range(f_src) != (0.0, 1.0):
+        out = out + (f_src - torch.from_numpy(f_np))
+    return out.to(device=fg_hwc.device, dtype=torch.float32)
 
 
 def _tps_warp_image_hwc(
@@ -1619,11 +1626,17 @@ class VFXAnatomyAlignGuideC2C:
     ):
         b, h, w = int(plate_crop.shape[0]), int(plate_crop.shape[1]), int(plate_crop.shape[2])
         ref0 = ref_crop[:1, ..., :3].float()
+        ref_rng = value_range(ref0)                         # L9.655: (0, 1) for SDR, the picture's own range for HDR
+        plate_rng = value_range(plate_crop)
+        out_rng = (min(ref_rng[0], plate_rng[0]), max(ref_rng[1], plate_rng[1]))
         if bool(flip_ref_horizontal):
             ref0 = torch.flip(ref0, dims=[2])
         if tuple(ref0.shape[1:3]) != (h, w):
             ref0 = _lanczos_resize_nchw(ref0.movedim(-1, 1), w, h).movedim(1, -1)
-        ref_u8 = (ref0[0].detach().cpu().numpy() * 255.0).clip(0, 255).round().astype(np.uint8)
+        # L9.655: the float32 reference is what gets warped; the 8-bit copy is only for the detectors (landmarks, ORB,
+        # the automatic element cut-out)
+        ref_f32 = np.ascontiguousarray(ref0[0].detach().cpu().numpy().astype(np.float32).clip(*ref_rng))
+        ref_u8 = (ref_f32 * 255.0).clip(0, 255).round().astype(np.uint8)
         rm_flipped = torch.flip(ref_mask, dims=[-1]) if (ref_mask is not None and bool(flip_ref_horizontal)) else ref_mask
 
         eng = str(alignment_engine)
@@ -1688,11 +1701,11 @@ class VFXAnatomyAlignGuideC2C:
                     dst_68[anchor_idx] = p68[anchor_idx]
                     lower_idx = list(range(29, 36)) + list(range(48, 68)) + list(range(2, 15))
                     dst_68[lower_idx] = (1.0 - pl_s) * r68_al[lower_idx] + pl_s * p68[lower_idx]
-                    ref_al_f32 = _tps_warp_image_hwc(ref_u8.astype(np.float32) / 255.0, r68, dst_68, w, h, reg=2.5)
+                    ref_al_f32 = _tps_warp_image_hwc(ref_f32, r68, dst_68, w, h, reg=2.5)
                     r68_eff = dst_68
                 else:
                     ref_al_f32 = cv2.warpAffine(
-                        ref_u8.astype(np.float32) / 255.0, M, (w, h),
+                        ref_f32, M, (w, h),
                         flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
                     )
                     r68_eff = r68_al
@@ -1748,7 +1761,7 @@ class VFXAnatomyAlignGuideC2C:
                 soft_mask = np.clip(cv2.GaussianBlur(mask, (0, 0), f_sig) * (1.0 - eye_prot_soft), 0.0, 1.0)
 
                 # Skin-ring 32-bit float CIE-Lab color match + Intrinsic spatial illumination/shadow transfer from image1!
-                ref_al_t = torch.from_numpy(ref_al_f32.clip(0.0, 1.0)).to(device=p_t.device, dtype=torch.float32)
+                ref_al_t = torch.from_numpy(ref_al_f32.clip(*out_rng)).to(device=p_t.device, dtype=torch.float32)
                 c_str = float(max(0.0, min(1.0, color_pregrade_strength)))
                 if c_str > 1e-4:
                     p_f32 = p_t.detach().cpu().numpy().clip(0.0, 1.0).astype(np.float32)
@@ -1772,8 +1785,10 @@ class VFXAnatomyAlignGuideC2C:
                             sc = float(np.clip(ps / rs, 0.78, 1.22)) if ch > 0 else float(np.clip(ps / rs, 0.88, 1.12))
                             r_lab_m[..., ch] = (r_lab[..., ch] - rm) * sc + pm
                         graded_f = cv2.cvtColor(r_lab_m, cv2.COLOR_Lab2RGB).clip(0.0, 1.0).astype(np.float32)
+                        if out_rng != (0.0, 1.0):           # L9.655: Lab holds 0..1; the HDR part is added back
+                            graded_f = graded_f + (ref_al_f32 - ref_al_f32.clip(0.0, 1.0))
                         ref_al_t = torch.from_numpy(
-                            (ref_al_f32 * (1.0 - c_str) + graded_f * c_str).clip(0.0, 1.0)
+                            (ref_al_f32 * (1.0 - c_str) + graded_f * c_str).clip(*out_rng)
                         ).to(device=p_t.device, dtype=torch.float32)
 
                 soft_m_t = torch.from_numpy(soft_mask).to(device=p_t.device, dtype=torch.float32)
@@ -1786,7 +1801,7 @@ class VFXAnatomyAlignGuideC2C:
                 if yaw_guarded:
                     guide_f = p_t.clone()
                 else:
-                    guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
+                    guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(*out_rng)
 
                 guides.append(guide_f.unsqueeze(0))
                 masks_out.append(torch.from_numpy(mask).unsqueeze(0))
@@ -1828,7 +1843,7 @@ class VFXAnatomyAlignGuideC2C:
                                 H_mat, _ = cv2.findHomography(src_p, dst_p, cv2.RANSAC, 5.0)
                                 if H_mat is not None:
                                     ref_al_f32 = cv2.warpPerspective(
-                                        ref_u8.astype(np.float32) / 255.0, H_mat, (w, h),
+                                        ref_f32, H_mat, (w, h),
                                         flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
                                     )
                                     used_eng = "feature_homography"
@@ -1858,7 +1873,7 @@ class VFXAnatomyAlignGuideC2C:
                             [sa,  ca, pcy + float(offset_y_px) - (sa * rcx + ca * rcy)],
                         ], dtype=np.float32)
                         ref_al_f32 = cv2.warpAffine(
-                            ref_u8.astype(np.float32) / 255.0, M_fit, (w, h),
+                            ref_f32, M_fit, (w, h),
                             flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT,
                         )
                         rm_warped = cv2.warpAffine(rm_np, M_fit, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
@@ -1866,12 +1881,12 @@ class VFXAnatomyAlignGuideC2C:
                         if ref_mask is not None:
                             pm_np = np.clip(pm_np * np.clip(rm_warped, 0.0, 1.0), 0.0, 1.0)
                     else:
-                        ref_al_f32 = _apply_user_nuke_xform(ref_u8.astype(np.float32) / 255.0, w * 0.5, h * 0.5)
+                        ref_al_f32 = _apply_user_nuke_xform(ref_f32, w * 0.5, h * 0.5)
 
                 span_px = max(32.0, math.sqrt(max(1.0, float((pm_np > 0.25).sum()))))
                 f_sig = max(2.0, float(mask_feather_ipd) * span_px * 0.35)
                 soft_mask = cv2.GaussianBlur(pm_np, (0, 0), f_sig).clip(0.0, 1.0)
-                ref_al_t = torch.from_numpy(ref_al_f32.clip(0.0, 1.0)).to(device=p_t.device, dtype=torch.float32)
+                ref_al_t = torch.from_numpy(ref_al_f32.clip(*out_rng)).to(device=p_t.device, dtype=torch.float32)
                 soft_m_t = torch.from_numpy(soft_mask).to(device=p_t.device, dtype=torch.float32)
                 if float(lighting_preserve) > 1e-4 or float(color_pregrade_strength) > 1e-4:
                     ref_al_t = _transfer_plate_lighting_shadows(
@@ -1879,7 +1894,7 @@ class VFXAnatomyAlignGuideC2C:
                         lighting_strength=float(lighting_preserve),
                         chroma_strength=float(color_pregrade_strength) * 0.75,
                     )
-                guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(0.0, 1.0)
+                guide_f = _laplacian_pyramid_blend(p_t, ref_al_t, soft_m_t, levels=int(pyramid_levels)).clamp(*out_rng)
                 guides.append(guide_f.unsqueeze(0))
                 masks_out.append(torch.from_numpy(pm_np).unsqueeze(0))
                 refs_aligned.append(ref_al_t.unsqueeze(0))

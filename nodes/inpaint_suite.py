@@ -36,6 +36,7 @@ from ._is_changed_util import hash_args_and_kwargs, hash_kwargs
 from . import smart_crop as _sc
 from .smart_crop import SmartImageCropMEC, SmartImageStitcherMEC, plan_crop
 from . import _inpaint_pro_extras as _px
+from ._value_range import SDR_RANGE, union_range, value_range
 from ._interrupt_check import check as _ic_check   # L9.111: Stop reaches the per-frame loops
 
 
@@ -62,6 +63,52 @@ logger = logging.getLogger("MEC")
 def _get_device(tensor: torch.Tensor) -> torch.device:
     """Return the device of a tensor — never hardcode 'cuda'."""
     return tensor.device
+
+
+def _stream_frames(fn, device, *batches):
+    """L9.655: ``fn`` on one frame at a time on ``device``, the results back on the CPU, so a clip never sits on the GPU.
+    ``fn`` gets the frame of each batch ([1, ...]) and must be a per-frame operation."""
+    out = []
+    for i in range(int(batches[0].shape[0])):
+        _ic_check()
+        out.append(fn(*(b[i:i + 1].to(device) for b in batches)).cpu())
+    return torch.cat(out, dim=0)
+
+
+def _stream_rows(fn, device, mask, max_pixels: int = 1 << 26):
+    """L9.655: a temporal operation (independent per pixel) on a [B,H,W] CPU mask, a band of rows at a time."""
+    B, H, W = (int(v) for v in mask.shape)
+    rows = max(1, min(H, int(max_pixels // max(1, B * W))))
+    out = []
+    for r in range(0, H, rows):
+        _ic_check()
+        out.append(fn(mask[:, r:r + rows].to(device)).cpu())
+    return torch.cat(out, dim=1)
+
+
+def _streams_to(device: torch.device) -> bool:
+    """True when ``device`` is an accelerator: frames are sent to it one at a time (L9.655)."""
+    return torch.device(device).type != "cpu"
+
+
+def _clamp_rgb(img: torch.Tensor, rng) -> torch.Tensor:
+    """L9.655: clamp a blend to ``rng`` (exactly 0..1 for an SDR plate). The alpha of an RGBA frame stays 0..1."""
+    lo, hi = float(rng[0]), float(rng[1])
+    if (lo, hi) == SDR_RANGE or img.shape[-1] != 4:
+        return img.clamp(lo, hi)
+    return torch.cat([img[..., :3].clamp(lo, hi), img[..., 3:].clamp(0.0, 1.0)], dim=-1)
+
+
+def _stitcher_range(stitcher: dict):
+    """The value range of the plate a stitcher was cut from: recorded by the crop, else read from its canvases."""
+    rng = stitcher.get("value_range")
+    if rng is None:
+        lo, hi = SDR_RANGE
+        for c in stitcher.get("canvas_image") or []:
+            a, b = value_range(c)
+            lo, hi = min(lo, a), max(hi, b)
+        return lo, hi
+    return float(rng[0]), float(rng[1])
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -263,7 +310,7 @@ def _laplacian_pyramid_blend(img_a: torch.Tensor, img_b: torch.Tensor,
 # ══════════════════════════════════════════════════════════════════════
 
 def _frequency_blend(img_a: torch.Tensor, img_b: torch.Tensor,
-                     blend_mask: torch.Tensor) -> torch.Tensor:
+                     blend_mask: torch.Tensor, value_bounds=SDR_RANGE) -> torch.Tensor:
     """Two-band blend of two (B, C, H, W) images (Burt-Adelson style, in the spatial domain).
 
     blend_mask: (B, 1, H, W) — 0.0 = use img_a, 1.0 = use img_b.
@@ -282,7 +329,7 @@ def _frequency_blend(img_a: torch.Tensor, img_b: torch.Tensor,
     m_high = ((m_low - 0.25) * 2.0).clamp(0.0, 1.0)
     low = (1.0 - m_low) * low_a + m_low * low_b
     high = (1.0 - m_high) * (img_a - low_a) + m_high * (img_b - low_b)
-    return (low + high).clamp(0.0, 1.0)
+    return (low + high).clamp(*value_bounds)          # L9.655: 0..1, or an HDR plate's own range
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -442,7 +489,7 @@ def _remove_small_regions_torch(mask: torch.Tensor, min_area: int) -> torch.Tens
 # ══════════════════════════════════════════════════════════════════════
 
 def _color_match_mean_std(source: torch.Tensor, target: torch.Tensor,
-                          mask: torch.Tensor) -> torch.Tensor:
+                          mask: torch.Tensor, value_bounds=SDR_RANGE) -> torch.Tensor:
     """Match source colors to target using mean+std transfer within masked region.
 
     source: (B, H, W, C) — the inpainted result to adjust
@@ -476,7 +523,7 @@ def _color_match_mean_std(source: torch.Tensor, target: torch.Tensor,
         adjusted = (source[b] - src_mean) * (tgt_std / src_std) + tgt_mean
         result[b] = source[b] * (1.0 - m3) + adjusted * m3
 
-    return result.clamp(0.0, 1.0)
+    return _clamp_rgb(result, value_bounds)           # L9.655: 0..1, or an HDR plate's own range
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -511,6 +558,7 @@ def _generate_stitch_blend_mask_video_stable(
     spatial_dilate_px: int = 24,
     spatial_blur_sigma: float = 18.0,
     temporal_sigma: float = 3.0,
+    device: Optional[torch.device] = None,
 ) -> torch.Tensor:
     """Stitch blend mask designed for video with jittery segmentation.
 
@@ -527,8 +575,15 @@ def _generate_stitch_blend_mask_video_stable(
     The model-facing inpaint_mask is NEVER touched by this — it stays sharp.
 
     mask: (B, H, W)
+    device: None = where the mask is; else the mask is on the CPU and each step runs there in slices (L9.655).
     Returns: (B, H, W) soft blend mask, range [0, 1].
     """
+    def _spatial(fn, t):
+        return fn(t) if device is None else _stream_frames(fn, device, t)
+
+    def _temporal(fn, t):
+        return fn(t) if device is None else _stream_rows(fn, device, t)
+
     if mask.dim() != 3:
         raise ValueError(f"video_stable expects (B,H,W) mask, got {mask.shape}")
     B = mask.shape[0]
@@ -538,28 +593,26 @@ def _generate_stitch_blend_mask_video_stable(
     if spatial_dilate_px > 0:
         k = int(spatial_dilate_px) * 2 + 1
         pad = int(spatial_dilate_px)
-        m4 = binary.unsqueeze(1)  # (B, 1, H, W)
-        dilated = _max_pool_square(m4, k, pad)
-        binary = dilated.squeeze(1).clamp(0.0, 1.0)
+        binary = _spatial(lambda t: _max_pool_square(t.unsqueeze(1), k, pad).squeeze(1).clamp(0.0, 1.0), binary)
 
     # Step 2: temporal smooth → re-binarize (kills jitter at the boundary)
     if temporal_sigma > 0 and B > 1:
-        smoothed = _temporal_gaussian_smooth(binary, sigma=float(temporal_sigma))
+        smoothed = _temporal(lambda t: _temporal_gaussian_smooth(t, sigma=float(temporal_sigma)), binary)
         # Re-binarize at 0.3 (lower than 0.5) so the blend zone stays slightly
         # generous — better to err toward generated content covering the seam
         # than the original frame leaking through.
         binary = (smoothed > 0.3).float()
 
     # Step 3: wide spatial Gaussian feather
-    blend = _gaussian_blur_mask(binary, sigma=float(spatial_blur_sigma))
-    return blend.clamp(0.0, 1.0)
+    return _spatial(lambda t: _gaussian_blur_mask(t, sigma=float(spatial_blur_sigma)).clamp(0.0, 1.0), binary)
 
 
 def _generate_stitch_blend_mask(image: torch.Tensor, mask: torch.Tensor,
                                  mode: str, radius: int,
                                  video_stable_temporal_sigma: float = 3.0,
                                  video_stable_dilate_px: int = -1,
-                                 video_stable_blur_sigma: float = -1.0) -> torch.Tensor:
+                                 video_stable_blur_sigma: float = -1.0,
+                                 device: Optional[torch.device] = None) -> torch.Tensor:
     """Generate the stitch blend mask based on the selected mode.
 
     image: (B, H, W, C)
@@ -568,8 +621,11 @@ def _generate_stitch_blend_mask(image: torch.Tensor, mask: torch.Tensor,
     radius: feather radius
     video_stable_*: only used when mode == 'video_stable'. dilate/blur defaults
     of -1 mean "derive from radius" (dilate=radius, blur=radius*0.75).
+    device: None = where the inputs are; else they are on the CPU and are sent there frame by frame (L9.655).
     Returns: (B, H, W) soft blend mask
     """
+    if device is not None and mode != "video_stable":         # every other mode works on each frame alone
+        return _stream_frames(lambda im, m: _generate_stitch_blend_mask(im, m, mode, radius), device, image, mask)
     if mode == "edge_aware":
         return _edge_aware_blend_mask(image, mask, radius)
     elif mode == "gaussian":
@@ -591,6 +647,7 @@ def _generate_stitch_blend_mask(image: torch.Tensor, mask: torch.Tensor,
             spatial_dilate_px=dilate,
             spatial_blur_sigma=blur,
             temporal_sigma=float(video_stable_temporal_sigma),
+            device=device,
         )
     elif mode == "exact":
         # Hard-binary alpha — no feather, no leakage outside the mask.
@@ -1575,7 +1632,7 @@ class InpaintCropProMEC:
             "cropped_to_canvas_x": [0] * B, "cropped_to_canvas_y": [0] * B,
             "cropped_to_canvas_w": [W] * B, "cropped_to_canvas_h": [H] * B,
             "cropped_mask_for_blend": [stitch_blend_mask[min(i, Bm - 1)].cpu() for i in range(B)],
-            "device_mode": "cpu (compatible)", "roto_quality": False,
+            "device_mode": "cpu (compatible)", "roto_quality": False, "value_range": value_range(image),
         }
         plan = _prepare_plan_record(B, H, W)
         km = min(k, Bm - 1)
@@ -1612,7 +1669,7 @@ class InpaintCropProMEC:
         dmap = _px.detail_map(image) if context_detail_aware else None
         if dmap is not None and live_settings is not None:
             live_settings = {**live_settings, "context_detail_map": dmap}
-        image = image.clone()
+        plate_range = value_range(image)        # L9.655: the stitch clamps to the plate's own range, not 0..1
         raw_mask = mask                         # L7.65 P08: the live cache keeps the mask as it arrived
         # ── Roto-Sync: tighten seam for clean alpha boundaries ───────────
         # Applied here (single point) so every downstream branch — single
@@ -1637,15 +1694,15 @@ class InpaintCropProMEC:
                 target_device = mm.get_torch_device()
             except Exception:
                 target_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            image = image.to(target_device)
-            if mask is not None: mask = mask.to(target_device)
-            if optional_context_mask is not None:
-                optional_context_mask = optional_context_mask.to(target_device)
         else:
-            image = image.cpu()
-            if mask is not None: mask = mask.cpu()
-            if optional_context_mask is not None:
-                optional_context_mask = optional_context_mask.cpu()
+            target_device = torch.device("cpu")
+        # L9.655: with a GPU the clip and the masks stay on the CPU; the work goes there one frame at a time and comes
+        # back (the whole batch used to be uploaded, and every output was returned on the GPU).
+        stream = target_device if _streams_to(target_device) else None
+        image = image.cpu() if stream is not None else image.clone().cpu()
+        if mask is not None: mask = mask.cpu()
+        if optional_context_mask is not None:
+            optional_context_mask = optional_context_mask.cpu()
 
         output_padding_int = int(output_padding)
 
@@ -1679,13 +1736,18 @@ class InpaintCropProMEC:
             wan_mask_polarity=wan_mask_polarity,
             context_detail_aware=context_detail_aware, context_detail_max_grow=context_detail_max_grow,
             max_crop_megapixels=max_crop_megapixels, context_detail_map=dmap,
-            output_padding=output_padding_int, wan_align_multiple=wan_align_multiple,
+            output_padding=output_padding_int, wan_align_multiple=wan_align_multiple, stream_device=stream,
         )
-        if geo["preresize"] is not None:                                # Step 1 for the image
-            new_w, new_h, alg = geo["preresize"]
-            image = _resize_image_alg(image, new_h, new_w, alg)
-        if geo["extend_pads"] is not None:                              # Step 3 for the image
-            image = _edge_replicate_pad(image, *geo["extend_pads"])
+
+        def _processed(img):
+            if geo["preresize"] is not None:                            # Step 1 for the image
+                new_w, new_h, alg = geo["preresize"]
+                img = _resize_image_alg(img, new_h, new_w, alg)
+            if geo["extend_pads"] is not None:                          # Step 3 for the image
+                img = _edge_replicate_pad(img, *geo["extend_pads"])
+            return img
+        if stream is None:
+            image = _processed(image)
         B, H, W = geo["B"], geo["H"], geo["W"]
         mask, bbox_mask, optional_context_mask = geo["mask"], geo["bbox_mask"], geo["optional_context_mask"]
         bx_list, by_list, bw_list, bh_list = geo["bx"], geo["by"], geo["bw"], geo["bh"]
@@ -1720,12 +1782,18 @@ class InpaintCropProMEC:
             "cropped_mask_for_blend": [],
             "device_mode": device_mode,
             "roto_quality": bool(roto_quality),
+            "value_range": plate_range,
         }
+        shown_k, shown = max(0, min(int(preview_frame), B - 1)), None
 
         for i in range(B):
             _ic_check()
             sub_img = image[i:i+1]
             sub_msk = mask[i:i+1]
+            if stream is not None:
+                sub_img, sub_msk = _processed(sub_img.to(stream)), sub_msk.to(stream)
+                if i == shown_k:
+                    shown = sub_img.cpu()
             bx, by, bw, bh = bx_list[i], by_list[i], bw_list[i], bh_list[i]
 
             (canvas_image, cto_x, cto_y, cto_w, cto_h,
@@ -1739,9 +1807,9 @@ class InpaintCropProMEC:
                 context_factor=resolved_factor,
             )
 
-            result_image_list.append(cropped_image.squeeze(0))
-            result_mask_list.append(cropped_mask.squeeze(0))
-            result_blend_src_list.append(cropped_blend_src.squeeze(0))
+            result_image_list.append(cropped_image.squeeze(0).cpu())
+            result_mask_list.append(cropped_mask.squeeze(0).cpu())
+            result_blend_src_list.append(cropped_blend_src.squeeze(0).cpu())
             result_stitcher["canvas_to_orig_x"].append(cto_x)
             result_stitcher["canvas_to_orig_y"].append(cto_y)
             result_stitcher["canvas_to_orig_w"].append(cto_w)
@@ -1782,13 +1850,16 @@ class InpaintCropProMEC:
             if fill_masked_area == "neutral_gray":
                 out_image = out_image * (1.0 - binary_3d) + 0.5 * binary_3d
             elif fill_masked_area == "edge_pad":
-                img_bchw = out_image.permute(0, 3, 1, 2)
-                blurred = _gaussian_blur_2d(img_bchw, sigma=max(out_image.shape[1], out_image.shape[2]) * 0.15)
-                blurred = blurred.permute(0, 2, 3, 1)
+                sig = max(out_image.shape[1], out_image.shape[2]) * 0.15
+
+                def _soft(t):
+                    return _gaussian_blur_2d(t.permute(0, 3, 1, 2), sigma=sig).permute(0, 2, 3, 1)
+                blurred = _soft(out_image) if stream is None else _stream_frames(_soft, stream, out_image)
                 out_image = out_image * (1.0 - binary_3d) + blurred * binary_3d
 
         # ── Step 7: derive inpaint_mask (model-facing) and stitch_blend_mask ─
-        inpaint_mask = _apply_inpaint_mask_mode(out_mask, inpaint_mask_mode)
+        inpaint_mask = (_apply_inpaint_mask_mode(out_mask, inpaint_mask_mode) if stream is None else
+                        _stream_frames(lambda t: _apply_inpaint_mask_mode(t, inpaint_mask_mode), stream, out_mask))
         # L7.99 D3: the blend comes from the mask padded by edge replication, not the model-facing mask (padded with
         # 1.0 past the border): a mask that never touches the border cannot feather into the plate there, so an empty
         # mask stitches back as an exact identity.
@@ -1797,6 +1868,7 @@ class InpaintCropProMEC:
             video_stable_temporal_sigma=float(video_stable_temporal_sigma),
             video_stable_dilate_px=int(video_stable_dilate_px),
             video_stable_blur_sigma=float(video_stable_blur_sigma),
+            device=stream,
         )
 
         # Replace stitcher's per-frame blend mask with the proper feathered one
@@ -1836,6 +1908,8 @@ class InpaintCropProMEC:
         info += (f"\n  window[0] (processed image {W}x{H}): x={fr0['window'][0]} y={fr0['window'][1]} "
                  f"w={fr0['window'][2]} h={fr0['window'][3]}"
                  + "".join(f" pad_{k}={v}" for k, v in fr0["padding"].items() if v))
+        if shown is not None:                                  # the one processed frame the preview draws
+            image = shown.expand(B, -1, -1, -1)
         ui, pic = _crop_preview_ui(image, bbox_mask, out_image, plan, preview_frame)
         if pic is not None:                     # L7.65 P08: the `preview` output is the picture the node shows
             preview = torch.from_numpy(pic).unsqueeze(0)
@@ -1848,10 +1922,18 @@ class InpaintCropProMEC:
 
     # ── L7.99: geometry shared by the node and the live preview route ──────────────────────────────────────
     @classmethod
-    def _geometry(cls, shape_bhw, mask, optional_context_mask, *, device, dtype, geometry_only=False, **s) -> dict:
+    def _geometry(cls, shape_bhw, mask, optional_context_mask, *, device, dtype, geometry_only=False,
+                  stream_device=None, **s) -> dict:
         """Masks and context boxes exactly as the crop computes them, without touching the image: returns the
         processed masks, the per-frame context boxes, the resolved target / factor, and what the image needs (the
-        pre-resize size + filter, the outpaint padding). The order of operations is the node's (lquesada order)."""
+        pre-resize size + filter, the outpaint padding). The order of operations is the node's (lquesada order).
+        ``stream_device`` (L9.655): the masks are on the CPU and the filters run there, one slice at a time."""
+        def spatial(fn, t):
+            return fn(t) if stream_device is None else _stream_frames(fn, stream_device, t)
+
+        def temporal(fn, t):
+            return fn(t) if stream_device is None else _stream_rows(fn, stream_device, t)
+
         B, H, W = (int(v) for v in shape_bhw)
         if mask is None:
             mask = torch.zeros((B, H, W), device=device, dtype=dtype)
@@ -1865,7 +1947,7 @@ class InpaintCropProMEC:
             else:
                 mask = mask[:B]
         if mask.shape[1] != H or mask.shape[2] != W:
-            mask = _resize_mask_alg(mask, H, W, "bilinear")
+            mask = spatial(lambda t: _resize_mask_alg(t, H, W, "bilinear"), mask)
 
         if optional_context_mask is None:
             optional_context_mask = torch.zeros_like(mask)
@@ -1880,7 +1962,7 @@ class InpaintCropProMEC:
                 else:
                     optional_context_mask = optional_context_mask[:B]
             if optional_context_mask.shape[1] != H or optional_context_mask.shape[2] != W:
-                optional_context_mask = _resize_mask_alg(optional_context_mask, H, W, "bilinear")
+                optional_context_mask = spatial(lambda t: _resize_mask_alg(t, H, W, "bilinear"), optional_context_mask)
 
         # Wan polarity: invert mask up-front for "preserve_subject" so all
         # downstream logic treats mask=1 as "regenerate" (lquesada-canonical).
@@ -1895,8 +1977,9 @@ class InpaintCropProMEC:
                                                s["preresize_max_height"])
             if (new_w, new_h) != (W, H):
                 alg = s["upscale_algorithm"] if (new_w * new_h > W * H) else s["downscale_algorithm"]
-                mask = _resize_mask_alg(mask, new_h, new_w, alg)
-                optional_context_mask = _resize_mask_alg(optional_context_mask, new_h, new_w, alg)
+                mask = spatial(lambda t: _resize_mask_alg(t, new_h, new_w, alg), mask)
+                optional_context_mask = spatial(lambda t: _resize_mask_alg(t, new_h, new_w, alg),
+                                                optional_context_mask)
                 preresize_plan = (new_w, new_h, alg)
                 H, W = new_h, new_w
 
@@ -1906,7 +1989,7 @@ class InpaintCropProMEC:
         if s["mask_fill_holes"]:
             mask = _fill_holes_torch(mask)
         if s["mask_expand_pixels"] > 0:
-            mask = _expand_mask_pixels(mask, s["mask_expand_pixels"])
+            mask = spatial(lambda t: _expand_mask_pixels(t, s["mask_expand_pixels"]), mask)
         if s["mask_invert"]:
             mask = (1.0 - mask).clamp(0.0, 1.0)
 
@@ -1917,8 +2000,8 @@ class InpaintCropProMEC:
         # come from bbox_mask and the context mask - so its blend / hi-pass / smoothing is skipped (81 x 1080p: the
         # bulk of the time). The returned "mask" is then the unfeathered one.
         if s["mask_blend_pixels"] > 0 and not geometry_only:
-            mask = _expand_mask_pixels(mask, s["mask_blend_pixels"])
-            mask = _gaussian_blur_mask(mask, sigma=s["mask_blend_pixels"] * 0.5)
+            mask = spatial(lambda t: _gaussian_blur_mask(_expand_mask_pixels(t, s["mask_blend_pixels"]),
+                                                         sigma=s["mask_blend_pixels"] * 0.5), mask)
         if s["mask_hipass_filter"] >= 0.01:
             if not geometry_only:
                 mask = _hipass_filter(mask, s["mask_hipass_filter"])
@@ -1927,8 +2010,8 @@ class InpaintCropProMEC:
         # Wan: temporal coherence (apply to BOTH so they stay aligned)
         if s["wan_temporal_smooth_frames"] > 0.0 and B > 1:
             if not geometry_only:
-                mask = _temporal_gaussian_smooth(mask, s["wan_temporal_smooth_frames"])
-            bbox_mask = _temporal_gaussian_smooth(bbox_mask, s["wan_temporal_smooth_frames"])
+                mask = temporal(lambda t: _temporal_gaussian_smooth(t, s["wan_temporal_smooth_frames"]), mask)
+            bbox_mask = temporal(lambda t: _temporal_gaussian_smooth(t, s["wan_temporal_smooth_frames"]), bbox_mask)
 
         # ── Step 3: extend for outpainting ─────────────────────────────────
         extend_pads = None
@@ -2785,6 +2868,7 @@ class InpaintStitchProMEC:
             raise ValueError(f"Inpaint Stitch Pro: the stitcher holds {n} region crops "
                              f"({stitcher['region_count']} regions x {stitcher['region_frames']} frames) but "
                              f"{B} images came back - the inpaint must return every crop, in order.")
+        plate_range = _stitcher_range(stitcher)                 # L9.655: (0, 1) for an SDR plate
         running: Dict[int, torch.Tensor] = {}
         frame_masks: Dict[int, torch.Tensor] = {}
         reg_records: List[dict] = []
@@ -2901,9 +2985,12 @@ class InpaintStitchProMEC:
                 rec["crop"] = i
                 reg_records.append(rec)
 
+            # L9.655: an HDR plate used to be cut at 1.0 inside the mask only - a hard seam against the plate around it
+            rng = union_range(plate_range, canvas_crop, sub_inp)
+
             # Optional color match (mean+std on masked region)
             if color_match:
-                resized_inp = _color_match_mean_std(resized_inp, canvas_crop, resized_msk)
+                resized_inp = _color_match_mean_std(resized_inp, canvas_crop, resized_msk, rng)
 
             # Regenerate the blend mask if the override differs from stored
             if blend_mode_override != "from_crop" and blend_mode_override != stored_mode:
@@ -2918,16 +3005,17 @@ class InpaintStitchProMEC:
                 a = canvas_crop.permute(0, 3, 1, 2)
                 b = resized_inp.permute(0, 3, 1, 2)
                 m_b1 = resized_msk.unsqueeze(1)
-                blended = _laplacian_pyramid_blend(a, b, m_b1, levels=5).permute(0, 2, 3, 1).clamp(0.0, 1.0)
+                blended = _laplacian_pyramid_blend(a, b, m_b1, levels=5).permute(0, 2, 3, 1)
+                blended = _clamp_rgb(blended, rng)
             elif effective_mode == "frequency_blend":
                 a = canvas_crop.permute(0, 3, 1, 2)
                 b = resized_inp.permute(0, 3, 1, 2)
                 m_b1 = resized_msk.unsqueeze(1)
-                blended = _frequency_blend(a, b, m_b1).permute(0, 2, 3, 1).clamp(0.0, 1.0)
+                blended = _clamp_rgb(_frequency_blend(a, b, m_b1, rng).permute(0, 2, 3, 1), rng)
             else:
                 # gaussian / edge_aware / unknown -> simple alpha (mask already encodes mode)
                 m3 = resized_msk.unsqueeze(-1)
-                blended = (m3 * resized_inp + (1.0 - m3) * canvas_crop).clamp(0.0, 1.0)
+                blended = _clamp_rgb(m3 * resized_inp + (1.0 - m3) * canvas_crop, rng)
 
             # L7.99: where the blend weight is 0 the plate stays exactly as it was. The pyramid / FFT blends
             # reconstruct the whole crop and leaked there (frequency_blend up to 0.0021 on ~2200 px, measured), so
@@ -3251,7 +3339,6 @@ class InpaintPasteBackMEC:
                 device = mm.get_torch_device()
             except Exception:
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            inpainted_image = inpainted_image.to(device)
         else:
             device = torch.device("cpu")
             inpainted_image = inpainted_image.cpu()
@@ -3262,6 +3349,7 @@ class InpaintPasteBackMEC:
         override = (n == 1 and B != 1)
         results = []
         feather_active = bool(feather_edges) and int(feather_radius) > 0
+        plate_range = _stitcher_range(stitcher)                 # L9.655: (0, 1) for an SDR plate
 
         for i in range(B):
             _ic_check()
@@ -3276,11 +3364,12 @@ class InpaintPasteBackMEC:
             ctc_h = stitcher["cropped_to_canvas_h"][j]
             canvas = stitcher["canvas_image"][j].to(device).unsqueeze(0).clone()
 
-            sub_inp = inpainted_image[i:i+1]
-            inp_resized = _resize_image_alg(sub_inp, ctc_h, ctc_w, upscale_method)
+            sub_inp = inpainted_image[i:i+1].to(device)          # L9.655: one frame on the device, results on the CPU
+            rng = union_range(plate_range, sub_inp)
+            inp_resized = _clamp_rgb(_resize_image_alg(sub_inp, ctc_h, ctc_w, upscale_method), rng)
 
             if not feather_active:
-                canvas[:, ctc_y:ctc_y + ctc_h, ctc_x:ctc_x + ctc_w, :] = inp_resized.clamp(0.0, 1.0)
+                canvas[:, ctc_y:ctc_y + ctc_h, ctc_x:ctc_x + ctc_w, :] = inp_resized
             else:
                 r = max(1, int(feather_radius))
                 inner_h = max(1, ctc_h - 2 * r)
@@ -3291,11 +3380,11 @@ class InpaintPasteBackMEC:
                 alpha = _gaussian_blur_2d(inner, sigma=r * 0.5).clamp(0.0, 1.0)
                 alpha = alpha.squeeze(0).squeeze(0).unsqueeze(0).unsqueeze(-1)
                 base = canvas[:, ctc_y:ctc_y + ctc_h, ctc_x:ctc_x + ctc_w, :]
-                blended = base * (1.0 - alpha) + inp_resized.clamp(0.0, 1.0) * alpha
+                blended = base * (1.0 - alpha) + inp_resized * alpha
                 canvas[:, ctc_y:ctc_y + ctc_h, ctc_x:ctc_x + ctc_w, :] = blended
 
             output = canvas[:, cto_y:cto_y + cto_h, cto_x:cto_x + cto_w, :]
-            results.append(output.squeeze(0))
+            results.append(output.squeeze(0).cpu())
 
         out = torch.stack(results, dim=0).cpu()
         info = (

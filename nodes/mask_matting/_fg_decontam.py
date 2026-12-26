@@ -22,6 +22,7 @@ from typing import Any, Dict, Sequence
 import numpy as np
 import torch
 
+from .._value_range import value_range
 from ._foreground import estimate_foreground
 
 try:  # L9.530 c follow-up: Stop button between frames (no-op without ComfyUI)
@@ -68,7 +69,7 @@ def clean_foreground(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, mode: st
             ch = backing_channel(img[i], a[i])
             chans.append("green" if ch == 1 else "blue")
             f = despill(f, a[i], ch, despill_strength)
-        frames.append(np.clip(f, 0.0, 1.0) * a[i][..., None])
+        frames.append(np.clip(f, *value_range(img[i])) * a[i][..., None])   # L9.655: the plate's own range
     out = torch.from_numpy(np.stack(frames).astype(np.float32))
     note: Dict[str, Any] = {"mode": mode, "method": "blur fusion (Forte & Pitie 2021)", "experimental": True}
     if chans:

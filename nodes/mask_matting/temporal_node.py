@@ -408,10 +408,13 @@ class MaskTemporalMEC:
                     img_bchw = img
                 if img_bchw.shape[1] == 1:
                     img_bchw = img_bchw.repeat(1, 3, 1, 1)
-                img_bchw = img_bchw.float().to(dev)
-                # Ensure spatial alignment.
-                if img_bchw.shape[-2:] != (H, W):
-                    img_bchw = F.interpolate(img_bchw, size=(H, W), mode="bilinear", align_corners=False)
+
+                def _frame(i):
+                    """L9.655: frame i on the device, at the mask's size (the whole clip used to be uploaded)."""
+                    fr = img_bchw[i:i + 1].float().to(dev)
+                    if fr.shape[-2:] != (H, W):             # Ensure spatial alignment.
+                        fr = F.interpolate(fr, size=(H, W), mode="bilinear", align_corners=False)
+                    return fr[0]
                 use_dis = temporal_mode == "dis_flow"
                 if not use_dis:
                     try:                       # L7.89: weights unavailable -> classical DIS, said on the node
@@ -425,17 +428,20 @@ class MaskTemporalMEC:
                                          "optical flow (no weights, APPROXIMATE: unreliable on very fast motion) warped "
                                          f"the masks instead. Why: {' '.join(str(exc).split())[:300]}")
                         log.warning("[MaskTemporal] %s", fallback_note)
-                out_frames = [m[0].to(dev)]
+                prev, img_a = m[0].to(dev), _frame(0)
+                out_frames = [prev.to(m.device)]
                 for i in range(1, B):
                     _ic_check()  # L9.525: Stop button
+                    img_b = _frame(i)
                     if use_dis:
-                        warped = _dis_warp_mask(out_frames[-1], img_bchw[i - 1], img_bchw[i], dev)
+                        warped = _dis_warp_mask(prev, img_a, img_b, dev)
                     else:
-                        flow = _raft_flow_pair(img_bchw[i - 1], img_bchw[i], dev)
-                        warped = _warp_mask_by_flow(out_frames[-1], flow)
+                        flow = _raft_flow_pair(img_a, img_b, dev)
+                        warped = _warp_mask_by_flow(prev, flow)
                     fused = float(blend) * warped + (1.0 - float(blend)) * m[i].to(dev)
-                    out_frames.append(fused.clamp(0, 1))
-                out = torch.stack(out_frames, dim=0).to(m.device)
+                    prev, img_a = fused.clamp(0, 1), img_b
+                    out_frames.append(prev.to(m.device))
+                out = torch.stack(out_frames, dim=0)
             except Exception as exc:
                 log.warning("[MaskTemporal] %s failed (%s) — passthrough.", temporal_mode, exc)
                 _release_raft()

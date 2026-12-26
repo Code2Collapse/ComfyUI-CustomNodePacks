@@ -184,14 +184,15 @@ class PlateResult:
     coverage_n: Optional[torch.Tensor] = None     # [H,W] int16
     grade_fn: Optional[Callable[[torch.Tensor], torch.Tensor]] = None
     previews: Dict[str, np.ndarray] = field(default_factory=dict)   # encoded, 1-D uint8
+    value_range: Tuple[float, float] = (0.0, 1.0)   # L9.655: what the source clip holds ((0, 1) = SDR)
 
     @property
     def usable(self) -> bool:
         return self.status in ("ok", "partial") and self.plate is not None
 
     def output_image(self) -> Optional[torch.Tensor]:
-        """The O1 output: clamp(plate, 0, 1) in source colours (IMAGE is [0, 1])."""
-        return None if self.plate is None else self.plate.clamp(0.0, 1.0).float()
+        """The O1 output in source colours, kept inside the source clip's own range (0..1 for an SDR clip)."""
+        return None if self.plate is None else self.plate.clamp(*self.value_range).float()
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1104,12 +1105,15 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
              mode: str = MODES[1], samples: int = 32, margin_px: int = 0, fill: str = FILLS[0],
              device: Any = "cpu", band_rows: Optional[int] = None, torch_median: bool = False,
              normalise: bool = True, segment: Optional[Sequence[int]] = None,
-             gate_only: bool = False) -> PlateResult:
+             gate_only: bool = False, colour_src: Optional[torch.Tensor] = None,
+             value_range: Tuple[float, float] = (0.0, 1.0)) -> PlateResult:
     """Build the auto clean plate (section 5.2). ``img_bhwc`` [B,H,W,>=3] in SOURCE colours (ungraded),
     ``matte_bhw`` [B,H,W] the coarse matte. ``grade_fn`` is passed through for the backend (plate graded per
     frame there). ``band_rows`` / ``torch_median`` / ``normalise`` are test hooks (band size; the torch sort path on
     the CPU; single-pass exposure; ``gate_only`` stops after the gate pass with its info and no plate). The clip and
-    the matte are read only by frame index (``x[t]``, ``x[t, r0:r1]``), so a lazy frame source works too."""
+    the matte are read only by frame index (``x[t]``, ``x[t, r0:r1]``), so a lazy frame source works too.
+    L9.655: ``colour_src`` is the same clip with its HDR values (``img_bhwc`` is the 0..1 copy every measurement reads)
+    and ``value_range`` its (lo, hi); only the final median takes its colours from it."""
     cv2 = _cv2()
     t_all = time.perf_counter()
     split: Dict[str, float] = {}
@@ -1743,7 +1747,7 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
     if band_rows is not None:
         R = int(band_rows)
     R = max(1, min(R, H))
-    band_median(img_bhwc, tk, EX, gains_k if expo else None, R, plate, N, device=dev, torch_path=torch_median,
+    band_median(img_bhwc if colour_src is None else colour_src, tk, EX, gains_k if expo else None, R, plate, N, device=dev, torch_path=torch_median,
                 on_band=peak.tick)
     del EX
     split["median"] = time.perf_counter() - t0
@@ -1787,4 +1791,5 @@ def estimate(img_bhwc: torch.Tensor, matte_bhw: torch.Tensor, *, grade_fn=None, 
         status=status, info=info,
         plate=torch.from_numpy(plate).unsqueeze(0),
         gains=(torch.from_numpy(gains_b) if gains_b is not None and expo else None),
-        frame_ok=torch.from_numpy(frame_ok), coverage_n=torch.from_numpy(N), grade_fn=grade_fn, previews=prev)
+        frame_ok=torch.from_numpy(frame_ok), coverage_n=torch.from_numpy(N), grade_fn=grade_fn, previews=prev,
+        value_range=tuple(value_range))

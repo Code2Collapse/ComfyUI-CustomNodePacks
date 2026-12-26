@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import torch
 
+from .._value_range import value_range
 from .._is_changed_util import hash_args_and_kwargs
 from . import _engines
 from . import _picks
@@ -99,12 +100,14 @@ from .utils import (
     bbox_to_json,
     download_preset,
     free_vram,
+    unload_matter as _unload_matter,
     list_backend_files,
     list_backend_presets,
     mask_to_trimap,
     parse_bbox,
     parse_points,
     to_bhwc,
+    to_bhwc_plate,
     to_mask,
 )
 
@@ -605,6 +608,9 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
         return isinstance(t, torch.Tensor) and not _engines.is_placeholder(t) and t.ndim == 4 and \
             tuple(t.shape[:3]) == shape and (last is None or int(t.shape[-1]) == last)   # L9.646: unwired = skip
 
+    lo, hi = value_range(plate) if plate is not None else (0.0, 1.0)     # L9.655: the plate's own range (SDR: 0..1)
+    if (lo, hi) != (0.0, 1.0):
+        plate = plate.clamp(lo, hi)                          # +-inf -> the finite extremes, as _execute_impl does
     respilled = False
     if plate is not None and _fits(8, 3) and str(rebuild.get("despill") or "off") != "off" \
             and float(rebuild.get("despill_strength") or 0) > 0:
@@ -632,14 +638,14 @@ def _rebuild_alpha_derived(out, alpha_old, image, rebuild):
             t = out[i].clone()
             for b in range(shape[0]):
                 ch = slice(None) if respilled else (a[b] != old_a[b])
-                rem = (src[b] * a[b][..., None]).clamp_(0, 1).to(t.device, t.dtype)
+                rem = (src[b] * a[b][..., None]).clamp_(lo, hi).to(t.device, t.dtype)
                 if respilled:
                     t[b] = rem
                 else:
                     t[b][ch] = rem[ch]
             out[i] = done[i] = t
         if not premult and respilled and _fits(2, 3):
-            out[2] = out[8].clamp(0, 1).to(out[2].dtype)
+            out[2] = out[8].clamp(lo, hi).to(out[2].dtype)
     if len(out) > 5 and isinstance(out[5], str):
         x0, y0, x1, y1 = bbox_from_mask(a[0].numpy())
         out[4], out[5] = [int(x0), int(y0), int(x1), int(y1)], bbox_to_json((x0, y0, x1, y1))
@@ -2542,7 +2548,7 @@ class MaskOpsMEC:
         _clean_plate.remember(unique_id, info, first.get("previews"))
         plate = first.get("plate")
         if isinstance(plate, torch.Tensor) and tuple(plate.shape[1:3]) == tuple(zeros.shape[1:3]):
-            zeros = plate.clamp(0.0, 1.0).float().cpu()
+            zeros = plate.float().cpu()                # already in the source clip's range (output_image, L9.655)
         return _with_info_key(out, "clean_plate", info), zeros
 
     def _interface_band(self, out, band_px, feather):
@@ -4151,6 +4157,7 @@ class MaskOpsMEC:
                             # L9.577: the auto clean plate, built from the ungraded clip; the backend grades it per
                             # frame like key_bhwc (N9). Refused: today's synthesis, unchanged.
                             _seg_i = (locals().get("seg_out") or {}).get("info")
+                            _src_hdr, _src_rng = to_bhwc_plate(image, img_bhwc)     # L9.655
                             _acp_res = _clean_plate.estimate(
                                 img_bhwc, mask_t,
                                 grade_fn=(getattr(self, "_pre_grade_fn", None) if key_bhwc is not img_bhwc
@@ -4159,7 +4166,9 @@ class MaskOpsMEC:
                                 mode=self._acp["auto_clean_plate"], samples=self._acp["clean_plate_samples"],
                                 margin_px=self._acp["clean_plate_margin_px"], fill=self._acp["clean_plate_fill"],
                                 device=("cpu" if str(device) == "cpu" else str(device)),
-                                segment=getattr(self, "_acp_window", None))
+                                segment=getattr(self, "_acp_window", None),
+                                colour_src=(None if _src_hdr is img_bhwc else _src_hdr), value_range=_src_rng)
+                            del _src_hdr
                             if _acp_res.usable:
                                 _vit_kw["background"] = _acp_res.plate
                                 _vit_kw["background_frame_ok"] = _acp_res.frame_ok
@@ -4201,6 +4210,10 @@ class MaskOpsMEC:
                                 **_vit_kw,
                             )
                         alpha_t = mat_out["alpha"].float().clamp(0, 1)
+                        # L9.655: offload != "none" frees the matter too (only the segmenter was unloaded before it)
+                        if str(offload or "none").lower() != "none":
+                            _unload_matter(mat_inst)
+                            mat_inst = None
                         if mat_key == "bgmattingv2" and isinstance(mat_out.get("info"), dict):
                             # L9.625: a too-small frame (empty alpha) is said in info instead of silently.
                             _w = mat_out["info"].get("warning")
@@ -4219,6 +4232,7 @@ class MaskOpsMEC:
                             _s2_val["clean_plate"] = {
                                 "plate": _acp_res.plate, "gains": _acp_res.gains, "frame_ok": _acp_res.frame_ok,
                                 "coverage": (None if _acp_res.coverage_n is None else _acp_res.coverage_n > 0),
+                                "value_range": _acp_res.value_range,
                                 "info": dict(_acp_res.info), "previews": dict(_acp_res.previews)}
                         _cache.put(_k2, _s2_val)
                 else:
@@ -4229,7 +4243,8 @@ class MaskOpsMEC:
                     _plate_warn = _s2.get("plate_warn") or ""
                     _cpc = _s2.get("clean_plate")
                     if isinstance(_cpc, dict):                # L9.577: restored with the stage (info.cached)
-                        _acp_cached = {"plate": _cpc.get("plate"), "previews": dict(_cpc.get("previews") or {}),
+                        _acp_cached = {"plate": _cpc.get("plate"), "range": _cpc.get("value_range") or (0.0, 1.0),
+                                       "previews": dict(_cpc.get("previews") or {}),
                                        "info": {**dict(_cpc.get("info") or {}), "cached": True}}
                     if _s2["model_free"]:
                         _model_free["matter"] = _s2["model_free"]
@@ -4357,19 +4372,23 @@ class MaskOpsMEC:
             _need = getattr(self, "_need", None)
             _want = lambda i: _wants(_need, i)  # noqa: E731
             # 3. Despill on the source image (using the FINAL alpha as mask).
+            # L9.655: the RGB outputs are made from the plate with its own range; img_bhwc stays the 0..1 copy the
+            # models and measurements read. An SDR plate gives img_bhwc itself (no copy, same values).
+            _rgb, (_lo, _hi) = to_bhwc_plate(image, img_bhwc) \
+                if any(_want(i) for i in (2, 8, 9, 18)) else (img_bhwc, (0.0, 1.0))
             if despill != "off" and float(despill_strength) > 0 and not _want(8):
                 despilled = _engines.placeholder_like(img_bhwc)          # L9.646: despilled / preview / fg unwired
             elif despill != "off" and float(despill_strength) > 0:
                 despilled = _vfx.despill(
-                    img_bhwc.to(alpha_t.device), alpha_t,
+                    _rgb.to(alpha_t.device), alpha_t,
                     backing=despill, strength=float(despill_strength),
                     preserve_skin=bool(preserve_skin)).cpu()
             else:
-                despilled = img_bhwc.cpu()   # L9.553: img_bhwc is already a private copy (to_bhwc); no 2nd clip copy
+                despilled = _rgb.cpu()       # L9.553: already a private copy (to_bhwc / to_bhwc_plate); no 2nd clip copy
             # 4. Light wrap layer.
             if float(lightwrap_strength) > 0 and _want(9):
                 lightwrap = _vfx.lightwrap_layer(
-                    img_bhwc.to(alpha_t.device), alpha_t,
+                    _rgb.to(alpha_t.device), alpha_t,
                     bg_color=None, radius=int(lightwrap_radius),
                     strength=float(lightwrap_strength)).cpu()
             else:
@@ -4388,18 +4407,18 @@ class MaskOpsMEC:
             _ph_rgb = None
             if bool(premultiply):
                 if _want(2) or _want(18):
-                    preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)   # L9.553: in place (same values)
+                    preview = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(_lo, _hi)   # L9.553: in place (same values)
                 else:
                     preview = _ph_rgb = _engines.placeholder_like(img_bhwc)      # L9.646: unwired
             elif _want(2):
-                preview = despilled.clamp(0, 1)
+                preview = despilled.clamp(_lo, _hi)
             else:
                 preview = _ph_rgb = _engines.placeholder_like(img_bhwc)
             # L7.65 P05: the premultiplied foreground; with premultiply on it IS the preview (no second copy)
             if bool(premultiply):
                 foreground = preview
             elif _want(18):
-                foreground = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(0, 1)
+                foreground = (despilled * alpha_cpu.unsqueeze(-1)).clamp_(_lo, _hi)
             else:
                 foreground = _ph_rgb if _ph_rgb is not None else _engines.placeholder_like(img_bhwc)
 
@@ -4512,7 +4531,7 @@ class MaskOpsMEC:
                                            "info": dict(_acp_res.info), "previews": dict(_acp_res.previews)})
                 elif _acp_cached is not None:
                     _p = _acp_cached.get("plate")
-                    self._acp_runs.append({"plate": (_p.clamp(0.0, 1.0).float() if isinstance(_p, torch.Tensor)
+                    self._acp_runs.append({"plate": (_p.clamp(*_acp_cached["range"]).float() if isinstance(_p, torch.Tensor)
                                                      and _acp_cached["info"].get("status") in ("ok", "partial")
                                                      else None),
                                            "info": _acp_cached["info"], "previews": _acp_cached["previews"]})

@@ -86,12 +86,12 @@ class RVMMatter(BaseMatter):
             # RVM expects (B,3,H,W). It does NOT consume coarse_mask but we
             # gate the output by it so the user's prompt actually constrains
             # the result — typical use is "RVM after a points-driven SAM".
-            x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+            # L9.655: one frame on the device at a time (the whole clip used to be uploaded); rec carries the state.
             rec = [None] * 4   # recurrent state
             outs = []
             with torch.no_grad():
                 for i in interruptible_range(B, label="rvm"):
-                    frame = x[i:i + 1]
+                    frame = img[i:i + 1].permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                     fgr, pha, *rec = self._model(frame, *rec, downsample_ratio=0.4)
                     outs.append(pha[0, 0].float().cpu())
             alpha = torch.stack(outs, 0).clamp(0, 1)

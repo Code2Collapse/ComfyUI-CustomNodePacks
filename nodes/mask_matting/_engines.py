@@ -280,7 +280,8 @@ def finish(res: EngineResult, image: torch.Tensor, backend: str, kw: Dict[str, A
     At the defaults (no holdout / core mask, edge mode soft, despill off) the alpha, mask, preview and foreground
     are the engine's own tensors, unchanged and uncopied."""
     from . import _vfx
-    from .utils import bbox_from_mask, bbox_to_json, to_bhwc, to_mask
+    from .._value_range import value_range
+    from .utils import bbox_from_mask, bbox_to_json, to_bhwc, to_bhwc_plate, to_mask
 
     alpha0 = res.alpha
     B, H, W = (int(s) for s in alpha0.shape)
@@ -318,15 +319,16 @@ def finish(res: EngineResult, image: torch.Tensor, backend: str, kw: Dict[str, A
 
     despill = str(kw.get("despill", "off"))
     despill_on = despill != "off" and float(kw.get("despill_strength", 1.0)) > 0
+    lo, hi = value_range(frames)                             # L9.655: an HDR plate keeps its range in the RGB outputs
     if despill_on:
-        despilled = _vfx.despill(to_bhwc(frames), alpha, backing=despill,
+        despilled = _vfx.despill(to_bhwc_plate(frames)[0], alpha, backing=despill,
                                  strength=float(kw.get("despill_strength", 1.0)),
                                  preserve_skin=bool(kw.get("preserve_skin", True))).cpu()
     else:
         despilled = frames                                   # the input itself: no copy
     lw_strength = float(kw.get("lightwrap_strength", 0.0))
     if lw_strength > 0:
-        lightwrap = _vfx.lightwrap_layer(to_bhwc(frames), alpha, bg_color=None,
+        lightwrap = _vfx.lightwrap_layer(to_bhwc_plate(frames)[0], alpha, bg_color=None,
                                          radius=int(kw.get("lightwrap_radius", 8)), strength=lw_strength).cpu()
     else:
         lightwrap = _empty((B, H, W, 4))
@@ -349,7 +351,7 @@ def finish(res: EngineResult, image: torch.Tensor, backend: str, kw: Dict[str, A
     if res.foreground is not None and not changed and despilled is frames:
         foreground = res.foreground                          # the engine's own image x alpha
     else:
-        foreground = (despilled * alpha.unsqueeze(-1)).clamp(0, 1)
+        foreground = (despilled * alpha.unsqueeze(-1)).clamp(lo, hi)
     if res.preview is not None:
         preview = res.preview
     else:

@@ -25,6 +25,18 @@ logger = logging.getLogger("MEC.MaskMatting.LocateAnything")
 _MODEL_CACHE: Dict[str, Tuple[Any, Any, Any]] = {}
 
 
+def _release_cache() -> None:
+    """Drop the cached 3B model. A segmenter at work keeps its own reference and finishes."""
+    _MODEL_CACHE.clear()
+
+
+try:  # L9.655: registered like the LocateAnything node's own cache, so it does not hold VRAM against other models
+    from ..._c2c_memguard import register as _c2c_mem_register
+    _c2c_mem_register("cnp.maskops_locate_anything", _release_cache, lambda: bool(_MODEL_CACHE))
+except Exception:  # noqa: BLE001 - the guard is optional
+    pass
+
+
 def _have_deps() -> bool:
     try:
         import transformers  # noqa: F401

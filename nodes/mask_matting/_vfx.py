@@ -35,7 +35,11 @@ import torch
 import torch.nn.functional as F
 try:                                                      # L9.547 perf: exact separable / GPU max pool
     from .utils import max_pool2d_exact
+    from .._value_range import value_range
 except Exception:                                         # standalone import (tests): same values
+    def value_range(_image):
+        return 0.0, 1.0
+
     def max_pool2d_exact(x, kernel_size, padding=0):
         return F.max_pool2d(x, kernel_size, 1, padding)
 
@@ -93,6 +97,7 @@ def despill(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, *,
     """
     if strength <= 0:
         return image_bhwc.clone()
+    lo, hi = value_range(image_bhwc)          # L9.655: (0, 1) for an SDR plate; an HDR plate keeps its own range
     img = image_bhwc.clone()
     a = alpha_bhw.unsqueeze(-1).clamp(0, 1)
     if backing == "auto":
@@ -102,7 +107,7 @@ def despill(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, *,
         for b in range(img.shape[0]):
             proj = (img[b] * bc[b]).sum(dim=-1, keepdim=True) / norm[b]
             sub = (proj * bc[b]) * (strength * a[b])
-            img[b] = (img[b] - sub).clamp(0, 1)
+            img[b] = (img[b] - sub).clamp(lo, hi)
         return img
     if backing == "green":
         spill = (img[..., 1:2] - torch.max(img[..., 0:1], img[..., 2:3])).clamp_min(0)
@@ -120,13 +125,13 @@ def despill(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, *,
         norm = (bc ** 2).sum().clamp_min(1e-6)
         proj = (img * bc).sum(dim=-1, keepdim=True) / norm
         sub = (proj * bc) * (strength * a)
-        img = (img - sub).clamp(0, 1)
+        img = (img - sub).clamp(lo, hi)
     if preserve_skin:
         # Warm pixels with R > G+0.1 and R > B+0.05 are skin/wood — restore them.
         skin = ((image_bhwc[..., 0] > image_bhwc[..., 1] + 0.10) &
                 (image_bhwc[..., 0] > image_bhwc[..., 2] + 0.05)).unsqueeze(-1).float()
         img = img * (1.0 - skin) + image_bhwc * skin
-    return img.clamp(0, 1)
+    return img.clamp(lo, hi)
 
 
 # ──────────────────────────────────────────────────────────────────────

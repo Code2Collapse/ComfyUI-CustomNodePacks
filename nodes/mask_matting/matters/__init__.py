@@ -42,6 +42,17 @@ class BaseMatter:
     def load(self) -> None:
         raise NotImplementedError
 
+    def unload(self) -> None:
+        """L9.655: let go of the model (the segmenters have the same call). The next load() reads it again."""
+        inner, self._model = self._model, None
+        if hasattr(self, "_processor"):          # MatAnyone's processor holds the network
+            self._processor = None
+        if isinstance(inner, torch.nn.Module):   # also covers TorchScript
+            return
+        fn = getattr(inner, "unload", None)      # a matter that delegates to a segmenter
+        if callable(fn):
+            fn()
+
     def matte(
         self,
         image_bhwc: torch.Tensor,

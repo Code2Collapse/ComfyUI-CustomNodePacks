@@ -294,6 +294,27 @@ def crop_box(plane_hw: torch.Tensor) -> Optional[Tuple[int, int, int, int]]:
 _MODEL_CACHE: Dict[tuple, Any] = {}
 
 
+def _on_gpu(model) -> bool:
+    try:
+        return any(p.device.type not in ("cpu", "meta") for p in model.parameters())
+    except Exception:  # noqa: BLE001 - not a torch module
+        return False
+
+
+def _guard_release() -> None:
+    """Drop the cached models that sit on the GPU (a run in progress keeps its own reference). The ones parked in RAM
+    by keep_model_loaded hold no VRAM and stay."""
+    for key in [k for k, m in list(_MODEL_CACHE.items()) if _on_gpu(m)]:
+        _MODEL_CACHE.pop(key, None)
+
+
+try:  # L9.655: a run parks its model on the CPU, but one that failed while moving to the GPU stayed there unseen
+    from .._c2c_memguard import register as _c2c_mem_register
+    _c2c_mem_register("cnp.sapiens2", _guard_release, lambda: any(_on_gpu(m) for m in list(_MODEL_CACHE.values())))
+except Exception:  # noqa: BLE001 - the guard is optional
+    pass
+
+
 def _device() -> torch.device:
     try:
         import comfy.model_management as _mm  # type: ignore

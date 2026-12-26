@@ -134,15 +134,26 @@ def _call_with_overrides(model, overrides: dict, *args):
                 logger.warning("[bgmattingv2] could not restore %s", k)
 
 
-def _inpaint_push_pull(img_bchw: torch.Tensor, known_b1hw: torch.Tensor) -> torch.Tensor:
+def _any_known(known_b1hw: torch.Tensor) -> bool:
+    """True when the coarsest level of _inpaint_push_pull's weight pyramid holds a known pixel."""
+    w = known_b1hw
+    while min(w.shape[-2:]) > 1:
+        w = F.avg_pool2d(w, 2, ceil_mode=True)
+    return float(w.max()) > 0
+
+
+def _inpaint_push_pull(img_bchw: torch.Tensor, known_b1hw: torch.Tensor, clip_known=None) -> torch.Tensor:
     """Fill the unknown pixels from the known ones only (push-pull: 2x box pyramid of colour*weight and weight,
-    then coarse-to-fine ``fine + (1 - weight) * upsampled coarse``). Known pixels (weight 1) keep their value."""
+    then coarse-to-fine ``fine + (1 - weight) * upsampled coarse``). Known pixels (weight 1) keep their value.
+    ``clip_known`` (L9.655, frames run one at a time): a callable telling whether any frame of the clip has a known
+    pixel; the grey plate is for a clip without any, as when the whole batch was filled at once."""
     cs, ws = [img_bchw * known_b1hw], [known_b1hw]
     while min(cs[-1].shape[-2:]) > 1:
         cs.append(F.avg_pool2d(cs[-1], 2, ceil_mode=True))
         ws.append(F.avg_pool2d(ws[-1], 2, ceil_mode=True))
     fill = cs[-1] / ws[-1].clamp_min(1e-6)
-    if float(ws[-1].max()) <= 0:              # nothing known anywhere: a flat mid-grey plate
+    if float(ws[-1].max()) <= 0 and not (clip_known is not None and clip_known()):
+        # nothing known anywhere: a flat mid-grey plate
         fill = torch.full_like(fill, 0.5)
     for c, w in zip(reversed(cs[:-1]), reversed(ws[:-1])):
         up = F.interpolate(fill, size=c.shape[-2:], mode="bilinear", align_corners=False)
@@ -162,18 +173,22 @@ def _mask_core(a_b1hw: torch.Tensor) -> torch.Tensor:
     return 1.0 - max_pool2d_exact(1.0 - hard, 2 * r + 1, r)  # L9.647 separable, bit-identical
 
 
-def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor) -> torch.Tensor:
+def _known_background(alpha_b1hw: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """(B,1,H,W) 1 outside the coarse mask grown by the band radius (max_pool2d_exact: L9.647, bit-identical)."""
+    a = alpha_b1hw.clamp(0, 1)
+    r = _band_radius(a)                               # cover a coarse mask that stops short of the real edge
+    return (1.0 - max_pool2d_exact(a, 2 * r + 1, r)).to(dtype)
+
+
+def _synth_bgr_plate(img_bchw: torch.Tensor, alpha_b1hw: torch.Tensor, clip_known=None) -> torch.Tensor:
     """Approximate clean plate: the subject (the coarse mask, grown a little) inpainted from background pixels.
 
     L9.625: this used to be ``blur(image) * a + image * (1 - a)``. The blur kept the SUBJECT's own colours, so
     inside the subject the plate matched the frame and BGMv2 (which mattes the frame-vs-plate difference) gave an
     all-zero alpha at every size. Now only pixels outside the mask feed the fill.
     """
-    a = alpha_b1hw.clamp(0, 1)
-    r = _band_radius(a)                               # cover a coarse mask that stops short of the real edge
-    grown = max_pool2d_exact(a, 2 * r + 1, r)  # L9.647 separable, bit-identical
-    known = (1.0 - grown).to(img_bchw.dtype)
-    return _inpaint_push_pull(img_bchw, known).to(img_bchw.dtype)
+    known = _known_background(alpha_b1hw, img_bchw.dtype)
+    return _inpaint_push_pull(img_bchw, known, clip_known).to(img_bchw.dtype)
 
 
 def _short_cause(exc: BaseException) -> str:
@@ -285,8 +300,8 @@ class BGMattingV2Matter(BaseMatter):
         after the gain (float32 on the plate's own device, like the clip's grade, then moved and cast);
         ``background_coverage`` bool [1,H,W] and
         ``background_frame_ok`` bool [B]: where the plate was never seen, or on a frame the plate does not fit,
-        the frame's own synthesis is used (torch.where only; no arithmetic blend). The no-plate synthesis path
-        is unchanged (whole batch, as before)."""
+        the frame's own synthesis is used (torch.where only; no arithmetic blend). The no-plate synthesis path runs
+        one frame at a time too (L9.655), with the values of the former whole-batch run."""
         try:
             self.load()
             raw_img = torch.as_tensor(image_bhwc) if not isinstance(image_bhwc, torch.Tensor) else image_bhwc
@@ -303,7 +318,7 @@ class BGMattingV2Matter(BaseMatter):
                     "BackgroundMattingV2: image contains NaN or Inf values. Clean or clamp the input before matting.")
             img = to_bhwc(raw_img)[..., :3]
             B, H, W, _ = img.shape
-            x = None
+            coarse_all = None
             bg_all = None
             cov = None
             nb = 0
@@ -311,7 +326,6 @@ class BGMattingV2Matter(BaseMatter):
 
             # ---- Background plate resolution ----
             extra_info = {}
-            core = None
             if background is not None:
                 raw_bg = torch.as_tensor(background) if not isinstance(background, torch.Tensor) else background
                 if raw_bg.ndim not in (3, 4):
@@ -343,7 +357,6 @@ class BGMattingV2Matter(BaseMatter):
                     cov = torch.as_tensor(background_coverage).to(self.device).bool().reshape(1, 1, H, W)
                 plate_source = "user_plate"
             elif coarse_mask is not None:
-                x = img.permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                 # Synthesise a plate: the masked subject inpainted from the background around it.
                 raw_m = torch.as_tensor(coarse_mask) if not isinstance(coarse_mask, torch.Tensor) else coarse_mask
                 if not torch.isfinite(raw_m.float()).all():
@@ -358,7 +371,7 @@ class BGMattingV2Matter(BaseMatter):
                     raise ValueError(
                         f"BackgroundMattingV2: coarse_mask must have one channel - (H,W), (B,H,W), (B,1,H,W) or "
                         f"(B,H,W,1) - got shape {tuple(raw_m.shape)}.")
-                a = raw_m.to(self.device, dtype=self._dtype)
+                a = raw_m
                 if a.ndim == 2:
                     a = a.unsqueeze(0)
                 if a.ndim == 3:
@@ -367,15 +380,10 @@ class BGMattingV2Matter(BaseMatter):
                     raise ValueError(
                         f"BackgroundMattingV2: the coarse mask has {int(a.shape[0])} frames but the image has {B}. "
                         f"Connect one mask or one mask per frame.")
-                if tuple(a.shape[-2:]) != (H, W):
-                    a = _resize_bchw(a, H, W)
-                if a.shape[0] == 1 and B > 1:
-                    a = a.expand(B, -1, -1, -1)
-                bgr = _synth_bgr_plate(x, a)
+                coarse_all = a                    # L9.655: frames, masks and plates go to the device one at a time
                 # BGMv2 mattes the frame-vs-plate difference; without a real static clean plate, the synthesised
                 # plate keeps the eroded coarse mask core as subject and only refines the narrow edge band
                 # (adding little over the eroded core). Connect a real background plate for full BGMv2 quality.
-                core = _mask_core(a).float().cpu()
                 extra_info["coarse_mask_core"] = (
                     "no real plate connected: eroded coarse mask core kept as subject, model only refines the narrow "
                     "edge band (adds little over the coarse mask; connect a real static background_plate for full quality)"
@@ -422,15 +430,32 @@ class BGMattingV2Matter(BaseMatter):
                     bg_i = torch.where(keep, bg_i, synth_i)
                 return bg_i
 
+            def _coarse_frame(i):
+                """The coarse mask of frame i on the device, [1,1,H,W] in the model dtype (one mask serves every frame)."""
+                m = coarse_all[min(i, int(coarse_all.shape[0]) - 1)].unsqueeze(0).to(self.device, dtype=self._dtype)
+                return m if tuple(m.shape[-2:]) == (H, W) else _resize_bchw(m, H, W)
+
+            known_memo = []
+
+            def _clip_known():
+                """Any background pixel known in any frame (asked only by a frame that has none itself)."""
+                if not known_memo:
+                    known_memo.append(any(_any_known(_known_background(_coarse_frame(j), self._dtype))
+                                          for j in range(int(coarse_all.shape[0]))))
+                return known_memo[0]
+
             outs = []
             with torch.no_grad():
                 for i in interruptible_range(B, label="bgmv2"):
+                    core_i = None
                     if bg_all is not None:      # L9.577 D2: one input frame + one plate frame on the device
                         src_i = img[i:i + 1].permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
                         bg_i = _plate_frame(i, src_i)
                     else:
-                        src_i = x[i:i + 1]
-                        bg_i = bgr[i:i + 1]
+                        src_i = img[i:i + 1].permute(0, 3, 1, 2).to(self.device, dtype=self._dtype)
+                        m_i = _coarse_frame(i)
+                        bg_i = _synth_bgr_plate(src_i, m_i, _clip_known)
+                        core_i = _mask_core(m_i)[0, 0].float().cpu()
                     src = _pad_to_multiple(src_i)
                     bg = _pad_to_multiple(bg_i)
                     Hp, Wp = int(src.shape[-2]), int(src.shape[-1])
@@ -458,8 +483,8 @@ class BGMattingV2Matter(BaseMatter):
                     else:
                         pha = res
                     a_i = pha[0, 0, :H, :W].float().cpu()
-                    if core is not None:
-                        a_i = torch.maximum(a_i, core[i if core.shape[0] > 1 else 0, 0])
+                    if core_i is not None:
+                        a_i = torch.maximum(a_i, core_i)
                     outs.append(a_i)
             alpha = torch.stack(outs, 0).clamp(0, 1)
             return {"alpha": alpha,

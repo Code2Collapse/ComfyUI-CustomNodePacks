@@ -19,6 +19,8 @@ from typing import Sequence
 
 import numpy as np
 
+from .._value_range import SDR_RANGE, value_range
+
 EPS = 1e-5
 
 
@@ -44,27 +46,32 @@ def _box(x: np.ndarray, r: int) -> np.ndarray:
         return (s / (k * k)).astype(np.float32)
 
 
-def _pass(img: np.ndarray, a: np.ndarray, f: np.ndarray, b: np.ndarray, r: int):
+def _pass(img: np.ndarray, a: np.ndarray, f: np.ndarray, b: np.ndarray, r: int, lo: float = 0.0, hi: float = 1.0):
     a3 = a[..., None]
     blur_a = _box(a, r)[..., None]
     blur_na = _box(1.0 - a, r)[..., None]
     f_hat = _box(f * a3, r) / (blur_a + EPS)
     b_hat = _box(b * (1.0 - a3), r) / (blur_na + EPS)
     f_new = f_hat + a3 * (img - a3 * f_hat - (1.0 - a3) * b_hat)
-    return np.clip(f_new, 0.0, 1.0), np.clip(b_hat, 0.0, 1.0)
+    return np.clip(f_new, lo, hi), np.clip(b_hat, lo, hi)
 
 
 def estimate_foreground(image: np.ndarray, alpha: np.ndarray, radii: Sequence[int] = (90, 6)) -> np.ndarray:
-    """(H,W,3) float 0..1 image + (H,W) alpha 0..1 -> (H,W,3) foreground colour. Where alpha is 0 the value is a
+    """(H,W,3) float image + (H,W) alpha 0..1 -> (H,W,3) foreground colour in the image's own range (0..1 for an SDR
+    image, L9.655: up to its finite maximum for an HDR one). Where alpha is 0 the value is a
     plausible extension of the nearby foreground (never shown once premultiplied); where alpha is 1 it is the
     image itself. The radii scale with the image: the large pass is capped at a quarter of the short side."""
     img = np.asarray(image, np.float32)[..., :3]
     a = np.clip(np.asarray(alpha, np.float32), 0.0, 1.0)
     if a.shape != img.shape[:2]:
         raise ValueError(f"alpha is {a.shape[1]}x{a.shape[0]} but the image is {img.shape[1]}x{img.shape[0]}.")
+    lo, hi = value_range(img)
+    limits = () if (lo, hi) == SDR_RANGE else (lo, hi)
+    if limits:
+        img = np.clip(img, lo, hi)                           # +-inf would turn the blurs into NaN
     short = max(1, min(a.shape))
     f, b = img, img
     for r in radii:
-        f, b = _pass(img, a, f, b, max(1, min(int(r), short // 4 or 1)))
+        f, b = _pass(img, a, f, b, max(1, min(int(r), short // 4 or 1)), *limits)
     out = np.where(a[..., None] >= 1.0 - 1e-6, img, f)       # fully opaque pixels keep the plate exactly
     return out.astype(np.float32)

@@ -10,6 +10,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .._value_range import SDR_RANGE, value_range
+
 try:
     import c2c_rust_core as _c2c_rs
     _HAS_C2C_RUST = True
@@ -446,14 +448,30 @@ def backend_first_root(key: str) -> str:
 # ──────────────────────────────────────────────────────────────────────
 # Tensor helpers
 # ──────────────────────────────────────────────────────────────────────
-def to_bhwc(image: torch.Tensor) -> torch.Tensor:
-    """Coerce IMAGE input to (B,H,W,C) float in [0,1]."""
+def _as_bhwc(image: torch.Tensor) -> torch.Tensor:
     t = image
     if t.ndim == 3:
         t = t.unsqueeze(0)
     if t.shape[-1] not in (1, 3, 4) and t.shape[1] in (1, 3, 4):
         t = t.permute(0, 2, 3, 1).contiguous()
-    return t.clamp(0, 1).float()
+    return t
+
+
+def to_bhwc(image: torch.Tensor) -> torch.Tensor:
+    """Coerce IMAGE input to (B,H,W,C) float in [0,1]: what the AI models and the measurements read. RGB outputs are
+    made from to_bhwc_plate (L9.655), so an HDR plate keeps its range."""
+    return _as_bhwc(image).clamp(0, 1).float()
+
+
+def to_bhwc_plate(image: torch.Tensor, sdr: Optional[torch.Tensor] = None
+                  ) -> Tuple[torch.Tensor, Tuple[float, float]]:
+    """L9.655: (plate, (lo, hi)) for the RGB outputs: float32 (B,H,W,C) with the plate's own range. An SDR plate gives
+    ``sdr`` itself (the clamped copy the caller already holds: no second clip copy, same values as before); an HDR
+    plate gives its own private copy, +-inf brought to the plate's finite extremes."""
+    lo, hi = value_range(_as_bhwc(image))
+    if (lo, hi) == SDR_RANGE:
+        return (sdr if sdr is not None else to_bhwc(image)), SDR_RANGE
+    return _as_bhwc(image).clamp(lo, hi).float(), (lo, hi)
 
 
 def to_mask(mask: torch.Tensor) -> torch.Tensor:
@@ -757,6 +775,17 @@ def interruptible_range(n: int, label: str = "frame"):
 # ──────────────────────────────────────────────────────────────────────
 # VRAM cleanup helper (for try/finally blocks)
 # ──────────────────────────────────────────────────────────────────────
+def unload_matter(matter) -> None:
+    """L9.655: free a matter's model after its last frame (offload != "none"). Never fails the run."""
+    fn = getattr(matter, "unload", None)
+    if callable(fn):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaskOps] could not unload the matter: %s", exc)
+    free_vram()
+
+
 def free_vram(unload_models: bool = False) -> None:
     import gc
     if unload_models:                           # L9.587 S6: a full unload also drops the pass-1 target cache
