@@ -70,10 +70,12 @@ INF_TOL = 1e-6                    # |resize(sign of inf)| above this -> the outp
 SMALL_MAX = 1 << 23               # one-thread dense / sparse path: per-ITEM work of an axis at most this (round 4)
 SDR_TOL = 2.0 ** -16              # an item is SDR if every value is in [-tol, 1 + tol] (float noise of upstream nodes)
 
+CHUNK_MIN_BYTES = 256 * 2**20      # L9.654: working memory below this is never checked against the free memory
+
 _CACHE: "OrderedDict[tuple, Tuple[torch.Tensor, torch.Tensor]]" = OrderedDict()
 _CACHE_MAX = 32
 _LOGGED: set = set()
-STATS = {"float": 0, "fallback": 0}
+STATS = {"float": 0, "fallback": 0, "chunked": 0}
 
 
 def _lanczos(t: torch.Tensor) -> torch.Tensor:
@@ -314,8 +316,96 @@ def _clamp_items(t: torch.Tensor, lo, hi) -> torch.Tensor:
                        torch.tensor(his, dtype=t.dtype, device=t.device).view(shape))
 
 
+def _free_bytes(device: torch.device) -> Optional[float]:
+    try:
+        import comfy.model_management as mm  # type: ignore
+        return float(mm.get_free_memory(device))
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        if device.type != "cpu":
+            return None
+        try:
+            import psutil  # type: ignore
+            return float(psutil.virtual_memory().available)
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def _peak_bytes(samples: torch.Tensor, width: int, height: int) -> int:
+    """Working memory of ``_lanczos_whole``: the compute-dtype copy, the LA / RGBA buffer and the larger of the two
+    axis passes (input copy + result)."""
+    B = int(samples.shape[0])
+    ch = int(samples.shape[1]) if samples.ndim == 4 else 1
+    H, W = (int(v) for v in samples.shape[-2:])
+    size = 8 if samples.dtype == torch.float64 else 4
+    n = 2 * ch - 1 if ch in (2, 4) else ch
+    a, m, o = B * n * H * W * size, B * n * H * width * size, B * n * height * width * size
+    held = (0 if samples.dtype in (torch.float32, torch.float64) else B * ch * H * W * size) + (a if n != ch else 0)
+    return held + max(a + m if W != width else 0, 2 * m + o if H != height else 0)
+
+
+def _is_oom(exc: BaseException) -> bool:
+    if isinstance(exc, (MemoryError, torch.cuda.OutOfMemoryError)):
+        return True
+    s = str(exc).lower()
+    return isinstance(exc, RuntimeError) and ("not enough memory" in s or "out of memory" in s
+                                              or "allocate memory" in s)
+
+
+def _whole_or_none(samples: torch.Tensor, width: int, height: int):
+    """(done, result) of the whole-batch path; (False, None) when it ran out of memory. Returning (instead of retrying in
+    the handler) releases the failed attempt's tensors with its traceback."""
+    try:
+        return True, _lanczos_whole(samples, width, height)
+    except Exception as exc:  # noqa: BLE001
+        if not _is_oom(exc):
+            raise
+        return False, None
+
+
 def lanczos_float(samples: torch.Tensor, width: int, height: int) -> Optional[torch.Tensor]:
-    """Float lanczos with the core function's shape rules, or None when the original must handle the call."""
+    """Float lanczos with the core function's shape rules, or None when the original must handle the call.
+
+    L9.654: a batch whose working memory does not fit (a long 4K clip) is resized in chunks of images instead of failing
+    into core's 8-bit lanczos. A batch that fits takes the whole-batch path, unchanged: MKL splits a batched matmul over
+    the threads by batch size, so chunks differ from it by float rounding (measured <= 5.1e-6 RGBA, <= 3.6e-7 RGB /
+    mask) and are used only where the alternative is 8 bits."""
+    B = int(samples.shape[0]) if isinstance(samples, torch.Tensor) and samples.ndim in (3, 4) else 0
+    if B < 2 or not samples.is_floating_point() or type(width) is not int or type(height) is not int \
+            or width < 1 or height < 1 or (samples.ndim == 4 and not 1 <= samples.shape[1] <= 4):
+        return _lanczos_whole(samples, width, height)
+    step = B
+    need = _peak_bytes(samples, width, height)
+    if need > CHUNK_MIN_BYTES:                         # smaller calls never pay the memory query
+        free = _free_bytes(samples.device)
+        if free is not None and need > free:
+            out_bytes = B * (samples.shape[1] if samples.ndim == 4 else 1) * width * height * samples.element_size()
+            step = max(1, min(B - 1, int(B * 0.5 * max(0.0, free - out_bytes) / need)))
+    if step == B:
+        done, out = _whole_or_none(samples, width, height)
+        if done:
+            return out
+        step = max(1, B // 4)
+    shape = (B, height, width) if samples.ndim == 3 or samples.shape[1] == 1 else (B, samples.shape[1], height, width)
+    res = torch.empty(shape, dtype=samples.dtype, device=samples.device)
+    i = 0
+    while i < B:
+        done, part = _whole_or_none(samples[i:i + step], width, height)
+        if not done:
+            if step == 1:
+                raise MemoryError("float lanczos: not enough memory for one image")
+            step = max(1, step // 2)
+            continue
+        if part is None:
+            return None
+        res[i:i + step] = part
+        i += step
+        del part
+    STATS["chunked"] += 1
+    return res
+
+
+def _lanczos_whole(samples: torch.Tensor, width: int, height: int) -> Optional[torch.Tensor]:
+    """``lanczos_float`` on the whole batch at once."""
     if not isinstance(samples, torch.Tensor) or not samples.is_floating_point():
         return None
     try:

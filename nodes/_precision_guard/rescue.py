@@ -620,6 +620,13 @@ def memory_gate(class_type: str, sid: str, xs: Dict[str, torch.Tensor], outs: Li
             free = None
     if free is None:
         return None
+    if sid == "R5" and next(iter(xs.values())).shape[-1] > 1:
+        # L9.654: R5 calls the node on ONE probe image and interpolates in batch chunks (``_r5_apply``): it holds the
+        # float32 result plus one float32 copy, and ~10x a chunk of temporaries (the probe: ~10x one image) - never more than before
+        x0 = next(iter(xs.values()))
+        s1 = S / max(1, int(x0.shape[0]))
+        need = min(need, 2 * O + sum(_nbytes(t) for t in outs if t.dtype != torch.float32) + w * s1
+                   + 10 * max(s1, R5_CHUNK_BYTES))
     if need > MEM_HEADROOM * float(free):
         return "vram" if dev.type == "cuda" else "ram"
     return None
@@ -762,6 +769,7 @@ R5_HOLDS = (0.25, 0.75)
 R5_DELTA = 0.25                   # probe point inside the 8-bit bin, in LSB (never on a cast boundary)
 R5_HOLD_TOL_LSB = 1.0             # design 2.2.3: the two holds must agree within 1 LSB
 R5_MAX_STEP_LSB = 2.0             # S7 measured: steps <= 2 LSB pass the envelope, steeper curves fail it
+R5_CHUNK_BYTES = 16 * 2**20       # L9.654: float32 bytes of input interpolated at once
 R5_CACHE_MAX = 256                # design 5: R5 LUT cache LRU 256
 _R5_CACHE: "OrderedDict[tuple, torch.Tensor]" = OrderedDict()
 
@@ -817,7 +825,18 @@ def _r5_apply(x: torch.Tensor, p0: torch.Tensor, lut: torch.Tensor, grid_knots: 
               off_lsb: float) -> torch.Tensor:
     """Interpolate the LUT at ``x``. Knots (in 8-bit units): k for an 8-bit input cast (the node sees k/255), the probe
     points k + R5_DELTA for a float input; the last knot is 255 (the probe is clamped to 1). Where pass 0 ``p0`` is
-    clipped, pass 0 is returned."""
+    clipped, pass 0 is returned. L9.654: a large input goes through in chunks of images, then of rows (every
+    step is elementwise, so the result is bit-identical): the int64 indices and float temporaries are a chunk's size. One-channel images stay
+    whole: torch's vectorised lerp on contiguous data rounds a chunk's last elements differently (measured)."""
+    dim = 0 if x.shape[0] > 1 else 1
+    m = int(x.shape[dim])
+    step = max(1, R5_CHUNK_BYTES // max(1, _nbytes(x) // max(1, m)))
+    if m > step and x.shape[-1] > 1:
+        res = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+        for i in range(0, m, step):
+            k = min(step, m - i)
+            res.narrow(dim, i, k).copy_(_r5_apply(x.narrow(dim, i, k), p0.narrow(dim, i, k), lut, grid_knots, off_lsb))
+        return res
     dev = x.device
     y = lut.to(device=dev, dtype=torch.float32) + off_lsb * LSB
     kp = torch.arange(256, dtype=torch.float32, device=dev) + (0.0 if grid_knots else R5_DELTA)
@@ -883,6 +902,15 @@ async def _run_r5(entry: Entry, xs: Dict[str, torch.Tensor], p: Dict[int, torch.
     return {oi: _r5_apply(x, p0, lut, entry.input_cast != "float", off)}, calls
 
 
+def _lost_finite(p: torch.Tensor, r: torch.Tensor) -> int:
+    """L9.654: values that are finite in pass 0 and NaN / inf in the repair, over the WHOLE tensors (every comparison
+    with NaN is False, so the sampled tests below cannot see them). The count runs only when ``r`` has any."""
+    lo, hi = torch.aminmax(r)                    # NaN propagates
+    if math.isfinite(float(lo)) and math.isfinite(float(hi)):
+        return 0
+    return sum(int((torch.isfinite(p[i]) & ~torch.isfinite(r[i])).sum()) for i in range(int(r.shape[0])))
+
+
 def envelope(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tuple[int, float]:
     """(violations of 4096 samples, max |r - (p + b)| in LSB8 where p is inside (0,1)). Design 2.2.4."""
     ps = detect.sample(p, key).float()
@@ -890,25 +918,32 @@ def envelope(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tup
     tol = ENV_TOL_LSB * LSB + 1e-6
     inside = _interior(ps)
     dev = (rs - (ps + bias_lsb * LSB)).abs()
-    v = (inside & (dev > tol)) | ((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol))
+    fin = torch.isfinite(rs) | ~torch.isfinite(ps)       # the rest is counted by _lost_finite, on every value
+    v = fin & ((inside & (dev > tol)) | ((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol)))
+    inside = inside & fin
     mx = float(dev[inside].max()) / LSB if bool(inside.any()) else 0.0
-    return int(v.sum()), round(mx, 3)
+    return int(v.sum()) + _lost_finite(p, r), round(mx, 3)
 
 
 def envelope_check(p: torch.Tensor, r: torch.Tensor, bias_lsb: float, key: str) -> Tuple[str, int, int, float]:
     """r3 three-tier verification (2.2.4) on the same 4096 samples: (tier, outliers > 1.5 LSB, hard > 3 LSB, max LSB).
     tier ``ok`` = no hard violation and at most ``ENV_OUTLIERS_OK`` outliers (the result is used); ``marginal`` =
     no hard violation and ``ENV_OUTLIERS_OK`` < outliers <= ``ENV_OUTLIERS_CLEAR`` (plain kept, vetoed only when it
-    repeats); ``clear`` = any hard violation, a moved 0/1 boundary value, or more outliers (plain kept, vetoed)."""
+    repeats); ``clear`` = any hard violation (L9.654: also any value of the whole tensor that is finite in pass 0 and
+    NaN / inf in the repair), a moved 0/1 boundary value, or more outliers (plain kept, vetoed)."""
     ps = detect.sample(p, key).float()
     rs = detect.sample(r, key).float()
     tol = ENV_TOL_LSB * LSB + 1e-6
     hard_tol = ENV_HARD_LSB * LSB + 1e-6
-    inside = _interior(ps)
+    fin = torch.isfinite(rs) | ~torch.isfinite(ps)       # the rest is counted by _lost_finite, on every value
+    inside = _interior(ps) & fin
     dev = (rs - (ps + bias_lsb * LSB)).abs()
     outl = int((inside & (dev > tol)).sum())
     hard = int((inside & (dev > hard_tol)).sum())
-    bound = int((((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol))).sum())
+    bound = int((fin & (((ps >= 1) & (rs < 1 - tol)) | ((ps <= 0) & (rs > tol)))).sum())
+    lost = _lost_finite(p, r)
+    hard += lost
+    outl += lost
     mx = round(float(dev[inside].max()) / LSB, 3) if bool(inside.any()) else 0.0
     if hard or bound or outl > ENV_OUTLIERS_CLEAR:
         tier = "clear"

@@ -341,8 +341,8 @@ class SaveVideoC2C:
                 raise SaveVideoError("Wire images, OR latent + vae - not both.")
             if latent is None or vae is None:
                 raise SaveVideoError("Stream save needs both latent and vae wired.")
-            from .c2c_video.stream_decode import stream_decode, stream_decode_images
-            z = latent.get("samples") if isinstance(latent, dict) else latent
+            from .c2c_video.stream_decode import stream_decode, stream_decode_images, video_samples
+            z = video_samples(latent)       # L9.654: the video part of a joint audio/video latent
             tile_px = 0
             if torch.is_tensor(z) and z.ndim == 4:      # L2.53: image latents, decoded in batches into the file
                 tile_mode = "off"
@@ -350,8 +350,7 @@ class SaveVideoC2C:
                 tile_px = int(tile_size)
             elif tile_mode != "off":
                 from .hdr_color_science import C2CVAEQualityDecode
-                z = latent.get("samples") if isinstance(latent, dict) else None
-                if torch.is_tensor(z):
+                if isinstance(latent, dict) and torch.is_tensor(z):
                     tile_px = C2CVAEQualityDecode._auto_tile_px(vae, z, False)
             if torch.is_tensor(z) and z.ndim == 4:
                 images, stream_info = stream_decode_images(vae, latent)
@@ -987,8 +986,10 @@ def _fingerprint(settings: dict, images, latent) -> str:
     for k in sorted(settings):
         h.update(f"{k}={settings[k]!r};".encode())
     src = images if torch.is_tensor(images) else None
-    if src is None and isinstance(latent, dict) and torch.is_tensor(latent.get("samples")):
-        src = latent["samples"]
+    if src is None and isinstance(latent, dict):
+        from .c2c_video.stream_decode import video_samples
+        z = video_samples(latent)
+        src = z if torch.is_tensor(z) else None
     if src is not None:
         flat = src.detach().reshape(-1)
         step = max(1, flat.numel() // 65536)

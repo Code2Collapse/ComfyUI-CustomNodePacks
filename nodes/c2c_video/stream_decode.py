@@ -28,6 +28,7 @@ except ImportError:  # imported stand-alone
 import logging
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
@@ -116,6 +117,13 @@ class StreamInfo:
     warnings: list = field(default_factory=list)
 
 
+def video_samples(latent):
+    """The samples of a LATENT; of a joint audio/video latent (MiniMax H3: a NestedTensor (video, audio)), the video
+    part."""
+    z = latent.get("samples") if isinstance(latent, dict) else latent
+    return z.unbind()[0] if getattr(z, "is_nested", False) else z
+
+
 def _family(fsm) -> str:
     mod = type(fsm).__module__
     if type(fsm).__name__ == "WanVAE" and mod.endswith("wan.vae"):
@@ -193,14 +201,19 @@ def _chunked_steps(fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
     done = object()
     stop = threading.Event()
 
-    def put(part):
+    def offer(item) -> bool:
+        """Queue ``item``; False when the reading side has closed (never blocks for good on a full queue)."""
         while not stop.is_set():
             try:
-                q.put(part.detach(), timeout=0.5)
-                return
+                q.put(item, timeout=0.5)
+                return True
             except queue.Full:
                 continue
-        raise StreamDecodeError("stream closed")
+        return False
+
+    def put(part):
+        if not offer(part.detach()):
+            raise StreamDecodeError("stream closed")
 
     def work():
         try:
@@ -208,9 +221,9 @@ def _chunked_steps(fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
             # (tests/test_no_inference_tensors.py)
             with torch.no_grad():
                 fsm.decode(z, output_buffer=_Sink(shape, put))
-            q.put(done)
+            offer(done)
         except BaseException as exc:  # noqa: BLE001 - handed to the reading side
-            q.put(exc)
+            offer(exc)
 
     th = threading.Thread(target=work, name="c2c-stream-decode", daemon=True)
     th.start()
@@ -223,8 +236,19 @@ def _chunked_steps(fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
                 raise item
             yield item
     finally:
+        # L9.654: on an early close the queue may be full - empty it while joining, so the worker is never blocked on it
+        # and no decoded chunk (VRAM) stays referenced
         stop.set()
-        th.join(timeout=60)
+        deadline = time.monotonic() + 60.0
+        while True:
+            try:
+                while True:
+                    q.get_nowait()
+            except queue.Empty:
+                pass
+            if not th.is_alive() or time.monotonic() >= deadline:
+                break
+            th.join(timeout=0.05)
 
 
 _ASSEMBLY_BYTES = 64 * 2**20        # RAM for one assembled chunk of frames in the tiled path (tests lower it)
@@ -328,7 +352,7 @@ def _wan_tiles_via_disk(vae, fsm, zb: torch.Tensor, fam: str, tile_px: int, tmp_
 def stream_decode_images(vae, latent: dict) -> tuple[FrameStream, StreamInfo]:
     """An IMAGE latent ([B, C, H, W]: one picture per item) decoded a batch at a time, straight into the encoder, so a
     long clip of 4K frames never sits in VRAM or RAM whole (L2.53, as the 4K pack's Save Video 4K does it)."""
-    z = latent["samples"] if isinstance(latent, dict) else latent
+    z = video_samples(latent)
     if not torch.is_tensor(z) or z.ndim != 4:
         raise StreamDecodeError("Expected an image latent (batch, channels, height, width).")
     sf = vae.spacial_compression_decode() if hasattr(vae, "spacial_compression_decode") else 8
@@ -352,7 +376,7 @@ def stream_decode_images(vae, latent: dict) -> tuple[FrameStream, StreamInfo]:
 
 def stream_decode(vae, latent: dict, tile_px: int = 0) -> tuple[FrameStream, StreamInfo]:
     """FrameStream of [k, H, W, 3] float32 chunks in 0..1 (core's process_output applied), and how it was made."""
-    z = latent["samples"] if isinstance(latent, dict) else latent
+    z = video_samples(latent)
     if not torch.is_tensor(z) or z.ndim != 5:
         raise StreamDecodeError("Stream save needs a video latent (5-D: batch, channels, time, height, width). "
                                 "Use the images input for still-image latents.")

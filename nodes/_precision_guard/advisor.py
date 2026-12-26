@@ -511,6 +511,7 @@ def _val(pi: Dict[str, Any], name: str, default: Any = None) -> Any:
 
 
 _JSON_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_JSON_LOCK = threading.Lock()      # L9.654: probe threads and the executor read through the same cache
 
 
 def _read_json(path: str) -> Optional[dict]:
@@ -519,14 +520,16 @@ def _read_json(path: str) -> Optional[dict]:
     except OSError:
         return None
     key = (path, st.st_mtime_ns, st.st_size)
-    hit = _JSON_CACHE.get(key)
+    with _JSON_LOCK:
+        hit = _JSON_CACHE.get(key)
     if hit is not None:
         return hit
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
-    _JSON_CACHE[key] = data
-    while len(_JSON_CACHE) > 64:
-        _JSON_CACHE.popitem(last=False)
+    with _JSON_LOCK:
+        _JSON_CACHE[key] = data
+        while len(_JSON_CACHE) > 64:
+            _JSON_CACHE.popitem(last=False)
     return data
 
 

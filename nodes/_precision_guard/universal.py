@@ -254,7 +254,16 @@ def mark_side_effect(class_type: str, cls, events) -> None:
 
 def eligibility(class_type: str, cls) -> Optional[str]:
     """None = eligible for universal repair, else the exclusion reason (14.3). Fail-closed: an exception = "error".
-    The allow-list and the (user-editable) deny list are checked every call; the rest is cached per class."""
+    The allow-list, the (user-editable) deny list and the run-time ``side_effect`` mark (set after the first call,
+    L9.654) are checked every call; the rest is cached per class."""
+    why = _static_eligibility(class_type, cls)
+    if why is None and side_effect(class_type, cls):
+        return "side_effect"
+    return why
+
+
+def _static_eligibility(class_type: str, cls) -> Optional[str]:
+    """``eligibility`` without the run-time ``side_effect`` mark."""
     if class_type in rescue.ALLOW:
         return "allowlisted"
     try:
@@ -275,8 +284,6 @@ def eligibility(class_type: str, cls) -> Optional[str]:
         why = "error"
     with _ELIG_LOCK:
         _ELIG[key] = why
-    if why is None and side_effect(class_type, cls):
-        return "side_effect"
     return why
 
 
@@ -293,13 +300,15 @@ def class_for(class_type: str):
 
 
 def salt_ok(class_type: str) -> bool:
-    """H5 (14.9): salt this node? An unresolvable class is salted (over-approximation, design 4.1)."""
+    """H5 (14.9): salt this node? An unresolvable class is salted (over-approximation, design 4.1).
+    A class marked ``side_effect`` at run time stays salted: dropping the salt would change its cache key and run the
+    file writer once more on unchanged inputs (L9.654)."""
     if class_type in rescue.ALLOW:
         return False
     cls = class_for(class_type)
     if cls is None:
         return True
-    return eligibility(class_type, cls) is None
+    return _static_eligibility(class_type, cls) is None
 
 
 # ── qualification state (14.5, 14.8) ───────────────────────────────────────────────────────────────────────────
@@ -631,7 +640,7 @@ def _mean_match(p: torch.Tensor, r: torch.Tensor, key: str) -> Tuple[torch.Tenso
     """(r shifted so its mean over pass-0-interior samples equals pass 0's, shift in LSB). Pass 0 kept where clipped."""
     ps = detect.sample(p, key).float().cpu()
     rs = detect.sample(r, key).float().cpu()
-    inside = rescue._interior(ps)
+    inside = rescue._interior(ps) & torch.isfinite(rs)     # L9.654: a NaN sample must not turn the shift into NaN
     if int(inside.sum()) == 0:
         return torch.where(rescue._interior(p.float()), r, p.float()).clamp_(0, 1), 0.0
     s = float((ps[inside].double() - rs[inside].double()).mean())

@@ -350,7 +350,8 @@ def _repair_pre(pctx: PromptCtx, nctx: NodeCtx, cls, obj, input_data_all, img_in
     entry, refuse = rescue.pre_gate(nctx.class_type, cls, obj, input_data_all, img_in)
     uni = False
     if entry is None:
-        if not pctx.snap.get("universal") or universal.eligibility(nctx.class_type, cls) is not None:
+        # a class marked side_effect keeps its plan: _repair_universal refuses it and the record names the reason
+        if not pctx.snap.get("universal") or universal.eligibility(nctx.class_type, cls) not in (None, "side_effect"):
             return None
         uni, entry, refuse = True, universal.ENTRY, None
         if rescue._is_list(cls, input_data_all):

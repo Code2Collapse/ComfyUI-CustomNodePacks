@@ -5,6 +5,7 @@ One lock protects the prompt store and the last-record-per-node map.
 """
 from __future__ import annotations
 
+import math
 import threading
 from collections import Counter, OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
@@ -83,6 +84,18 @@ def actions_for(v: str, severity: str) -> List[Dict[str, Any]]:
     return [{"kind": "open_doc", "anchor": v.replace("+", "-")}]
 
 
+def json_safe(v: Any) -> Any:
+    """``v`` with every NaN / Infinity replaced by None (L9.654): Python writes them as bare ``NaN`` / ``Infinity``, which
+    the browser's ``JSON.parse`` rejects."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {k: json_safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [json_safe(x) for x in v]
+    return v
+
+
 def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, severity: str, reason: Optional[str],
           in_stats: Optional[Dict[str, Any]], out_stats: Optional[Dict[str, Any]], source: Dict[str, Any],
           ms: float, epoch: int, message: Optional[str] = None,
@@ -104,7 +117,7 @@ def build(prompt_id: str, uid: str, display: str, class_type: str, v: str, sever
            "ms": round(float(ms), 3), "cached": False, "epoch": int(epoch)}
     if plain_verdict is not None:
         rec["plain_verdict"] = plain_verdict
-    return rec
+    return json_safe(rec)
 
 
 # ── store ──────────────────────────────────────────────────────────────────────────────────────────────────────
