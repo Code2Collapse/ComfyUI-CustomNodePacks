@@ -36,6 +36,11 @@ except ImportError:  # loaded by file path (tests / tools)
         def _ic_check() -> None:
             return None
 
+try:                                                   # L9.658: an HDR plate keeps its own value range
+    from ._value_range import SDR_RANGE, clamp_rgb, union_range, value_range
+except ImportError:  # loaded by file path (tests / tools)
+    from _value_range import SDR_RANGE, clamp_rgb, union_range, value_range
+
 logger = logging.getLogger("MEC.Paint")
 
 try:
@@ -66,15 +71,17 @@ except Exception:  # pragma: no cover
 # ╔══════════════════════════════════════════════════════════════════════╗
 # ║  small numeric helpers                                                ║
 # ╚══════════════════════════════════════════════════════════════════════╝
-def _to_bhwc(img: torch.Tensor) -> torch.Tensor:
-    """Accept (H,W,C), (B,H,W,C) or (B,C,H,W) and return (B,H,W,C) float."""
+def _to_bhwc(img: torch.Tensor, value_bounds=SDR_RANGE) -> torch.Tensor:
+    """Accept (H,W,C), (B,H,W,C) or (B,C,H,W) and return (B,H,W,C) float, clamped to ``value_bounds`` (0..1; None = not
+    clamped)."""
     if img.dim() == 3:
         img = img.unsqueeze(0)
     if img.dim() != 4:
         raise ValueError(f"image tensor must be 3-D or 4-D, got {tuple(img.shape)}")
     if img.shape[1] in (1, 3, 4) and img.shape[-1] not in (1, 3, 4):
         img = img.permute(0, 2, 3, 1).contiguous()
-    return img.float().clamp(0.0, 1.0)
+    img = img.float()
+    return img if value_bounds is None else clamp_rgb(img, value_bounds)
 
 
 def _to_mask(mask: torch.Tensor) -> torch.Tensor:
@@ -142,12 +149,12 @@ def _morph_2d(mask_2d: np.ndarray, pixels: int) -> np.ndarray:
     return out.squeeze().numpy()
 
 
-def _np_to_bhwc(arr: np.ndarray) -> torch.Tensor:
+def _np_to_bhwc(arr: np.ndarray, value_bounds=SDR_RANGE) -> torch.Tensor:
     if arr.ndim == 2:
         arr = np.stack([arr] * 3, axis=-1)
     if arr.ndim == 3:
         arr = arr[None, ...]
-    return torch.from_numpy(np.ascontiguousarray(arr.astype(np.float32))).clamp(0.0, 1.0)
+    return clamp_rgb(torch.from_numpy(np.ascontiguousarray(arr.astype(np.float32))), value_bounds)
 
 
 # ╔══════════════════════════════════════════════════════════════════════╗
@@ -551,8 +558,8 @@ class MECContextInpainter:
 
     # ---- core math ------------------------------------------------
     @staticmethod
-    def _color_match(orig: np.ndarray, fake: np.ndarray, m: np.ndarray, ref: Optional[np.ndarray] = None
-                     ) -> np.ndarray:
+    def _color_match(orig: np.ndarray, fake: np.ndarray, m: np.ndarray, ref: Optional[np.ndarray] = None,
+                     value_bounds=SDR_RANGE) -> np.ndarray:
         """Per-channel mean/std match (Reinhard): the inpaint's stats inside the mask moved to the original's stats
         in `ref` (default: the mask itself)."""
         out = fake.copy()
@@ -565,14 +572,17 @@ class MECContextInpainter:
             f = fake[..., c][sel]
             mo, so = float(o.mean()), float(o.std() + 1e-6)
             mf, sf = float(f.mean()), float(f.std() + 1e-6)
-            out[..., c] = ((fake[..., c] - mf) * (so / sf) + mo).clip(0.0, 1.0)
+            out[..., c] = ((fake[..., c] - mf) * (so / sf) + mo).clip(*value_bounds)
         return out
 
     @staticmethod
-    def _lightness_rescue(orig: np.ndarray, fake: np.ndarray, m: np.ndarray, ref: Optional[np.ndarray] = None
-                          ) -> np.ndarray:
+    def _lightness_rescue(orig: np.ndarray, fake: np.ndarray, m: np.ndarray, ref: Optional[np.ndarray] = None,
+                          value_bounds=SDR_RANGE) -> np.ndarray:
         """Lift L channel of ``fake`` toward ``orig`` (measured in `ref`, default the mask) when it is darker: no lift up to
-        5 %, the full difference from 10 %, a linear ramp between (continuous, so video does not pop)."""
+        5 %, the full difference from 10 %, a linear ramp between (continuous, so video does not pop).
+        ``value_bounds`` past 0..1 (an HDR plate, L9.658): Lab is measured and lifted on the 0..1 part, and what lies
+        outside it is added back, so highlights and negatives survive."""
+        hdr = tuple(value_bounds) != SDR_RANGE
         rsel = (m > 0.05) if ref is None else ref > 0.05
         if not _HAS_CV2:
             # luminance-only fallback (BT.709)
@@ -585,7 +595,7 @@ class MECContextInpainter:
             knee = min(1.0, max(0.0, (d - 0.05) / 0.05))
             if knee <= 0.0:
                 return fake
-            return np.clip(fake + d * knee * m[..., None], 0.0, 1.0)
+            return np.clip(fake + d * knee * m[..., None], *value_bounds)
         # audit 2026-11-27: exact float CIE Lab (L 0..100; cv2's float Lab path is itself table-quantised to ~155
         # levels on a 0.2-0.5 ramp, measured) instead of an 8-bit round trip that quantised the WHOLE frame to
         # 256 levels, and a soft knee instead of a hard 5 % switch (darker by 4.9 % = nothing, 5.1 % = the full lift:
@@ -600,9 +610,12 @@ class MECContextInpainter:
         knee = min(1.0, max(0.0, (d - 5.0) / 5.0))
         if knee <= 0.0:
             return fake
-        lab_f[..., 0] = np.clip(lab_f[..., 0] + d * knee * m, 0.0, 100.0)
-        out = np.clip(_lab_to_srgb_np(lab_f), 0.0, 1.0).astype(np.float32)
-        return out
+        lab_f[..., 0] = np.clip(lab_f[..., 0] + d * knee * m, 0.0, None if hdr else 100.0)
+        out = _lab_to_srgb_np(lab_f)
+        if hdr:
+            rgb = fake[..., :3]
+            out = out + (rgb - np.clip(rgb, 0.0, 1.0))
+        return np.clip(out, *value_bounds).astype(np.float32)
 
     @staticmethod
     def _differential_weight(orig: np.ndarray, fake: np.ndarray) -> np.ndarray:
@@ -655,7 +668,10 @@ class MECContextInpainter:
                       color_reference="inside mask (same subject)"):
         """Every frame of the batch (L9.39: it blended frame 0 only and dropped the rest); a single image / mask
         is used for every frame."""
-        oi, ii, mm = _to_bhwc(original_image), _to_bhwc(inpainted_image), _to_mask(mask)
+        # L9.658: an HDR plate keeps its own range (the whole frame was cut to 0..1); an SDR one is clamped to exactly 0..1
+        oi, ii, mm = _to_bhwc(original_image, None), _to_bhwc(inpainted_image, None), _to_mask(mask)
+        bounds = union_range(value_range(oi), ii)
+        oi, ii = clamp_rgb(oi, bounds), clamp_rgb(ii, bounds)
         B = max(oi.shape[0], ii.shape[0], mm.shape[0])
         pick = lambda t, i: t[i % t.shape[0]:i % t.shape[0] + 1]  # noqa: E731
         outs, dbgs = [], []
@@ -665,7 +681,7 @@ class MECContextInpainter:
                                      mask_expansion_blend, enable_color_correction, enable_lightness_rescue,
                                      enable_differential_diffusion, sampling_mask_blur_size,
                                      sampling_mask_blur_strength, face_positive_prompt, face_negative_prompt,
-                                     color_reference, log_regions=(i == 0))
+                                     color_reference, log_regions=(i == 0), value_bounds=bounds)
             outs.append(o)
             dbgs.append(d)
         return (torch.cat(outs, 0), torch.cat(dbgs, 0))
@@ -676,7 +692,7 @@ class MECContextInpainter:
                      enable_differential_diffusion,
                      sampling_mask_blur_size, sampling_mask_blur_strength,
                      face_positive_prompt="", face_negative_prompt="",
-                     color_reference="inside mask (same subject)", log_regions=True):
+                     color_reference="inside mask (same subject)", log_regions=True, value_bounds=SDR_RANGE):
         # MANUAL bug-fix (Apr 2026): hard-clamp crop_padding into the
         # documented [1.0, 2.0] range so a stray IPU/widget can't blow
         # up the bbox math. min/max widget bounds are advisory; a JSON
@@ -686,8 +702,8 @@ class MECContextInpainter:
         except (TypeError, ValueError):
             crop_padding = 1.2
         crop_padding = max(1.0, min(2.0, crop_padding))
-        orig = _to_bhwc(original_image)[0].cpu().numpy()
-        fake = _to_bhwc(inpainted_image)[0].cpu().numpy()
+        orig = _to_bhwc(original_image, value_bounds)[0].cpu().numpy()
+        fake = _to_bhwc(inpainted_image, value_bounds)[0].cpu().numpy()
         H, W = orig.shape[:2]
         m = _to_mask(mask)[0].cpu().numpy()
         if m.shape != (H, W):
@@ -751,9 +767,9 @@ class MECContextInpainter:
             if ring.sum() >= 16:                    # a mask filling its window has no ring: keep inside
                 ref_m = ring
         if enable_color_correction:
-            out = self._color_match(orig, out, m, ref=ref_m)
+            out = self._color_match(orig, out, m, ref=ref_m, value_bounds=value_bounds)
         if enable_lightness_rescue:
-            out = self._lightness_rescue(orig, out, m, ref=ref_m)
+            out = self._lightness_rescue(orig, out, m, ref=ref_m, value_bounds=value_bounds)
 
         # ---- differential diffusion --------------------------------------
         if enable_differential_diffusion:
@@ -773,7 +789,6 @@ class MECContextInpainter:
         # final composite
         b = blend[..., None]
         composite = out * b + orig * (1.0 - b)
-        composite = np.clip(composite, 0.0, 1.0)
 
         # debug mask: optionally blurred sampling mask
         dbg = m
@@ -783,7 +798,7 @@ class MECContextInpainter:
             dbg = (1.0 - float(sampling_mask_blur_strength)) * dbg + \
                   float(sampling_mask_blur_strength) * blurred
 
-        return (_np_to_bhwc(composite), torch.from_numpy(dbg.astype(np.float32))[None, ...])
+        return (_np_to_bhwc(composite, value_bounds), torch.from_numpy(dbg.astype(np.float32))[None, ...])
 
 
 # ╔══════════════════════════════════════════════════════════════════════╗

@@ -800,6 +800,37 @@ def _evict(key: tuple) -> None:
         del entry
 
 
+def _gpu_modules(obj: Any, depth: int = 2) -> bool:
+    """True when ``obj`` (a module, or a dict / pipeline object holding modules) has weights on an accelerator. Reads
+    one parameter per module, so the memory guard can ask on every model load."""
+    if callable(getattr(obj, "parameters", None)):
+        try:
+            p = next(iter(obj.parameters()), None)
+        except Exception:  # noqa: BLE001 - not a torch module
+            return False
+        return p is not None and p.device.type not in ("cpu", "meta")
+    if depth <= 0:
+        return False
+    parts = obj.values() if isinstance(obj, dict) else getattr(obj, "__dict__", {}).values()
+    return any(_gpu_modules(v, depth - 1) for v in list(parts)
+               if isinstance(v, dict) or hasattr(v, "__dict__"))
+
+
+def _guard_release() -> None:
+    """Drop the cached models that sit on the GPU. Unlike clear_cache() nothing is moved: a node at work keeps its own
+    reference and finishes on the GPU. Models already in RAM hold no VRAM and stay."""
+    for key in [k for k, e in list(_MODEL_CACHE.items()) if _gpu_modules(e.get("model"))]:
+        _MODEL_CACHE.pop(key, None)
+
+
+try:  # L9.658: these are plain modules, which ComfyUI cannot evict when it makes room for another model
+    from ._c2c_memguard import register as _c2c_mem_register
+    _c2c_mem_register("cnp.model_manager", _guard_release,
+                      lambda: any(_gpu_modules(e.get("model")) for e in list(_MODEL_CACHE.values())))
+except Exception:  # noqa: BLE001 - the guard is optional
+    pass
+
+
 def scan_model_dir(family: Optional[str] = None) -> list[str]:
     """List model names available on disk (optionally filtered by family).
 

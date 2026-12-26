@@ -39,6 +39,8 @@ import math
 import torch
 import torch.nn.functional as F
 
+from ._value_range import SDR_RANGE, clamp_rgb, union_range, value_range
+
 try:
     import cv2
 except Exception:  # noqa: BLE001 - optional, and its absence is reported
@@ -347,13 +349,15 @@ def gaussian_blur(mask_bhw: torch.Tensor, blur_px: int = 16) -> torch.Tensor:
 
 def color_match(image_bhwc: torch.Tensor, reference_bhwc: torch.Tensor,
                 amount: float = 0.0,
-                mask_bhw: torch.Tensor | None = None) -> torch.Tensor:
+                mask_bhw: torch.Tensor | None = None,
+                value_bounds=SDR_RANGE) -> torch.Tensor:
     """Pull the crop's mean and spread toward the plate's, inside the mask.
 
     A generated crop is usually slightly off the plate in exposure or cast,
     and a feathered seam turns that into a visible halo rather than hiding it.
     Weighted by the blend mask so the statistics come from the region actually
-    being pasted, not from the feathered surround.
+    being pasted, not from the feathered surround. The result is clamped to
+    `value_bounds`: 0..1, or an HDR plate's own range (L9.658).
     """
     amount = float(max(0.0, min(1.0, amount)))
     if amount <= 0.0:
@@ -382,7 +386,7 @@ def color_match(image_bhwc: torch.Tensor, reference_bhwc: torch.Tensor,
         ref_std = torch.sqrt(ref_var).clamp_min(eps)
 
     matched = (img - img_mean) * (ref_std / img_std) + ref_mean
-    return torch.clamp(torch.lerp(img, matched, amount), 0.0, 1.0).to(image_bhwc.dtype)
+    return clamp_rgb(torch.lerp(img, matched, amount), value_bounds).to(image_bhwc.dtype)
 
 
 def box_feather_mask(h: int, w: int, feather: int, device, dtype) -> torch.Tensor:
@@ -802,6 +806,8 @@ class SmartImageStitcherMEC:
         if B_proc == 0:
             return (base, "The processed image is empty; nothing to stitch.")
 
+        # L9.658: the plate's range, read before anything is pasted into it
+        plate_range = value_range(base) if enable_color_match and color_match_amount > 0 else SDR_RANGE
         pasted = 0
         for b in range(min(B_base, len(sx))):
             x, y, w, h = sx[b], sy[b], sw[b], sh[b]
@@ -828,7 +834,8 @@ class SmartImageStitcherMEC:
                 reference, _ = edge_pad(base[b:b + 1], x, y, w, h)
                 patch_resized = color_match(patch_resized, reference,
                                             amount=color_match_amount,
-                                            mask_bhw=m)
+                                            mask_bhw=m,
+                                            value_bounds=union_range(plate_range, patch_resized))
 
             x0, y0 = max(0, x), max(0, y)
             x1, y1 = min(base.shape[2], x + w), min(base.shape[1], y + h)
