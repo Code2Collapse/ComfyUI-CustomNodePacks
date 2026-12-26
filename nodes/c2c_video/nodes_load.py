@@ -433,12 +433,12 @@ def build_loaded_handle(
 
 
 def size_multiple(format_name: str | None, vae: Any | None, divisible_by: int = 1) -> int:
-    """The size grid: the VAE's (or the format preset's) multiple, raised by divisible_by."""
+    """The size grid: the larger of the format preset's and the VAE's multiple, raised by divisible_by. L9.657: a wired
+    VAE used to replace the preset, so MiniMax H3 (32 px: VAE 16 x patch 2) fell to its VAE's 16."""
     preset = FORMAT_PRESETS.get(format_name or "None", {})
+    dim_multiple = int(preset.get("dim_multiple", 1) or 1)
     if vae is not None:
-        dim_multiple = vae_dim_multiple(vae)
-    else:
-        dim_multiple = int(preset.get("dim_multiple", 1) or 1)
+        dim_multiple = max(dim_multiple, vae_dim_multiple(vae))
     return max(dim_multiple, int(divisible_by or 1))     # the preset (or VAE) may raise divisible_by
 
 

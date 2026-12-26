@@ -258,6 +258,48 @@ def load_image_float32(
     return img_t, mask_t, meta
 
 
+def _oiio_write(out: Any, out_path: str, spec: Any, pixels: np.ndarray) -> None:
+    """Open, write and close ``out``; every step OpenImageIO refuses raises (L9.657: the results were ignored, so a
+    failed EXR save looked like a success and a failed PNG open crashed the process in write_image)."""
+    def fail(step: str, err: str = "") -> RuntimeError:
+        return RuntimeError(f"SaveImageC2C: OpenImageIO could not {step} {out_path}: "
+                            f"{err or out.geterror() or 'unknown error'}")
+
+    if not out.open(out_path, spec):
+        raise fail("open")
+    if not out.write_image(pixels):
+        err = out.geterror()
+        out.close()
+        raise fail("write", err)
+    if not out.close():
+        raise fail("finish")
+
+
+def _png_add_text(path: str, metadata: Optional[Dict[str, Any]]) -> None:
+    """Insert ``metadata`` as text chunks right after IHDR, encoded as the 8-bit PNG path does (Pillow's PngInfo).
+    The pixel chunks are copied as they are."""
+    if not metadata or PngImagePlugin is None:
+        return
+    info = PngImagePlugin.PngInfo()
+    for k, v in metadata.items():
+        info.add_text(str(k), v if isinstance(v, str) else json.dumps(v))
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    head = 8 + 4 + 4 + 13 + 4                                    # signature + the IHDR chunk (always first, 13 bytes)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(raw[:head])
+            for chunk in info.chunks:
+                PngImagePlugin.putchunk(fh, chunk[0], chunk[1])
+            fh.write(memoryview(raw)[head:])
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
 def save_image_float32(
     img_hwc: np.ndarray,
     out_path: str,
@@ -303,11 +345,7 @@ def save_image_float32(
             out = oiio.ImageOutput.create(out_path)
             if out is None:
                 raise RuntimeError(f"SaveImageC2C: OpenImageIO could not create {out_path}")
-            try:
-                out.open(out_path, spec)
-                out.write_image(np.ascontiguousarray(data, dtype=np.float32))
-            finally:
-                out.close()
+            _oiio_write(out, out_path, spec, np.ascontiguousarray(data, dtype=np.float32))
             return out_path
         if cv2 is not None:
             bgr = data[:, :, [2, 1, 0, 3]] if data.shape[2] == 4 else data[:, :, ::-1]
@@ -327,16 +365,16 @@ def save_image_float32(
                 spec.attribute("oiio:UnassociatedAlpha", 1)
             out = oiio.ImageOutput.create(out_path)
             if out is not None:
-                try:
-                    out.open(out_path, spec)
-                    out.write_image(np.ascontiguousarray(u16))
-                finally:
-                    out.close()
+                _oiio_write(out, out_path, spec, np.ascontiguousarray(u16))
+                if fmt == "PNG (16-bit)":
+                    _png_add_text(out_path, metadata)            # L9.657: the workflow, as the 8-bit PNG carries it
                 return out_path
         if cv2 is not None:
             bgr = u16[:, :, [2, 1, 0, 3]] if u16.shape[2] == 4 else u16[:, :, ::-1]
             if not cv2.imwrite(out_path, np.ascontiguousarray(bgr)):
                 raise RuntimeError(f"SaveImageC2C: OpenCV failed writing 16-bit {out_path}")
+            if fmt == "PNG (16-bit)":
+                _png_add_text(out_path, metadata)
             return out_path
         raise RuntimeError(f"SaveImageC2C: {fmt} requires OpenImageIO or OpenCV.")
 
@@ -687,8 +725,11 @@ def _resample_1d_f32(x: torch.Tensor, dst_len: int, dim: int, filt: str) -> torc
     left = torch.floor(centers).long() - k_rad  # [dst_len]
     taps = 2 * k_rad + 2
     offsets = torch.arange(taps, device=device, dtype=torch.long)  # [taps]
-    idx = (left.unsqueeze(1) + offsets.unsqueeze(0)).clamp(0, src_len - 1)  # [dst_len, taps]
-    dist = (idx.float() - centers.unsqueeze(1)) / inv_scale  # [dst_len, taps]
+    pos = left.unsqueeze(1) + offsets.unsqueeze(0)  # [dst_len, taps]
+    # L9.657: weight each tap by its own distance and read the edge pixel for taps outside (edge extension). Clamping
+    # before the distance gave every outside tap the edge pixel's weight, smearing the last 4-6 px.
+    dist = (pos.float() - centers.unsqueeze(1)) / inv_scale  # [dst_len, taps]
+    idx = pos.clamp(0, src_len - 1)
     w = _nuke_kernel_weights(dist, filt)
     w_sum = w.sum(dim=1, keepdim=True)
     w = torch.where(w_sum.abs() > 1e-8, w / w_sum.clamp_min(1e-8), torch.zeros_like(w))  # [dst_len, taps]
@@ -757,7 +798,13 @@ def resize_image_batch(
 
     work_img = images.float()
     work_mask = mask
+    m_filt = "impulse" if interpolation in ("impulse", "nearest") else "keys"
+    if work_mask is not None and work_mask.ndim == 2:
+        work_mask = work_mask.unsqueeze(0)
     if mode == "cover":
+        if work_mask is not None and tuple(work_mask.shape[-2:]) != (src_h, src_w):
+            # L9.657: the crop box is in image pixels, so a mask of another size goes to the image's size first
+            work_mask = nuke_resize_bchw(work_mask.float().unsqueeze(1), src_h, src_w, filt=m_filt).squeeze(1)
         target_ar = out_w / float(out_h)
         src_ar = src_w / float(src_h)
         if abs(src_ar - target_ar) > 1e-4:
@@ -786,11 +833,8 @@ def resize_image_batch(
 
     if work_mask is not None:
         m = work_mask.float()
-        if m.ndim == 2:
-            m = m.unsqueeze(0)
         if m.shape[0] == 1 and b > 1:
             m = m.expand(b, -1, -1)
-        m_filt = "impulse" if interpolation in ("impulse", "nearest") else "keys"
         out_mask = nuke_resize_bchw(m.unsqueeze(1), out_h, out_w, filt=m_filt).squeeze(1).clamp(0.0, 1.0).contiguous()
     else:
         out_mask = torch.zeros((b, out_h, out_w), dtype=torch.float32, device=images.device)

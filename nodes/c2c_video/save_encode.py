@@ -1117,6 +1117,32 @@ def _guard_reports() -> bool:
         return False
 
 
+class _OpaqueAlphaView:
+    """An RGB batch read as RGBA with alpha 1: the fourth channel is added to the frames being read, never to the whole
+    batch (L9.657: channels RGBA on RGB frames held a second, larger copy of the clip in RAM)."""
+    opaque_alpha_view = True
+    ndim = 4
+
+    def __init__(self, rgb: torch.Tensor) -> None:
+        self._rgb = rgb
+        self.shape = torch.Size((*rgb.shape[:3], 4))
+        self.dtype, self.device = rgb.dtype, rgb.device
+
+    def __len__(self) -> int:
+        return int(self.shape[0])
+
+    def __getitem__(self, key):
+        if isinstance(key, tuple) and len(key) == 3 and isinstance(key[0], slice) and key[1] is Ellipsis:
+            if key[2] == slice(None, 3):
+                return self._rgb[key]
+            if key[2] == slice(None, 4):
+                return _OpaqueAlphaView(self._rgb[key[0]])
+        if isinstance(key, tuple):
+            raise TypeError(f"_OpaqueAlphaView: unsupported index {key!r}")
+        x = self._rgb[key]
+        return torch.cat([x, torch.ones_like(x[..., :1])], dim=-1)
+
+
 def encode_video(images: torch.Tensor, spec: FormatSpec, *, path_info: tuple[str, str, str, str],
                  **kwargs: Any) -> dict[str, Any]:
     """Encode; on any exception remove the name resolve_output_path reserved (L9.449), then re-raise."""
@@ -1156,7 +1182,8 @@ def _encode_video(
         if not spec.supports_alpha:
             warnings.append("channels RGBA: this format has no alpha channel - written as RGB.")
         elif torch.is_tensor(images):                        # an opaque alpha the file can carry
-            images = torch.cat([images[..., :3], torch.ones_like(images[..., :1])], dim=-1)
+            images = (_OpaqueAlphaView(images) if c == 3 else
+                      torch.cat([images[..., :3], torch.ones_like(images[..., :1])], dim=-1))
             c = 4
     has_alpha = frames_carry_alpha(images, x.channels)      # L9.584: the one rule, shared with the sanity guard
     alpha_out = has_alpha and spec.supports_alpha

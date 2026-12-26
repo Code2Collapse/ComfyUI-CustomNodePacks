@@ -563,7 +563,8 @@ def save_preview_media(images: Optional[torch.Tensor], tag: str, fps: float = 24
     L9.404: alpha=True with RGBA frames writes VP9 yuva420p WebM (one frame: RGBA PNG) and adds "alpha": True; when
     that cannot be written the opaque preview below comes back with "alpha": False and the reason in "alpha_note".
     alpha=False (the default) is exactly the previous behaviour: same file, same fields."""
-    if images is None or not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[0] == 0:
+    lazy = bool(getattr(images, "opaque_alpha_view", False))    # L9.657: save_encode._OpaqueAlphaView, read in chunks
+    if images is None or not (isinstance(images, torch.Tensor) or lazy) or images.ndim != 4 or images.shape[0] == 0:
         return None
     if alpha and int(images.shape[-1]) >= 4:
         res, why = _save_alpha_preview_media(images, tag, fps)
