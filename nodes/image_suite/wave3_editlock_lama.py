@@ -35,6 +35,30 @@ def _feather_mask(mask_bhw: torch.Tensor, feather_px: float) -> torch.Tensor:
     return _gaussian_blur_bchw(m4, float(feather_px)).squeeze(1).clamp(0.0, 1.0)
 
 
+def _mask_to_latent_frames(m_bhw: torch.Tensor, latent_t: int, vae: Any) -> torch.Tensor:
+    """[F,H,W] pixel-frame mask -> [T,H,W]: a latent frame is editable where any pixel frame it covers is (L9.656)."""
+    from ..latent_mask_ops import _temporal_groups
+
+    n = int(m_bhw.shape[0])
+    if n == latent_t:
+        return m_bhw
+    is_h3 = "minimax" in type(getattr(vae, "first_stage_model", None)).__name__.lower()
+    groups = None
+    if not is_h3:
+        # Causal video VAEs (Wan, Hunyuan, LTX): first frame alone, then `s` frames per latent.
+        try:
+            own = vae.temporal_compression_decode()
+        except Exception:
+            own = None
+        for s in (own, 4, 8, 2, 6):
+            if isinstance(s, int) and s > 1 and (n - 1) // s + 1 == latent_t:
+                groups = [(0, 1)] + [(1 + k * s, 1 + (k + 1) * s) for k in range(latent_t - 1)]
+                break
+    if groups is None:
+        groups = _temporal_groups(n, latent_t, "", 1, is_h3=is_h3)
+    return torch.stack([m_bhw[f0:f1].amax(dim=0) for f0, f1 in groups], dim=0)
+
+
 class EditLockC2C:
     """Locks untouched pixels outside the edit mask during model sampling (when VAE is provided)
     and bundles original plate + mask into a C2C_EDIT_LOCK payload for EditLockRestoreC2C.
@@ -87,6 +111,10 @@ class EditLockC2C:
                 ref_lat = ref_lat.detach().cpu()
                 m_cpu = m_soft.detach().cpu()
                 strength = float(lock_strength)
+                # L9.656: a video latent [1,C,T,h,w] carries the clip on T, so its mask frames go there, not on the batch.
+                on_time_axis = ref_lat.ndim == 5 and m_cpu.shape[0] > 1 and ref_lat.shape[0] != m_cpu.shape[0]
+                if on_time_axis:
+                    m_cpu = _mask_to_latent_frames(m_cpu, int(ref_lat.shape[2]), vae)
 
                 def _post_cfg(args):
                     denoised = args.get("denoised")
@@ -100,6 +128,8 @@ class EditLockC2C:
                         else:
                             return denoised
                     ml = F.interpolate(m_cpu.unsqueeze(1).to(device=denoised.device, dtype=denoised.dtype), size=target_spatial, mode="bilinear", align_corners=False)
+                    if on_time_axis and denoised.ndim == 5:
+                        ml = ml.permute(1, 0, 2, 3).unsqueeze(0)  # [T,1,h,w] -> [1,1,T,h,w]
                     while ml.ndim < denoised.ndim:
                         ml = ml.unsqueeze(2)
                     # Outside edit mask (1 - ml) -> blend back toward original latent
@@ -190,6 +220,18 @@ class EditLockRestoreC2C:
 
 
 _LAMA_CACHE: Dict[str, Any] = {}
+
+
+def _release_lama() -> None:
+    _LAMA_CACHE.clear()
+
+
+try:  # L9.656: give the VRAM back when ComfyUI loads another model
+    from .._c2c_memguard import register as _c2c_mem_register
+    _c2c_mem_register("cnp.lama_inpaint", _release_lama, lambda: bool(_LAMA_CACHE))
+except Exception:
+    pass
+
 _BIG_LAMA_URL = "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt"
 
 
@@ -322,6 +364,9 @@ class LaMaInpaintC2C:
 
             # Crop to padded bounding box of mask if plate > tile_size (fast 2K/4K handling)
             ys, xs = np.where(m_np >= 0.5)
+            if ys.size == 0:  # L9.656: only pixels >= 0.5 are ever filled, so a fainter mask changes nothing
+                out_frames.append(img_np)
+                continue
             y0, y1 = int(ys.min()), int(ys.max()) + 1
             x0, x1 = int(xs.min()), int(xs.max()) + 1
             pad = max(64, int(tile_size // 4))
