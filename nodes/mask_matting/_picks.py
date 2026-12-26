@@ -611,6 +611,18 @@ def _keep_marks(m: Marks) -> bool:
                 or any(s.mode in ("find", "paint") for s in m.strokes))
 
 
+def _keyframe_test(p: Picks):
+    """L9.659: the test a KEYFRAME must pass to re-prompt the tracker: a keep point, a positive box or a find stroke.
+    Paint there is a touch-up of that frame only; on the pick frame it still starts an object (_keep_marks). When the
+    whole selection has nothing else to start from (brushed on keyframes only), paint counts on keyframes too."""
+    def strong(m: Marks) -> bool:
+        return _keep_marks(Marks(points=m.points, boxes=m.boxes, strokes=[s for s in m.strokes if s.mode == "find"]))
+
+    started = any(o.polarity == "pos" and (_keep_marks(_marks_on(o, p.frame, p.frame))
+                                           or any(strong(m) for m in o.keyframes.values())) for o in p.objects)
+    return strong if started else _keep_marks
+
+
 def keyframes_in(p: Picks, start: int = 0, stop: Optional[int] = None) -> List[int]:
     """The keyframes other than the pick frame inside [start, stop), sorted (any mark at all)."""
     if p.version != 2:
@@ -626,8 +638,9 @@ def reprompt_frames(p: Picks, start: int = 0, stop: Optional[int] = None) -> Lis
     if p.version != 2:
         return []
     out = []
+    says_where = _keyframe_test(p)
     for f in keyframes_in(p, start, stop):
-        if any(o.polarity == "pos" and _keep_marks(o.keyframes.get(f) or Marks()) for o in p.objects):
+        if any(o.polarity == "pos" and says_where(o.keyframes.get(f) or Marks()) for o in p.objects):
             out.append(f)
     return out
 
@@ -638,11 +651,12 @@ def object_frames(p: Picks, start: int = 0, stop: Optional[int] = None) -> Dict[
     out: Dict[int, List[int]] = {}
     if p.version != 2:
         return out
+    says_where = _keyframe_test(p)
     for o in p.objects:
         if o.polarity != "pos":
             continue
         fs = [f for f in sorted({p.frame, *o.keyframes}) if (f == p.frame or (f >= start and (stop is None or
-              f < stop))) and _keep_marks(_marks_on(o, f, p.frame))]
+              f < stop))) and (_keep_marks if f == p.frame else says_where)(_marks_on(o, f, p.frame))]
         if fs:
             out[o.id] = fs
     return out

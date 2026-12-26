@@ -36,7 +36,7 @@ from ._is_changed_util import hash_args_and_kwargs, hash_kwargs
 from . import smart_crop as _sc
 from .smart_crop import SmartImageCropMEC, SmartImageStitcherMEC, plan_crop
 from . import _inpaint_pro_extras as _px
-from ._value_range import SDR_RANGE, union_range, value_range
+from ._value_range import SDR_RANGE, clamp_rgb as _clamp_rgb, union_range, value_range
 from ._interrupt_check import check as _ic_check   # L9.111: Stop reaches the per-frame loops
 
 
@@ -89,14 +89,6 @@ def _stream_rows(fn, device, mask, max_pixels: int = 1 << 26):
 def _streams_to(device: torch.device) -> bool:
     """True when ``device`` is an accelerator: frames are sent to it one at a time (L9.655)."""
     return torch.device(device).type != "cpu"
-
-
-def _clamp_rgb(img: torch.Tensor, rng) -> torch.Tensor:
-    """L9.655: clamp a blend to ``rng`` (exactly 0..1 for an SDR plate). The alpha of an RGBA frame stays 0..1."""
-    lo, hi = float(rng[0]), float(rng[1])
-    if (lo, hi) == SDR_RANGE or img.shape[-1] != 4:
-        return img.clamp(lo, hi)
-    return torch.cat([img[..., :3].clamp(lo, hi), img[..., 3:].clamp(0.0, 1.0)], dim=-1)
 
 
 def _stitcher_range(stitcher: dict):
@@ -743,43 +735,54 @@ _CV2_INTERP = {
 
 
 def _resize_image_alg(image: torch.Tensor, target_h: int, target_w: int, alg: str) -> torch.Tensor:
-    """Resize (B,H,W,C) image in pure 32-bit float using Nuke-methodology resampling (zero 8-bit truncation, HDR >1.0 safe)."""
+    """Resize (B,H,W,C) image with the requested algorithm. Distinct paths per name, all in float: nearest / bilinear /
+    bicubic / area are torch's filters, lanczos / box / hamming are cv2's on float32 (86489e0 removed their 8-bit round
+    trip; its change of every kernel is undone, L9.659). Nothing is clamped, so an HDR image keeps its range."""
     if image.shape[1] == target_h and image.shape[2] == target_w:
         return image
-    from .image_suite._common import nuke_resize_bchw
-    filt_map = {
-        "nearest": "impulse",
-        "bilinear": "bilinear",
-        "bicubic": "keys",
-        "lanczos": "lanczos4",
-        "box": "box",
-        "hamming": "mitchell",
-        "area": "box",
-    }
-    filt = filt_map.get(str(alg or "lanczos").lower(), "lanczos4")
-    img_bchw = image.permute(0, 3, 1, 2).contiguous().float()
-    out = nuke_resize_bchw(img_bchw, target_h, target_w, filt=filt)
-    return out.permute(0, 2, 3, 1).to(dtype=image.dtype).contiguous()
+    if alg in _TORCH_INTERP:
+        mode = _TORCH_INTERP[alg]
+        img_bchw = image.permute(0, 3, 1, 2).contiguous()
+        if mode in ("nearest", "area"):
+            out = F.interpolate(img_bchw, size=(target_h, target_w), mode=mode)
+        else:
+            out = F.interpolate(img_bchw, size=(target_h, target_w), mode=mode, align_corners=False)
+        return out.permute(0, 2, 3, 1).contiguous()
+    # lanczos / box / hamming -> cv2 if available, else bicubic torch fallback
+    if HAS_CV2 and alg in _CV2_INTERP:
+        out = []
+        for b in range(image.shape[0]):
+            arr = image[b].detach().float().cpu().contiguous().numpy()
+            res = cv2.resize(arr, (target_w, target_h), interpolation=_CV2_INTERP[alg])
+            out.append(torch.from_numpy(res.reshape(target_h, target_w, -1)).to(image.device, image.dtype))
+        return torch.stack(out, dim=0)
+    img_bchw = image.permute(0, 3, 1, 2).contiguous()
+    out = F.interpolate(img_bchw, size=(target_h, target_w), mode="bicubic", align_corners=False)
+    return out.permute(0, 2, 3, 1).contiguous()
 
 
 def _resize_mask_alg(mask: torch.Tensor, target_h: int, target_w: int, alg: str) -> torch.Tensor:
-    """Resize (B,H,W) mask in pure 32-bit float using Nuke-methodology resampling (zero 8-bit truncation)."""
+    """Resize (B,H,W) mask with the requested algorithm (the filters of _resize_image_alg), clamped to 0..1."""
     if mask.shape[1] == target_h and mask.shape[2] == target_w:
         return mask
-    from .image_suite._common import nuke_resize_bchw
-    filt_map = {
-        "nearest": "impulse",
-        "bilinear": "bilinear",
-        "bicubic": "keys",
-        "lanczos": "lanczos4",
-        "box": "box",
-        "hamming": "mitchell",
-        "area": "box",
-    }
-    filt = filt_map.get(str(alg or "lanczos").lower(), "keys")
-    m4 = mask.unsqueeze(1).float()
-    out = nuke_resize_bchw(m4, target_h, target_w, filt=filt)
-    return out.squeeze(1).clamp(0.0, 1.0).to(dtype=mask.dtype).contiguous()
+    if alg in _TORCH_INTERP:
+        mode = _TORCH_INTERP[alg]
+        m4 = mask.unsqueeze(1)
+        if mode in ("nearest", "area"):
+            out = F.interpolate(m4, size=(target_h, target_w), mode=mode)
+        else:
+            out = F.interpolate(m4, size=(target_h, target_w), mode=mode, align_corners=False)
+        return out.squeeze(1).clamp(0.0, 1.0)
+    if HAS_CV2 and alg in _CV2_INTERP:
+        out = []
+        for b in range(mask.shape[0]):
+            arr = mask[b].detach().float().cpu().contiguous().numpy()
+            res = cv2.resize(arr, (target_w, target_h), interpolation=_CV2_INTERP[alg])
+            out.append(torch.from_numpy(res).to(mask.device, mask.dtype))
+        return torch.stack(out, dim=0).clamp(0.0, 1.0)
+    m4 = mask.unsqueeze(1)
+    out = F.interpolate(m4, size=(target_h, target_w), mode="bicubic", align_corners=False)
+    return out.squeeze(1).clamp(0.0, 1.0)
 
 
 def _pad_to_multiple(x: int, m: int) -> int:

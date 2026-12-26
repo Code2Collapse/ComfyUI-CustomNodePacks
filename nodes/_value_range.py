@@ -48,3 +48,11 @@ def union_range(base: Tuple[float, float], *images) -> Tuple[float, float]:
         a, b = value_range(im)
         lo, hi = min(lo, a), max(hi, b)
     return lo, hi
+
+
+def clamp_rgb(img: torch.Tensor, rng: Tuple[float, float]) -> torch.Tensor:
+    """Clamp a channels-last image to ``rng`` (exactly 0..1 for an SDR plate). The alpha of an RGBA image stays 0..1."""
+    lo, hi = float(rng[0]), float(rng[1])
+    if (lo, hi) == SDR_RANGE or img.shape[-1] != 4:
+        return img.clamp(lo, hi)
+    return torch.cat([img[..., :3].clamp(lo, hi), img[..., 3:].clamp(0.0, 1.0)], dim=-1)
