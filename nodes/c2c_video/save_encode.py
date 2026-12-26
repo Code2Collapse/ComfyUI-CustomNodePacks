@@ -730,6 +730,8 @@ def _encode_av_stream(
                 chunk_pcm = pcm[:, si:si + sr // 10 or 4800]
                 if chunk_pcm.shape[1] == 0:
                     continue
+                # L9.657: a transposed waveform (soundfile's .T) keeps strided rows, which PyAV refuses.
+                chunk_pcm = np.ascontiguousarray(chunk_pcm)
                 frame = av.AudioFrame.from_ndarray(chunk_pcm, format="fltp", layout=layout)
                 frame.sample_rate = sr
                 frame.pts = si
