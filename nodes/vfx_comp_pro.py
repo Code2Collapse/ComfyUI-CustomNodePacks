@@ -167,8 +167,11 @@ class VFXMergeProC2C:
             if operation == "over":
                 res = A_premult + B * (1.0 - aA)
             elif operation == "under":
-                res = B + A_premult * 0.0  # B over A when B opaque
-                res = B * 1.0 + A_premult * (1.0 - aA)
+                # Nuke: A(1-b) + B, b = the BACKGROUND's alpha (L9.657: it used A's). A background without an alpha
+                # channel is opaque, so A stays hidden behind it.
+                aB = (_match_batch(background_B[..., 3:4], b)[s:e].detach().to(dev, dtype=torch.float32).clamp(0.0, 1.0)
+                      if int(background_B.shape[-1]) >= 4 else torch.ones_like(aA))
+                res = B + A_premult * (1.0 - aB)
             elif operation == "plus":
                 res = B + A_premult
             elif operation == "minus":
@@ -176,7 +179,10 @@ class VFXMergeProC2C:
             elif operation == "multiply":
                 res = B * (1.0 - aA) + (A_straight * B) * aA
             elif operation == "screen":
+                # Nuke: A + B - AB where both are in 0..1, else the larger (L9.657: HDR was clipped to 1)
                 scr = 1.0 - (1.0 - A_straight.clamp(0.0, 1.0)) * (1.0 - B.clamp(0.0, 1.0))
+                unit = (A_straight >= 0.0) & (A_straight <= 1.0) & (B >= 0.0) & (B <= 1.0)
+                scr = torch.where(unit, scr, torch.maximum(A_straight, B))
                 res = B * (1.0 - aA) + scr * aA
             elif operation == "divide":
                 res = B * (1.0 - aA) + (B / A_straight.clamp(min=1e-5)) * aA
@@ -513,6 +519,42 @@ def _make_bokeh_kernel(radius: float, squeeze: float, dev: torch.device) -> torc
     return kern
 
 
+_FFT_MIN_TAPS = 1600   # kernels from about 41 x 41; below, the spatial convolution is as fast (and stays untouched)
+
+
+def _fast_len(n: int) -> int:
+    """The next length whose only prime factors are 2, 3 and 5."""
+    while True:
+        m = n
+        for p in (2, 3, 5):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 1
+
+
+def _bokeh_conv(x: torch.Tensor, kern: torch.Tensor) -> torch.Tensor:
+    """Depthwise 'valid' convolution of ``[N,C,H,W]`` with one kernel. L9.657: a large kernel on the CPU goes through a
+    float64 FFT, one plane at a time (measured, r=48: 2.3 s -> 0.15 s per 4K frame; nearer to the exact sum than the
+    float32 taps). The GPU, small kernels and non-finite frames (an FFT would spread NaN) keep the spatial path."""
+    n, c, h, w = x.shape
+    kh, kw = kern.shape
+    if x.device.type != "cpu" or kh * kw < _FFT_MIN_TAPS or not bool(torch.isfinite(x).all()):
+        return F.conv2d(x, kern.view(1, 1, kh, kw).expand(c, 1, kh, kw), groups=c)
+    size = (_fast_len(h), _fast_len(w))                        # >= the input: the 'valid' part never wraps
+    kf = torch.fft.rfft2(kern.flip(0, 1).to(torch.float64), s=size)
+    out = torch.empty((n, c, h - kh + 1, w - kw + 1), dtype=x.dtype)
+    lo, hi = x.amin(), x.amax()
+    for i in range(n):
+        _ic_check()
+        for j in range(c):
+            y = torch.fft.irfft2(torch.fft.rfft2(x[i, j].to(torch.float64), s=size) * kf, s=size)
+            out[i, j] = y[kh - 1:h, kw - 1:w]
+    # the kernel is a weighted average, so results stay inside the input's range (no -1e-16 on black)
+    return out.clamp_(lo, hi)
+
+
 class OpticalDefocusProC2C:
     CATEGORY = "C2C/VFX"
     FUNCTION = "execute"
@@ -560,7 +602,6 @@ class OpticalDefocusProC2C:
         kern = _make_bokeh_kernel(float(blur_radius), float(anamorphic_squeeze), dev)
         kh, kw = int(kern.shape[0]), int(kern.shape[1])
         py, px = kh // 2, kw // 2
-        k3 = kern.view(1, 1, kh, kw).expand(3, 1, kh, kw)
 
         out_chunks: List[torch.Tensor] = []
         for s in range(0, b, 8):
@@ -573,11 +614,11 @@ class OpticalDefocusProC2C:
                 lum = (0.2126 * src[..., 0] + 0.7152 * src[..., 1] + 0.0722 * src[..., 2]).unsqueeze(-1)
                 boost = 1.0 + float(specular_bloom) * (lum - 0.85).clamp(min=0.0) * 4.0
                 weighted = src * boost
-                num = F.conv2d(F.pad(weighted.movedim(-1, 1), (px, px, py, py), mode="replicate"), k3, groups=3)
-                den = F.conv2d(F.pad(boost.movedim(-1, 1), (px, px, py, py), mode="replicate"), kern.view(1, 1, kh, kw))
+                num = _bokeh_conv(F.pad(weighted.movedim(-1, 1), (px, px, py, py), mode="replicate"), kern)
+                den = _bokeh_conv(F.pad(boost.movedim(-1, 1), (px, px, py, py), mode="replicate"), kern)
                 blurred = (num / den.clamp(min=1e-5)).movedim(1, -1)
             else:
-                blurred = F.conv2d(F.pad(src.movedim(-1, 1), (px, px, py, py), mode="replicate"), k3, groups=3).movedim(1, -1)
+                blurred = _bokeh_conv(F.pad(src.movedim(-1, 1), (px, px, py, py), mode="replicate"), kern).movedim(1, -1)
 
             wt = torch.ones((bs, h, w, 1), device=dev, dtype=torch.float32)
             if depth_map is not None:

@@ -120,6 +120,19 @@ def _erode_mask_bhw(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
     return 1.0 - _dilate_mask_bhw(1.0 - m_bhw, r)
 
 
+def _pad_reflect(x: torch.Tensor, pad: Tuple[int, int, int, int]) -> torch.Tensor:
+    """``F.pad(mode="reflect")``; a side as long as the pad or shorter (where F.pad raises) keeps reflecting back and
+    forth, as ``numpy.pad`` does (L9.657)."""
+    h, w = int(x.shape[-2]), int(x.shape[-1])
+    if max(pad[0], pad[1]) < w and max(pad[2], pad[3]) < h:
+        return F.pad(x, pad, mode="reflect")
+    for dim, n, a, b in ((-1, w, pad[0], pad[1]), (-2, h, pad[2], pad[3])):
+        if a or b:
+            i = torch.arange(-a, n + b, device=x.device).remainder(max(1, 2 * (n - 1)))
+            x = x.index_select(dim, torch.where(i >= n, 2 * (n - 1) - i, i))
+    return x
+
+
 def _gaussian_blur_rgb(x_nchw: torch.Tensor, sigma: float) -> torch.Tensor:
     s = float(sigma)
     if s <= 0.15:
@@ -132,7 +145,7 @@ def _gaussian_blur_rgb(x_nchw: torch.Tensor, sigma: float) -> torch.Tensor:
     c = int(x_nchw.shape[1])
     kx = kern.view(1, 1, 1, ks).expand(c, 1, 1, ks)
     ky = kern.view(1, 1, ks, 1).expand(c, 1, ks, 1)
-    y = F.pad(x_nchw, (half, half, half, half), mode="reflect")
+    y = _pad_reflect(x_nchw, (half, half, half, half))
     y = F.conv2d(y, kx, groups=c)
     y = F.conv2d(y, ky, groups=c)
     return y

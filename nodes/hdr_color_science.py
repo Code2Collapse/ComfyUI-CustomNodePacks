@@ -339,7 +339,9 @@ class C2CVAEQualityDecode:
 # ── Color space helpers (VAE decode ACES path) ─────────────────────────
 
 def _aces_fit(x: torch.Tensor) -> torch.Tensor:
-    """Narkowicz's fit of the ACES filmic curve, scene-linear in, display-linear 0..1 out."""
+    """Narkowicz's fit of the ACES filmic curve, scene-linear in, display-linear 0..1 out. Negative light
+    is black (L9.657: the rational fit rises again below -0.012 and turned it toward white)."""
+    x = x.clamp(min=0.0)
     a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14
     return ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
 

@@ -58,6 +58,8 @@ def _prep_mask(mask: Optional[torch.Tensor], b: int, h: int, w: int, device: tor
         m = m.expand(b, -1, -1)
     elif m.shape[0] < b:
         m = torch.cat([m, m[-1:].expand(b - m.shape[0], -1, -1)], dim=0)
+    elif b > 1:
+        m = m[:b]                          # L9.657: extra masks crashed. (b == 1 still broadcasts over many masks.)
     if m.shape[1:] != (h, w):
         m = F.interpolate(m.unsqueeze(1), size=(h, w), mode="bilinear", align_corners=False).squeeze(1)
     return m.clamp(0.0, 1.0)
@@ -68,6 +70,19 @@ def _to_luma_f32(hwc: np.ndarray) -> np.ndarray:
     rgb = np.maximum(hwc[:, :, :3].astype(np.float32, copy=False), 0.0)
     luma = 0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]
     return np.log1p(luma).astype(np.float32, copy=False)
+
+
+def _pad_reflect(x: torch.Tensor, pad: Tuple[int, int, int, int]) -> torch.Tensor:
+    """``F.pad(mode="reflect")``; a side as long as the pad or shorter (where F.pad raises) keeps reflecting back and
+    forth, as ``numpy.pad`` does (L9.657)."""
+    h, w = int(x.shape[-2]), int(x.shape[-1])
+    if max(pad[0], pad[1]) < w and max(pad[2], pad[3]) < h:
+        return F.pad(x, pad, mode="reflect")
+    for dim, n, a, b in ((-1, w, pad[0], pad[1]), (-2, h, pad[2], pad[3])):
+        if a or b:
+            i = torch.arange(-a, n + b, device=x.device).remainder(max(1, 2 * (n - 1)))
+            x = x.index_select(dim, torch.where(i >= n, 2 * (n - 1) - i, i))
+    return x
 
 
 def _gaussian_blur_bchw(x: torch.Tensor, radius: float) -> torch.Tensor:
@@ -81,8 +96,8 @@ def _gaussian_blur_bchw(x: torch.Tensor, radius: float) -> torch.Tensor:
     pad = k // 2
     kx = g1d.view(1, 1, 1, k).expand(c, 1, 1, k)
     ky = g1d.view(1, 1, k, 1).expand(c, 1, k, 1)
-    out = F.conv2d(F.pad(x, (pad, pad, 0, 0), mode="reflect"), kx, groups=c)
-    out = F.conv2d(F.pad(out, (0, 0, pad, pad), mode="reflect"), ky, groups=c)
+    out = F.conv2d(_pad_reflect(x, (pad, pad, 0, 0)), kx, groups=c)
+    out = F.conv2d(_pad_reflect(out, (0, 0, pad, pad)), ky, groups=c)
     return out
 
 
@@ -1179,9 +1194,23 @@ class KeepDetailC2C:
         if mode not in _KD_MODES:
             raise ValueError(f"Keep Detail mode must be one of {list(_KD_MODES)}, not '{mode}'.")
         if mode in _KD_LEGACY_MODES and not edge_safe:
-            # Round 3 (L9.627 verifier): the old modes run the old single pass, exactly (no chunking). Round 2 chunked
-            # long CPU batches; with linear_light the multithreaded pow then differed by up to 1e-6 from the whole
-            # batch. Cost: no Stop check inside a legacy call (as before L9.627).
+            # L9.657: a long clip runs a few frames at a time (a 4K batch needed ~10x its own size in RAM). Measured
+            # bit-identical to the whole batch in all three modes - except with linear_light, whose multithreaded pow
+            # depends on the tensor's size (up to 2e-6; L9.627 round 3), so that one keeps the whole batch here and
+            # _keep_detail_legacy chunks only its blurs.
+            n = max(edited.shape[0], source.shape[0])
+            _, h, w, c = edited.shape
+            step = _chunk_frames(h, w)
+            if n > step and not linear_light and min(edited.shape[0], source.shape[0]) > 0:
+                dev = edited.device
+                out = torch.empty((n, h, w, c), dtype=torch.float32, device=dev)
+                for s in range(0, n, step):
+                    check_interrupt()
+                    e = min(n, s + step)
+                    out[s:e] = self._keep_detail_legacy(_take(edited, s, e, dev), _take(source, s, e, dev), mode, radius,
+                                                        strength, detail_threshold, False, clamp,
+                                                        _mask_chunk(mask, s, e, h, w, dev))[0]
+                return (out,)
             return self._keep_detail_legacy(edited, source, mode, radius, strength, detail_threshold, linear_light,
                                             clamp, mask)
         return self._keep_detail_v2(edited, source, mode, radius, strength, detail_threshold, linear_light, clamp,
@@ -1263,30 +1292,17 @@ class KeepDetailC2C:
         else:
             ed_work, src_work = ed_x, src_x
 
-        src_low = blur(src_work, radius)
-        ed_low = blur(ed_work, radius)
-        src_hi = src_work - src_low
-        ed_hi = ed_work - ed_low
-
-        if mode == "wavelet_2band":
-            src_mid = blur(src_low, radius * 2.0)
-            ed_mid = blur(ed_low, radius * 2.0)
-            delta = (src_hi - ed_hi) + 0.5 * ((src_low - src_mid) - (ed_low - ed_mid))
-        elif mode == "luma_highpass" and c >= 3:
-            w_rgb = torch.tensor([0.2126, 0.7152, 0.0722], device=ed_x.device, dtype=torch.float32).view(1, 3, 1, 1)
-            src_l = (src_hi[:, :3] * w_rgb).sum(dim=1, keepdim=True)
-            ed_l = (ed_hi[:, :3] * w_rgb).sum(dim=1, keepdim=True)
-            delta = (src_l - ed_l).expand_as(ed_work[:, :3])
-            if c > 3:
-                delta = torch.cat([delta, torch.zeros_like(ed_work[:, 3:])], dim=1)
-        else:
-            delta = src_hi - ed_hi
-
-        if detail_threshold > 0.0:
-            mag = delta.abs()
-            delta = torch.sign(delta) * (mag - detail_threshold).clamp_min(0.0)
-
-        out_work = ed_work + float(strength) * delta
+        step = _chunk_frames(h, w) if linear_light else b
+        if b <= step:
+            out_work = ed_work + float(strength) * self._legacy_delta(ed_work, src_work, mode, radius,
+                                                                      detail_threshold, blur)
+        else:                              # L9.657: blurs a few frames at a time; the pows below / above stay whole
+            out_work = torch.empty_like(ed_work)
+            for s in range(0, b, step):
+                check_interrupt()
+                part = ed_work[s:s + step]
+                out_work[s:s + step] = part + float(strength) * self._legacy_delta(part, src_work[s:s + step], mode,
+                                                                                   radius, detail_threshold, blur)
         if linear_light:
             out_x = torch.sign(out_work) * (out_work.abs().clamp_min(1e-7) ** (1.0 / 2.2))
         else:
@@ -1301,6 +1317,33 @@ class KeepDetailC2C:
         if clamp:
             out = out.clamp(0.0, 1.0)
         return (out,)
+
+    @staticmethod
+    def _legacy_delta(ed_work, src_work, mode, radius, detail_threshold, blur):
+        c = ed_work.shape[1]
+        src_low = blur(src_work, radius)
+        ed_low = blur(ed_work, radius)
+        src_hi = src_work - src_low
+        ed_hi = ed_work - ed_low
+
+        if mode == "wavelet_2band":
+            src_mid = blur(src_low, radius * 2.0)
+            ed_mid = blur(ed_low, radius * 2.0)
+            delta = (src_hi - ed_hi) + 0.5 * ((src_low - src_mid) - (ed_low - ed_mid))
+        elif mode == "luma_highpass" and c >= 3:
+            w_rgb = torch.tensor([0.2126, 0.7152, 0.0722], device=ed_work.device, dtype=torch.float32).view(1, 3, 1, 1)
+            src_l = (src_hi[:, :3] * w_rgb).sum(dim=1, keepdim=True)
+            ed_l = (ed_hi[:, :3] * w_rgb).sum(dim=1, keepdim=True)
+            delta = (src_l - ed_l).expand_as(ed_work[:, :3])
+            if c > 3:
+                delta = torch.cat([delta, torch.zeros_like(ed_work[:, 3:])], dim=1)
+        else:
+            delta = src_hi - ed_hi
+
+        if detail_threshold > 0.0:
+            mag = delta.abs()
+            delta = torch.sign(delta) * (mag - detail_threshold).clamp_min(0.0)
+        return delta
 
 
 def _out_of_unit(*frames: np.ndarray) -> bool:
