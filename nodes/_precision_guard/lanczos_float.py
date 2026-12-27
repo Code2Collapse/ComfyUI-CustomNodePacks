@@ -367,7 +367,8 @@ def lanczos_float(samples: torch.Tensor, width: int, height: int) -> Optional[to
 
     L9.654: a batch whose working memory does not fit (a long 4K clip) is resized in chunks of images instead of failing
     into core's 8-bit lanczos. A batch that fits takes the whole-batch path, unchanged: MKL splits a batched matmul over
-    the threads by batch size, so chunks differ from it by float rounding (measured <= 6.1e-6 RGBA, <= 3.6e-7 RGB /
+    the threads by batch size, so chunks differ from it by float rounding (measured 6.1e-6 RGBA, at worst 7.2e-6 over 60
+    random sizes; <= 3.6e-7 RGB /
     mask) and are used only where the alternative is 8 bits."""
     B = int(samples.shape[0]) if isinstance(samples, torch.Tensor) and samples.ndim in (3, 4) else 0
     if B < 2 or not samples.is_floating_point() or type(width) is not int or type(height) is not int \
