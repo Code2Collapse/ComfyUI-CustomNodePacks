@@ -286,6 +286,33 @@ def _detect_grid_from_vae_model(vae: Any, model: Any) -> Tuple[Optional[int], Op
     return spatial, temporal, pattern
 
 
+def _vae_time_grid(vae: Any) -> Tuple[Optional[int], Optional[Tuple[int, ...]]]:
+    """(frames per latent, pattern) of a wired VAE (L9.660). Core has only temporal_compression_decode()."""
+    if vae is None or getattr(vae, "not_video", False):
+        return None, None
+    if getattr(getattr(vae, "first_stage_model", None), "is_h3", False):  # core's tiny H3 VAE (TAEHV)
+        return None, H3_FRAME_PER_TOKEN
+    try:
+        s = vae.temporal_compression_decode()
+    except Exception:
+        return None, None
+    return (s if isinstance(s, int) and s > 1 else None), None
+
+
+def _h3_spans(B: int, T: int) -> List[Tuple[int, int]]:
+    """Pixel frames [start, end) behind each of T H3 latents; past the end of the mask its last frame repeats."""
+    spans, acc = [], 0
+    for k in range(T):
+        spans.append((min(acc, B - 1), min(acc + H3_FRAME_PER_TOKEN[k % 5], B)))
+        acc += H3_FRAME_PER_TOKEN[k % 5]
+    return spans
+
+
+def _h3_grid_t(B: int) -> int:
+    """Latent frames of core's empty H3 latent for a length of B: rounded UP to the next 17k+5 frames (L9.660)."""
+    return max(0, -((5 - B) // 17)) * 5 + 2
+
+
 def _h3_latent_t(B: int) -> int:
     """Latent frames core's H3 VAE encodes B pixel frames to: 5 per (padded) 17-frame clip, last 3 dropped."""
     return 1 if B <= 1 else -(-B // 17) * 5 - 3
@@ -308,14 +335,11 @@ def _temporal_groups(B: int, target_t: Optional[int], preset: str, custom_t: int
                 groups.append((acc, acc + ln))
                 acc += ln
             return groups
-        if is_h3 and target_t == _h3_latent_t(B):
+        if is_h3 and target_t in (_h3_latent_t(B), _h3_grid_t(B)):
             # L9.656: off-grid length. Latents still cover 1,4,4,4,4 frames from frame 0; the clip is padded with its
             # last frame, and the frames after the last span were dropped by the VAE (they have no latent).
-            groups, acc = [], 0
-            for ln in h3_lens:
-                groups.append((min(acc, B - 1), min(acc + ln, B)))
-                acc += ln
-            return groups
+            # L9.660: an empty latent is longer than the clip instead; its extra latents repeat the last mask frame.
+            return _h3_spans(B, target_t)
         if target_t > 1 and (B - 1) % (target_t - 1) == 0:
             st = (B - 1) // (target_t - 1)
             groups = [(0, 1)]
@@ -746,6 +770,8 @@ class LatentMaskOpsC2C:
         # 4. Latent Grid Resolution (auto from LATENT -> VAE+MODEL -> Preset -> Custom)
         vid_lat, aud_lat, is_av = _unpack_latent(latent)
         vae_sp, vae_t, vae_pat = _detect_grid_from_vae_model(vae, model)
+        if model_preset.startswith("auto") and vae_t is None and vae_pat is None:  # an explicit preset wins
+            vae_t, vae_pat = _vae_time_grid(vae)
         is_h3 = vae_pat is not None or "MiniMax H3" in model_preset or (
             model_preset.startswith("auto") and vid_lat is not None and vid_lat.ndim == 5 and int(vid_lat.shape[1]) == 24)
         h3_grid = bool(h3_token_grid) and is_h3

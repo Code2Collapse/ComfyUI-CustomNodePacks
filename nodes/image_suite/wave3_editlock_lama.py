@@ -12,6 +12,7 @@ Nodes:
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,16 +36,22 @@ def _feather_mask(mask_bhw: torch.Tensor, feather_px: float) -> torch.Tensor:
     return _gaussian_blur_bchw(m4, float(feather_px)).squeeze(1).clamp(0.0, 1.0)
 
 
+def _is_h3_vae(vae: Any) -> bool:
+    fsm = getattr(vae, "first_stage_model", None)
+    return "minimax" in type(fsm).__name__.lower() or bool(getattr(fsm, "is_h3", False))
+
+
 def _mask_to_latent_frames(m_bhw: torch.Tensor, latent_t: int, vae: Any) -> torch.Tensor:
     """[F,H,W] pixel-frame mask -> [T,H,W]: a latent frame is editable where any pixel frame it covers is (L9.656)."""
-    from ..latent_mask_ops import _temporal_groups
+    from ..latent_mask_ops import _h3_spans, _temporal_groups
 
     n = int(m_bhw.shape[0])
-    if n == latent_t:
-        return m_bhw
-    is_h3 = "minimax" in type(getattr(vae, "first_stage_model", None)).__name__.lower()
     groups = None
-    if not is_h3:
+    if _is_h3_vae(vae):
+        groups = _h3_spans(n, latent_t)
+    elif n == latent_t:
+        return m_bhw
+    else:
         # Causal video VAEs (Wan, Hunyuan, LTX): first frame alone, then `s` frames per latent.
         try:
             own = vae.temporal_compression_decode()
@@ -55,7 +62,7 @@ def _mask_to_latent_frames(m_bhw: torch.Tensor, latent_t: int, vae: Any) -> torc
                 groups = [(0, 1)] + [(1 + k * s, 1 + (k + 1) * s) for k in range(latent_t - 1)]
                 break
     if groups is None:
-        groups = _temporal_groups(n, latent_t, "", 1, is_h3=is_h3)
+        groups = _temporal_groups(n, latent_t, "", 1)
     return torch.stack([m_bhw[f0:f1].amax(dim=0) for f0, f1 in groups], dim=0)
 
 
@@ -102,10 +109,17 @@ class EditLockC2C:
         m_soft = _feather_mask(m, feather_px)
 
         patched_model = model
-        if vae is not None and hasattr(model, "clone") and hasattr(model, "set_model_post_cfg_function") and lock_strength > 0.0:
+        # L9.660: core's name is set_model_sampler_post_cfg_function; the other one never existed there, so no lock ran.
+        setter = next((n for n in ("set_model_sampler_post_cfg_function", "set_model_post_cfg_function") if hasattr(model, n)), None)
+        if vae is not None and hasattr(model, "clone") and setter is not None and lock_strength > 0.0:
             try:
                 patched_model = model.clone()
-                ref_lat = vae.encode(images[:, :, :, :3])
+                plate = images[:, :, :, :3]
+                is_h3 = _is_h3_vae(vae)
+                if is_h3 and b > 1 and not getattr(vae, "not_video", False) and (5 - b) % 17:
+                    # core's empty H3 latent rounds up to 17k+5 frames: hold the last frame so all its latents have a reference
+                    plate = torch.cat([plate, plate[-1:].expand((5 - b) % 17, -1, -1, -1)], dim=0)
+                ref_lat = vae.encode(plate)
                 if isinstance(ref_lat, dict) and "samples" in ref_lat:
                     ref_lat = ref_lat["samples"]
                 ref_lat = ref_lat.detach().cpu()
@@ -116,28 +130,59 @@ class EditLockC2C:
                 if on_time_axis:
                     m_cpu = _mask_to_latent_frames(m_cpu, int(ref_lat.shape[2]), vae)
 
-                def _post_cfg(args):
-                    denoised = args.get("denoised")
-                    if denoised is None or denoised.ndim < 4:
+                warned = []
+
+                def _no_lock(denoised):
+                    if not warned:
+                        warned.append(True)
+                        logging.warning("[EditLockC2C] plate latent %s does not fit the sampled latent %s: the per-step lock is "
+                                        "off for this run (Edit Lock Restore still works).", tuple(ref_lat.shape), tuple(denoised.shape))
+                    return denoised
+
+                def _lock_latent(denoised, inner):
+                    if denoised.ndim < 4:
                         return denoised
                     target_spatial = denoised.shape[-2:]
                     rl = ref_lat.to(device=denoised.device, dtype=denoised.dtype)
-                    if rl.shape != denoised.shape:
-                        if rl.ndim == denoised.ndim and rl.shape[1] == denoised.shape[1]:
-                            rl = F.interpolate(rl, size=target_spatial, mode="bilinear", align_corners=False) if rl.ndim == 4 else rl
-                        else:
-                            return denoised
+                    fmt = getattr(inner, "latent_format", None)
+                    if fmt is not None:  # L9.660: the sampler works in the model's scaled space, the VAE does not
+                        try:
+                            rl = fmt.process_in(rl)
+                        except RuntimeError:  # another model's VAE
+                            return _no_lock(denoised)
+                    if is_h3 and rl.ndim == denoised.ndim == 5:
+                        rl = rl[:, :, :denoised.shape[2]]
+                    if rl.ndim == denoised.ndim == 4 and rl.shape[-2:] != target_spatial:
+                        rl = F.interpolate(rl, size=target_spatial, mode="bilinear", align_corners=False)
+                    if rl.shape[1:] != denoised.shape[1:] or rl.shape[0] not in (1, denoised.shape[0]):
+                        return _no_lock(denoised)
                     ml = F.interpolate(m_cpu.unsqueeze(1).to(device=denoised.device, dtype=denoised.dtype), size=target_spatial, mode="bilinear", align_corners=False)
                     if on_time_axis and denoised.ndim == 5:
-                        ml = ml.permute(1, 0, 2, 3).unsqueeze(0)  # [T,1,h,w] -> [1,1,T,h,w]
+                        ml = ml.permute(1, 0, 2, 3).unsqueeze(0)[:, :, :denoised.shape[2]]  # [T,1,h,w] -> [1,1,T,h,w]
                     while ml.ndim < denoised.ndim:
                         ml = ml.unsqueeze(2)
+                    if any(a not in (1, d) for a, d in zip(ml.shape, denoised.shape)):
+                        return _no_lock(denoised)
                     # Outside edit mask (1 - ml) -> blend back toward original latent
                     keep = (1.0 - ml) * strength
                     return denoised * (1.0 - keep) + rl * keep
 
-                patched_model.set_model_post_cfg_function(_post_cfg)
-            except Exception:
+                def _post_cfg(args):
+                    denoised, inner = args.get("denoised"), args.get("model")
+                    if denoised is None:
+                        return denoised
+                    shapes = getattr(inner, "latent_shapes", None)
+                    if denoised.ndim == 3 and shapes is not None and len(shapes) > 1:
+                        # L9.660: video+audio models sample one flat pack [B,1,N]; only its first stream (video) is locked
+                        import comfy.utils
+                        streams = comfy.utils.unpack_latents(denoised, shapes)
+                        video = _lock_latent(streams[0], inner)
+                        return denoised if video is streams[0] else comfy.utils.pack_latents([video] + streams[1:])[0]
+                    return _lock_latent(denoised, inner)
+
+                getattr(patched_model, setter)(_post_cfg)
+            except Exception as e:
+                logging.warning("[EditLockC2C] per-step lock not applied: %s: %s", type(e).__name__, e)
                 patched_model = model
 
         edit_lock = {
