@@ -1154,6 +1154,7 @@ _SECTIONS = {
     **dict.fromkeys(("interface_band_px", "interface_feather_px"), "Protect / Subtract"),
     # L9.560: Sapiens2 body-part ID layers (experimental, opt-in)
     **dict.fromkeys(_parts_sapiens2.ALL_NAMES, "Part layers (Sapiens2)"),   # + slice 2 geometry_layers / _model
+    **dict.fromkeys(("sapiens_pipeline", "sapiens_op"), "Part layers (Sapiens2)"),   # L9.662 (3230767 left them out)
 }
 
 
@@ -1621,7 +1622,7 @@ class MaskOpsMEC:
                 "precision": (["fp16", "bf16", "fp32"], {"default": "fp16",
                     "tooltip": "Number format for the model backends that honour it (ViTMatte, RVM, BGMattingV2, salient, LocateAnything). fp16 = fastest, least memory; bf16 = safer on newer cards; fp32 = slowest, exact."}),
                 "attention": (["auto", "sdpa", "flash", "sage", "xformers", "eager"], {"default": "auto",
-                    "tooltip": "Attention preference passed to backends that support selectable attention kernels."}),
+                    "tooltip": "Currently no effect: stored for the backends, but none of them reads it yet."}),
                 "offload":   (["none", "cpu", "sequential"], {"default": "none",
                     "tooltip": "VRAM offloading: 'cpu' or 'sequential' releases segmenter/tracker weights before running the matte stage to prevent OOM on long video clips."}),
                 "subject_preset": (

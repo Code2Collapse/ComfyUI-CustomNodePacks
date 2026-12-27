@@ -119,6 +119,9 @@ FEATURE = (
     # list part_layers as a refresh switch (front end = Neon); they sit folded in their own section instead.
     "part_layers", "part_select", "part_apply", "cryptomatte_path",
     "geometry_layers", "geometry_model",              # L9.560 slice 2: Sapiens2 normals / pointmap (same rule)
+    # L9.662: added to the node by 3230767 without an entry here, so no combination could ever show them. Not gated
+    # on part_layers: sapiens_pipeline = cotracker3_patch runs without it. They sit folded in the same section.
+    "sapiens_pipeline", "sapiens_op",
 )
 
 #: pipeline="onyx" is ONE fixed pipeline - a SAM 3.1 video session, a trimap
@@ -481,7 +484,9 @@ def visible(segmenter: str, matter: str, values: Dict[str, Any]) -> List[str]:
 #: backend, the "has not declared, show everything" case included. Still declared, saved and passed, so saved
 #: workflows keep their values; a backend that starts reading one takes it out of here
 #: (tests/test_mask_visibility_inert.py checks the claim against the backend code).
-INERT = frozenset({"attention", "offload"})
+#: L9.662: "offload" left this list - since d307bcb a value other than "none" frees the segmenter / tracker before the
+#: matte stage (and the matter after it, L9.655), so it is a working control on both pipelines.
+INERT = frozenset({"attention"})
 
 
 def build_spec() -> Dict[str, Any]:
