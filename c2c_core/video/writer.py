@@ -30,7 +30,9 @@ CODECS = {
     "prores4444": ("prores_ks", "mov", "yuva444p10le", "yuva444p10le", True),
 }
 ALPHA_CODECS = ("prores4444",)
-ALWAYS_10BIT = ("prores", "prores4444")
+#: L9.662: ffv1 too (from the MiniMax Suite's copy, 932eeba): 8-bit yuv444p is off by up to 1.7 / 255 against the source,
+#: 10-bit by 0.16, so the "lossless" codec no longer rounds the picture to 8 bits when ten_bit is left at False
+ALWAYS_10BIT = ("prores", "prores4444", "ffv1")
 EXTENSIONS = {"mp4": ".mp4", "mov": ".mov", "matroska": ".mkv"}
 
 
@@ -215,6 +217,7 @@ def concat(chunks: list[str], out_path: str) -> dict:
     try:
         ref = _video_stream(first)
         ref_sig = (ref.codec_context.name, ref.codec_context.width, ref.codec_context.height, ref.average_rate)
+        ref_pix = ref.codec_context.pix_fmt
         out = av.open(out_path, mode="w", format=fmt)
         try:
             ostream = out.add_stream_from_template(ref)
@@ -234,8 +237,17 @@ def concat(chunks: list[str], out_path: str) -> dict:
                     raise WriterError(f"{os.path.basename(path)} does not match the first chunk "
                                       f"({sig[0]} {sig[1]}x{sig[2]} @ {sig[3]} vs {ref_sig[0]} {ref_sig[1]}x{ref_sig[2]} @ "
                                       f"{ref_sig[3]})")
+                if ref_sig[0] == "ffv1" and st.codec_context.pix_fmt != ref_pix:
+                    # L9.662: ffv1 keeps its pixel format in the file header, so 8-bit chunks from before ffv1 became
+                    # 10-bit would decode to garbage behind a 10-bit first chunk (and the reverse) - refuse in words
+                    raise WriterError(f"{os.path.basename(path)} does not match the first chunk (ffv1 "
+                                      f"{st.codec_context.pix_fmt} vs {ref_pix}): write all chunks again in one format")
                 tb = Fraction(st.time_base)
-                first, last_end = None, 0
+                # L9.662 (from the MiniMax Suite's copy, 932eeba): Matroska without a default duration (e.g. a file this
+                # function joined) gives packets of duration 0, so the next chunk began ON this chunk's last frame
+                rate = Fraction(st.average_rate) if st.average_rate else Fraction(24, 1)
+                last_dur = max(1, round(1 / (tb * rate)))
+                first, last_end, chunk_packets = None, 0, 0
                 for pkt in src.demux(st):
                     if pkt.dts is None and pkt.pts is None:
                         continue                                  # the demuxer's flush packet
@@ -246,12 +258,14 @@ def concat(chunks: list[str], out_path: str) -> dict:
                         pkt.pts += shift
                     if pkt.dts is not None:
                         pkt.dts += shift
-                    end = (pkt.pts if pkt.pts is not None else pkt.dts) + (pkt.duration or 0)
+                    last_dur = pkt.duration or last_dur
+                    end = (pkt.pts if pkt.pts is not None else pkt.dts) + last_dur
                     last_end = max(last_end, end)
                     pkt.stream = ostream
                     out.mux(pkt)
                     packets += 1
-                frames += st.frames or 0
+                    chunk_packets += 1
+                frames += st.frames or chunk_packets              # L9.662: Matroska stores no frame count
                 offset_s = last_end * tb
             finally:
                 src.close()
