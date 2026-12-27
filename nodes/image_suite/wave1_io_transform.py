@@ -67,6 +67,25 @@ _FORMAT_EXT = {
 }
 
 
+def _load_mask_file(name: str, w: int, h: int) -> torch.Tensor:
+    """Separate mask picture -> MASK [1, H, W] float32 in 0..1, white = selected (L9.653)."""
+    try:
+        path = resolve_image_path(name)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Load Image (C2C): mask_file not found: {name!r}. Put it in ComfyUI's input folder, "
+                                "give the full path, or empty the field to use the image's own alpha.") from None
+    rgb, _alpha, _meta = load_image_float32(path, keep_hdr_float=True, invert_alpha=False)
+    m = torch.nan_to_num(rgb[..., 0], nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    mh, mw = int(m.shape[1]), int(m.shape[2])
+    if (mh, mw) == (h, w):
+        return m
+    if abs(mw * h - mh * w) > max(mw, w, mh, h):  # more than about one pixel off the same shape
+        raise ValueError(f"Load Image (C2C): mask_file is {mw}x{mh}, the image is {w}x{h}. The mask must have the same "
+                         "shape (width : height) as the image, or it would sit in the wrong place.")
+    return torch.nn.functional.interpolate(m[:, None], size=(h, w), mode="bilinear", align_corners=False,
+                                           antialias=True)[:, 0].clamp(0.0, 1.0)
+
+
 try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
     from .._output_pruning import prune_unwired_outputs as _c2c_prune
 except ImportError:  # loaded by file path (no parent package): behave exactly as before
@@ -121,15 +140,27 @@ class LoadImageC2C:
                 "fill_mode": (FILL_MODES, {"default": "edge_extend", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
                 "fill_color": ("STRING", {"default": "#000000", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
                 "divisible_by": (DIVISIBLE_OPTIONS, {"default": 1, "c2c_show_if": {"transform_mode": ["crop", "pad", "crop_rotate_pad"]}}),
+                "mask_file": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional mask picture for this image: a file in input/ or a full path (16-bit PNG / TIFF or EXR "
+                               "keep their fine steps). White = selected. It replaces the image's own alpha; invert_alpha "
+                               "does not change it. Empty = use the alpha as before.",
+                    "c2c_section": "Advanced",
+                }),
             },
         }
 
     @classmethod
-    def IS_CHANGED(cls, image="", custom_path="", **kwargs):
+    def IS_CHANGED(cls, image="", custom_path="", mask_file="", **kwargs):
         try:
             p = resolve_image_path(custom_path.strip() or image)
             st = os.stat(p)
-            return hashlib.sha256(f"{p}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()
+            key = f"{p}:{st.st_mtime_ns}:{st.st_size}"
+            if (mask_file or "").strip():
+                m = resolve_image_path(mask_file.strip())
+                st = os.stat(m)
+                key += f"|{m}:{st.st_mtime_ns}:{st.st_size}"
+            return hashlib.sha256(key.encode()).hexdigest()
         except Exception:
             return float("nan")
 
@@ -152,10 +183,13 @@ class LoadImageC2C:
         fill_mode: str = "edge_extend",
         fill_color: str = "#000000",
         divisible_by: int = 1,
+        mask_file: str = "",
     ):
         path = resolve_image_path(custom_path.strip() or image)
         img_t, mask_t, meta = load_image_float32(path, keep_hdr_float=keep_hdr_float, invert_alpha=invert_alpha)
         orig_w, orig_h = int(meta["width"]), int(meta["height"])
+        if (mask_file or "").strip():
+            mask_t = _load_mask_file(mask_file.strip(), orig_w, orig_h)
 
         if transform_mode == "none":
             out_img, out_mask = img_t, mask_t
