@@ -171,7 +171,7 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **107** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **143** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
@@ -208,10 +208,20 @@
 | Prompt Relay | 3 |
 | AsymFlow sampler | 1 |
 | Frequency-Energy CFG | 1 |
+| Latent Stats Normalizer | 1 |
 | HDR Color Science | 1 |
 | LocateAnything | 2 |
 | Segment (C2C) | 1 |
 | Facepoints | 1 |
+| Image Suite | 13 |
+| Latent Mask Ops | 1 |
+| Olm VFX Color/LUT/Scopes | 4 |
+| Pixaroma Pro & DragCrop | 4 |
+| Face Crop & Stitch Pro | 2 |
+| VFX Comp & Optics Pro | 4 |
+| VFX Element Replace Pro | 4 |
+| VFX 2D Prep Pro (Rust) | 2 |
+| Flow-DiT Pro Guidance | 1 |
 | Nano Banana | 1 |
 | Control AOV | 1 |
 | Restored VFX | 3 |
@@ -219,7 +229,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 107 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
+`[C2C] CustomNodePacks: 143 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, Latent Stats Normalizer 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Image Suite 13, Latent Mask Ops 1, Olm VFX Color/LUT/Scopes 4, Pixaroma Pro & DragCrop 4, Face Crop & Stitch Pro 2, VFX Comp & Optics Pro 4, VFX Element Replace Pro 4, VFX 2D Prep Pro (Rust) 2, Flow-DiT Pro Guidance 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 7) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -364,7 +374,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[C2C] CustomNodePacks: 107 nodes loaded (...)` in the console to confirm (the number changes between versions).
+Look for `[C2C] CustomNodePacks: 143 nodes loaded (...)` in the console to confirm (the number changes between versions).
 
 ---
 
@@ -403,7 +413,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **107 nodes** (92 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **143 nodes** (128 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 
