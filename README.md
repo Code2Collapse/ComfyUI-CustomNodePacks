@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-28 Body-part layers survive a full GPU (L9.547):** with a lot of free GPU memory the Sapiens2 part layers are kept there. If another program took that memory first, newer PyTorch stopped the node instead of using normal memory. It now falls back. Results are unchanged.
 - **2026-12-28 Stop button reaches the last mask and matting loops (L9.525):** ViTMatte tiles, the guided filters, multi-scale fusion, the anchor-frame search, SAM 3 prompt and object groups, mask cuts, refine passes and the colour check now react to Stop between steps. Results are unchanged.
 - **2026-12-28 Test clean-up fixes (L9.662):** Mask + Matting: `bidirectional_merge = crossfade` blends passes that agree by 0.5 again (at 0.7 the mask jumped), `sapiens_pipeline`, `sapiens_op` and `offload` are visible again. Video writer: joined Matroska files keep every frame and its timing, and `ffv1` is always 10-bit (it rounded to 8 bits before); 8-bit and 10-bit `ffv1` chunks are refused with a clear message instead of joining into a broken file.
 - **2026-12-27 Load Image (C2C) takes a separate mask file (L9.653):** new optional `mask_file` at the end of the Advanced inputs. A 16-bit PNG / TIFF or an EXR keeps its fine steps, white = selected, and it goes through the same crop / rotate / pad as the image. Empty = the image's own alpha, as before.

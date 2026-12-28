@@ -740,7 +740,9 @@ def run(image, alpha, object_alphas, object_labels, model_choice, select, device
         if buf is None:
             try:
                 buf = torch.zeros((B, H, W), dtype=torch.float16, device=buf_device)
-            except torch.cuda.OutOfMemoryError:
+            except RuntimeError as exc:                     # torch 2.14 OOM = AcceleratorError (L9.555)
+                if not is_gpu_oom(exc):
+                    raise
                 buf = torch.zeros((B, H, W), dtype=torch.float16, device="cpu")
             layer_bufs[key] = buf
         return buf
