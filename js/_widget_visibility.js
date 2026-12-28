@@ -193,6 +193,18 @@ function _vueChromeHeight(el) {
 // temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, subtracting the
 // REAL rendered Vue header + border/padding (not hardcoded NODE_TITLE_HEIGHT=30, which caused +12-16px growth on
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
+function _vueLowZoomFallbackFit(node) {
+    try {
+        if (!node?.graph || !Array.isArray(node.size)) return;
+        const cs = node.computeSize?.();
+        const targetH = Array.isArray(cs) ? cs[1] : 0;
+        if (targetH > 0 && node.size[1] > targetH + 200) {
+            node.setSize([node.size[0], targetH]);
+            node.setDirtyCanvas?.(true, true);
+        }
+    } catch (_) { /* node may be mid-removal */ }
+}
+
 export function vueFitNodeHeight(node, opts = {}) {
     if (!node || !_vueNodesActive()) return;
     const healOnly = Boolean(opts?.healBloatedOnly);
@@ -202,7 +214,10 @@ export function vueFitNodeHeight(node, opts = {}) {
         return;
     }
     if (window.app?.configuringGraph) return;
-    if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) return;
+    if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
+        _vueLowZoomFallbackFit(node);
+        return;
+    }
     node.__mecVueFitPending = true;
     let wait = 60, settle = 2;
     const done = () => {
@@ -215,7 +230,12 @@ export function vueFitNodeHeight(node, opts = {}) {
         }
     };
     const step = () => {
-        if (window.app?.configuringGraph || (window.app?.canvas?.ds?.scale ?? 1) < 0.5) { done(); return; }
+        if (window.app?.configuringGraph) { done(); return; }
+        if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
+            _vueLowZoomFallbackFit(node);
+            done();
+            return;
+        }
         const el = _vueNodeEl(node);
         if ((!el || node.__mecVueNudgePending) && --wait > 0) { requestAnimationFrame(step); return; }
         if (--settle > 0) { requestAnimationFrame(step); return; }
