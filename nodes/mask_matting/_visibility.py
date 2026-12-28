@@ -329,7 +329,7 @@ FINISHING = (
     "auto_download", "output_mode",
 )
 ENGINE_READS: Dict[str, tuple] = {
-    SAM_VITMATTE: ("subject_preset", "points_json", "bbox_json", "sam_iterations", "sam_refine_method",
+    SAM_VITMATTE: ("sam_model_name", "subject_preset", "points_json", "bbox_json", "sam_iterations", "sam_refine_method",
                    "sam_edge_radius", "sam_detail_preservation", "sam_edge_contrast", "sam_multimask_output",
                    "sam_mask_index", "sam_score_threshold", "sam_trimap_dilate", "sam_trimap_erode",
                    "sam_batch_mode", "fill_holes_enabled", "min_region_size"),

@@ -72,7 +72,7 @@ def appended_inputs() -> Dict[str, tuple]:
                        "ViTMatte or a guided filter on the edges. 'SeC + MatAnyone2' = SeC / SAM segmentation, then "
                        "MatAnyone2 (video) or ViTMatte. 'remove background' = RMBG-2.0 or BiRefNet, no prompt. "
                        "Each control's tooltip names the backend that reads it."}),
-        "sam_model": ("SAM_MODEL", {"tooltip": sam + "the model from a SAM Model Loader."}),
+        "sam_model": ("SAM_MODEL", {"tooltip": sam + "a SAM model from another node; it is used instead of sam_model_name."}),
         "points_json": ("STRING", {
             "default": "[]", "multiline": True,
             "tooltip": sam.rstrip(": ") + " and " + sec + 'point prompts: [{"x":100,"y":200,"label":1}, ...] '
@@ -201,8 +201,8 @@ def _run_sam_vitmatte(image: torch.Tensor, kw: Dict[str, Any]) -> EngineResult:
     cls = _import_engine(SAM_VITMATTE, "sam_vitmatte_pipeline", "SAMViTMattePipelineMEC")
     if kw.get("sam_model") is None:
         # L9.547 owner triage #16: name the in-place fix, not only the requirement (no dead-end block)
-        raise ValueError("SAM + ViTMatte needs a SAM model: connect a SAM Model Loader to sam_model. Fix in place: "
-                         f"add a SAM Model Loader node and wire its output to sam_model, or set backend to "
+        raise ValueError("SAM + ViTMatte needs a SAM model. Fix in place: pick one in sam_model_name (All settings), wire one "
+                         f"to sam_model, or set backend to "
                          f"\"{NATIVE}\" (pipeline onyx loads SAM 3.1 itself, no SAM model input needed).")
     refined, coarse, edge, preview, det_bbox, score, info = cls().execute(
         kw["sam_model"], image, kw["subject_preset"], kw["points_json"], kw["bbox_json"],

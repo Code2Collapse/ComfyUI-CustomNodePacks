@@ -11,6 +11,7 @@ import json
 import gc
 import logging
 
+from . import _sam_choice
 from ._is_changed_util import hash_args_and_kwargs
 from ._mask_edge_refine import refine_edges, parse_bboxes, parse_spline, EDGE_MODES
 from .utils import (
@@ -242,7 +243,6 @@ class SAMMaskGeneratorMEC:
                 gdino_models.append(name)
         return {
             "required": {
-                "sam_model": ("SAM_MODEL", {"tooltip": "Loaded SAM model from SAM Model Loader"}),
                 "image": ("IMAGE", {"tooltip": "Input image to segment (first frame is used)"}),
                 "points_json": ("STRING", {
                     "default": "[]",
@@ -338,6 +338,8 @@ class SAMMaskGeneratorMEC:
                 }),
             },
             "optional": {
+                # L7.66: was required; a wired model wins over sam_model_name
+                "sam_model": ("SAM_MODEL", {"tooltip": "A SAM model from another node; used instead of sam_model_name."}),
                 "bbox": ("BBOX", {"tooltip": "Bounding box from BBox node (overrides bbox_json)"}),
                 "bboxes_json": ("STRING", {
                     "default": "", "multiline": True,
@@ -387,6 +389,8 @@ class SAMMaskGeneratorMEC:
                                "appears in objects_json; by name = alphabetical, so reordering or adding entries "
                                "never renumbers an object.",
                 }),
+                # L7.66: the SAM model dropdown (appended LAST)
+                _sam_choice.INPUT: _sam_choice.spec("no sam_model wired", "allow_download"),
             },
         }
 
@@ -415,11 +419,15 @@ class SAMMaskGeneratorMEC:
     )
 
     @classmethod
-    def IS_CHANGED(cls, sam_model, image, points_json, bbox_json,
-                   text_prompt, negative_text_prompt, grounding_model,
-                   text_threshold, text_box_threshold,
-                   multimask_output, mask_index, score_threshold,
-                   apply_bbox_crop, refine_iterations=1,
+    def VALIDATE_INPUTS(cls, sam_model_name=_sam_choice.NONE):
+        return _sam_choice.validate(sam_model_name)
+
+    @classmethod
+    def IS_CHANGED(cls, sam_model=None, image=None, points_json="[]", bbox_json="",
+                   text_prompt="", negative_text_prompt="", grounding_model="none",
+                   text_threshold=0.25, text_box_threshold=0.3,
+                   multimask_output=True, mask_index=0, score_threshold=0.0,
+                   apply_bbox_crop=False, refine_iterations=1,
                    auto_negative_points=False, bbox=None, existing_mask=None, **kwargs):
         return hash_args_and_kwargs(
             sam_model, image, points_json, bbox_json,
@@ -430,14 +438,15 @@ class SAMMaskGeneratorMEC:
             auto_negative_points, bbox, existing_mask, **kwargs,
         )
 
-    def generate(self, sam_model, image, points_json, bbox_json,
-                 text_prompt, negative_text_prompt, grounding_model,
-                 text_threshold, text_box_threshold,
-                 multimask_output, mask_index, score_threshold,
-                 apply_bbox_crop, refine_iterations=1,
+    def generate(self, sam_model=None, image=None, points_json="[]", bbox_json="",
+                 text_prompt="", negative_text_prompt="", grounding_model="none",
+                 text_threshold=0.25, text_box_threshold=0.3,
+                 multimask_output=True, mask_index=0, score_threshold=0.0,
+                 apply_bbox_crop=False, refine_iterations=1,
                  auto_negative_points=False, edge_refine="guided", edge_radius=8,
                  bbox=None, bboxes_json="", spline_json="", existing_mask=None, allow_download=False,
-                 candidate_select=CANDIDATE_MODES[0], objects_json="", object_order=OBJECT_ORDERS[0]):
+                 candidate_select=CANDIDATE_MODES[0], objects_json="", object_order=OBJECT_ORDERS[0],
+                 sam_model_name=_sam_choice.NONE):
         # L9.613 (as L9.611 / L9.612): the model-free GrabCut path seeds its colour GMMs by k-means on OpenCV's shared
         # theRNG(); reset it once per run so an identical re-run equals the first run (fresh-thread state).
         try:
@@ -446,6 +455,12 @@ class SAMMaskGeneratorMEC:
         except Exception:                                 # no OpenCV: nothing in the run draws from theRNG
             pass
         from ._download_policy import allow_downloads
+        if not isinstance(image, torch.Tensor) or image.ndim != 4:      # before a model is loaded for nothing
+            raise ValueError("SAMMaskGeneratorMEC expects IMAGE tensor [B,H,W,C]")
+        sam_model = _sam_choice.pick(self, sam_model, sam_model_name, allow_download)
+        if sam_model is None:
+            raise ValueError("SAM Mask Generator needs a SAM model. Fix in place: pick one in sam_model_name (or wire "
+                             "one to sam_model).")
         with allow_downloads(allow_download):
             return self._generate_entry(sam_model, image, points_json, bbox_json, text_prompt,
                                         negative_text_prompt, grounding_model, text_threshold, text_box_threshold,
@@ -1119,7 +1134,10 @@ if declare_layout is not None:
         "refine_iterations": {"c2c_section": "Refine"},
         "auto_negative_points": {"c2c_section": "Refine"},
         "edge_radius": {"c2c_show_if": {"edge_refine": {"not": ["none"]}}},
-        "allow_download": {"c2c_section": "Model setup", "c2c_show_if": _SAMG_TEXT},
+        # L7.66: also the consent for a "[download]" entry of sam_model_name
+        "allow_download": {"c2c_section": "Model setup",
+                           "c2c_show_if_any": [_SAMG_TEXT, {"sam_model_name": {"not": ["none"]}}]},
+        "sam_model_name": {"c2c_hide_if_linked": ["sam_model"]},
         # L9.172: typed by the user, so shown (never c2c_hidden)
         "candidate_select": {"c2c_section": "Candidates"},
         "objects_json": {"c2c_section": "Objects"},
@@ -1127,4 +1145,4 @@ if declare_layout is not None:
     })
 
 # L9.172 (A25 spec item 49): inputs appended after the A28 audit, in order (read by tests/test_a28_cnp_a_layout.py)
-APPENDED_AFTER_A28 = ("candidate_select", "objects_json", "object_order")   # + L9.463 P4
+APPENDED_AFTER_A28 = ("candidate_select", "objects_json", "object_order", "sam_model_name")   # + L9.463 P4, L7.66

@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-28 Pick the SAM model on the node (L7.66):** Mask + Matting, Mask Placement, Mask Tracker and SAM Mask Generator have a `sam_model_name` dropdown and load the model themselves, only when the chosen mode uses SAM. Nodes that pick the same file share one copy. A wired `sam_model` still wins, so saved workflows run as before; the SAM Model Loader is now listed under deprecated nodes.
 - **2026-12-28 Box tools are modes of Mask Tools (L7.66):** BBox From Mask, To Mask, Pad and Crop are now `box: from mask`, `box: to mask`, `box: pad` and `box: crop` in **Mask Tools (C2C)**. The node also gives the box around its matte (box, x, y, width, height) in every mode. Results are identical and saved workflows switch over by themselves. No legacy nodes are left in the menu.
 - **2026-12-28 Exact blur on small masks (L9.679):** Latent Mask Ops blurred masks up to about 160 px at reduced GPU precision for some clip lengths (up to 25 steps at 16 bit). It now always uses full 32-bit float.
 - **2026-12-28 One node to combine masks (L7.66):** Mask Composite Advanced is now part of **Mask Combine (C2C)**, which gained plain subtract, hard xor, blend, invert first / others and threshold, for any number of masks. Results are identical; saved workflows and API prompts switch over by themselves.
@@ -314,7 +315,7 @@ ComfyUI/models/sam2/        ← SAM 2.1
 | SAM2.1 Large | `sam2.1_hiera_large.pt` | [Meta AI](https://github.com/facebookresearch/sam2) |
 | SAM3 | `sam3_hiera_large.pt` | [Meta AI](https://github.com/facebookresearch/sam3) |
 
-The **SAM Model Loader** node auto-detects model type from the filename.
+Pick the model in `sam_model_name` on the node that uses it; the model type is detected from the filename. The separate **SAM Model Loader** node (deprecated) still works, and is only needed for its extra options (`offload_to_cpu`, `dtype`, `device`).
 
 > **Note:** Legacy SAM 1 (ViT-H/L/B) and the original SAM 2.0 line are no longer supported. Only SAM 2.1 and SAM 3 are exposed.
 
@@ -980,7 +981,8 @@ Runs SAM 2.1 / SAM 3 inference with point + bbox prompts, iterative refinement, 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `image` | — | Input image |
-| `sam_model` | — | From SAM Model Loader |
+| `sam_model_name` | `none` | SAM 2.1 / SAM 3 checkpoint, loaded by this node |
+| `sam_model` | (optional) | A SAM model from another node; used instead of `sam_model_name` |
 | `points_json` | `""` | `[{"x":int, "y":int, "label":1}, ...]` |
 | `bbox_json` | `""` | `[x1, y1, x2, y2]` |
 | `multimask` | `true` | Return 3 candidate masks |
@@ -1027,7 +1029,7 @@ Run SAM inference and view **all 3 candidate masks** side-by-side with IoU score
 
 End-to-end pipeline: **SAM coarse segmentation → iterative refinement → neural alpha matting**. Since L7.65 P05 this is
 Mask + Matting (`MaskOpsMEC`) with `backend` = `SAM + ViTMatte`; saved SAM + ViTMatte Pipeline nodes migrate into it
-when a workflow loads, with the same results. Connect a SAM Model Loader to `sam_model`.
+when a workflow loads, with the same results. Pick the SAM model in `sam_model_name`.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|

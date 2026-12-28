@@ -28,6 +28,7 @@ import torch
 
 from .._value_range import value_range
 from .._is_changed_util import hash_args_and_kwargs
+from .. import _sam_choice             # L7.66: the SAM model dropdown
 from . import _engines
 from . import _picks
 from . import _anchors
@@ -1448,7 +1449,7 @@ APPENDED_AFTER_A28 = ("anchor_frame_auto", "video_cross_check", "motion_blur_ban
                       + _parts_sapiens2.ALL_NAMES \
                       + ("sapiens_pipeline", "sapiens_op") \
                       + COLOUR_PARTS_NAMES \
-                      + _clean_plate.NAMES   # + L9.577; + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
+                      + _clean_plate.NAMES + (_sam_choice.INPUT,)   # + L7.66; + L9.577; + L9.602; 2026-12-17 Sapiens2 pipeline; + L9.560 (slice 1 + 2); + L9.550; + L9.547 carry; L9.530 d, c, 4-step, L9.530 b, L9.535, L9.536, L9.547 S2, S3
 
 
 class MaskOpsMEC:
@@ -1572,7 +1573,7 @@ class MaskOpsMEC:
     )
 
     @classmethod
-    def VALIDATE_INPUTS(cls, segmenter, matter, model, matter_model):
+    def VALIDATE_INPUTS(cls, segmenter, matter, model, matter_model, sam_model_name=_sam_choice.NONE):
         """Old saves keep working (L2.14). Naming these four inputs makes ComfyUI skip its own list check for them;
         each value is normalised as execute() does, and only a backend that does not exist at all is refused."""
         seg = _normalize_legacy_choice("segmenter", segmenter)
@@ -1581,7 +1582,7 @@ class MaskOpsMEC:
             return f"Unknown segmenter '{segmenter}'. Pick one of: {', '.join(_segmenter_choices())}"
         if mat not in ("none", "auto") and mat not in all_matters():
             return f"Unknown matter '{matter}'. Pick one of: {', '.join(_matter_choices())}"
-        return True
+        return _sam_choice.validate(sam_model_name)     # L7.66: both spellings of an installed / downloadable model
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -2022,6 +2023,8 @@ class MaskOpsMEC:
                 }),
                 # L9.577: auto clean plate (appended LAST; off = bit-identical outputs, no info key)
                 **_clean_plate.appended_inputs(),
+                # L7.66: the SAM model dropdown (appended LAST; "none" = as before)
+                _sam_choice.INPUT: _sam_choice.spec(f"backend {_engines.SAM_VITMATTE}", "auto_download"),
             },
             # L9.646: PROMPT added (hidden: never saved in a workflow) to see which outputs are wired
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
@@ -2147,7 +2150,7 @@ class MaskOpsMEC:
                 sapiens_pipeline="post_filter", sapiens_op="keep_only",
                 colour_parts="", colour_band_strength=1.0,
                 auto_clean_plate="off", clean_plate_samples=32, clean_plate_margin_px=0,
-                clean_plate_fill="telea"):
+                clean_plate_fill="telea", sam_model_name=_sam_choice.NONE):
         """L9.428 wave 1: the run (``_execute_main``, same inputs) plus the appended binary_mask output; output_mode
         "soft" leaves the first 19 outputs exactly as before. Explicit signature: tools read it (inspect).
         L9.429 wave 2: sam_box_crop / band_fusion (cascade opt-ins, read in _execute_impl via self._w2) and the
@@ -2166,7 +2169,7 @@ class MaskOpsMEC:
                                                              "fg_decontam", "fg_despill_strength") + _pre_grade.NAMES + _propagate.NAMES + _cleanup.NAMES + _antibleed.NAMES + ("hard_edge_band", "colour_band_matte") \
             + _parts_sapiens2.ALL_NAMES + ("sapiens_pipeline", "sapiens_op") \
             + COLOUR_PARTS_NAMES \
-            + _clean_plate.NAMES   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call; L9.577
+            + _clean_plate.NAMES + (_sam_choice.INPUT,)   # L9.560: read only by the finishing pass; L9.602: read by the ONYX call; L9.577; L7.66: resolved into sam_model below
         # L9.577: the auto clean plate options (None = off: never entered, no info / cache key); read via self._acp
         self._need = _maskops_need(prompt, unique_id, picks, fg_decontam)      # L9.646: None = build everything
         if unique_id is not None:
@@ -2252,6 +2255,8 @@ class MaskOpsMEC:
                 external_mask=external_mask)
             _anc_notes = _anc_notes + list(_anc_more)
         _anc_notes = _anc_notes + _owner_notes(self, locals())         # L9.547 owner triage: silent no-ops said
+        if str(backend) == _engines.SAM_VITMATTE:     # L7.66: the only backend that reads a SAM model
+            sam_model = _sam_choice.pick(self, sam_model, sam_model_name, auto_download)
         kw = {k: v for k, v in locals().items()
               if not k.startswith("_")
               and k not in ("self", "output_mode", "w2_names", "anchors", "unique_id", "four", "prompt") + w2_names}

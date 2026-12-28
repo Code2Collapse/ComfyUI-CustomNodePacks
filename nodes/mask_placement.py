@@ -38,6 +38,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
+from . import _sam_choice
+
 log = logging.getLogger("C2C.MaskPlacement")
 
 try:
@@ -1045,6 +1047,8 @@ class MaskPlacementMEC:
                 "drift_sam_keyframe_near": ("INT", {"default": 5, "min": 0, "max": 99999,
                     "tooltip": "drift_sam_reprompt: a keyframe within this many frames of the drifted frame is "
                                "re-matched as before instead of asking SAM."}),
+                # L7.66: the SAM model dropdown (appended LAST; "none" = as before)
+                _sam_choice.INPUT: _sam_choice.spec("text prompt", "allow_download"),
             },
         }
 
@@ -1086,8 +1090,8 @@ class MaskPlacementMEC:
         if prompt and prompt.strip():
             if sam_model is None:
                 raise ValueError(
-                    "MaskPlacementMEC: a text prompt needs the 'sam_model' input wired "
-                    "(SAM Model Loader). Or wire 'source_mask' directly."
+                    "MaskPlacementMEC: a text prompt needs a SAM model: pick one in 'sam_model_name' (or wire "
+                    "'sam_model'). Or wire 'source_mask' directly."
                 )
             from .sam_mask_generator import SAMMaskGeneratorMEC  # delegated, not duplicated
             if ref_image is not None:
@@ -1116,6 +1120,10 @@ class MaskPlacementMEC:
             "text 'prompt' + 'sam_model' (+ optionally 'ref_image')."
         )
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, sam_model_name=_sam_choice.NONE):
+        return _sam_choice.validate(sam_model_name)
+
     # ── main ─────────────────────────────────────────────────────────
     def execute(self, images, prompt, grounding_model, track_mode, anchor_frame,
                 placement_json, feather_px,
@@ -1126,7 +1134,8 @@ class MaskPlacementMEC:
                 object_masks=None, z_order_mode="scalar (as before)", z_keys_json="", contact_band_px=12,
                 z_hysteresis_frames=3, track_points=TRACK_POINT_MODES[0], track_points_json="",
                 track_window_px=31, animation_keys_json="", drift_monitor=DRIFT_MODES[0], drift_threshold_px=2.0,
-                reanchor_keyframes_json="", drift_sam_reprompt=False, drift_sam_keyframe_near=5):
+                reanchor_keyframes_json="", drift_sam_reprompt=False, drift_sam_keyframe_near=5,
+                sam_model_name=_sam_choice.NONE):
         scale = {"mode": scale_mode, "along": scale_along, "across": scale_across, "anchor": scale_anchor,
                  "pose": pose_keypoints, "pose_json": pose_scale_json, "vacated": include_vacated,
                  # L9.463 P2 rides along in the same dict (no positional signature change)
@@ -1138,7 +1147,9 @@ class MaskPlacementMEC:
                  # L9.450 #13 rides along too
                  "drift": {"mode": drift_monitor, "threshold": drift_threshold_px, "keys": reanchor_keyframes_json,
                            # L9.637 rides along too
-                           "sam": drift_sam_reprompt, "sam_near": drift_sam_keyframe_near}}
+                           "sam": drift_sam_reprompt, "sam_near": drift_sam_keyframe_near},
+                 # L7.66 rides along too: the dropdown is loaded only when the prompt path runs
+                 "sam_pick": (sam_model_name, allow_download)}
         from ._download_policy import allow_downloads
         with allow_downloads(allow_download):
             return self._execute_guarded(images, prompt, grounding_model, track_mode, anchor_frame, placement_json,
@@ -1171,6 +1182,7 @@ class MaskPlacementMEC:
         mesh = parse_mesh_keyframes(mesh_keyframes_json)     # L9.172: malformed -> ValueError before any work
         zcfg = (scale or {}).pop("z", None) if isinstance(scale, dict) else None
         p2 = (scale or {}).pop("p2", None) if isinstance(scale, dict) else None
+        sam_pick = (scale or {}).pop("sam_pick", None) if isinstance(scale, dict) else None
         dcfg = (scale or {}).pop("drift", None) if isinstance(scale, dict) else None
         dcfg = dcfg or {"mode": DRIFT_MODES[0], "threshold": 2.0, "keys": ""}
         if dcfg["mode"] not in DRIFT_MODES:
@@ -1212,6 +1224,8 @@ class MaskPlacementMEC:
                 if drift is None:
                     drift_info = {**(drift_info or {"mode": "off"}), "sam_reprompt": sam_unused}
 
+        if sam_pick and source_mask is None and str(prompt or "").strip():       # L7.66
+            sam_model = _sam_choice.pick(self, sam_model, *sam_pick)
         alpha_src, rgb_src, source_mode = self._source_alpha(
             images_np, prompt, grounding_model, anchor_frame,
             source_mask, source_image, ref_image, sam_model,
@@ -1667,6 +1681,8 @@ if declare_layout is not None:
                                "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
         "drift_sam_keyframe_near": {"c2c_section": "Drift monitor (experimental)",
                                     "c2c_show_if": {"drift_monitor": ["report + re-anchor"]}},
+        # L7.66
+        "sam_model_name": {"c2c_hide_if_linked": ["source_mask", "sam_model"]},
     })
 
 # L9.172 (spec item 83): the inputs appended after A28, in order (read by tests/test_a28_cnp_a_layout.py)
@@ -1682,4 +1698,6 @@ APPENDED_AFTER_A28 = ("mesh_keyframes_json", "occlusion_mask", "depth_map", "pla
                       # L9.450 #13
                       "drift_monitor", "drift_threshold_px", "reanchor_keyframes_json",
                       # L9.637
-                      "drift_sam_reprompt", "drift_sam_keyframe_near")
+                      "drift_sam_reprompt", "drift_sam_keyframe_near",
+                      # L7.66
+                      "sam_model_name")

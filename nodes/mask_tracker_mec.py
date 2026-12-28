@@ -31,6 +31,7 @@ import json
 
 import torch
 
+from . import _sam_choice
 from ._is_changed_util import hash_args_and_kwargs
 from .motion_mask_tracker import MotionMaskTrackerMEC
 from .mask_propagate_video import MaskPropagateVideo
@@ -206,7 +207,7 @@ class MaskTrackerMEC:
                                "propagate, anchor flow_refinement, and pixel/flow consistency.",
                 }),
                 "sam_model": ("SAM_MODEL", {
-                    "tooltip": "[propagate sam2_video mode] SAM2 model",
+                    "tooltip": "[propagate sam2_video mode] SAM2 model from another node; used instead of sam_model_name.",
                 }),
                 "points_json": ("STRING", {
                     "default": "", "multiline": True,
@@ -264,7 +265,10 @@ class MaskTrackerMEC:
                     "tooltip": "[stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about "
                                "4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, "
                                "classical DIS flow (approximate, no weights) runs instead and the warning says so "
-                               "(C2C setting 'Model-free fallbacks' off: the mask passes through unchanged)."}),
+                               "(C2C setting 'Model-free fallbacks' off: the mask passes through unchanged). "
+                               "[propagate, sam2_video] let sam_model_name fetch a '[download]' model."}),
+                # L7.66: the SAM model dropdown (appended LAST; "none" = as before)
+                _sam_choice.INPUT: _sam_choice.spec("propagate, sam2_video", "allow_download"),
             },
         }
 
@@ -289,6 +293,10 @@ class MaskTrackerMEC:
         "engine runs. All modes share the (mask, video) input pair. "
         "Heavy work is chunked/vectorized; CPU fallback always available."
     )
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, sam_model_name=_sam_choice.NONE):
+        return _sam_choice.validate(sam_model_name)
 
     @classmethod
     def IS_CHANGED(cls, mode, camera_compensation, stabilization_method,
@@ -347,6 +355,9 @@ class MaskTrackerMEC:
         ):
             raise ValueError("MaskTrackerMEC expects MASK tensor [H,W] or [B,H,W]")
 
+        if mode == "propagate" and str(propagate_mode) == "sam2_video" and video is not None and mask is not None:
+            sam_model = _sam_choice.pick(self, sam_model, appended.get(_sam_choice.INPUT),      # L7.66
+                                         bool(appended.get("allow_download", False)))
         with torch.no_grad():
             res = (*self._execute_impl(
                 mode, camera_compensation, stabilization_method, detection_mode,
@@ -605,7 +616,10 @@ if declare_layout is not None:
         "points_json": {"c2c_show_if": {"mode": ["propagate"], "propagate_mode": ["sam2_video"]}},
         "spline_data": {"c2c_hidden": True},
         "allow_download": {"c2c_section": "Model setup",
-                           "c2c_show_if": {"mode": ["stabilize"], "stabilize_temporal_mode": ["raft_flow"]}},
+                           "c2c_show_if_any": [{"mode": ["stabilize"], "stabilize_temporal_mode": ["raft_flow"]},
+                                               {"mode": ["propagate"], "propagate_mode": ["sam2_video"]}]},
+        "sam_model_name": {"c2c_show_if": {"mode": ["propagate"], "propagate_mode": ["sam2_video"]},
+                           "c2c_hide_if_linked": ["sam_model"]},
     }
     for _n in ("pixel_diff_enabled", "flow_enabled", "bg_sub_enabled", "hist_enabled", "combine_method"):
         _MT[_n] = {"c2c_section": "Detection", "c2c_show_if": _MT_DET}

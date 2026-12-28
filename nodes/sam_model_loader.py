@@ -287,6 +287,7 @@ class SAMModelLoaderMEC:
     )
     FUNCTION = "load"
     CATEGORY = "C2C/SAM"
+    DEPRECATED = True       # L7.66 (owner D0.48 Q32): the SAM nodes have the dropdown; saved graphs keep this node
     DESCRIPTION = (
         "Load SAM 2.1 or SAM 3 model. "
         "Auto-detects architecture from filename. "

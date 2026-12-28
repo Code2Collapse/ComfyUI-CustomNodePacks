@@ -949,7 +949,7 @@ Limits: speed-up on real multi-GPU hardware is not measured yet; ControlNet and 
 | `split_offload` | choice: `off`, `auto`, `gpu:0`, `gpu:1`, `gpu:2`, `gpu:3`, `gpu:4`, `gpu:5`, … (+2) | default `"off"` | Split-model offload: the VAE, text encoder and SAM model connected below go to this GPU, the diffusion model stays on its own. auto: the first GPU that is not the diffusion model's. No NCCL; works with mixed GPUs. With one GPU nothing moves (the plan says so). SAM moves only when its loader has offload_to_cpu on; a VAE / text encoder whose loader cannot reload its weights stays put. The plan names what really moved. |
 | `vae` | `VAE` |  | Split offload: this VAE comes out of the 'vae' output on the offload GPU. |
 | `clip` | `CLIP` |  | Split offload: this text encoder comes out of the 'clip' output on the offload GPU. |
-| `sam_model` | `SAM_MODEL` |  | Split offload: this SAM model (SAM Model Loader) comes out of the 'sam_model' output set to run on the offload GPU - only when it was loaded with offload_to_cpu on; otherwise it stays on its own device (the plan says so). |
+| `sam_model` | `SAM_MODEL` |  | Split offload: this SAM model (SAM Model Loader, listed under deprecated nodes) comes out of the 'sam_model' output set to run on the offload GPU - only when it was loaded with offload_to_cpu on; otherwise it stays on its own device (the plan says so). |
 
 **Outputs**
 
@@ -3301,6 +3301,7 @@ Universal mask placement: source an alpha (wire a mask, or give a text prompt + 
 | `reanchor_keyframes_json` | `STRING` | default `""`, multiline | Extra user keyframes for the drift monitor: [{"frame": f, "corners": [[x, y] x4 TL, TR, BR, BL]}] in that frame's pixels (the anchor frame is placement_json's). Empty = the anchor frame only. |
 | `drift_sam_reprompt` | `BOOLEAN` | default `False` | EXPERIMENTAL (no quality claim), drift_monitor 'report + re-anchor' with track_mode object_track only. When the drift threshold is reached (or the track is lost) and no keyframe (the anchor or reanchor_keyframes_json) lies within drift_sam_keyframe_near frames, ComfyUI core SAM 3 is prompted with the last good quad's box on that frame; the mask moves the placement (position + scale) and the anchor frame's detail must then match there (else SAM's answer is rejected). Uses an installed SAM 3 / 3.1 checkpoint (models/sam3.1, models/sam3 or models/checkpoints) and never downloads; none installed = the keyframe re-anchor as before, and `info` says so. One SAM pass per re-prompt (slow on CPU). |
 | `drift_sam_keyframe_near` | `INT` | default `5`, range 0…99999 | drift_sam_reprompt: a keyframe within this many frames of the drifted frame is re-matched as before instead of asking SAM. |
+| `sam_model_name` | choice: `none`, `[download] sam2.1_hiera_base_plus.pt`, `[download] sam2.1_hiera_large.pt`, `[download] sam2.1_hiera_small.pt`, `[download] sam2.1_hiera_tiny.pt`, `sam2.1_hiera_base_plus-fp16.safetensors`, `sam2.1_hiera_base_plus.safetensors`, `sam2.1_hiera_large.safetensors`, … (+11) | default `"none"` | [text prompt] SAM 2.1 / SAM 3 checkpoint, loaded by this node (no SAM Model Loader needed). Read only by that setting; a model wired to sam_model is used instead. '[download]' entries are fetched only while allow_download is on. |
 
 **Outputs**
 
@@ -3845,7 +3846,7 @@ Production-grade segmentation + matting + AUTO-QUALITY + diagnostics in one node
 | `matte_overlap` | `INT` | default `64`, range 16…256, step 1 | Overlap between ViTMatte tiles in pixels. Larger overlaps reduce seams but run more tiles. |
 | `matte_tile_batch` | `INT` | default `4`, range 1…16, step 1 | How many tiles to run per GPU forward pass. Lower this if you hit out-of-memory errors. On the CPU tiles always run one at a time (faster there, and a third of the memory). |
 | `backend` | choice: `segment + matte`, `SAM + ViTMatte`, `SeC + MatAnyone2`, `remove background` | default `"segment + matte"` | Which pipeline makes the matte. 'segment + matte' = this node's segmenter and matter (pipeline, segmenter, matter). 'SAM + ViTMatte' = a SAM model from a SAM Model Loader, then ViTMatte or a guided filter on the edges. 'SeC + MatAnyone2' = SeC / SAM segmentation, then MatAnyone2 (video) or ViTMatte. 'remove background' = RMBG-2.0 or BiRefNet, no prompt. Each control's tooltip names the backend that reads it. |
-| `sam_model` | `SAM_MODEL` |  | SAM + ViTMatte: the model from a SAM Model Loader. |
+| `sam_model` | `SAM_MODEL` |  | SAM + ViTMatte: a SAM model from another node; it is used instead of sam_model_name. |
 | `points_json` | `STRING` | default `"[]"`, multiline | SAM + ViTMatte and SeC + MatAnyone2: point prompts: [{"x":100,"y":200,"label":1}, ...] (label 1 = keep, 0 = remove). The click editor writes this. |
 | `bbox_json` | `STRING` | default `""` | SAM + ViTMatte and SeC + MatAnyone2: box prompt [x1,y1,x2,y2]. Empty = points only. A wired pos_bbox wins. |
 | `sam_iterations` | `INT` | default `2`, range 1…5, step 1 | SAM + ViTMatte: SAM passes; each pass uses the previous mask to place better prompts. 2-3 is ideal. |
@@ -3936,6 +3937,7 @@ Production-grade segmentation + matting + AUTO-QUALITY + diagnostics in one node
 | `clean_plate_samples` | `INT` | default `32`, range 8…256, step 1 | Most frames sampled for the clean plate, evenly spaced over the usable frames (all of them when the clip is shorter). Above 128 the median is slow on the CPU (about a minute at 4K). |
 | `clean_plate_margin_px` | `INT` | default `0`, range 0…256, step 1 | How far the subject's coarse mask is grown before its pixels are left out of the plate. 0 = auto: max(8, 1% of the short side) plus half the mask edge's per-frame motion (motion blur trail), at most 64 px. |
 | `clean_plate_fill` | choice: `telea`, `synthesised (as before)` | default `"telea"` | Pixels the clip never shows (the subject covered them in every sample): telea = inpaint them in the plate; synthesised (as before) = BGMv2 uses the blurred synthesis on exactly those pixels. |
+| `sam_model_name` | choice: `none`, `[download] sam2.1_hiera_base_plus.pt`, `[download] sam2.1_hiera_large.pt`, `[download] sam2.1_hiera_small.pt`, `[download] sam2.1_hiera_tiny.pt`, `sam2.1_hiera_base_plus-fp16.safetensors`, `sam2.1_hiera_base_plus.safetensors`, `sam2.1_hiera_large.safetensors`, … (+11) | default `"none"` | [backend SAM + ViTMatte] SAM 2.1 / SAM 3 checkpoint, loaded by this node (no SAM Model Loader needed). Read only by that setting; a model wired to sam_model is used instead. '[download]' entries are fetched only while auto_download is on. |
 
 **Outputs**
 
@@ -4585,7 +4587,6 @@ Generate masks using SAM with point + bounding box prompts, iterative refinement
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
-| `sam_model` | `SAM_MODEL` |  | Loaded SAM model from SAM Model Loader |
 | `image` | `IMAGE` |  | Input image to segment (first frame is used) |
 | `points_json` | `STRING` | default `"[]"`, multiline | JSON array: [{"x":100,"y":200,"label":1}, ...]. label=1=foreground, label=0=background. |
 | `bbox_json` | `STRING` | default `""` | Bounding box as JSON: [x1, y1, x2, y2] or {"x":..,"y":..,"w":..,"h":..}. Leave empty to use only point prompts. |
@@ -4607,6 +4608,7 @@ Generate masks using SAM with point + bounding box prompts, iterative refinement
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
+| `sam_model` | `SAM_MODEL` |  | A SAM model from another node; used instead of sam_model_name. |
 | `bbox` | `BBOX` |  | Bounding box from BBox node (overrides bbox_json) |
 | `bboxes_json` | `STRING` | default `""`, multiline | MULTIPLE boxes to select several regions at once: [[x1,y1,x2,y2], ...]. Each is segmented and unioned into one mask. |
 | `spline_json` | `STRING` | default `""`, multiline | Outline the target with a SPLINE and connect/paste its data here (the Image Mask Editor's spline_data_out, spline mode). Its polygon becomes positive points + a bounding box so SAM snaps to what you drew. |
@@ -4615,6 +4617,7 @@ Generate masks using SAM with point + bounding box prompts, iterative refinement
 | `candidate_select` | choice: `mask_index (as before)`, `best score`, `best quality` | default `"mask_index (as before)"` | Which SAM candidate to keep, in every refinement pass and at the end. mask_index (as before): mask_index, or with score_threshold the first candidate above it. best score: the candidate with the highest SAM score. best quality: the highest of 0.5 x score + 0.25 x share of its largest piece + 0.25 x how well its outline sits on image edges (a measured heuristic; see the quality output). Both 'best' modes only consider candidates at or above score_threshold. |
 | `objects_json` | `STRING` | default `""`, multiline | Several objects, each with its own prompts, optionally on different frames: [{"name": "cup", "frame": 0, "points": [{"x": 120, "y": 80, "label": 1}], "bbox": [x1, y1, x2, y2]}, ...]. Each entry needs points or a bbox; the same name on other frames gives that object frame-specific prompts. When set, the other point / box / spline / text prompts are not used. Each object's frames go to object_masks; frames without a prompt stay empty (no tracking). Empty = off. |
 | `object_order` | choice: `as before (first appearance)`, `by name` | default `"as before (first appearance)"` | objects_json: the order of the objects in object_masks (object 0, 1, ... - the numbers Mask Placement's z_keys_json uses). as before = the order each name first appears in objects_json; by name = alphabetical, so reordering or adding entries never renumbers an object. |
+| `sam_model_name` | choice: `none`, `[download] sam2.1_hiera_base_plus.pt`, `[download] sam2.1_hiera_large.pt`, `[download] sam2.1_hiera_small.pt`, `[download] sam2.1_hiera_tiny.pt`, `sam2.1_hiera_base_plus-fp16.safetensors`, `sam2.1_hiera_base_plus.safetensors`, `sam2.1_hiera_large.safetensors`, … (+11) | default `"none"` | [no sam_model wired] SAM 2.1 / SAM 3 checkpoint, loaded by this node (no SAM Model Loader needed). Read only by that setting; a model wired to sam_model is used instead. '[download]' entries are fetched only while allow_download is on. |
 
 **Outputs**
 
@@ -4633,7 +4636,7 @@ Generate masks using SAM with point + bounding box prompts, iterative refinement
 
 ### SAMModelLoaderMEC
 
-**Shown in the menu as:** SAM Model Loader — SAM2.1 / SAM3
+**Shown in the menu as:** SAM Model Loader — SAM2.1 / SAM3 *(deprecated: kept so saved workflows load)*
 
 Load SAM 2.1 or SAM 3 model. Auto-detects architecture from filename. Supports VRAM offload.
 
@@ -6929,7 +6932,7 @@ Unified video-mask tracker. Pick a mode and the corresponding engine runs. All m
 |---|---|---|---|
 | `mask` | `MASK` |  | Required by propagate (seed), anchor (anchor stack), consistency_check (mask_iou). Optional for motion. |
 | `video` | `IMAGE` |  | Video frame batch (B,H,W,C). Required by motion, propagate, anchor flow_refinement, and pixel/flow consistency. |
-| `sam_model` | `SAM_MODEL` |  | [propagate sam2_video mode] SAM2 model |
+| `sam_model` | `SAM_MODEL` |  | [propagate sam2_video mode] SAM2 model from another node; used instead of sam_model_name. |
 | `points_json` | `STRING` | default `""`, multiline | [propagate sam2_video mode] point prompts |
 | `stabilize_temporal_mode` | choice: `none`, `gaussian`, `raft_flow`, `dis_flow` | default `"none"` | [stabilize] none = integrity report only; gaussian = smooth across frames; raft_flow = blend each frame with the flow-warped previous one (RAFT weights; when absent or not downloadable it uses dis_flow and says so). dis_flow = the same with classical OpenCV DIS flow, NO weights, approximate, CPU (about 2 s per 1080p frame). |
 | `stabilize_blend` | `FLOAT` | default `0.5`, range 0.0…1.0, step 0.05 | [stabilize] mix factor: 1.0 = pure warped-previous, 0.0 = current only. |
@@ -6948,7 +6951,8 @@ Unified video-mask tracker. Pick a mode and the corresponding engine runs. All m
 | `bbox_radius` | `INT` | default `3`, range 1…30, step 1 | [bbox_smooth] smoothing window radius in frames. |
 | `bbox_method` | choice: `median_then_exponential`, `moving_average`, `exponential`, `median` | default `"median_then_exponential"` | [bbox_smooth] smoothing strategy. |
 | `bbox_alpha` | `FLOAT` | default `0.3`, range 0.05…1.0, step 0.05 | [bbox_smooth] exponential factor. |
-| `allow_download` | `BOOLEAN` | default `False` | [stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about 4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, classical DIS flow (approximate, no weights) runs instead and the warning says so (C2C setting 'Model-free fallbacks' off: the mask passes through unchanged). |
+| `allow_download` | `BOOLEAN` | default `False` | [stabilize, raft_flow] let the node download torchvision's RAFT-small weights (about 4 MB) if they are not on this machine yet. Off: an existing copy is used; with none, classical DIS flow (approximate, no weights) runs instead and the warning says so (C2C setting 'Model-free fallbacks' off: the mask passes through unchanged). [propagate, sam2_video] let sam_model_name fetch a '[download]' model. |
+| `sam_model_name` | choice: `none`, `[download] sam2.1_hiera_base_plus.pt`, `[download] sam2.1_hiera_large.pt`, `[download] sam2.1_hiera_small.pt`, `[download] sam2.1_hiera_tiny.pt`, `sam2.1_hiera_base_plus-fp16.safetensors`, `sam2.1_hiera_base_plus.safetensors`, `sam2.1_hiera_large.safetensors`, … (+11) | default `"none"` | [propagate, sam2_video] SAM 2.1 / SAM 3 checkpoint, loaded by this node (no SAM Model Loader needed). Read only by that setting; a model wired to sam_model is used instead. '[download]' entries are fetched only while allow_download is on. |
 
 **Outputs**
 

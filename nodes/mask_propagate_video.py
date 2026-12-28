@@ -302,8 +302,8 @@ class MaskPropagateVideo:
 
         if sam_model is None:
             raise ValueError(
-                "mode='sam2_video' needs a SAM2 model on the sam_model input. "
-                "Connect SAMModelLoaderMEC with a sam2.1 checkpoint, or pick a "
+                "mode='sam2_video' needs a SAM 2.1 model: pick a sam2.1 file in "
+                "sam_model_name (or wire one to sam_model), or pick a "
                 "different mode."
             )
         model = sam_model["model"]
@@ -335,8 +335,8 @@ class MaskPropagateVideo:
         if pdtype != torch.float32 and device.type != "cuda":
             raise ValueError(
                 f"mode='sam2_video': the SAM2 model is loaded as {str(pdtype).replace('torch.', '')} on {device}, and "
-                "half precision runs only on a CUDA GPU. Set dtype to float32 on the SAM Model Loader, or load the "
-                "model on cuda.")
+                "half precision runs only on a CUDA GPU. Pick the model in sam_model_name (loaded as float32 there), or set "
+                "dtype to float32 on the SAM Model Loader.")
         amp = torch.autocast("cuda", dtype=pdtype) if pdtype != torch.float32 else contextlib.nullcontext()
         sz = predictor.image_size
         # Same preparation the SAM2 pack's own video node uses: square-resize

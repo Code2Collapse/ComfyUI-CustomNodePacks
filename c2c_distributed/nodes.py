@@ -161,7 +161,7 @@ class C2CSequenceParallel:
             "vae": ("VAE", {"tooltip": "Split offload: this VAE comes out of the 'vae' output on the offload GPU."}),
             "clip": ("CLIP", {"tooltip": "Split offload: this text encoder comes out of the 'clip' output on the "
                               "offload GPU."}),
-            "sam_model": ("SAM_MODEL", {"tooltip": "Split offload: this SAM model (SAM Model Loader) comes out of "
+            "sam_model": ("SAM_MODEL", {"tooltip": "Split offload: this SAM model (SAM Model Loader, listed under deprecated nodes) comes out of "
                                         "the 'sam_model' output set to run on the offload GPU - only when it was loaded with "
                                         "offload_to_cpu on; otherwise it stays on its own device (the plan says so)."}),
         }}, _SP_LAYOUT)
