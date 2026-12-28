@@ -14,6 +14,7 @@ or `auto_detect_holes`) at latent token resolution so 32x32 / 8x8 pooling never 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -165,6 +166,21 @@ def _temporal_smooth(m_bhw: torch.Tensor, radius: int) -> torch.Tensor:
     return x.squeeze(1).transpose(0, 1).reshape(B, H, W).clamp(0.0, 1.0)
 
 
+@contextlib.contextmanager
+def _full_float32_conv():
+    """cuDNN may run a float32 convolution in TF32 (10-bit mantissa). Measured on small masks (up to about 160 px, some
+    batch sizes): the blur was off by up to 25 steps at 16 bit and changed with the batch. The setting is put back."""
+    conv = getattr(torch.backends.cudnn, "conv", None)
+    t, name, off = ((conv, "fp32_precision", "ieee") if hasattr(conv, "fp32_precision")          # torch >= 2.9
+                    else (torch.backends.cudnn, "allow_tf32", False))
+    old = getattr(t, name)
+    setattr(t, name, off)
+    try:
+        yield
+    finally:
+        setattr(t, name, old)
+
+
 def _gaussian_blur_2d(m_bhw: torch.Tensor, radius: float) -> torch.Tensor:
     """Separable 32-bit float Gaussian blur (zero 8-bit)."""
     r = float(radius)
@@ -178,8 +194,9 @@ def _gaussian_blur_2d(m_bhw: torch.Tensor, radius: float) -> torch.Tensor:
     kern = kern / kern.sum()
     x = m_bhw.unsqueeze(1)
     x = F.pad(x, (half, half, half, half), mode="replicate")
-    x = F.conv2d(x, kern.view(1, 1, 1, ks))
-    x = F.conv2d(x, kern.view(1, 1, ks, 1))
+    with _full_float32_conv():
+        x = F.conv2d(x, kern.view(1, 1, 1, ks))
+        x = F.conv2d(x, kern.view(1, 1, ks, 1))
     return x.squeeze(1).clamp(0.0, 1.0)
 
 

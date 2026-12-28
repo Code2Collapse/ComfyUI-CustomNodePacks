@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-28 Exact blur on small masks (L9.679):** Latent Mask Ops blurred masks up to about 160 px at reduced GPU precision for some clip lengths (up to 25 steps at 16 bit). It now always uses full 32-bit float.
 - **2026-12-28 One node to combine masks (L7.66):** Mask Composite Advanced is now part of **Mask Combine (C2C)**, which gained plain subtract, hard xor, blend, invert first / others and threshold, for any number of masks. Results are identical; saved workflows and API prompts switch over by themselves.
 - **2026-12-28 Mask Math and Mask Preview Overlay are now modes of Mask Tools (L7.66):** pick `math` or `preview overlay` in **Mask Tools (C2C)**; only the controls that mode uses are shown, and the results are identical. Saved workflows and API prompts with the two old nodes switch over by themselves, with their values and links. See [docs/MIGRATION.md](docs/MIGRATION.md).
 - **2026-12-28 Every node and input is explained (L10.13):** the last 195 inputs without a tooltip and the 35 nodes without a description now have one, and [NODE_REFERENCE.md](NODE_REFERENCE.md) and the node list below cover all 143 nodes. No input, default or result changed.
