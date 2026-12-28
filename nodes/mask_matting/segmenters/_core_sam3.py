@@ -491,6 +491,7 @@ class CoreSAM3:
                    for x0, y0, x1, y1 in boxes] or [None]
         out = []
         for box in corners:
+            _ic_check()
             logit = net.forward_segment(frame, point_inputs=points, box_inputs=box)
             for _ in range(max(0, self.REFINE - 1)):
                 logit = net.forward_segment(frame, point_inputs=points, box_inputs=box, mask_inputs=logit)
@@ -995,6 +996,7 @@ class CoreVideoTracker:
                 groups.setdefault((p0, p1), []).append(oid)
         runs = []                                         # (p0, p1, [oids], TrackResult, {j: refined seed frame})
         for (p0, p1), oids in sorted(groups.items()):
+            _ic_check()
             idx = order[p0:p1]
             seeds = torch.from_numpy(np.stack([self._widen_part_seed(state, oid, order[p0],
                                                                      self._seed(state, oid, order[p0]),

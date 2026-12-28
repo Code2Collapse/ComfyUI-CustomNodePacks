@@ -1390,6 +1390,7 @@ class MaskRefineMEC:
 
             # 8. cascade passes (shrinking radii)
             for cp in range(int(cascade_passes)):
+                _ic_check()
                 # Radii shrink each pass; eps and band scale similarly.
                 shrink = 0.5 ** cp
                 r_g = max(2, int(round(int(gf_radius) * shrink)))

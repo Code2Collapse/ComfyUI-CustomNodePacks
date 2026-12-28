@@ -19,6 +19,11 @@ from typing import Any, List
 
 import torch
 import torch.nn.functional as F
+try:
+    from .._interrupt_check import check as _ic_check  # L9.525 Stop button
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
 try:                                                      # L9.547 perf: exact separable / GPU max pool
     from .utils import max_pool2d_exact
 except Exception:                                         # standalone import (tests): same values
@@ -44,6 +49,7 @@ def colour_separation(alpha: Any, image: Any, thresh: float = 0.5) -> List[float
     k = 2 * RING + 1
     out: List[float] = []
     for c0 in range(0, B, _CHUNK):
+        _ic_check()
         c1 = min(B, c0 + _CHUNK)
         img = F.interpolate(image[c0:c1, ..., :3].detach().float().cpu().movedim(-1, 1), size=(h, w), mode="area")
         m = F.interpolate(a[c0:c1].detach().float().cpu()[:, None], size=(h, w), mode="area") > thresh

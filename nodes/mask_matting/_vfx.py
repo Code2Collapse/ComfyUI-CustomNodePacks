@@ -298,6 +298,7 @@ def multiscale_fuse(image_bhwc: torch.Tensor,
     B, H, W, _ = image_bhwc.shape
     masks: List[torch.Tensor] = []
     for s in scales:
+        _ic_check()
         if abs(s - 1.0) < 1e-3:
             mi = segment_fn(image_bhwc).float().clamp(0, 1)
         else:
@@ -331,6 +332,7 @@ def guided_refine(image_bhwc: torch.Tensor, mask_bhw: torch.Tensor, *,
         return _guided_refine_frames(image_bhwc, mask_bhw, radius=radius, epsilon=epsilon)
     out = None
     for b in range(int(mask_bhw.shape[0])):
+        _ic_check()
         r = _guided_refine_frames(image_bhwc[b:b + 1], mask_bhw[b:b + 1], radius=radius, epsilon=epsilon)
         if out is None:
             out = torch.empty((int(mask_bhw.shape[0]),) + tuple(r.shape[1:]), dtype=r.dtype, device=r.device)

@@ -27,6 +27,11 @@ from ..utils import (
     to_mask,
 )
 from . import BaseMatter, register
+try:
+    from ..._interrupt_check import check as _ic_check  # L9.525 Stop button
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
 
 logger = logging.getLogger("MEC.MaskMatting.ViTMatte")
 
@@ -545,6 +550,7 @@ class ViTMatteMatter(BaseMatter):
         max_batch = max(1, int(tile_batch))
         idx = 0
         while idx < len(jobs):
+            _ic_check()
             bs = min(max_batch, len(jobs) - idx)
             while bs >= 1:
                 chunk = jobs[idx: idx + bs]

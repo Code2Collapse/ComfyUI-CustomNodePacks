@@ -14,6 +14,11 @@ import torch.nn.functional as F
 
 from ..utils import max_pool2d_exact, to_bhwc, to_mask
 from . import BaseMatter, register
+try:
+    from ..._interrupt_check import check as _ic_check  # L9.525 Stop button
+except ImportError:  # imported stand-alone
+    def _ic_check() -> None:
+        return None
 
 
 def _have(mod: str) -> bool:
@@ -138,6 +143,7 @@ class MultiMatteMatter(_Wave2Matter):
         out = torch.zeros((B, H, W), dtype=torch.float32)
         boxed = 0
         for i in range(B):
+            _ic_check()
             box = self.box_of(m[min(i, m.shape[0] - 1)]) if m is not None and tuple(m.shape[-2:]) == (H, W) else None
             boxed += box is not None
             out[i] = self._model.segment(img[i:i + 1], bbox=box)["mask"][0].float().clamp(0.0, 1.0)

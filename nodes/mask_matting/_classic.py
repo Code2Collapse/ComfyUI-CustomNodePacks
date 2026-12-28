@@ -443,6 +443,7 @@ def guided_matte(image_bhwc: torch.Tensor, trimap_bhw: torch.Tensor, *, radius: 
         return _guided_matte_frames(image_bhwc, trimap_bhw, radius=radius, epsilon=epsilon)
     out = None
     for b in range(int(trimap_bhw.shape[0])):
+        _ic_check()
         r = _guided_matte_frames(image_bhwc[b:b + 1], trimap_bhw[b:b + 1], radius=radius, epsilon=epsilon)
         if out is None:
             out = torch.empty((int(trimap_bhw.shape[0]),) + tuple(r.shape[1:]), dtype=r.dtype, device=r.device)

@@ -1424,6 +1424,7 @@ def resolve_anchor_frame(mode, image, frame_annotation, tracking_direction, draw
                 rois = r.detach().float().cpu().numpy()
         scores = []
         for t in range(n):
+            _ic_check()
             gray = cv2.cvtColor(image[t, ..., :3].detach().float().cpu().numpy(), cv2.COLOR_RGB2GRAY)
             scores.append(sharpness(gray, None if rois is None else rois[0 if rois.shape[0] == 1 else t]))
         anchor = int(max(range(n), key=lambda i: scores[i]))

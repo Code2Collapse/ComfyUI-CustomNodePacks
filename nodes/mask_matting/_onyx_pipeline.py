@@ -1355,6 +1355,7 @@ def cut_masks(frame, cuts: Sequence[Dict[str, Any]], detect: Callable, H: int, W
     out: List[np.ndarray] = []
     legacy: List[int] = []
     for i, c in enumerate(cuts or []):
+        _ic_check()
         if c.get("rle") is not None:
             out.append(_picks.decode_rle(c["rle"], H, W).astype(np.float32))
             continue
