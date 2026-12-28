@@ -95,6 +95,7 @@ MERGE_OPS = [
 
 class VFXMergeProC2C:
     CATEGORY = "C2C/Compositing"
+    DESCRIPTION = "Combines a foreground and a background with Nuke's Merge operations in float precision."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -105,13 +106,18 @@ class VFXMergeProC2C:
             "required": {
                 "background_B": ("IMAGE", {"tooltip": "Base plate (B pipe in Nuke)."}),
                 "foreground_A": ("IMAGE", {"tooltip": "Foreground element (A pipe in Nuke)."}),
-                "operation": (MERGE_OPS, {"default": "over"}),
-                "mix": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "operation": (MERGE_OPS, {"default": "over",
+                    "tooltip": "How the foreground is combined with the background, with the names Nuke's Merge "
+                               "uses."}),
+                "mix": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Mixes the merged result with the background. 0 = background only, 1 = the full "
+                               "merge."}),
                 "fg_premultiplied": ("BOOLEAN", {
                     "default": False,
                     "tooltip": "True if foreground_A is already premultiplied by alpha_A (Nuke 'over' uses A + B*(1-a)).",
                 }),
-                "preserve_hdr": ("BOOLEAN", {"default": True}),
+                "preserve_hdr": ("BOOLEAN", {"default": True,
+                    "tooltip": "On: values above 1 are kept. Off: the result is limited to 0..1."}),
             },
             "optional": {
                 "alpha_A": ("MASK", {"tooltip": "Foreground matte (defaults to 1.0 if omitted)."}),
@@ -252,6 +258,7 @@ class VFXMergeProC2C:
 @_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class AlphaDespillEdgeProC2C:
     CATEGORY = "C2C/Compositing"
+    DESCRIPTION = "Removes green, blue or red screen spill and cleans the colour of the subject's edges."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE")
     RETURN_NAMES = ("clean_fg", "alpha", "comp_preview")
@@ -260,18 +267,27 @@ class AlphaDespillEdgeProC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "alpha": ("MASK",),
-                "despill_mode": (["off", "green_screen", "blue_screen", "red_spill"], {"default": "green_screen"}),
-                "despill_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.02}),
+                "image": ("IMAGE", {
+                    "tooltip": "The keyed plate."}),
+                "alpha": ("MASK", {
+                    "tooltip": "The matte of the subject: white = subject."}),
+                "despill_mode": (["off", "green_screen", "blue_screen", "red_spill"], {"default": "green_screen",
+                    "tooltip": "Colour of the screen whose spill is removed. off = no despill."}),
+                "despill_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "How much of the spill is removed. 0 = none, 1 = the screen colour is limited to "
+                               "the average of the other two channels."}),
                 "luma_preserve": ("FLOAT", {"default": 0.75, "min": 0.0, "max": 1.0, "step": 0.05,
                                             "tooltip": "Restore lost luminance after despill so hair/skin edges don't darken."}),
                 "edge_extend_px": ("INT", {
                     "default": 4, "min": 0, "max": 32, "step": 1,
                     "tooltip": "Nuke EdgeExtend: iteratively bleeds solid core foreground color into semi-transparent edges to kill halos.",
                 }),
-                "core_threshold": ("FLOAT", {"default": 0.85, "min": 0.1, "max": 0.99, "step": 0.01}),
-                "premult_output": ("BOOLEAN", {"default": False}),
+                "core_threshold": ("FLOAT", {"default": 0.85, "min": 0.1, "max": 0.99, "step": 0.01,
+                    "tooltip": "Alpha above this counts as solid subject, whose colour is used to clean the "
+                               "edges."}),
+                "premult_output": ("BOOLEAN", {"default": False,
+                    "tooltip": "On: the clean foreground is multiplied by the alpha. Leave off if the next node "
+                               "does that."}),
             },
             "optional": {
                 "background": ("IMAGE", {"tooltip": "Optional background for instant clean comp_preview output."}),
@@ -413,6 +429,7 @@ class AlphaDespillEdgeProC2C:
 
 class OpticalLensDistortC2C:
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = "Adds or removes lens distortion and colour fringing, for a picture and its mask."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK")
     RETURN_NAMES = ("image", "mask")
@@ -421,21 +438,28 @@ class OpticalLensDistortC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
                 "k1": ("FLOAT", {"default": 0.0, "min": -1.5, "max": 1.5, "step": 0.005,
                                  "tooltip": "Primary radial distortion (+ barrel, - pincushion)."}),
-                "k2": ("FLOAT", {"default": 0.0, "min": -1.5, "max": 1.5, "step": 0.005}),
+                "k2": ("FLOAT", {"default": 0.0, "min": -1.5, "max": 1.5, "step": 0.005,
+                    "tooltip": "Second radial distortion term. It acts mostly near the picture's edges."}),
                 "p1": ("FLOAT", {"default": 0.0, "min": -0.5, "max": 0.5, "step": 0.002,
                                  "tooltip": "Tangential decentering X."}),
                 "p2": ("FLOAT", {"default": 0.0, "min": -0.5, "max": 0.5, "step": 0.002,
                                  "tooltip": "Tangential decentering Y."}),
-                "scale": ("FLOAT", {"default": 1.0, "min": 0.5, "max": 2.0, "step": 0.01}),
+                "scale": ("FLOAT", {"default": 1.0, "min": 0.5, "max": 2.0, "step": 0.01,
+                    "tooltip": "Zoom around the centre. Above 1 enlarges the picture, for example to hide empty "
+                               "corners."}),
                 "invert_undistort": ("BOOLEAN", {"default": False,
                                                  "tooltip": "Negates coefficients to reverse a previously applied distortion."}),
-                "border_mode": (["zeros", "border", "reflection"], {"default": "border"}),
+                "border_mode": (["zeros", "border", "reflection"], {"default": "border",
+                    "tooltip": "What fills areas outside the picture: zeros = black, border = the stretched "
+                               "edge, reflection = a mirrored picture."}),
             },
             "optional": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional mask that is distorted together with the picture."}),
                 "chromatic_aberration_px": ("FLOAT", {
                     "default": 0.0, "min": -8.0, "max": 8.0, "step": 0.1,
                     "tooltip": "Cinema radial lateral chromatic aberration (shifts R outward & B inward in edge pixels).",
@@ -557,6 +581,7 @@ def _bokeh_conv(x: torch.Tensor, kern: torch.Tensor) -> torch.Tensor:
 
 class OpticalDefocusProC2C:
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = "Blurs like a lens out of focus, over the whole picture, by mask or by depth."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -565,8 +590,10 @@ class OpticalDefocusProC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "blur_radius": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 48.0, "step": 0.5}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "blur_radius": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 48.0, "step": 0.5,
+                    "tooltip": "Radius of the blur disc in pixels. 0 = off."}),
                 "anamorphic_squeeze": ("FLOAT", {"default": 1.0, "min": 0.4, "max": 2.0, "step": 0.05,
                                                  "tooltip": "< 1.0 gives vertical anamorphic oval bokeh."}),
                 "specular_bloom": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 2.0, "step": 0.05,

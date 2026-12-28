@@ -72,6 +72,10 @@ class EditLockC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Holds everything outside the mask to the original while a model edits the inside. Finish "
+        "with Edit Lock Restore. With a VAE connected, the area is also held at every sampling step."
+    )
     FUNCTION = "lock"
     RETURN_TYPES = ("MODEL", "C2C_EDIT_LOCK")
     RETURN_NAMES = ("model", "edit_lock")
@@ -80,15 +84,21 @@ class EditLockC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL",),
+                "model": ("MODEL", {
+                    "tooltip": "The model that will edit the picture. It is only changed when a VAE is "
+                               "connected."}),
                 "images": ("IMAGE", {"tooltip": "Original plate whose untouched pixels are locked."}),
                 "mask": ("MASK", {"tooltip": "Editable region (white = model may edit, black = locked to original)."}),
-                "feather_px": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 128.0, "step": 1.0}),
-                "lock_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "feather_px": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 128.0, "step": 1.0,
+                    "tooltip": "Softness of the border between the editable and the locked area, in pixels."}),
+                "lock_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "How firmly the area outside the mask is held. 1 = the original pixels, 0 = no "
+                               "lock."}),
             },
             "optional": {
                 "vae": ("VAE", {"tooltip": "Optional VAE: when wired, also locks untouched latent pixels at every denoising step."}),
-                "invert_mask": ("BOOLEAN", {"default": False}),
+                "invert_mask": ("BOOLEAN", {"default": False,
+                    "tooltip": "On: white is locked and black may be edited."}),
             },
         }
 
@@ -201,6 +211,10 @@ class EditLockRestoreC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Puts the original pixels back outside the edit mask, and reports how far the edit had "
+        "changed them."
+    )
     FUNCTION = "restore"
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("image", "edit_mask", "report")
@@ -209,8 +223,10 @@ class EditLockRestoreC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "edited": ("IMAGE",),
-                "edit_lock": ("C2C_EDIT_LOCK",),
+                "edited": ("IMAGE", {
+                    "tooltip": "The edited picture. It is resized to the original when the size differs."}),
+                "edit_lock": ("C2C_EDIT_LOCK", {
+                    "tooltip": "The edit_lock output of Edit Lock, with the original picture and the mask."}),
                 "feather_px": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 128.0, "step": 1.0, "tooltip": "-1 = use feather_px from EditLockC2C."}),
                 "strength": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 1.0, "step": 0.05, "tooltip": "-1 = use lock_strength from EditLockC2C."}),
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves HDR > 1.0)."}),
@@ -353,6 +369,10 @@ class LaMaInpaintC2C:
     """
 
     CATEGORY = "C2C/Inpaint"
+    DESCRIPTION = (
+        "Removes what the mask covers and fills it from the surroundings with the LaMa model. "
+        "Without the model file it uses OpenCV's simpler fill."
+    )
     FUNCTION = "inpaint"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -361,10 +381,13 @@ class LaMaInpaintC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
                 "mask": ("MASK", {"tooltip": "White = region to remove/inpaint."}),
-                "mask_grow_px": ("INT", {"default": 6, "min": 0, "max": 64, "step": 1}),
-                "feather_px": ("FLOAT", {"default": 4.0, "min": 0.0, "max": 64.0, "step": 0.5}),
+                "mask_grow_px": ("INT", {"default": 6, "min": 0, "max": 64, "step": 1,
+                    "tooltip": "Grows the mask by this many pixels so the object's edge is removed too."}),
+                "feather_px": ("FLOAT", {"default": 4.0, "min": 0.0, "max": 64.0, "step": 0.5,
+                    "tooltip": "Softness of the seam between the filled area and the picture, in pixels."}),
                 "tile_size": ("INT", {"default": 1024, "min": 256, "max": 4096, "step": 64, "tooltip": "Crop/tile window around the masked region for 2K/4K plates."}),
                 "auto_download": ("BOOLEAN", {"default": False, "tooltip": "Consent to download big-lama.pt (~196 MB) into models/inpaint/ if missing. When False, falls back to OpenCV Telea."}),
             },

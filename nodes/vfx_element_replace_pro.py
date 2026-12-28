@@ -597,6 +597,10 @@ class VFXElementReplacePrepC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Crops the plate and the reference around the part to replace, so the model works on it at a "
+        "higher resolution. The element composite node puts the result back."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "IMAGE", "STRING")
     RETURN_NAMES = ("plate_crop", "mask_crop", "ref_crop", "control_guide", "stitch_data")
@@ -1093,6 +1097,10 @@ class VFXElementCompositeProC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Puts an edited crop back into the full plate: corrects a small shift, matches colour and "
+        "grain, and blends the seam."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("composited_image", "composite_alpha", "report")
@@ -1104,12 +1112,16 @@ class VFXElementCompositeProC2C:
                 "original_plate": ("IMAGE", {"tooltip": "Untouched full-resolution plate [B, H, W, 3]."}),
                 "edited_crop": ("IMAGE", {"tooltip": "AI-edited crop from Qwen 2.1 / H3 Image / Flux / Fibo."}),
                 "mask_crop": ("MASK", {"tooltip": "Edit mask in crop space (from VFXElementReplacePrepC2C)."}),
-                "stitch_data": ("STRING", {"forceInput": True}),
+                "stitch_data": ("STRING", {"forceInput": True,
+                    "tooltip": "The stitch_data output of the element prep node."}),
                 "blend_mode": (["laplacian_pyramid (VFX seamless)", "hybrid_poisson_laplacian (relight + pores)", "poisson_normal_clone", "alpha_feather (classic)"], {
                     "default": "laplacian_pyramid (VFX seamless)",
                     "tooltip": "Laplacian pyramid (Rust 32-bit zero-bleed) blends lighting over a wide gradient while keeping hair/pores crisp with zero seam halo.",
                 }),
-                "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1}),
+                "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1,
+                    "tooltip": "How many detail sizes are blended separately. More gives a wider, smoother "
+                               "change in light; fewer keeps the blend near the edge. Small crops use fewer. "
+                               "Used by the laplacian blend modes."}),
                 "mask_grow_px": ("INT", {
                     "default": 4, "min": -64, "max": 128, "step": 1,
                     "tooltip": "Expand/contract edit mask in plate pixels before feathering.",
@@ -1122,12 +1134,15 @@ class VFXElementCompositeProC2C:
                     "default": "outer_ring_lab (VFX zero-shift)",
                     "tooltip": "outer_ring_lab samples ONLY the immediate boundary ring outside edit_mask in 32-bit CIE-Lab (zero background color pollution).",
                 }),
-                "color_match_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "color_match_strength": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "How far the edited crop's colours move to the plate around it. 0 = off, 1 = the "
+                               "full match."}),
                 "register_shift": ("BOOLEAN", {
                     "default": True,
                     "tooltip": "Sub-pixel align edited_crop to the untouched plate ring (cancels VAE/DiT 1-4px shift).",
                 }),
-                "max_shift_px": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 32.0, "step": 0.5}),
+                "max_shift_px": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 32.0, "step": 0.5,
+                    "tooltip": "Largest position correction in pixels. 0 = no correction."}),
                 "grain_match": ("FLOAT", {
                     "default": 0.85, "min": 0.0, "max": 2.0, "step": 0.05,
                     "tooltip": "Measure real plate sensor grain on the border ring and synthesize matching grain in the AI-edited zone.",
@@ -1551,6 +1566,10 @@ class VFXAnatomyAlignGuideC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Fits a reference face or element onto the plate's face by its landmarks, matches its "
+        "colour, and returns a guide picture for the edit model."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("anatomy_guide", "anatomy_mask", "ref_aligned", "eye_protect_mask", "report")
@@ -1585,7 +1604,9 @@ class VFXAnatomyAlignGuideC2C:
                     "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "Pre-grade aligned reference into plate's LAB skin tone & cinema lighting while keeping 3D muzzle shading contrast.",
                 }),
-                "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1}),
+                "pyramid_levels": ("INT", {"default": 6, "min": 2, "max": 8, "step": 1,
+                    "tooltip": "How many detail sizes are blended separately. More gives a wider, smoother "
+                               "change in light; fewer keeps the blend near the edge. Small crops use fewer."}),
             },
             "optional": {
                 "custom_region_mask": ("MASK", {"tooltip": "Target region mask on plate_crop (required for 3D/FX/Prop mask_bbox_fit or custom_mask)."}),
@@ -2040,6 +2061,10 @@ class VFXLookDevFinishC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Final touches for a composited element: matches the plate's sharpness and shadows, and adds "
+        "skin light scatter, fine surface detail and light wrap."
+    )
     FUNCTION = "finish"
     RETURN_TYPES = ("IMAGE", "STRING")
     RETURN_NAMES = ("finished_image", "report")
@@ -2085,9 +2110,12 @@ class VFXLookDevFinishC2C:
                 }),
             },
             "optional": {
-                "sss_tint_r": ("FLOAT", {"default": 1.00, "min": 0.0, "max": 2.0, "step": 0.05}),
-                "sss_tint_g": ("FLOAT", {"default": 0.34, "min": 0.0, "max": 2.0, "step": 0.05}),
-                "sss_tint_b": ("FLOAT", {"default": 0.18, "min": 0.0, "max": 2.0, "step": 0.05}),
+                "sss_tint_r": ("FLOAT", {"default": 1.00, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "Red of the light that scatters through skin."}),
+                "sss_tint_g": ("FLOAT", {"default": 0.34, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "Green of the light that scatters through skin."}),
+                "sss_tint_b": ("FLOAT", {"default": 0.18, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "Blue of the light that scatters through skin."}),
             },
         }
 

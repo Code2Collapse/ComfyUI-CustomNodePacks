@@ -27,6 +27,10 @@ class GroupSwitchDashboardC2C:
     """Canvas Group Mute / Bypass / Solo Dashboard with named Workflow Scene Presets."""
 
     CATEGORY = "C2C/Workflow"
+    DESCRIPTION = (
+        "Switches the workflow's groups on, off or solo from one panel, and saves the combinations "
+        "as scenes."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("scenes_json",)
@@ -63,6 +67,10 @@ class PromptLibraryC2C:
     """Reusable Prompt Library + Pixaroma-style Prompt Each sequential batch runner + Style Mixer."""
 
     CATEGORY = "C2C/Text"
+    DESCRIPTION = (
+        "Keeps a list of prompts and sends out one, a random one or all of them, with a style, "
+        "prefix and suffix."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("STRING", "STRING", "INT")
     RETURN_NAMES = ("prompt", "prompt_joined", "count")
@@ -75,17 +83,25 @@ class PromptLibraryC2C:
                 "prompts_text": ("STRING", {
                     "default": "# One prompt per line (# lines are comments)\nA cinematic close-up portrait in dramatic rim light\nA wide establishing shot at golden hour",
                     "multiline": True,
+                    "tooltip": "Your prompts, one per line. Lines that start with # are ignored.",
                 }),
                 "mode": (["batch_each (list)", "single_by_index", "random_pick", "join_all"], {
                     "default": "batch_each (list)",
                     "tooltip": "batch_each emits each line sequentially as a ComfyUI list; single_by_index picks line #index; random_pick uses seed.",
                 }),
-                "index": ("INT", {"default": 0, "min": 0, "max": 10000, "step": 1}),
-                "seed": ("INT", {"default": 42, "min": 0, "max": 2**53 - 1, "control_after_generate": True}),
-                "style_preset": (list(STYLE_PRESETS.keys()), {"default": "None"}),
-                "prefix": ("STRING", {"default": "", "multiline": False}),
-                "suffix": ("STRING", {"default": "", "multiline": False}),
-                "separator": ("STRING", {"default": ", ", "multiline": False}),
+                "index": ("INT", {"default": 0, "min": 0, "max": 10000, "step": 1,
+                    "tooltip": "Which prompt to use, counted from 0. After the last one it starts again at the "
+                               "first."}),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 2**53 - 1, "control_after_generate": True,
+                    "tooltip": "Seed for the random pick. The other modes ignore it."}),
+                "style_preset": (list(STYLE_PRESETS.keys()), {"default": "None",
+                    "tooltip": "A ready-made style text added after the prompt. None adds nothing."}),
+                "prefix": ("STRING", {"default": "", "multiline": False,
+                    "tooltip": "Text placed before every prompt."}),
+                "suffix": ("STRING", {"default": "", "multiline": False,
+                    "tooltip": "Text placed after every prompt."}),
+                "separator": ("STRING", {"default": ", ", "multiline": False,
+                    "tooltip": "Text put between prefix, prompt, style and suffix."}),
             },
         }
 
@@ -139,6 +155,7 @@ class RichNoteC2C:
     """Markdown-rendered Canvas Note with interactive checklists & clickable action links."""
 
     CATEGORY = "C2C/Workflow"
+    DESCRIPTION = "A note card for the workflow, written in Markdown. Its text is also an output."
     FUNCTION = "execute"
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("text",)
@@ -147,11 +164,14 @@ class RichNoteC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "title": ("STRING", {"default": "Shot Notes", "multiline": False}),
-                "accent": (["violet", "crimson", "emerald", "amber", "cyan"], {"default": "violet"}),
+                "title": ("STRING", {"default": "Shot Notes", "multiline": False,
+                    "tooltip": "Title of the note."}),
+                "accent": (["violet", "crimson", "emerald", "amber", "cyan"], {"default": "violet",
+                    "tooltip": "Accent colour of the note card."}),
                 "markdown": ("STRING", {
                     "default": "## Checklist\n- [ ] Check 32-bit plate levels\n- [ ] Verify `protect_mask` beads\n- [x] Export review clip",
                     "multiline": True,
+                    "tooltip": "The note's text, in Markdown. It is also the node's output.",
                 }),
             },
         }
@@ -178,6 +198,7 @@ class OlmDragCropC2C:
     """32-bit float HDR-safe interactive drag/resize crop node with H3 32px grid snap & lossless crop_json."""
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = "Crops a picture or video with a box you drag on the node."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "MASK", "STRING")
     RETURN_NAMES = ("image", "mask", "crop_mask", "crop_json")
@@ -186,13 +207,21 @@ class OlmDragCropC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "x_norm": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.99, "step": 0.005}),
-                "y_norm": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.99, "step": 0.005}),
-                "w_norm": ("FLOAT", {"default": 0.8, "min": 0.02, "max": 1.0, "step": 0.005}),
-                "h_norm": ("FLOAT", {"default": 0.8, "min": 0.02, "max": 1.0, "step": 0.005}),
-                "aspect_lock": (["free", "16:9", "9:16", "1:1", "4:5", "2.39:1"], {"default": "free"}),
-                "grid_snap": (["multiple_of_32", "multiple_of_16", "even", "exact"], {"default": "multiple_of_32"}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "x_norm": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.99, "step": 0.005,
+                    "tooltip": "Left edge of the crop, as a share of the picture's width (0 to 1)."}),
+                "y_norm": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.99, "step": 0.005,
+                    "tooltip": "Top edge of the crop, as a share of the picture's height (0 to 1)."}),
+                "w_norm": ("FLOAT", {"default": 0.8, "min": 0.02, "max": 1.0, "step": 0.005,
+                    "tooltip": "Width of the crop, as a share of the picture's width."}),
+                "h_norm": ("FLOAT", {"default": 0.8, "min": 0.02, "max": 1.0, "step": 0.005,
+                    "tooltip": "Height of the crop, as a share of the picture's height."}),
+                "aspect_lock": (["free", "16:9", "9:16", "1:1", "4:5", "2.39:1"], {"default": "free",
+                    "tooltip": "Keeps the crop in this shape. free = any shape."}),
+                "grid_snap": (["multiple_of_32", "multiple_of_16", "even", "exact"], {"default": "multiple_of_32",
+                    "tooltip": "Rounds the crop size to a multiple of 32 or 16 or to an even number, as many "
+                               "models need. exact leaves the size alone."}),
             },
             "optional": {
                 "mask": ("MASK", {"tooltip": "Optional MASK cropped identically to image."}),

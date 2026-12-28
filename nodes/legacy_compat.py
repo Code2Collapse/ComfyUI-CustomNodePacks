@@ -67,19 +67,30 @@ class MaskPreviewOverlay:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "mask": ("MASK",),
-                "display_mode": (cls.DISPLAY_MODES, {"default": "overlay"}),
-                "overlay_color_r": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "overlay_color_g": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "overlay_color_b": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "opacity": ("FLOAT", {"default": 0.4, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture to show the mask on."}),
+                "mask": ("MASK", {
+                    "tooltip": "The mask to show."}),
+                "display_mode": (cls.DISPLAY_MODES, {"default": "overlay",
+                    "tooltip": "How the mask is shown: tinted over the picture, alone, beside the picture, on a "
+                               "checkerboard, or as an outline."}),
+                "overlay_color_r": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Red of the tint and outline, 0 to 1."}),
+                "overlay_color_g": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Green of the tint and outline, 0 to 1."}),
+                "overlay_color_b": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Blue of the tint and outline, 0 to 1."}),
+                "opacity": ("FLOAT", {"default": 0.4, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Strength of the tint in overlay mode."}),
                 "edge_width": ("INT", {"default": 2, "min": 0, "max": 20, "step": 1,
                                       "tooltip": "Edge contour width in pixels"}),
                 "show_bbox": ("BOOLEAN", {"default": False, "tooltip": "Draw bounding box of mask region"}),
-                "bbox_color_r": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "bbox_color_g": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "bbox_color_b": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "bbox_color_r": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Red of the box, 0 to 1."}),
+                "bbox_color_g": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Green of the box, 0 to 1."}),
+                "bbox_color_b": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Blue of the box, 0 to 1."}),
             },
             "optional": {
                 "bbox": ("BBOX", {"tooltip": "External bbox to draw (overrides auto-detect)"}),
@@ -237,13 +248,18 @@ class MaskCompositeAdvanced:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "mask_a": ("MASK",),
-                "mask_b": ("MASK",),
-                "operation": (cls.OPERATIONS, {"default": "union"}),
+                "mask_a": ("MASK", {
+                    "tooltip": "The first mask. The result has its size."}),
+                "mask_b": ("MASK", {
+                    "tooltip": "The second mask. It is resized to the first."}),
+                "operation": (cls.OPERATIONS, {"default": "union",
+                    "tooltip": "How the two masks are combined. subtract removes B from A."}),
                 "blend_factor": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
                                           "tooltip": "Blend ratio (only for 'blend' mode). 0=all A, 1=all B"}),
-                "invert_a": ("BOOLEAN", {"default": False}),
-                "invert_b": ("BOOLEAN", {"default": False}),
+                "invert_a": ("BOOLEAN", {"default": False,
+                    "tooltip": "Inverts mask A first."}),
+                "invert_b": ("BOOLEAN", {"default": False,
+                    "tooltip": "Inverts mask B first."}),
                 "threshold": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
                                        "tooltip": "Binarize output (0 = keep soft)"}),
             },
@@ -325,8 +341,10 @@ class MaskMath:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "mask": ("MASK",),
-                "operation": (cls.OPERATIONS, {"default": "invert"}),
+                "mask": ("MASK", {
+                    "tooltip": "The mask to change."}),
+                "operation": (cls.OPERATIONS, {"default": "invert",
+                    "tooltip": "The calculation. The result is always limited to 0..1."}),
                 "value_a": ("FLOAT", {"default": 0.0, "min": -100.0, "max": 100.0, "step": 0.01,
                                       "tooltip": "Primary parameter (meaning depends on operation)"}),
                 "value_b": ("FLOAT", {"default": 1.0, "min": -100.0, "max": 100.0, "step": 0.01,
@@ -438,14 +456,16 @@ class BBoxFromMask:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "The mask to measure. For a video the box holds the subject of every frame."}),
                 "padding": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1,
                                     "tooltip": "Uniform padding around the detected bbox"}),
                 "padding_x": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1,
                                       "tooltip": "Extra horizontal padding (added to both sides)"}),
                 "padding_y": ("INT", {"default": 0, "min": 0, "max": 512, "step": 1,
                                       "tooltip": "Extra vertical padding (added to both sides)"}),
-                "threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Mask values from this level up count as inside."}),
             },
         }
 
@@ -498,12 +518,16 @@ class BBoxToMask:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "bbox": ("BBOX",),
-                "image_width": ("INT", {"default": 512, "min": 1, "max": 16384}),
-                "image_height": ("INT", {"default": 512, "min": 1, "max": 16384}),
+                "bbox": ("BBOX", {
+                    "tooltip": "The box, as x, y, width and height in pixels."}),
+                "image_width": ("INT", {"default": 512, "min": 1, "max": 16384,
+                    "tooltip": "Picture width in pixels. Ignored when reference_image is connected."}),
+                "image_height": ("INT", {"default": 512, "min": 1, "max": 16384,
+                    "tooltip": "Picture height in pixels. Ignored when reference_image is connected."}),
             },
             "optional": {
-                "reference_image": ("IMAGE",),
+                "reference_image": ("IMAGE", {
+                    "tooltip": "Optional picture that sets the mask's size."}),
             },
         }
 
@@ -537,13 +561,20 @@ class BBoxPad:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "bbox": ("BBOX",),
-                "pad_left": ("INT", {"default": 0, "min": -4096, "max": 4096}),
-                "pad_right": ("INT", {"default": 0, "min": -4096, "max": 4096}),
-                "pad_top": ("INT", {"default": 0, "min": -4096, "max": 4096}),
-                "pad_bottom": ("INT", {"default": 0, "min": -4096, "max": 4096}),
-                "image_width": ("INT", {"default": 512, "min": 1, "max": 16384}),
-                "image_height": ("INT", {"default": 512, "min": 1, "max": 16384}),
+                "bbox": ("BBOX", {
+                    "tooltip": "The box, as x, y, width and height in pixels."}),
+                "pad_left": ("INT", {"default": 0, "min": -4096, "max": 4096,
+                    "tooltip": "Pixels added on the left. Negative shrinks the box."}),
+                "pad_right": ("INT", {"default": 0, "min": -4096, "max": 4096,
+                    "tooltip": "Pixels added on the right. Negative shrinks the box."}),
+                "pad_top": ("INT", {"default": 0, "min": -4096, "max": 4096,
+                    "tooltip": "Pixels added at the top. Negative shrinks the box."}),
+                "pad_bottom": ("INT", {"default": 0, "min": -4096, "max": 4096,
+                    "tooltip": "Pixels added at the bottom. Negative shrinks the box."}),
+                "image_width": ("INT", {"default": 512, "min": 1, "max": 16384,
+                    "tooltip": "Picture width in pixels. The box stays inside it."}),
+                "image_height": ("INT", {"default": 512, "min": 1, "max": 16384,
+                    "tooltip": "Picture height in pixels. The box stays inside it."}),
             },
         }
 
@@ -574,11 +605,14 @@ class BBoxCrop:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "bbox": ("BBOX",),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture to crop."}),
+                "bbox": ("BBOX", {
+                    "tooltip": "The box, as x, y, width and height in pixels."}),
             },
             "optional": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional mask that is cropped the same way."}),
             },
         }
 

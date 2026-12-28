@@ -965,6 +965,10 @@ class RealignToSourceC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Moves an edited picture or video back onto its source when the model shifted, zoomed or "
+        "turned it slightly."
+    )
     FUNCTION = "realign"
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("image", "empty_mask", "report")
@@ -989,7 +993,9 @@ class RealignToSourceC2C:
             "optional": {
                 "edit_mask": ("MASK", {"tooltip": "Optional mask of the edited subject (excluded from alignment so untouched background anchors the warp)."}),
                 "downscale_width": ("INT", {"default": 640, "min": 128, "max": 4096, "step": 64, "c2c_section": "Advanced", "tooltip": "Estimation width for fast registration on 2K/4K plates (warp always runs at full resolution)."}),
-                "ecc_iterations": ("INT", {"default": 80, "min": 10, "max": 500, "step": 10, "c2c_section": "Advanced"}),
+                "ecc_iterations": ("INT", {"default": 80, "min": 10, "max": 500, "step": 10, "c2c_section": "Advanced",
+                    "tooltip": "Most refinement steps per frame. More can align a hard frame better and takes "
+                               "longer. Not used by phase_correlation."}),
             },
         }
 
@@ -1127,6 +1133,10 @@ class KeepDetailC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Puts fine detail such as pores, weave, hair and grain from the original back onto an edited "
+        "picture, without its colours."
+    )
     FUNCTION = "keep_detail"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -1152,7 +1162,9 @@ class KeepDetailC2C:
                     ),
                 }),
                 "radius": ("FLOAT", {"default": 4.0, "min": 0.5, "max": 64.0, "step": 0.5, "tooltip": "Spatial detail cutoff radius in pixels (2-5 px for skin pores/grain, 8-16 px for fabric)."}),
-                "strength": ("FLOAT", {"default": 0.65, "min": 0.0, "max": 2.0, "step": 0.05}),
+                "strength": ("FLOAT", {"default": 0.65, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "How much of the source's detail is put back. 0 = none, 1 = as in the source, "
+                               "above 1 = stronger."}),
                 "detail_threshold": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.25, "step": 0.005, "tooltip": "Soft-threshold tiny noise below this amplitude so flat skies stay clean."}),
                 "linear_light": ("BOOLEAN", {"default": False, "tooltip": "Extract & add high-pass detail in linear light (sRGB^2.2) instead of display space."}),
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves HDR > 1.0)."}),
@@ -1431,6 +1443,10 @@ class ColorMatchC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Gives a picture or video the colours of a reference, with several methods, an optional mask "
+        "and steadier colour over time."
+    )
     FUNCTION = "match_color"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -1463,7 +1479,8 @@ class ColorMatchC2C:
                         "off to grade HDR highlights."
                     ),
                 }),
-                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "How far the colours move to the reference. 0 = unchanged, 1 = the full match."}),
                 "mask_region": (["all", "inside_mask", "outside_mask"], {
                     "default": "all",
                     "tooltip": "Which pixels to sample for color statistics when mask is connected.",
@@ -1472,7 +1489,8 @@ class ColorMatchC2C:
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves HDR > 1.0)."}),
             },
             "optional": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional mask for mask_region and apply_to_mask_only."}),
                 "reference_mode": (["reference", "first_frame"], {
                     "default": "reference",
                     "tooltip": (
@@ -1736,6 +1754,10 @@ class ImageToolboxC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Basic corrections in one node: exposure, lift, gamma, gain, contrast, saturation, sharpen, "
+        "denoise, flip, rotate and batch split."
+    )
     FUNCTION = "process"
     RETURN_TYPES = ("IMAGE", "IMAGE")
     RETURN_NAMES = ("images", "rest")
@@ -1744,17 +1766,29 @@ class ImageToolboxC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
-                "exposure_ev": ("FLOAT", {"default": 0.0, "min": -8.0, "max": 8.0, "step": 0.1}),
-                "lift": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.01}),
-                "gamma": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 4.0, "step": 0.02}),
-                "gain": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.02}),
-                "contrast": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 3.0, "step": 0.02}),
-                "saturation": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 3.0, "step": 0.02}),
-                "sharpen": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05}),
-                "denoise": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05}),
-                "flip": (["none", "horizontal", "vertical", "both"], {"default": "none"}),
-                "rotate_90": (["0", "90", "180", "270"], {"default": "0"}),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "exposure_ev": ("FLOAT", {"default": 0.0, "min": -8.0, "max": 8.0, "step": 0.1,
+                    "tooltip": "Exposure in stops. +1 doubles the brightness, -1 halves it."}),
+                "lift": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Added to every value, so it moves the blacks most visibly."}),
+                "gamma": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 4.0, "step": 0.02,
+                    "tooltip": "Midtone brightness. Above 1 is brighter, below 1 darker."}),
+                "gain": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.02,
+                    "tooltip": "Multiplies every value."}),
+                "contrast": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 3.0, "step": 0.02,
+                    "tooltip": "Contrast around mid grey (0.5). 1 = unchanged."}),
+                "saturation": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 3.0, "step": 0.02,
+                    "tooltip": "Colour strength. 0 = grey, 1 = unchanged."}),
+                "sharpen": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "Sharpening strength. 0 = off."}),
+                "denoise": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Softens fine noise by mixing in a slight blur. Fine detail softens too. 0 = off."}),
+                "flip": (["none", "horizontal", "vertical", "both"], {"default": "none",
+                    "tooltip": "Mirrors the picture: horizontal swaps left and right, vertical swaps top and "
+                               "bottom."}),
+                "rotate_90": (["0", "90", "180", "270"], {"default": "0",
+                    "tooltip": "Turns the picture counter-clockwise by this many degrees, after the flip."}),
                 "batch_split_at": ("INT", {"default": 0, "min": 0, "max": 10000, "step": 1, "tooltip": "0 = no split. >0 outputs first N frames on 'images' and remaining frames on 'rest'."}),
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves HDR > 1.0)."}),
             },

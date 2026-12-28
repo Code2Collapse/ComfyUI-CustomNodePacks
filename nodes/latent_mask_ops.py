@@ -557,6 +557,11 @@ class LatentMaskOpsC2C:
     """Universal NKD-Grade GPU Mask Ops + Protect-Aware Latent Mask Reducer for ANY video/image diffusion model."""
 
     CATEGORY = "C2C/Masks"
+    DESCRIPTION = (
+        "Cleans a mask and converts it to the model's latent grid, so small protected details are "
+        "not changed by coarse latent cells. Also returns the full-size mask for the final "
+        "composite."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("LATENT", "MASK", "MASK", "MASK", "STRING", "MASK")
     RETURN_NAMES = ("latent", "latent_mask", "comp_mask", "mask_inverted", "report", "subtoken_restore_mask")
@@ -625,10 +630,17 @@ class LatentMaskOpsC2C:
                     "default": True,
                     "tooltip": "Automatically treat enclosed holes cut out of `mask` (necklaces/beads) as protected regions.",
                 }),
-                "min_denoise": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "max_denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "custom_spatial_stride": ("INT", {"default": 8, "min": 1, "max": 64, "step": 1}),
-                "custom_temporal_stride": ("INT", {"default": 1, "min": 1, "max": 16, "step": 1}),
+                "min_denoise": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Lowest value of the latent mask. Above 0, protected areas change a little too."}),
+                "max_denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "Highest value of the latent mask. Below 1, the edit area keeps some of the "
+                               "original."}),
+                "custom_spatial_stride": ("INT", {"default": 8, "min": 1, "max": 64, "step": 1,
+                    "tooltip": "Picture pixels per latent pixel. Used only with the Custom preset when no VAE or "
+                               "latent gives the size."}),
+                "custom_temporal_stride": ("INT", {"default": 1, "min": 1, "max": 16, "step": 1,
+                    "tooltip": "Video frames per latent frame. Used only with the Custom preset when no VAE or "
+                               "latent gives the length."}),
             },
             "optional": {
                 "protect_mask": ("MASK", {

@@ -118,6 +118,10 @@ def _gaussian_blur_rgb(x_bhwc: torch.Tensor, radius: float) -> torch.Tensor:
 
 class OlmImageAdjustC2C:
     CATEGORY = "C2C/Color"
+    DESCRIPTION = (
+        "Grades a picture or video in float precision: exposure, tone and colour. Values above 1 are "
+        "kept."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -126,7 +130,8 @@ class OlmImageAdjustC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
                 "exposure_ev": ("FLOAT", {"default": 0.0, "min": -6.0, "max": 6.0, "step": 0.05,
                                           "tooltip": "Exposure shift in photographic stops (EV, 2^EV multiplier)."}),
                 "contrast": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 2.0, "step": 0.02,
@@ -135,15 +140,18 @@ class OlmImageAdjustC2C:
                                          "tooltip": "Soft highlight recovery (-) or boost (+)."}),
                 "shadows": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02,
                                       "tooltip": "Soft shadow lift (+) or deepen (-)."}),
-                "whites": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02}),
-                "blacks": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02}),
+                "whites": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Raises or lowers the brightest tones. Dark tones hardly move."}),
+                "blacks": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02,
+                    "tooltip": "Raises or lowers the darkest tones. Bright tones hardly move."}),
                 "temperature": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02,
                                           "tooltip": "Warm (+) / Cool (-) white balance shift."}),
                 "tint": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.02,
                                    "tooltip": "Magenta (+) / Green (-) tint shift."}),
                 "vibrance": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.5, "step": 0.02,
                                        "tooltip": "Smart saturation that protects already-saturated skin/oranges."}),
-                "saturation": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 2.0, "step": 0.02}),
+                "saturation": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 2.0, "step": 0.02,
+                    "tooltip": "Colour strength. 0 = unchanged, -1 = grey."}),
                 "lift": ("FLOAT", {"default": 0.0, "min": -0.5, "max": 0.5, "step": 0.01,
                                    "tooltip": "Nuke-style Lift (black offset)."}),
                 "gamma": ("FLOAT", {"default": 1.0, "min": 0.2, "max": 4.0, "step": 0.02,
@@ -152,7 +160,9 @@ class OlmImageAdjustC2C:
                                    "tooltip": "Nuke-style Gain multiplier."}),
                 "sharpness": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 2.0, "step": 0.05,
                                         "tooltip": "32-bit float unsharp mask (+) or soft blur (-)."}),
-                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "How much of the result is mixed over the input. 0 = the input unchanged, 1 = the "
+                               "full effect."}),
                 "preserve_hdr": ("BOOLEAN", {"default": True,
                                              "tooltip": "Allow output values above 1.0 (unclamped scene-linear HDR)."}),
             },
@@ -359,6 +369,7 @@ def _apply_1d_lut_gpu(ch: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
 
 class OlmCurveEditorC2C:
     CATEGORY = "C2C/Color"
+    DESCRIPTION = "Changes tone and colour with curves you draw, or with a preset curve."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -367,20 +378,27 @@ class OlmCurveEditorC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "preset": (list(CURVE_PRESETS.keys()), {"default": "Custom (from curve widget)"}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "preset": (list(CURVE_PRESETS.keys()), {"default": "Custom (from curve widget)",
+                    "tooltip": "A ready-made master curve. Custom uses the curve you draw."}),
                 "curves_json": ("STRING", {
                     "default": DEFAULT_CURVES_JSON,
                     "multiline": False,
                     "tooltip": "JSON control points for master/red/green/blue channels (edited via the interactive Curve widget).",
                 }),
-                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "How much of the result is mixed over the input. 0 = the input unchanged, 1 = the "
+                               "full effect."}),
                 "preserve_hdr": ("BOOLEAN", {"default": True,
                                              "tooltip": "Keep scene-linear highlights (> 1.0) intact above the 0..1 curve range."}),
             },
             "optional": {
-                "mask": ("MASK",),
-                "protect_mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional. The effect is applied where the mask is white and not where it is "
+                               "black."}),
+                "protect_mask": ("MASK", {
+                    "tooltip": "Optional. White areas are kept as they are in the input."}),
             },
         }
 
@@ -518,6 +536,7 @@ def parse_cube_lut(path: Path) -> Dict[str, Any]:
 
 class OlmLUTProC2C:
     CATEGORY = "C2C/Color"
+    DESCRIPTION = "Applies a 1D or 3D .cube LUT to a picture or video on the GPU, with strength and masks."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -526,17 +545,24 @@ class OlmLUTProC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "lut_name": (_list_cube_luts(),),
-                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "lut_name": (_list_cube_luts(), {
+                    "tooltip": "The .cube file, from ComfyUI's models/luts folder."}),
+                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "How much of the result is mixed over the input. 0 = the input unchanged, 1 = the "
+                               "full effect."}),
                 "preserve_hdr": ("BOOLEAN", {"default": True,
                                              "tooltip": "Keep scene-linear highlights (> domain_max) intact after LUT."}),
                 "custom_lut_path": ("STRING", {"default": "",
                                                "tooltip": "Optional full path to any .cube LUT file."}),
             },
             "optional": {
-                "mask": ("MASK",),
-                "protect_mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional. The effect is applied where the mask is white and not where it is "
+                               "black."}),
+                "protect_mask": ("MASK", {
+                    "tooltip": "Optional. White areas are kept as they are in the input."}),
             },
         }
 
@@ -597,6 +623,10 @@ class OlmLUTProC2C:
 
 class OlmHistogramScopeC2C:
     CATEGORY = "C2C/Color"
+    DESCRIPTION = (
+        "Draws a histogram and an RGB parade of one frame, and reports its range, clipped whites and "
+        "crushed blacks."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "IMAGE", "STRING")
     RETURN_NAMES = ("image", "scope_image", "report")
@@ -605,12 +635,16 @@ class OlmHistogramScopeC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "scope_mode": (["histogram + parade", "histogram only", "rgb parade only"], {"default": "histogram + parade"}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video to measure. It passes through unchanged."}),
+                "scope_mode": (["histogram + parade", "histogram only", "rgb parade only"], {"default": "histogram + parade",
+                    "tooltip": "Which scopes to draw: the histogram, the RGB parade, or both side by side."}),
                 "frame_index": ("INT", {"default": 0, "min": 0, "max": 100000, "step": 1,
                                         "tooltip": "Which frame in a video batch to inspect."}),
-                "scope_width": ("INT", {"default": 768, "min": 256, "max": 2048, "step": 64}),
-                "scope_height": ("INT", {"default": 320, "min": 128, "max": 1024, "step": 32}),
+                "scope_width": ("INT", {"default": 768, "min": 256, "max": 2048, "step": 64,
+                    "tooltip": "Width of the scope picture in pixels."}),
+                "scope_height": ("INT", {"default": 320, "min": 128, "max": 1024, "step": 32,
+                    "tooltip": "Height of the scope picture in pixels."}),
             },
         }
 

@@ -988,7 +988,8 @@ class C2C_VaultEditInput:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"index": ("INT", {"default": 0, "min": 0, "max": MAX_VAULT_INPUTS - 1})}}
+        return {"required": {"index": ("INT", {"default": 0, "min": 0, "max": MAX_VAULT_INPUTS - 1,
+                                 "tooltip": "Number of the vault input, from 0. Set by the vault editor."})}}
 
     def execute(self, index):
         raise RuntimeError("This is a vault editor placeholder: lock the vault to use it.")
@@ -1006,8 +1007,9 @@ class C2C_VaultEditOutput:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"value": ("*", {}),
-                             "index": ("INT", {"default": 0, "min": 0, "max": MAX_VAULT_OUTPUTS - 1})}}
+        return {"required": {"value": ("*", {"tooltip": "What the vault returns on this output."}),
+                             "index": ("INT", {"default": 0, "min": 0, "max": MAX_VAULT_OUTPUTS - 1,
+                                 "tooltip": "Number of the vault output, from 0. Set by the vault editor."})}}
 
     def execute(self, value, index):
         raise RuntimeError("This is a vault editor placeholder: lock the vault to use it.")

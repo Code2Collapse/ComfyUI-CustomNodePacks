@@ -97,6 +97,10 @@ class LoadImageC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Loads a picture (PNG, WebP, JPEG, JPEG XL, TIFF, EXR) with its full bit depth and its alpha "
+        "as a mask. It can crop, rotate and pad on load, and the stitcher output undoes that later."
+    )
     FUNCTION = "load"
     RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT", "STRING", "INT", "INT", "STITCHER")
     RETURN_NAMES = ("image", "mask", "width", "height", "filename", "original_width", "original_height", "stitcher")
@@ -128,18 +132,30 @@ class LoadImageC2C:
                     "tooltip": "ComfyUI LoadImage convention: mask = 1 - alpha (disable for raw alpha matte).",
                     "c2c_section": "Advanced",
                 }),
-                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
-                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
+                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]},
+                    "tooltip": "Left edge of the crop, in pixels from the left of the picture."}),
+                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]},
+                    "tooltip": "Top edge of the crop, in pixels from the top of the picture."}),
                 "crop_w": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining width.", "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
                 "crop_h": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining height.", "c2c_show_if": {"transform_mode": ["crop", "crop_rotate_pad"]}}),
-                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5, "c2c_show_if": {"transform_mode": ["crop_rotate_pad"]}}),
-                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "fill_mode": (FILL_MODES, {"default": "edge_extend", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "fill_color": ("STRING", {"default": "#000000", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]}}),
-                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 1, "c2c_show_if": {"transform_mode": ["crop", "pad", "crop_rotate_pad"]}}),
+                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5, "c2c_show_if": {"transform_mode": ["crop_rotate_pad"]},
+                    "tooltip": "Rotation in degrees, after the crop. Positive turns the picture clockwise. The "
+                               "picture gets larger so no corner is cut."}),
+                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "Pixels added on the left."}),
+                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "Pixels added on the right."}),
+                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "Pixels added at the top."}),
+                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1, "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "Pixels added at the bottom."}),
+                "fill_mode": (FILL_MODES, {"default": "edge_extend", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "What fills the added border and the corners opened by a rotation: the stretched "
+                               "edge, a mirrored picture, black, white, fill_color or noise."}),
+                "fill_color": ("STRING", {"default": "#000000", "c2c_show_if": {"transform_mode": ["pad", "crop_rotate_pad"]},
+                    "tooltip": "Hex colour such as #000000. Used when fill_mode is constant_color."}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 1, "c2c_show_if": {"transform_mode": ["crop", "pad", "crop_rotate_pad"]},
+                    "tooltip": "Pads the right and bottom until width and height divide by this number. 1 = off."}),
                 "mask_file": ("STRING", {
                     "default": "",
                     "tooltip": "Optional mask picture for this image: a file in input/ or a full path (16-bit PNG / TIFF or EXR "
@@ -247,6 +263,10 @@ class SaveImageC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Saves pictures as PNG, WebP, JPEG, JPEG XL, TIFF or EXR, up to 32-bit float, with optional "
+        "alpha and workflow data."
+    )
     FUNCTION = "save"
     OUTPUT_NODE = True
     RETURN_TYPES = ("STRING", "IMAGE")
@@ -256,13 +276,17 @@ class SaveImageC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {
+                    "tooltip": "The pictures to save, one file each."}),
                 "filename_prefix": ("STRING", {"default": "C2C_img", "tooltip": "Filename prefix (supports subfolder/prefix)."}),
-                "format": (SAVE_FORMATS, {"default": "PNG (16-bit)"}),
+                "format": (SAVE_FORMATS, {"default": "PNG (16-bit)",
+                    "tooltip": "File type and bit depth. EXR keeps values above 1; the other formats do not."}),
                 "quality": ("INT", {"default": 95, "min": 1, "max": 100, "step": 1, "tooltip": "Quality for JPEG, WebP (lossy), and JPEG XL."}),
             },
             "optional": {
-                "subfolder": ("STRING", {"default": "", "c2c_section": "Advanced"}),
+                "subfolder": ("STRING", {"default": "", "c2c_section": "Advanced",
+                    "tooltip": "Folder inside ComfyUI's output folder. Created when missing. Empty = the output "
+                               "folder itself."}),
                 "embed_metadata": ("BOOLEAN", {"default": True, "tooltip": "Embed ComfyUI workflow/prompt metadata in PNG.", "c2c_section": "Advanced"}),
                 "save_alpha": ("BOOLEAN", {"default": True, "tooltip": "Write alpha channel when mask is wired or image has 4 channels.", "c2c_section": "Advanced"}),
                 "mask": ("MASK", {"tooltip": "Optional mask written as straight alpha (white = opaque)."}),
@@ -371,6 +395,10 @@ class ImageCropRotatePadC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Crops, rotates and pads pictures or video in float precision. The stitcher output lets "
+        "Inpaint Stitch Pro put the result back."
+    )
     FUNCTION = "transform"
     RETURN_TYPES = ("IMAGE", "MASK", "STITCHER", "IMAGE", "INT", "INT")
     RETURN_NAMES = ("image", "mask", "stitcher", "original", "width", "height")
@@ -379,23 +407,37 @@ class ImageCropRotatePadC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
-                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1}),
-                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1}),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "crop_x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1,
+                    "tooltip": "Left edge of the crop, in pixels from the left of the picture."}),
+                "crop_y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1,
+                    "tooltip": "Top edge of the crop, in pixels from the top of the picture."}),
                 "crop_w": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining width."}),
                 "crop_h": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "0 = full remaining height."}),
-                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5}),
-                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
-                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
-                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
-                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
-                "fill_mode": (FILL_MODES, {"default": "edge_extend"}),
-                "fill_color": ("STRING", {"default": "#000000"}),
-                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
+                "rotate_deg": ("FLOAT", {"default": 0.0, "min": -180.0, "max": 180.0, "step": 0.5,
+                    "tooltip": "Rotation in degrees, after the crop. Positive turns the picture clockwise. The "
+                               "picture gets larger so no corner is cut."}),
+                "pad_left": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1,
+                    "tooltip": "Pixels added on the left."}),
+                "pad_right": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1,
+                    "tooltip": "Pixels added on the right."}),
+                "pad_top": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1,
+                    "tooltip": "Pixels added at the top."}),
+                "pad_bottom": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1,
+                    "tooltip": "Pixels added at the bottom."}),
+                "fill_mode": (FILL_MODES, {"default": "edge_extend",
+                    "tooltip": "What fills the added border and the corners opened by a rotation: the stretched "
+                               "edge, a mirrored picture, black, white, fill_color or noise."}),
+                "fill_color": ("STRING", {"default": "#000000",
+                    "tooltip": "Hex colour such as #000000. Used when fill_mode is constant_color."}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16,
+                    "tooltip": "Pads the right and bottom until width and height divide by this number. 1 = off."}),
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves 32-bit float HDR > 1.0)."}),
             },
             "optional": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional mask that gets the same crop, rotation and padding."}),
             },
         }
 
@@ -446,6 +488,10 @@ class ImageResizeC2C:
     """
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Resizes pictures or video, and a mask with them, in float precision: to fit, cover, an "
+        "exact size, a pixel count or a factor."
+    )
     FUNCTION = "resize"
     RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT")
     RETURN_NAMES = ("image", "mask", "width", "height")
@@ -454,18 +500,28 @@ class ImageResizeC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
-                "mode": (RESIZE_MODES, {"default": "fit"}),
-                "width": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]}}),
-                "height": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]}}),
-                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 64.0, "step": 0.05, "c2c_show_if": {"mode": ["megapixels"]}}),
-                "scale_by": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05, "c2c_show_if": {"mode": ["scale_by"]}}),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
+                "mode": (RESIZE_MODES, {"default": "fit",
+                    "tooltip": "fit: inside width x height, shape kept. cover: fills width x height and crops "
+                               "the rest. exact: stretches to width x height. megapixels: to a total size. "
+                               "scale_by: by a factor."}),
+                "width": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]},
+                    "tooltip": "Target width in pixels."}),
+                "height": ("INT", {"default": 1024, "min": 16, "max": 16384, "step": 1, "c2c_show_if": {"mode": ["fit", "cover", "exact"]},
+                    "tooltip": "Target height in pixels."}),
+                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 64.0, "step": 0.05, "c2c_show_if": {"mode": ["megapixels"]},
+                    "tooltip": "Target size in millions of pixels. The shape is kept."}),
+                "scale_by": ("FLOAT", {"default": 1.0, "min": 0.05, "max": 16.0, "step": 0.05, "c2c_show_if": {"mode": ["scale_by"]},
+                    "tooltip": "Size factor. 2 = twice as wide and high."}),
                 "interpolation": (INTERP_MODES, {"default": "lanczos4", "tooltip": "Pure 32-bit float Nuke Reformat filter (lanczos4, lanczos6, keys, mitchell, cubic, simon, rifman, box, impulse)."}),
-                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16}),
+                "divisible_by": (DIVISIBLE_OPTIONS, {"default": 16,
+                    "tooltip": "Rounds width and height to the nearest multiple of this number. 1 = off."}),
                 "clamp": ("BOOLEAN", {"default": False, "tooltip": "Clamp output to [0, 1] (default False preserves 32-bit float HDR > 1.0)."}),
             },
             "optional": {
-                "mask": ("MASK",),
+                "mask": ("MASK", {
+                    "tooltip": "Optional mask that is resized the same way."}),
             },
         }
 

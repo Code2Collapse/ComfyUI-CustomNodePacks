@@ -213,7 +213,8 @@ class C2CParallelVAEDecode:
     def INPUT_TYPES(cls):
         return {"required": {
             "samples": ("LATENT", {"tooltip": "The latent to decode (video or image)."}),
-            "vae": ("VAE",),
+            "vae": ("VAE", {
+                "tooltip": "The VAE that belongs to the latent's model."}),
             "gpus": ("INT", {"default": 0, "min": 0, "max": 64, "tooltip": "How many GPUs; 0 = all ComfyUI sees. "
                              "Each GPU holds a copy of the VAE. With one GPU this is a plain VAE Decode."}),
         }, "optional": {
@@ -276,19 +277,30 @@ class C2CExpertPipeline:
         return {"required": {
             "model_high": ("MODEL", {"tooltip": "Wan 2.2 high-noise expert (first steps). Stays on the first GPU."}),
             "model_low": ("MODEL", {"tooltip": "Wan 2.2 low-noise expert (last steps). Stays on the second GPU."}),
-            "positive": ("CONDITIONING",),
-            "negative": ("CONDITIONING",),
+            "positive": ("CONDITIONING", {
+                "tooltip": "The prompt, encoded."}),
+            "negative": ("CONDITIONING", {
+                "tooltip": "The negative prompt, encoded."}),
             "latent_image": ("LATENT", {"tooltip": "Each batch item is one sample in the pipeline."}),
-            "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True}),
-            "steps": ("INT", {"default": 20, "min": 1, "max": 10000}),
-            "cfg": ("FLOAT", {"default": 3.5, "min": 0.0, "max": 100.0, "step": 0.1, "round": 0.01}),
-            "sampler_name": (samplers,),
-            "scheduler": (schedulers,),
+            "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True,
+                "tooltip": "Seed of the starting noise."}),
+            "steps": ("INT", {"default": 20, "min": 1, "max": 10000,
+                "tooltip": "Total steps of both experts together."}),
+            "cfg": ("FLOAT", {"default": 3.5, "min": 0.0, "max": 100.0, "step": 0.1, "round": 0.01,
+                "tooltip": "Guidance strength of the high-noise expert, and of the low-noise one unless cfg_low "
+                           "is set."}),
+            "sampler_name": (samplers, {
+                "tooltip": "Sampler used by both experts."}),
+            "scheduler": (schedulers, {
+                "tooltip": "How the noise levels are spread over the steps."}),
             "switch_mode": (["step", "sigma boundary"], {"default": "step", "tooltip": "step: the low expert takes "
                             "over at switch_step (like two KSampler Advanced nodes). sigma boundary: at the first "
                             "step whose sigma is below boundary (Wan 2.2 official: t2v 0.875, i2v 0.900)."}),
-            "switch_step": ("INT", {"default": 10, "min": 0, "max": 10000}),
-            "boundary": ("FLOAT", {"default": 0.875, "min": 0.0, "max": 1.0, "step": 0.005}),
+            "switch_step": ("INT", {"default": 10, "min": 0, "max": 10000,
+                "tooltip": "The step at which the low-noise expert takes over. Used when switch_mode is step."}),
+            "boundary": ("FLOAT", {"default": 0.875, "min": 0.0, "max": 1.0, "step": 0.005,
+                "tooltip": "The noise level at which the low-noise expert takes over. Used when switch_mode is "
+                           "sigma boundary."}),
         }, "optional": {
             "cfg_low": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 100.0, "step": 0.1, "round": 0.01,
                                   "tooltip": "CFG of the low-noise stage; -1 = same as cfg."}),

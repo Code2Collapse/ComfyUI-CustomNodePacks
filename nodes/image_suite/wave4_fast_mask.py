@@ -108,6 +108,10 @@ class MaskByNameC2C:
     """
 
     CATEGORY = "C2C/Mask"
+    DESCRIPTION = (
+        "Type what to mask, such as person or necklace; SAM 3 finds it and returns a mask and a "
+        "cut-out."
+    )
     FUNCTION = "segment"
     RETURN_TYPES = ("MASK", "IMAGE", "INT")
     RETURN_NAMES = ("mask", "cut_out", "found")
@@ -116,16 +120,23 @@ class MaskByNameC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
                 "prompt": ("STRING", {"default": "person", "tooltip": "Comma-separated object names to mask (e.g. 'person', 'jewelry, necklace')."}),
                 "threshold": ("FLOAT", {"default": 0.35, "min": 0.05, "max": 0.95, "step": 0.05,
                                         "tooltip": "Detection score cut (SAM 3 match probability): lower finds more "
                                                    "and weaker matches, higher only the confident ones."}),
-                "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1}),
-                "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5}),
-                "fill_holes": ("BOOLEAN", {"default": False}),
-                "invert": ("BOOLEAN", {"default": False}),
-                "bg_mode": (["black", "transparent_rgba", "green", "white"], {"default": "black"}),
+                "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1,
+                    "tooltip": "Grows the mask by this many pixels. A negative value shrinks it."}),
+                "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5,
+                    "tooltip": "Softens the mask edge by this many pixels. 0 = a hard edge."}),
+                "fill_holes": ("BOOLEAN", {"default": False,
+                    "tooltip": "Fills holes that are fully enclosed by the mask."}),
+                "invert": ("BOOLEAN", {"default": False,
+                    "tooltip": "Swaps the mask: the found object becomes black and the rest white."}),
+                "bg_mode": (["black", "transparent_rgba", "green", "white"], {"default": "black",
+                    "tooltip": "What the cut-out picture shows outside the mask: black, green, white, or a "
+                               "transparent RGBA picture."}),
             },
         }
 
@@ -178,6 +189,7 @@ class MaskByTouchC2C:
     """
 
     CATEGORY = "C2C/Mask"
+    DESCRIPTION = "Click or box an object; SAM 3 returns its mask and a cut-out."
     FUNCTION = "segment"
     RETURN_TYPES = ("MASK", "IMAGE", "STRING")
     RETURN_NAMES = ("mask", "cut_out", "names")
@@ -186,14 +198,21 @@ class MaskByTouchC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {
+                    "tooltip": "The picture or video frames to work on."}),
                 "points_json": ("STRING", {"default": "[]", "multiline": False, "tooltip": "JSON list of {x, y, label: 1|0} (0..1 normalized or pixel coords)."}),
                 "boxes_json": ("STRING", {"default": "[]", "multiline": False, "tooltip": "Optional JSON list of [x1, y1, x2, y2] boxes."}),
-                "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1}),
-                "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5}),
-                "fill_holes": ("BOOLEAN", {"default": False}),
-                "invert": ("BOOLEAN", {"default": False}),
-                "bg_mode": (["black", "transparent_rgba", "green", "white"], {"default": "black"}),
+                "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1,
+                    "tooltip": "Grows the mask by this many pixels. A negative value shrinks it."}),
+                "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5,
+                    "tooltip": "Softens the mask edge by this many pixels. 0 = a hard edge."}),
+                "fill_holes": ("BOOLEAN", {"default": False,
+                    "tooltip": "Fills holes that are fully enclosed by the mask."}),
+                "invert": ("BOOLEAN", {"default": False,
+                    "tooltip": "Swaps the mask: the found object becomes black and the rest white."}),
+                "bg_mode": (["black", "transparent_rgba", "green", "white"], {"default": "black",
+                    "tooltip": "What the cut-out picture shows outside the mask: black, green, white, or a "
+                               "transparent RGBA picture."}),
             },
         }
 

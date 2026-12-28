@@ -293,6 +293,10 @@ class VFXCleanPlateProC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Removes wires, markers, blemishes or objects chosen by mask or click. Pixels outside the "
+        "area stay exactly as they were."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING")
     RETURN_NAMES = ("clean_plate", "cleaned_mask", "diff_preview", "report")
@@ -306,12 +310,19 @@ class VFXCleanPlateProC2C:
                     "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
                     "temporal_median_bg (video static/stabilized plate)",
                     "hybrid_telea_texture (large gaps)",
-                ], {"default": "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)"}),
+                ], {"default": "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
+                    "tooltip": "How the removed area is filled. nearest_pixel_patch: from the pixels around it, "
+                               "for wires and small marks. temporal_median_bg: from the other frames, for a "
+                               "video whose camera does not move (3 frames or more). hybrid_telea_texture: for "
+                               "large areas."}),
                 "selection_mode": ([
                     "mask_or_click (auto)",
                     "sam_click_segment (1-click SAM3 -> flood fallback)",
                     "lab_click_flood (instant 1-click color region)",
-                ], {"default": "mask_or_click (auto)"}),
+                ], {"default": "mask_or_click (auto)",
+                    "tooltip": "How the area is chosen. mask_or_click: the mask, or the clicks when there is no "
+                               "mask. The other two add the clicked object with SAM 3, or the clicked colour "
+                               "area, to the mask."}),
                 "click_points_json": ("STRING", {
                     "default": "",
                     "tooltip": 'Optional click coordinates: [[x, y], ...] in pixels or [0..1] normalized (e.g. "[[640, 420]]").',
@@ -496,6 +507,10 @@ class VFXBeautySkinPrepC2C:
     """
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Smooths blotches and uneven skin tone while keeping pores and grain. Eyes, brows and lips "
+        "can be protected."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING")
     RETURN_NAMES = ("beauty_image", "effective_mask", "high_freq_pores", "report")
@@ -510,7 +525,9 @@ class VFXBeautySkinPrepC2C:
                     "auto_skin_only (YCrCb+Lab)",
                     "wired_mask_only (exact object/skin region)",
                     "full_frame",
-                ], {"default": "wired_mask_or_auto_skin"}),
+                ], {"default": "wired_mask_or_auto_skin",
+                    "tooltip": "Where the smoothing works: your mask or else the detected skin, always the "
+                               "detected skin, only your mask, or the whole picture."}),
                 "freq_separation_sigma": ("FLOAT", {
                     "default": 3.5, "min": 0.8, "max": 16.0, "step": 0.25,
                     "tooltip": "Scale separating real skin pores (high freq) from blotches/wrinkles/uneven tone (low freq). 2.5-4.5 works best at 1K-2K.",

@@ -160,6 +160,10 @@ class FlowDiTProTunerC2C:
     """Universal SOTA Flow-Matching / DiT Guidance, Dynamic Shift & Differential Latent Lock."""
 
     CATEGORY = "C2C/VFX"
+    DESCRIPTION = (
+        "Tunes a flow-matching model for editing: guidance, sigma shift and a per-pixel edit lock, "
+        "by preset or by hand."
+    )
     FUNCTION = "tune"
     RETURN_TYPES = ("MODEL", "STRING")
     RETURN_NAMES = ("model", "report")
@@ -168,7 +172,8 @@ class FlowDiTProTunerC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL",),
+                "model": ("MODEL", {
+                    "tooltip": "The flow-matching model to tune."}),
                 "preset": (list(PRESETS.keys()), {
                     "default": "Qwen 2.1 Distilled Edit (CFG 1.0 + DiffDiff + FreSca)",
                     "tooltip": "Research-backed preset or 'Custom (Use Sliders Below)'. Qwen-Image-2.1 bf16 is CFG=1.0 guidance-distilled; use Non-Distilled preset for Qwen-Edit-2509, Flux 3 Klein Base, Fibo 2, Ideogram, SD3.5, SDXL.",

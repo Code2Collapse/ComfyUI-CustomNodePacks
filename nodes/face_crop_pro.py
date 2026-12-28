@@ -163,6 +163,10 @@ class FaceCropProC2C:
     """32-bit float HDR-safe Face Crop to ANY aspect ratio & resolution with stitch-back metadata."""
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = (
+        "Finds the face in a picture or video and crops around it at a set shape and size. "
+        "FaceStitchPro puts the edited crop back."
+    )
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE", "MASK", "MASK", "STRING")
     RETURN_NAMES = ("cropped_image", "cropped_mask", "face_mask", "stitch_data")
@@ -171,15 +175,21 @@ class FaceCropProC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE",),
-                "aspect_ratio": (list(ASPECT_PRESETS.keys()), {"default": "1:1 (Square)"}),
+                "image": ("IMAGE", {
+                    "tooltip": "The picture or video with the face."}),
+                "aspect_ratio": (list(ASPECT_PRESETS.keys()), {"default": "1:1 (Square)",
+                    "tooltip": "Shape of the crop. custom_W_x_H uses the two custom sizes below."}),
                 "target_size": ("INT", {
                     "default": 1024, "min": 64, "max": 4096, "step": 32,
                     "tooltip": "Long-edge target resolution for preset aspect ratios (ignored when aspect_ratio = custom_W_x_H).",
                 }),
-                "custom_width": ("INT", {"default": 1024, "min": 64, "max": 4096, "step": 16}),
-                "custom_height": ("INT", {"default": 1024, "min": 64, "max": 4096, "step": 16}),
-                "grid_snap": (["multiple_of_32", "multiple_of_16", "even", "exact"], {"default": "multiple_of_32"}),
+                "custom_width": ("INT", {"default": 1024, "min": 64, "max": 4096, "step": 16,
+                    "tooltip": "Crop width in pixels. Used when aspect_ratio is custom_W_x_H."}),
+                "custom_height": ("INT", {"default": 1024, "min": 64, "max": 4096, "step": 16,
+                    "tooltip": "Crop height in pixels. Used when aspect_ratio is custom_W_x_H."}),
+                "grid_snap": (["multiple_of_32", "multiple_of_16", "even", "exact"], {"default": "multiple_of_32",
+                    "tooltip": "Rounds the crop size to a multiple of 32 or 16 or to an even number, as many "
+                               "models need. exact leaves the size alone."}),
                 "face_fill_ratio": ("FLOAT", {
                     "default": 0.48, "min": 0.15, "max": 0.90, "step": 0.02,
                     "tooltip": "Fraction of crop height occupied by the detected face (0.75 = tight face, 0.48 = head+neck, 0.28 = bust).",
@@ -188,7 +198,9 @@ class FaceCropProC2C:
                     "default": -0.06, "min": -0.50, "max": 0.50, "step": 0.02,
                     "tooltip": "Vertical framing shift relative to crop height (- = more headroom, + = more neck/chest).",
                 }),
-                "horizontal_offset": ("FLOAT", {"default": 0.0, "min": -0.50, "max": 0.50, "step": 0.02}),
+                "horizontal_offset": ("FLOAT", {"default": 0.0, "min": -0.50, "max": 0.50, "step": 0.02,
+                    "tooltip": "Moves the crop sideways, as a share of its width. Positive moves it right, so "
+                               "the face sits further left."}),
                 "face_index": ("INT", {"default": 0, "min": 0, "max": 16, "step": 1,
                                        "tooltip": "0 = largest detected face, 1 = second largest, etc."}),
                 "temporal_smooth": ("INT", {
@@ -201,6 +213,8 @@ class FaceCropProC2C:
                 }),
                 "out_of_bounds_mode": (["shift_inside", "pad_reflect", "pad_edge", "pad_black"], {
                     "default": "shift_inside",
+                    "tooltip": "When the crop reaches past the picture: shift_inside moves it back in; the pad "
+                               "modes fill the outside with a mirrored picture, the stretched edge or black.",
                 }),
             },
             "optional": {
@@ -370,6 +384,7 @@ class FaceStitchProC2C:
     """Stitches an edited face crop from FaceCropProC2C back onto the original 32-bit float plate."""
 
     CATEGORY = "C2C/Image"
+    DESCRIPTION = "Puts an edited face crop back into the original picture or video with a soft seam."
     FUNCTION = "execute"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -378,11 +393,16 @@ class FaceStitchProC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "original_image": ("IMAGE",),
-                "edited_face": ("IMAGE",),
-                "stitch_data": ("STRING", {"forceInput": True}),
-                "feather_px": ("FLOAT", {"default": 16.0, "min": 0.0, "max": 128.0, "step": 1.0}),
-                "blend_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "original_image": ("IMAGE", {
+                    "tooltip": "The full original picture or video that the face was cropped from."}),
+                "edited_face": ("IMAGE", {
+                    "tooltip": "The edited crop. It is resized to its place in the original."}),
+                "stitch_data": ("STRING", {"forceInput": True,
+                    "tooltip": "The stitch_data output of the face crop node."}),
+                "feather_px": ("FLOAT", {"default": 16.0, "min": 0.0, "max": 128.0, "step": 1.0,
+                    "tooltip": "Softness of the seam, in pixels."}),
+                "blend_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "How much of the edited face is used. 0 = the original, 1 = the edited face."}),
             },
             "optional": {
                 "blend_mask": ("MASK", {"tooltip": "Optional mask in cropped face space (only stitch inside mask)."}),
