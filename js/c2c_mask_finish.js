@@ -15,6 +15,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { getRuntime } from "./_c2c_runtime.js";
+import { legacyNodeMenu } from "./_c2c_compat.js";
 
 const STYLE_ID = "c2c-mask-finish-v3";
 const BADGE_FONT = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -397,8 +398,26 @@ function scheduleNodes20Sync() {
     }, 180);
 }
 
+function buildMaskFinishMenuItems(node) {
+    const slots = nodeMaskSlots(node);
+    if (!slots.hasIn && !slots.hasOut) return [];
+    const cfg = readMaskFinish(node);
+    const tag = cfg.active ? ` [${cfg.mode}]` : "";
+    return [null, {
+        content: `C2C Mask Finish (Soft / Hard Binary)...${tag}`,
+        callback: (_v, _o, ev) => {
+            const cx = ev?.clientX ?? Math.round(window.innerWidth / 2);
+            const cy = ev?.clientY ?? Math.round(window.innerHeight / 2);
+            openEditor(node, cx, cy);
+        },
+    }];
+}
+
 app.registerExtension({
     name: "C2C.MaskFinish",
+    getNodeMenuItems(node) {
+        return buildMaskFinishMenuItems(node);
+    },
     settings: [
         {
             id: "c2c.maskFinish.badges",
@@ -436,29 +455,12 @@ app.registerExtension({
                 },
                 { id: "maskFinish.drawNode" },
             );
-            rt.safePatch(
-                window.LGraphCanvas.prototype,
-                "getNodeMenuOptions",
-                (orig) => function (node) {
-                    const items = orig.apply(this, arguments) || [];
-                    const slots = nodeMaskSlots(node);
-                    if (slots.hasIn || slots.hasOut) {
-                        const cfg = readMaskFinish(node);
-                        const tag = cfg.active ? ` [${cfg.mode}]` : "";
-                        items.push(null, {
-                            content: `C2C Mask Finish (Soft / Hard Binary)...${tag}`,
-                            callback: (_v, _o, ev) => {
-                                const cx = ev?.clientX ?? Math.round(window.innerWidth / 2);
-                                const cy = ev?.clientY ?? Math.round(window.innerHeight / 2);
-                                openEditor(node, cx, cy);
-                            },
-                        });
-                    }
-                    return items;
-                },
-                { id: "maskFinish.nodeMenu" },
-            );
         }
+        legacyNodeMenu("maskFinish", (opts, node) => {
+            const extra = buildMaskFinishMenuItems(node);
+            if (extra.length) opts.push(...extra);
+            return opts;
+        });
 
         attachCanvasPointerHook();
         setTimeout(() => attachCanvasPointerHook(), 500);

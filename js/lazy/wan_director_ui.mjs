@@ -173,11 +173,12 @@ export async function wdEnsureProxy(file, { height = 720, onProgress, signal } =
 export function wdHideWidget(w) {
     if (!w || w._wd_ui_hidden) return;
     if (w._wd_ui_orig_cs === undefined) w._wd_ui_orig_cs = w.computeSize;
-    if (w._wd_ui_orig_type === undefined) w._wd_ui_orig_type = w.type;
+    if (w._wd_ui_orig_cls === undefined) w._wd_ui_orig_cls = w.computeLayoutSize;
+    if (w._wd_ui_orig_draw === undefined) w._wd_ui_orig_draw = w.draw;
     w._wd_ui_hidden = true;
     w.hidden = true;
-    w.type = "hidden";
     w.computeSize = () => [0, -4];
+    w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
     w.draw = () => {};
     w.options = w.options || {};
     w.options.hidden = true;

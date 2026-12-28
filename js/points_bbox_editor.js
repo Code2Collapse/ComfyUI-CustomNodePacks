@@ -521,8 +521,11 @@ function installEditor(node) {
 
     const hideWidget = (w) => {
         if (!w) return;
-        w.type = "hidden";
+        w.hidden = true;
+        w.options = w.options || {};
+        w.options.hidden = true;
         w.computeSize = () => [0, -4];
+        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
         w.draw = () => {};
         const el = w.element;
         if (el) {

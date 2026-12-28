@@ -627,18 +627,26 @@ function installEditor(node) {
             const w = node.widgets?.find((x) => x?.name === wName);
             if (!w) continue;
             if (!show) {
-                if (!w.__mpSaved) w.__mpSaved = { type: w.type, computeSize: w.computeSize };
+                if (!w.__mpSaved) w.__mpSaved = { computeSize: w.computeSize, computeLayoutSize: w.computeLayoutSize, draw: w.draw };
                 w.hidden = true;
-                w.type = "converted-widget";
+                w.options = w.options || {};
+                w.options.hidden = true;
                 w.computeSize = () => [0, -4];
+                w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+                w.draw = () => {};
             } else if (w.__mpSaved) {
                 w.hidden = false;
-                w.type = w.__mpSaved.type;
+                if (w.options) w.options.hidden = false;
                 if (w.__mpSaved.computeSize) w.computeSize = w.__mpSaved.computeSize;
                 else delete w.computeSize;
+                if (w.__mpSaved.computeLayoutSize) w.computeLayoutSize = w.__mpSaved.computeLayoutSize;
+                else delete w.computeLayoutSize;
+                if (w.__mpSaved.draw) w.draw = w.__mpSaved.draw;
+                else delete w.draw;
                 delete w.__mpSaved;
             } else {
                 w.hidden = false;
+                if (w.options) w.options.hidden = false;
             }
         }
         node.setDirtyCanvas?.(true, true);

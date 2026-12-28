@@ -1171,16 +1171,17 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         // D2 (Nodes 2.0): NodeSlots only renders input dots for non-widgeted or already-linked inputs.
         // While a card hides a widget in VueNodes, detach slot.widget on visible/linked card rows so native
         // 2-in-* sockets stay renderable and wireable; onSerialize and dispose() restore slot.widget losslessly.
-        if (isVue() && Array.isArray(node.inputs)) {
+        if (Array.isArray(node.inputs)) {
             const visNames = new Set(vis.filter((r) => r?.widget).map((r) => r.widget));
+            const vue = isVue();
             for (const mw of state.managed) {
                 const slot = widgetSlot(node, mw.name);
                 if (!slot) continue;
                 if (slot.widget && !slot.__c2cOrigWidget) slot.__c2cOrigWidget = slot.widget;
                 if (!slot.__c2cOrigWidget) continue;
-                const wantSocket = visNames.has(mw.name) || slot.link != null;
+                const wantSocket = (vue && visNames.has(mw.name)) || slot.link != null || Boolean(slot.__c2cExposed);
                 if (wantSocket) {
-                    if (slot.widget) slot.widget = undefined;
+                    if (slot.widget) { slot.widget = undefined; delete slot.pos; }
                 } else if (!slot.widget) {
                     slot.widget = slot.__c2cOrigWidget;
                 }

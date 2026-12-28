@@ -214,16 +214,114 @@ function watchW(node, name, fn) {
     };
 }
 
+function hasProtoAccessor(obj, name) {
+    for (let p = Object.getPrototypeOf(obj); p; p = Object.getPrototypeOf(p)) {
+        const d = Object.getOwnPropertyDescriptor(p, name);
+        if (d) return !!(d.get || d.set);
+    }
+    return false;
+}
+
 function hideRawWidget(w) {
     if (!w) return;
+    // AusBoss-grade non-destructive hide: NEVER overwrite w.type = "converted-widget"!
+    // Keeping w.type intact preserves ComfyUI's "Convert Widget to Input" and KJNodes GetNode/SetNode wiring!
     w.hidden = true;
-    if (w.options) w.options.hidden = true;
-    w.type = "converted-widget";
+    w.__c2cIsHidden = true;
+    let options = w.options ?? {};
+    options.hidden = true;
+    if (!w.__c2cOptsGuarded && !hasProtoAccessor(w, "options")) {
+        w.__c2cOptsGuarded = true;
+        try {
+            Object.defineProperty(w, "options", {
+                configurable: true,
+                enumerable: true,
+                get: () => options,
+                set: (next) => {
+                    options = next ?? {};
+                    if (w.__c2cIsHidden) options.hidden = true;
+                },
+            });
+        } catch (_e) {
+            w.options = options;
+        }
+    }
     w.computedHeight = 0;
     w.computeSize = () => [0, -4];
     w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
     w.draw = () => {};
     if (w.element) w.element.style.display = "none";
+}
+
+function findWidgetSlot(node, name) {
+    return (node?.inputs || []).find((inp) => inp && (inp.name === name || inp.widget?.name === name || inp.__c2cOrigWidget?.name === name)) || null;
+}
+
+function isWidgetLinked(node, name) {
+    const slot = findWidgetSlot(node, name);
+    return Boolean(slot && slot.link != null);
+}
+
+function hasVisibleWidgetSocket(node, name) {
+    const slot = findWidgetSlot(node, name);
+    return Boolean(slot && !slot.widget);
+}
+
+function ensureWidgetInputSocket(node, name) {
+    if (!node || !name) return false;
+    let slot = findWidgetSlot(node, name);
+    if (!slot) {
+        const w = getW(node, name);
+        const spec = node.constructor?.nodeData?.input?.required?.[name]
+            || node.constructor?.nodeData?.input?.optional?.[name];
+        const slotType = Array.isArray(spec)
+            ? (Array.isArray(spec[0]) ? "COMBO" : String(spec[0] || "*"))
+            : (w?.type === "number" ? "INT" : w?.type === "toggle" ? "BOOLEAN" : "STRING");
+        try { node.addInput(name, slotType, { widget: { name } }); } catch (_e) { /* ignore */ }
+        slot = findWidgetSlot(node, name);
+    }
+    if (!slot) return false;
+    // ComfyUI 1.61 hides sockets whose widget row is hidden while slot.widget is attached.
+    // Detach slot.widget (keeping __c2cOrigWidget for lossless onSerialize) so the socket renders & connects immediately!
+    if (slot.widget && !slot.__c2cOrigWidget) slot.__c2cOrigWidget = slot.widget;
+    slot.widget = undefined;
+    slot.__c2cExposed = true;
+    delete slot.pos;
+    node._widgetSlotsDirty = true;
+    if (!node.__c2cSerRestoreHooked) {
+        node.__c2cSerRestoreHooked = true;
+        const origSer = node.onSerialize;
+        node.onSerialize = function (o) {
+            const r = origSer?.apply(this, arguments);
+            if (Array.isArray(o?.inputs) && Array.isArray(this.inputs)) {
+                for (let i = 0; i < o.inputs.length; i++) {
+                    const origW = this.inputs[i]?.__c2cOrigWidget;
+                    if (origW && o.inputs[i] && !o.inputs[i].widget) o.inputs[i].widget = { ...origW };
+                }
+            }
+            return r;
+        };
+    }
+    node.setDirtyCanvas?.(true, true);
+    node.graph?.setDirtyCanvas?.(true, true);
+    return true;
+}
+
+function toggleWidgetInputSocket(node, name) {
+    const slot = findWidgetSlot(node, name);
+    if (slot && !slot.widget && slot.link == null && slot.__c2cOrigWidget) {
+        slot.widget = slot.__c2cOrigWidget;
+        delete slot.__c2cExposed;
+        delete slot.pos;
+        node._widgetSlotsDirty = true;
+        node.setDirtyCanvas?.(true, true);
+        return false;
+    }
+    return ensureWidgetInputSocket(node, name);
+}
+
+function attachConvertWidgetMenu() {
+    // Handled universally for ALL nodes (Image Suite, MaskOpsMEC, H3-Suite, etc.) by js/c2c_slot_getset.js!
 }
 
 function hideRedundantSectionBar(node) {
@@ -1304,7 +1402,8 @@ function attachLoadImageStudio(node) {
         maskToggleBtn.hidden = !hasMask;
         maskToggleBtn.textContent = `Mask ${maskCoverage.toFixed(0)}%`;
         maskToggleBtn.classList.toggle("is-off", !showMaskTint);
-        clearMaskBtn.hidden = !(isMaskedClipspace(raw) && node.properties?._c2cOrigImage);
+        const maskFileVal = String(getW(node, "mask_file")?.value || "").trim();
+        clearMaskBtn.hidden = !(Boolean(maskFileVal) || (isMaskedClipspace(raw) && node.properties?._c2cOrigImage));
         const lk = studio.getAspectLock();
         for (const [r, btn] of aspBtns) btn.classList.toggle("is-on", r === lk);
         const rv = numW(node, "rotate_deg", 0);
@@ -1441,9 +1540,18 @@ function attachLoadImageStudio(node) {
                 origImageUrl: origRef ? viewUrl(origRef) : "",
                 filename: origRef ? origRef.filename : ref.filename,
                 invertAlpha: getInvertAlpha(),
-                onSaved: async ({ uploadedRef }) => {
+                onSaved: async ({ uploadedRef, maskSidecarRef, isSidecar, coverage }) => {
                     showMaskTint = true;
-                    pickFilename(uploadedRef);
+                    const mfW = getW(node, "mask_file");
+                    if (isSidecar && mfW) {
+                        mfW.value = maskSidecarRef || uploadedRef;
+                        mfW.callback?.(mfW.value);
+                        if (typeof coverage === "number") maskCoverage = coverage;
+                        syncControls();
+                        studio.draw();
+                    } else {
+                        pickFilename(uploadedRef);
+                    }
                 },
             });
         } catch (err) {
@@ -1484,14 +1592,25 @@ function attachLoadImageStudio(node) {
     maskStudioBtn.onclick = launchMaskStudio;
     maskToggleBtn.onclick = () => { showMaskTint = !showMaskTint; syncControls(); studio.draw(); };
     clearMaskBtn.onclick = () => {
+        const mfW = getW(node, "mask_file");
+        if (mfW && mfW.value) {
+            mfW.value = "";
+            mfW.callback?.("");
+            maskOverlayCanvas = null;
+            maskCoverage = 0;
+            syncControls();
+            studio.draw();
+        }
         const orig = node.properties?._c2cOrigImage;
-        if (orig) pickFilename(orig);
+        if (orig && isMaskedClipspace(getW(node, "image")?.value)) pickFilename(orig);
     };
     zoomBtn.onclick = () => openLightbox(currentPreviewUrl, String(getW(node, "image")?.value || ""));
     resetBtn.onclick = () => { studio.resetAll(); syncControls(); };
     clearBtn.onclick = () => {
         const imgW = getW(node, "image");
         if (imgW) { imgW.value = ""; imgW.callback?.(""); }
+        const mfW = getW(node, "mask_file");
+        if (mfW) { mfW.value = ""; mfW.callback?.(""); }
         if (node.properties) delete node.properties._c2cOrigImage;
         lastMeta = null;
         maskOverlayCanvas = null;
@@ -1796,7 +1915,26 @@ function attachResizeStudio(node) {
     const swapBtn = mkEl("button", "c2c-is__btn", "⇄"); swapBtn.type = "button"; swapBtn.title = "Swap Width ↔ Height";
     const halfBtn = mkEl("button", "c2c-is__btn", "½×"); halfBtn.type = "button";
     const dblBtn = mkEl("button", "c2c-is__btn", "2×"); dblBtn.type = "button";
-    dimRow.append(wInp, xSep, hInp, singleInp, singleLbl, swapBtn, halfBtn, dblBtn);
+    const sockBtn = mkEl("button", "c2c-is__btn", "⚡W/H"); sockBtn.type = "button";
+    sockBtn.title = "Expose width & height as connectable input sockets (for GetNode / SetNode)";
+    sockBtn.onclick = () => {
+        const mode = String(getW(node, "mode")?.value || "fit");
+        if (mode === "megapixels") toggleWidgetInputSocket(node, "megapixels");
+        else if (mode === "scale_by") toggleWidgetInputSocket(node, "scale_by");
+        else {
+            const already = hasVisibleWidgetSocket(node, "width") && hasVisibleWidgetSocket(node, "height");
+            if (already && !isWidgetLinked(node, "width") && !isWidgetLinked(node, "height")) {
+                toggleWidgetInputSocket(node, "width");
+                toggleWidgetInputSocket(node, "height");
+            } else {
+                ensureWidgetInputSocket(node, "width");
+                ensureWidgetInputSocket(node, "height");
+            }
+        }
+        render();
+        node.setDirtyCanvas?.(true, true);
+    };
+    dimRow.append(wInp, xSep, hInp, singleInp, singleLbl, swapBtn, halfBtn, dblBtn, sockBtn);
 
     wInp.addEventListener("change", () => {
         const v = Math.max(16, Math.min(16384, Math.round(Number(wInp.value) || 1024)));
@@ -1959,17 +2097,28 @@ function attachResizeStudio(node) {
         clampBtn.classList.toggle("is-on", Boolean(getW(node, "clamp")?.value));
 
         const isSingle = mode === "megapixels" || mode === "scale_by";
+        const wLinked = isWidgetLinked(node, "width");
+        const hLinked = isWidgetLinked(node, "height");
+        const sLinked = isWidgetLinked(node, mode === "megapixels" ? "megapixels" : "scale_by");
         wInp.hidden = isSingle;
         xSep.hidden = isSingle;
         hInp.hidden = isSingle;
         singleInp.hidden = !isSingle;
         singleLbl.hidden = !isSingle;
-        if (document.activeElement !== wInp) wInp.value = String(w);
-        if (document.activeElement !== hInp) hInp.value = String(h);
+        wInp.disabled = wLinked;
+        hInp.disabled = hLinked;
+        singleInp.disabled = sLinked;
+        wInp.placeholder = wLinked ? "⚡ Linked" : "W";
+        hInp.placeholder = hLinked ? "⚡ Linked" : "H";
+        wInp.style.borderColor = wLinked ? "#e11d48" : "";
+        hInp.style.borderColor = hLinked ? "#e11d48" : "";
+        sockBtn.classList.toggle("is-on", isSingle ? hasVisibleWidgetSocket(node, mode) : (hasVisibleWidgetSocket(node, "width") && hasVisibleWidgetSocket(node, "height")));
+        if (document.activeElement !== wInp) wInp.value = wLinked ? "" : String(w);
+        if (document.activeElement !== hInp) hInp.value = hLinked ? "" : String(h);
         if (isSingle) {
             const sv = mode === "megapixels" ? numW(node, "megapixels", 1.0) : numW(node, "scale_by", 1.0);
-            if (document.activeElement !== singleInp) singleInp.value = String(sv);
-            singleLbl.textContent = mode === "megapixels" ? "MP" : "×";
+            if (document.activeElement !== singleInp) singleInp.value = sLinked ? "" : String(sv);
+            singleLbl.textContent = sLinked ? "⚡" : (mode === "megapixels" ? "MP" : "×");
         }
 
         // Fit live draggable aspect rectangle + equal-MP curves in stage
@@ -2021,11 +2170,36 @@ function attachResizeStudio(node) {
     for (const k of ["mode", "width", "height", "megapixels", "scale_by", "interpolation", "divisible_by", "clamp"]) {
         watchW(node, k, render);
     }
+    const updateOutputSlotDims = (info) => {
+        if (!info || !node.outputs) return;
+        const ow = info.out_w, oh = info.out_h;
+        if (node.outputs[2]) node.outputs[2].label = ow ? `width: ${ow}` : "width";
+        if (node.outputs[3]) node.outputs[3].label = oh ? `height: ${oh}` : "height";
+        node.graph?.trigger?.("node:slot-label:changed", { nodeId: node.id, slotType: window.LiteGraph?.OUTPUT ?? 2 });
+        node.setDirtyCanvas?.(true, true);
+    };
+    if (node.properties?._c2cResizeLastExec) {
+        lastExec = node.properties._c2cResizeLastExec;
+        updateOutputSlotDims(lastExec);
+    }
+    attachConvertWidgetMenu(node, ["width", "height", "megapixels", "scale_by", "mode", "interpolation", "divisible_by", "clamp"]);
+    const origConn = node.onConnectionsChange;
+    node.onConnectionsChange = function () {
+        const r = origConn?.apply(this, arguments);
+        render();
+        return r;
+    };
     const origExec = node.onExecuted;
     node.onExecuted = function (msg) {
         origExec?.call(this, msg);
         const info = msg?.c2c_resize_info?.[0];
-        if (info) { lastExec = info; render(); }
+        if (info) {
+            lastExec = info;
+            node.properties = node.properties || {};
+            node.properties._c2cResizeLastExec = info;
+            updateOutputSlotDims(info);
+            render();
+        }
     };
     render();
 }
@@ -2701,7 +2875,7 @@ const VFX_PRESET_BARS = {
             ["Crisp Plate", { sharpen: 0.35, contrast: 1.08, saturation: 1.05 }],
             ["De-Noise Soft", { denoise: 0.35, sharpen: 0.0 }],
             ["Flip H", { flip: "horizontal" }],
-            ["Rot 90°", { rotate_90: "90" }],
+            ["Rot 90° CCW", { rotate_90: "90" }],
             ["Reset", { exposure_ev: 0.0, lift: 0.0, gamma: 1.0, gain: 1.0, contrast: 1.0, saturation: 1.0, sharpen: 0.0, denoise: 0.0, flip: "none", rotate_90: "0" }],
         ],
     },
@@ -2764,6 +2938,10 @@ const ATTACHERS = {
             const r = origCreated?.apply(this, arguments);
             if (attach) attach(this);
             else if (presetSpec) attachPresetBar(this, presetSpec);
+            const convNames = (this.widgets || [])
+                .filter((w) => w && w.name && !w.name.startsWith("_") && w.serialize !== false && w.type !== "button" && !String(w.type || "").startsWith("c2c_"))
+                .map((w) => w.name);
+            attachConvertWidgetMenu(this, convNames);
             return r;
         };
 

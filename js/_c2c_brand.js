@@ -72,7 +72,7 @@ const LEGACY_BODIES = new Set(["#17182f", "#282a56", "#0b0c1d", "#0c0d23", "#080
 const PACK_STRIPE = [
     ["nukemax", "#ff9f43"], ["nukenode", "#ff9f43"],              // amber (8.76:1)
     ["ltxenhanced", "#7fe0ab"], ["ltxe", "#7fe0ab"],              // mint (11.19:1)
-    ["minimax", "#e11d48"],                                       // magenta (5.40:1)
+    ["minimax", "#f43f5e"],                                       // magenta (5.48:1)
     ["wannodeexperiments", "#4de1ff"],                            // icy cyan (11.51:1)
     ["h2vault", "#ff2a4b"],                                       // crimson (4.84:1 - thin; its text uses PACK_INK)
     ["magi", "#c77dff"],                                          // electric orchid (6.64:1)
@@ -82,12 +82,12 @@ const PACK_STRIPE = [
     ["omniscale", "#b87896"], ["magnific", "#b87896"],            // side-mirror rose
 ];
 export const PACK_STRIPE_LIGHT = Object.freeze({
-    "#e11d48": "#be123c", "#b494ff": "#7438ff", "#ff9f43": "#a45000", "#7fe0ab": "#1d7645", "#ff3b9a": "#cc0063", "#4de1ff": "#007188",
+    "#f43f5e": "#be123c", "#b494ff": "#7438ff", "#ff9f43": "#a45000", "#7fe0ab": "#1d7645", "#4de1ff": "#007188",
     "#ff2a4b": "#d00020", "#c77dff": "#9408ff",
     "#9b7eb8": "#65458a", "#79a37b": "#356938", "#b5a05e": "#735e19", "#b87896": "#8a3d62",
 });
-/** Where a pack colour is too thin for SMALL text (H2Vault #ff2a4b / CNP #e11d48), the text-safe shade of the same hue. */
-export const PACK_INK = Object.freeze({ "#ff2a4b": "#ff4d6a", "#e11d48": "#ff4d6a" });
+/** Where a pack colour is too thin for SMALL text (H2Vault #ff2a4b / CNP #f43f5e), the text-safe shade of the same hue. */
+export const PACK_INK = Object.freeze({ "#ff2a4b": "#ff4d6a", "#f43f5e": "#ff4d6a" });
 export const inkFor = (stripe) => PACK_INK[stripe] || stripe;
 /** "#rrggbb" + alpha -> "rgba(r,g,b,a)" (canvas cannot take var(), and the
  *  pack colour is needed at several strengths). */
@@ -100,7 +100,7 @@ export function rgba(hex, a) {
 export function stripeFor(folder) {
     const f = String(folder || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     for (const [key, hue] of PACK_STRIPE) if (f.includes(key)) return hue;
-    return "#e11d48";   // CustomNodePacks: signature Obsidian Crimson red
+    return "#f43f5e";   // CustomNodePacks: signature Obsidian Crimson red
 }
 
 // The wolf mark (same outline as c2c_ui/wolf.js), in a 48-unit box.
@@ -396,7 +396,7 @@ export function drawUnderlay(node, ctx, th, scale, stripe) {
 
 /** On top: a crisp, flat 1px rim in the pack's colour at 0.75 (>= 3.3:1 on the body for every pack, WCAG 1.4.11);
  *  LiteGraph draws its own selection outline over it. */
-function drawOutline(node, ctx, th, scale, stripe = "#e11d48") {
+function drawOutline(node, ctx, th, scale, stripe = "#f43f5e") {
     if (scale < 0.5 || !wearsBrand(node)) return;
     ctx.save();
     ctx.strokeStyle = rgba(stripe, node.is_selected ? 0.95 : 0.75);
@@ -473,8 +473,8 @@ export function packKey(folder) {
     return PACK_KEYS.find((k) => f.includes(k)) || "core";
 }
 
-const VUE_STRIPES = [["core", "#e11d48"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
-    ["minimax", "#e11d48"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
+const VUE_STRIPES = [["core", "#f43f5e"], ["nukemax", "#ff9f43"], ["ltxenhanced", "#7fe0ab"],
+    ["minimax", "#f43f5e"], ["wannodeexperiments", "#4de1ff"], ["wananimatepreprocess", "#9b7eb8"],
     ["wananimalpreprocess", "#79a37b"], ["glm", "#b5a05e"], ["omniscale", "#b87896"], ["h2vault", "#ff2a4b"],
     ["magi", "#c77dff"]];
 

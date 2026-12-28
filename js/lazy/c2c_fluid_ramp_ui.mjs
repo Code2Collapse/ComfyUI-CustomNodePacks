@@ -119,19 +119,27 @@ function setWidgetHidden(w, hide) {
     if (!w) return;
     if (hide) {
         if (!w.__c2cFrSaved) {
-            w.__c2cFrSaved = { type: w.type, computeSize: w.computeSize };
+            w.__c2cFrSaved = { computeSize: w.computeSize, computeLayoutSize: w.computeLayoutSize, draw: w.draw };
         }
         w.hidden = true;
-        w.type = "converted-widget";
+        w.options = w.options || {};
+        w.options.hidden = true;
         w.computeSize = () => [0, -4];
+        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+        w.draw = () => {};
     } else if (w.__c2cFrSaved) {
         w.hidden = false;
-        w.type = w.__c2cFrSaved.type;
+        if (w.options) w.options.hidden = false;
         if (w.__c2cFrSaved.computeSize) w.computeSize = w.__c2cFrSaved.computeSize;
         else delete w.computeSize;
+        if (w.__c2cFrSaved.computeLayoutSize) w.computeLayoutSize = w.__c2cFrSaved.computeLayoutSize;
+        else delete w.computeLayoutSize;
+        if (w.__c2cFrSaved.draw) w.draw = w.__c2cFrSaved.draw;
+        else delete w.draw;
         delete w.__c2cFrSaved;
     } else {
         w.hidden = false;
+        if (w.options) w.options.hidden = false;
     }
 }
 

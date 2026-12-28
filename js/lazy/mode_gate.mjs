@@ -61,13 +61,13 @@ function _runEvaluators(node) {
 
 function _collapseWidget(w) {
     if (!w) return;
-    // Remember the widget's real type so _restoreWidget can put it back.
-    // Vue nodes (Comfy.VueNodes.Enabled) picks the render component by
-    // widget.type — restoring to undefined leaves the widget unmounted there.
-    if (w.type !== "hidden") w._mecOrigType = w.type;
-    w.type = "hidden";
+    // Preserve widget.type so Convert-to-Input & GetNode/SetNode stay available!
+    w.hidden = true;
+    w.options = w.options || {};
+    w.options.hidden = true;
     w.computeSize = () => [0, -4];
-    w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0 });
+    w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+    w.draw = () => {};
     if (typeof w.getMinHeight === "function") w.getMinHeight = () => 0;
     if (typeof w.getHeight === "function") w.getHeight = () => 0;
     const el = w.element || w.inputEl;
@@ -83,11 +83,10 @@ function _restoreWidget(w, height) {
     if (!w) return;
     // Only touch type if we collapsed it; a freshly-installed widget keeps
     // the type addDOMWidget gave it (Vue nodes needs it to mount the element).
-    if (w.type === "hidden") w.type = w._mecOrigType;
-    // Nodes 2.0: a collapsed widget ends up with `hidden` set (vueSyncNodeWidgets mirrors `hidden` into
-    // options.hidden), so without this an editor shown a SECOND time stayed invisible (measured 2026-10-27, L7.54)
+    if (w.type === "hidden" && w._mecOrigType) w.type = w._mecOrigType;
     w.hidden = false;
     if (w.options) w.options.hidden = false;
+    delete w.draw;
     const h = height || 280;
     w.computeSize = () => [0, h];
     w.computeLayoutSize = undefined;

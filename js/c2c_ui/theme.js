@@ -25,13 +25,13 @@ const CSS = `
   --cu-ink: var(--c2c-fg, #f5f0f2);
   --cu-ink-soft: var(--c2c-sub, #b8abb1);
   --cu-ink-dim: var(--c2c-dim, #8e7f87);
-  --cu-accent: var(--c2c-mauve, #e11d48);
+  --cu-accent: var(--c2c-mauve, #f43f5e);
   --cu-accent-hover: var(--c2c-accentLink, #ff4d6a);
   --cu-on-accent: #ffffff;
   --cu-ok: var(--c2c-ok, #52c48c);
   --cu-warn: var(--c2c-yellow, #d4a65a);
   --cu-danger: var(--c2c-red, #ff2a4b);
-  --cu-series-1: var(--c2c-mauve, #e11d48);
+  --cu-series-1: var(--c2c-mauve, #f43f5e);
   --cu-series-2: #be123c;
   --cu-series-3: var(--c2c-red, #ff2a4b);
   --cu-series-4: #fb7185;

@@ -56,8 +56,9 @@ function hideWidget(w) {
     if (w.element) w.element.style.display = "none";
     w.serializeValue = w.serializeValue || (() => w.value ?? "");
     w.computeSize = () => [0, -4];
-    w.type = "hidden";
-    w.draw = w.draw || (() => {});
+    w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+    w.hidden = true;
+    w.draw = () => {};
     w.options.hidden = true;
     const el = w.element;
     if (el) {

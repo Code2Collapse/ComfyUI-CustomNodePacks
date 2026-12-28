@@ -50,12 +50,23 @@ function suggestName(base, slotType) {
     return `${b}_${t}`;
 }
 
+function getNodeVarWidget(n) {
+    return (n?.widgets || []).find(w => w?.name === "Constant") || n?.widgets?.[0] || null;
+}
+
+function slotTypesCompatible(a, b) {
+    if (!a || !b || a === "*" || b === "*") return true;
+    const setA = new Set(String(a).split(",").map(s => s.trim().toUpperCase()).filter(Boolean));
+    const listB = String(b).split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+    return listB.some(t => setA.has(t));
+}
+
 function findSetByName(name) {
     const g = curGraph();
     if (!g) return null;
     for (const n of g._nodes || []) {
         if (n.type !== "SetNode") continue;
-        const w = (n.widgets || []).find(w => w.name === "Constant");
+        const w = getNodeVarWidget(n);
         if (w && String(w.value) === String(name)) return n;
     }
     return null;
@@ -65,11 +76,14 @@ function listSetNames(matchType) {
     const out = [];
     for (const n of curGraph()?._nodes || []) {
         if (n.type !== "SetNode") continue;
-        const w = (n.widgets || []).find(w => w.name === "Constant");
+        const w = getNodeVarWidget(n);
         if (!w) continue;
-        const inSlot = n.inputs?.[0];
-        if (matchType && inSlot && inSlot.type !== "*" && inSlot.type !== matchType) continue;
-        out.push(String(w.value || ""));
+        const inType = n.inputs?.[0]?.type;
+        const outType = n.outputs?.[0]?.type;
+        const effectiveType = (inType && inType !== "*") ? inType : (outType || "*");
+        if (matchType && !slotTypesCompatible(effectiveType, matchType)) continue;
+        const val = String(w.value || "").trim();
+        if (val && !out.includes(val)) out.push(val);
     }
     return out;
 }
@@ -84,7 +98,7 @@ function spawnSetForOutput(srcNode, outSlot) {
     // Place a touch to the right of the source slot.
     const sp = srcNode.getConnectionPos(false, outSlot);
     sn.pos = [sp[0] + 30, sp[1] - 10];
-    const w = (sn.widgets || []).find(w => w.name === "Constant");
+    const w = getNodeVarWidget(sn);
     if (w) {
         const name = suggestName(out.name || srcNode.title || "var", out.type);
         w.value = name;
@@ -95,35 +109,89 @@ function spawnSetForOutput(srcNode, outSlot) {
     return sn;
 }
 
+function findWidgetInputSlotIdx(node, name) {
+    return (node?.inputs || []).findIndex(
+        (inp) => inp && (inp.name === name || inp.widget?.name === name || inp.__c2cOrigWidget?.name === name)
+    );
+}
+
+/** Expose ANY widget (even hidden behind a custom DOM / widget_card) as a visible, wireable socket in BOTH Classic & Nodes 2.0! */
+function exposeWidgetSocket(node, name) {
+    if (!node || !name) return -1;
+    let idx = findWidgetInputSlotIdx(node, name);
+    if (idx < 0) {
+        const w = (node.widgets || []).find((x) => x?.name === name);
+        const spec = node.constructor?.nodeData?.input?.required?.[name]
+            || node.constructor?.nodeData?.input?.optional?.[name];
+        const slotType = Array.isArray(spec)
+            ? (Array.isArray(spec[0]) ? "COMBO" : String(spec[0] || "*"))
+            : (w?.type === "number" ? "INT" : w?.type === "toggle" ? "BOOLEAN" : "STRING");
+        try { node.addInput(name, slotType, { widget: { name } }); } catch (_e) { /* ignore */ }
+        idx = findWidgetInputSlotIdx(node, name);
+    }
+    if (idx < 0) return -1;
+    const slot = node.inputs[idx];
+    if (slot.widget && !slot.__c2cOrigWidget) slot.__c2cOrigWidget = slot.widget;
+    slot.widget = undefined;
+    slot.__c2cExposed = true;
+    delete slot.pos;
+    node._widgetSlotsDirty = true;
+    node.__c2cImageSuiteSync?.();
+    node.setDirtyCanvas?.(true, true);
+    curGraph()?.setDirtyCanvas?.(true, true);
+    return idx;
+}
+
+function tuckWidgetSocket(node, name) {
+    const idx = findWidgetInputSlotIdx(node, name);
+    if (idx < 0) return false;
+    const slot = node.inputs[idx];
+    if (slot.link != null) return false; // keep linked sockets exposed
+    if (slot.__c2cOrigWidget) {
+        slot.widget = slot.__c2cOrigWidget;
+        delete slot.__c2cExposed;
+        delete slot.pos;
+        node._widgetSlotsDirty = true;
+        node.__c2cImageSuiteSync?.();
+        node.setDirtyCanvas?.(true, true);
+        curGraph()?.setDirtyCanvas?.(true, true);
+        return true;
+    }
+    return false;
+}
+
+function listConnectableWidgets(node) {
+    return (node?.widgets || []).filter((w) =>
+        w && w.name && !w.name.startsWith("_") && !w.name.startsWith("$$")
+        && w.serialize !== false && w.type !== "button"
+        && !String(w.type || "").startsWith("c2c_")
+        && !String(w.type || "").startsWith("mmx_")
+    );
+}
+
 function spawnGetForInput(dstNode, inSlot) {
     if (!hasKJSetGet()) return null;
     const inp = dstNode.inputs?.[inSlot];
     if (!inp) return null;
-    // If a matching Set exists, prefer it; otherwise we need a source first.
+    // If a matching Set exists, prefer it; otherwise allow spawning a blank GetNode wired in so user can pick/create!
     const names = listSetNames(inp.type);
-    if (!names.length) {
-        // Can't synthesize a Set without a source — just notify the user.
-        if (window.app?.extensionManager?.toast?.add) {
-            app.extensionManager.toast.add({
-                severity: "info",
-                summary: "No matching Set Node",
-                detail: `No SetNode publishes a '${inp.type}' value yet. Double-click an output first.`,
-                life: 3000,
-            });
-        }
-        return null;
-    }
     const gn = LiteGraph.createNode("GetNode");
     const g = curGraph();
     g.add(gn);
     const dp = dstNode.getConnectionPos(true, inSlot);
     gn.pos = [dp[0] - 180, dp[1] - 10];
-    const w = (gn.widgets || []).find(w => w.name === "Constant");
-    if (w) {
-        // Pick the most-recently-defined matching name (last entry in graph).
+    const w = getNodeVarWidget(gn);
+    if (w && names.length) {
         const choice = names[names.length - 1];
         w.value = choice;
         w.callback?.(choice);
+    } else if (!names.length && window.app?.extensionManager?.toast?.add) {
+        app.extensionManager.toast.add({
+            severity: "info",
+            summary: "GetNode Created",
+            detail: `No matching '${inp.type}' SetNode yet — select or create a SetNode to link it.`,
+            life: 2500,
+        });
     }
     try { gn.connect(0, dstNode, inSlot); } catch (e) { console.warn(e); }
     g.setDirtyCanvas(true, true);
@@ -205,7 +273,7 @@ app.registerExtension({
             return true;
         });
 
-        // Augment per-node slot context menu.
+        // Augment per-node slot context menu + universal ALL-NODES widget Get/Set & socket exposure!
         const proto = window.LGraphNode?.prototype;
         if (proto) {
             getRuntime().safePatch(proto, "getSlotMenuOptions", (orig) => function (slot) {
@@ -218,19 +286,79 @@ app.registerExtension({
                 if (isOutput && slotIdx >= 0) {
                     items.push(null);
                     items.push({
-                        content: "Set Variable…",
+                        content: "⚡ Set Variable…",
                         callback: () => spawnSetForOutput(node, slotIdx),
                     });
                 }
                 if (isInput && slotIdx >= 0) {
                     items.push(null);
                     items.push({
-                        content: "Get Variable…",
+                        content: "⚡ Get Variable…",
                         callback: () => spawnGetForInput(node, slotIdx),
                     });
                 }
                 return items;
             }, { id: "slotgetset.getSlotMenuOptions" });
+
+            // Universal ALL-NODES right-click menu: wire GetNode to ANY widget (even hidden behind custom DOM!)
+            // or expose/tuck any widget socket for manual GetNode / SetNode / wire connections.
+            getRuntime().safePatch(proto, "getExtraMenuOptions", (orig) => function (_canvas, options) {
+                const r = orig ? orig.apply(this, arguments) : undefined;
+                if (!Array.isArray(options) || !enabled()) return r;
+                if (this.type === "SetNode" || this.type === "GetNode" || this.type === "Reroute" || this.type === "Note") return r;
+                const widgets = listConnectableWidgets(this);
+                if (!widgets.length) return r;
+                const node = this;
+                const exposeItems = widgets.map((w) => {
+                    const idx = findWidgetInputSlotIdx(node, w.name);
+                    const slot = idx >= 0 ? node.inputs[idx] : null;
+                    const isExposed = Boolean(slot && !slot.widget);
+                    const isLinked = Boolean(slot && slot.link != null);
+                    const mark = isLinked ? "⚡ " : isExposed ? "✓ " : "○ ";
+                    return {
+                        content: `${mark}${w.label || w.name}${isLinked ? " (linked)" : isExposed ? " (hide socket)" : ""}`,
+                        callback: () => {
+                            if (isExposed && !isLinked) tuckWidgetSocket(node, w.name);
+                            else exposeWidgetSocket(node, w.name);
+                        },
+                    };
+                });
+                const subItems = [];
+                if (hasKJSetGet()) {
+                    subItems.push({
+                        content: "⚡ Wire GetNode to Widget…",
+                        submenu: {
+                            options: widgets.map((w) => ({
+                                content: `${w.label || w.name}`,
+                                callback: () => {
+                                    const idx = exposeWidgetSocket(node, w.name);
+                                    if (idx >= 0) spawnGetForInput(node, idx);
+                                },
+                            })),
+                        },
+                    });
+                }
+                subItems.push({
+                    content: "🔌 Expose / Hide Widget Socket (for Get/Set)…",
+                    submenu: { options: exposeItems },
+                });
+                options.push(null, ...subItems);
+                return r;
+            }, { id: "slotgetset.getExtraMenuOptions" });
+
+            // Lossless workflow serialization for any widget socket exposed via __c2cOrigWidget
+            getRuntime().safePatch(proto, "onSerialize", (orig) => function (o) {
+                const r = orig ? orig.apply(this, arguments) : undefined;
+                if (Array.isArray(o?.inputs) && Array.isArray(this.inputs)) {
+                    for (let i = 0; i < o.inputs.length; i++) {
+                        const origW = this.inputs[i]?.__c2cOrigWidget;
+                        if (origW && o.inputs[i] && !o.inputs[i].widget) {
+                            o.inputs[i].widget = { ...origW };
+                        }
+                    }
+                }
+                return r;
+            }, { id: "slotgetset.onSerialize" });
         }
         console.log("[C2C.SlotGetSet] ready. KJNodes present:", hasKJSetGet());
     },

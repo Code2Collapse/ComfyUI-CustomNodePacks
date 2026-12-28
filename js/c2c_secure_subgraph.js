@@ -166,9 +166,10 @@ function vaultInfo(node) { return node.properties?.c2c_vault || {}; }
 
 function hideWidget(w) {
   if (!w) return;
-  w.type = "hidden";
   w.hidden = true;
   w.computeSize = () => [0, -4];
+  w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+  w.draw = () => {};
   w.options = { ...(w.options || {}), hidden: true };
 }
 

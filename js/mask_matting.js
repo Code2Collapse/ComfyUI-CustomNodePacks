@@ -246,25 +246,33 @@ function stripBadge(s) {
 
 function setHidden(widget, hide) {
     if (!widget) return;
-    if (widget.__mec_origType === undefined) {
-        widget.__mec_origType = widget.type;
+    if (widget.__mec_origComputeSize === undefined && !("__mec_origSaved" in widget)) {
+        widget.__mec_origSaved = true;
         widget.__mec_origComputeSize = widget.computeSize;
+        widget.__mec_origComputeLayoutSize = widget.computeLayoutSize;
         widget.__mec_origDraw = widget.draw;
     }
     if (hide) {
-        widget.type = "hidden";
+        // Preserve widget.type so Convert-to-Input & GetNode/SetNode stay available on MaskOpsMEC!
+        widget.hidden = true;
+        widget.options = widget.options || {};
+        widget.options.hidden = true;
         widget.computeSize = () => [0, -4];
+        widget.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
         widget.draw = () => {};
     } else {
-        widget.type = widget.__mec_origType;
-        widget.computeSize = widget.__mec_origComputeSize;
-        widget.draw = widget.__mec_origDraw;
+        widget.hidden = false;
+        if (widget.options) widget.options.hidden = false;
+        if (widget.__mec_origComputeSize === undefined) delete widget.computeSize;
+        else widget.computeSize = widget.__mec_origComputeSize;
+        if (widget.__mec_origComputeLayoutSize === undefined) delete widget.computeLayoutSize;
+        else widget.computeLayoutSize = widget.__mec_origComputeLayoutSize;
+        if (widget.__mec_origDraw === undefined) delete widget.draw;
+        else widget.draw = widget.__mec_origDraw;
     }
     // Multiline STRING widgets (text_prompt, pos_points, neg_points) and
     // any other DOM-backed widget mount their own <textarea>/<div> that
     // LiteGraph positions independently of the canvas widget list.
-    // Toggling widget.type alone leaves that element visible at the bottom
-    // of the node and prevents it from shrinking. Hide the DOM node too.
     const el = widget.element;
     if (el) {
         el.hidden = !!hide;

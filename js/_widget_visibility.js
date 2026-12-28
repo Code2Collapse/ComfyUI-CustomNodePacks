@@ -27,20 +27,21 @@ export function setWidgetVisible(widget, visible) {
         return;
     }
     if (visible) {
-        if ("__mec_origType" in widget) {
-            const t = widget.__mec_origType;
-            if (t === undefined) delete widget.type; else widget.type = t;
-            delete widget.__mec_origType;
-        }
         if ("__mec_origComputeSize" in widget) {
             const cs = widget.__mec_origComputeSize;
             if (cs === undefined) delete widget.computeSize; else widget.computeSize = cs;
             delete widget.__mec_origComputeSize;
         }
-        // No else: if no original was saved we never hid this widget, so its
-        // computeSize is already the legitimate one. Deleting it here would
-        // destroy DOM-widget sizing (multiline/preview widgets) on widgets that
-        // were only ever shown. (Mirrors the `type` branch above — no else.)
+        if ("__mec_origComputeLayoutSize" in widget) {
+            const cls = widget.__mec_origComputeLayoutSize;
+            if (cls === undefined) delete widget.computeLayoutSize; else widget.computeLayoutSize = cls;
+            delete widget.__mec_origComputeLayoutSize;
+        }
+        if ("__mec_origDraw" in widget) {
+            const dr = widget.__mec_origDraw;
+            if (dr === undefined) delete widget.draw; else widget.draw = dr;
+            delete widget.__mec_origDraw;
+        }
         widget.hidden = false;
         const el = widget.element;
         if (el) {
@@ -65,10 +66,14 @@ export function setWidgetVisible(widget, visible) {
         delete widget.__mec_hidden;
         if (widget.options) widget.options.hidden = false;
     } else {
-        if (!("__mec_origType" in widget)) widget.__mec_origType = widget.type;
+        // NEVER overwrite widget.type = "hidden" — keeping widget.type intact preserves
+        // ComfyUI's "Convert Widget to Input" and KJNodes GetNode/SetNode wiring!
         if (!("__mec_origComputeSize" in widget)) widget.__mec_origComputeSize = widget.computeSize;
-        widget.type = "hidden";
+        if (!("__mec_origComputeLayoutSize" in widget)) widget.__mec_origComputeLayoutSize = widget.computeLayoutSize;
+        if (!("__mec_origDraw" in widget)) widget.__mec_origDraw = widget.draw;
         widget.computeSize = () => [0, -4];
+        widget.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+        widget.draw = () => {};
         widget.hidden = true;
         widget.options = widget.options || {};
         widget.options.hidden = true;

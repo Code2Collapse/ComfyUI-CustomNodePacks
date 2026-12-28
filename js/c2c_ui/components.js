@@ -5,7 +5,7 @@
  */
 
 import { ensureStyles } from "./theme.js";
-import { wolfMark } from "../lazy/c2c_ui_wolf.mjs";
+import { wolfMark } from "./wolf.js";
 
 function _focusable(el) {
     el.classList.add("c2c-ui-focusable");

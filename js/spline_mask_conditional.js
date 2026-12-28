@@ -45,16 +45,22 @@ const MODE_OF = {
 function setHidden(w, hidden) {
     if (!w) return;
     if (hidden) {
-        if (!("__mec_origType" in w)) w.__mec_origType = w.type;
         if (!("__mec_origCS" in w)) w.__mec_origCS = w.computeSize;
-        w.type = "hidden";
+        if (!("__mec_origCLS" in w)) w.__mec_origCLS = w.computeLayoutSize;
+        if (!("__mec_origDraw" in w)) w.__mec_origDraw = w.draw;
         w.computeSize = () => [0, -4];
+        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+        w.draw = () => {};
         w.hidden = true;
+        w.options = w.options || {};
+        w.options.hidden = true;
         if (w.element) { if (!("__mec_origDisp" in w)) w.__mec_origDisp = w.element.style.display; w.element.style.display = "none"; }
     } else {
-        if ("__mec_origType" in w) { w.type = w.__mec_origType; delete w.__mec_origType; }
         if ("__mec_origCS" in w) { const cs = w.__mec_origCS; if (cs === undefined) delete w.computeSize; else w.computeSize = cs; delete w.__mec_origCS; }
+        if ("__mec_origCLS" in w) { const cls = w.__mec_origCLS; if (cls === undefined) delete w.computeLayoutSize; else w.computeLayoutSize = cls; delete w.__mec_origCLS; }
+        if ("__mec_origDraw" in w) { const dr = w.__mec_origDraw; if (dr === undefined) delete w.draw; else w.draw = dr; delete w.__mec_origDraw; }
         w.hidden = false;
+        if (w.options) w.options.hidden = false;
         if (w.element) { w.element.style.display = ("__mec_origDisp" in w) ? (w.__mec_origDisp ?? "") : ""; delete w.__mec_origDisp; }
     }
 }
