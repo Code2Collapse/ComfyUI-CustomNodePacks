@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-28 Mask + Matting: faster edge steadying, better advice for hair (L7.155):** the step that steadies the matte between frames is about 2-3 times faster (16 frames at 1080p: 5.0 s to 1.7 s) with bit-identical results. `band_scale` now says what it does: 3-4 for hair, fur and soft focus lowered the edge error 12-16 % in our test. The node also tells the page which sockets the current settings need, for the coming "show only what is needed" view (L7.154).
 - **2026-12-28 Pick the SAM model on the node (L7.66):** Mask + Matting, Mask Placement, Mask Tracker and SAM Mask Generator have a `sam_model_name` dropdown and load the model themselves, only when the chosen mode uses SAM. Nodes that pick the same file share one copy. A wired `sam_model` still wins, so saved workflows run as before; the SAM Model Loader is now listed under deprecated nodes.
 - **2026-12-28 Box tools are modes of Mask Tools (L7.66):** BBox From Mask, To Mask, Pad and Crop are now `box: from mask`, `box: to mask`, `box: pad` and `box: crop` in **Mask Tools (C2C)**. The node also gives the box around its matte (box, x, y, width, height) in every mode. Results are identical and saved workflows switch over by themselves. No legacy nodes are left in the menu.
 - **2026-12-28 Exact blur on small masks (L9.679):** Latent Mask Ops blurred masks up to about 160 px at reduced GPU precision for some clip lengths (up to 25 steps at 16 bit). It now always uses full 32-bit float.

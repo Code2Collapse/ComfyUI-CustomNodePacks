@@ -74,6 +74,41 @@ def _interrupt_check() -> None:
     mm.throw_exception_if_processing_interrupted()
 
 
+#: L7.155: frames of the bidirectional median are independent; OpenCV and numpy release the GIL on whole-frame work
+_FLOW_WORKERS = 6
+
+
+def _map_frames(fn, frames: Sequence[int], h: int, w: int) -> list:
+    """[fn(i, dis) for i in frames] on a few threads, in frame order. Each thread has its own DIS object (it keeps
+    buffers), each frame's arithmetic is unchanged, so the results are those of the plain loop. Workers are capped so
+    the temporaries (~80 bytes per pixel and thread) stay under 2 GB. Stop works between frames."""
+    import os
+    import threading
+
+    import cv2
+    local = threading.local()
+
+    def one(i):
+        _interrupt_check()
+        dis = getattr(local, "dis", None)
+        if dis is None:
+            dis = local.dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+        return fn(i, dis)
+
+    n = max(1, min(_FLOW_WORKERS, len(frames), (os.cpu_count() or 2) // 2, (2 << 30) // max(1, 80 * h * w)))
+    if n == 1:
+        return [one(i) for i in frames]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=n, thread_name_prefix="c2c-flow") as ex:
+        jobs = [ex.submit(one, i) for i in frames]
+        try:
+            return [j.result() for j in jobs]
+        except BaseException:
+            for j in jobs:
+                j.cancel()
+            raise
+
+
 def _gray_u8(img_hwc: np.ndarray) -> np.ndarray:
     g = img_hwc[..., :3].mean(axis=-1) if img_hwc.shape[-1] >= 3 else img_hwc[..., 0]
     return np.clip(g * 255.0 + 0.5, 0, 255).astype(np.uint8)
@@ -146,12 +181,11 @@ def smooth_alpha_bidir_median(
     # Compute DIS flow at half-res (capped <= 640px) for ~6x speed on 2K/4K plates, then upsample flow smoothly
     f_scale = min(1.0, 640.0 / float(max(H, W)))
     fw, fh = max(32, int(round(W * f_scale))), max(32, int(round(H * f_scale)))
-    grays = []
-    for i in range(B):
+    def _gray(i, _dis):
         g = _gray_u8(img[i])
-        grays.append(cv2.resize(g, (fw, fh), interpolation=cv2.INTER_AREA) if f_scale < 0.99 else g)
+        return cv2.resize(g, (fw, fh), interpolation=cv2.INTER_AREA) if f_scale < 0.99 else g
 
-    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    grays = _map_frames(_gray, range(B), H, W)
 
     # Native path (L9.607 X9): the v2 kernel runs this function's Python algorithm step for step (flow resize,
     # remap, 3x3 error blur, disagree zone, min trust, median of the raw warps) and reproduces it bit for bit when the
@@ -165,10 +199,12 @@ def smooth_alpha_bidir_median(
         gh, gw = int(grays[0].shape[0]), int(grays[0].shape[1])
         fl_prev = np.empty((B - 2, gh, gw, 2), dtype=np.float32)
         fl_next = np.empty((B - 2, gh, gw, 2), dtype=np.float32)
-        for k, i in enumerate(range(1, B - 1)):
-            _interrupt_check()
-            fl_prev[k] = dis.calc(grays[i], grays[i - 1], None)
-            fl_next[k] = dis.calc(grays[i], grays[i + 1], None)
+
+        def _flows(i, dis):
+            fl_prev[i - 1] = dis.calc(grays[i], grays[i - 1], None)
+            fl_next[i - 1] = dis.calc(grays[i], grays[i + 1], None)
+
+        _map_frames(_flows, range(1, B - 1), H, W)
         if trimap_bhw is not None and tuple(trimap_bhw.shape) == (B, H, W):
             tri_np = np.ascontiguousarray(trimap_bhw.float().cpu().numpy(), dtype=np.float32)
         else:
@@ -191,9 +227,8 @@ def smooth_alpha_bidir_median(
 
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
     out = a.copy()
-    blended = 0
 
-    def _warp_from(src_idx: int, cur_idx: int):
+    def _warp_from(src_idx: int, cur_idx: int, dis):
         fl = dis.calc(grays[cur_idx], grays[src_idx], None)
         if f_scale < 0.99:
             fl = cv2.resize(fl, (W, H), interpolation=cv2.INTER_LINEAR)
@@ -206,10 +241,9 @@ def smooth_alpha_bidir_median(
         trust = np.clip(1.0 - err / PHOTO_TOL, 0.0, 1.0)
         return wa, trust
 
-    for i in range(1, B - 1):
-        _interrupt_check()
-        wa_p, tr_p = _warp_from(i - 1, i)
-        wa_n, tr_n = _warp_from(i + 1, i)
+    def _median(i, dis) -> int:
+        wa_p, tr_p = _warp_from(i - 1, i, dis)
+        wa_n, tr_n = _warp_from(i + 1, i, dis)
         # Motion-compensated 3-tap median kills single-frame pops & edge chatter!
         med = np.median(np.stack((wa_p, a[i], wa_n), axis=0), axis=0)
         # Apply across both the unknown trimap band AND any frame-to-frame boundary disagreement
@@ -223,8 +257,10 @@ def smooth_alpha_bidir_median(
         w = (s * trust) * zone.astype(np.float32)
         if bool((w > 0).any()):
             out[i] = (1.0 - w) * a[i] + w * med
-            blended += 1
+            return 1
+        return 0
 
+    blended = sum(_map_frames(_median, range(1, B - 1), H, W))
     return torch.from_numpy(out.astype(np.float32)), blended
 
 
