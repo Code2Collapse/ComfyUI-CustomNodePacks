@@ -1496,12 +1496,13 @@ class MaskRefineMEC:
             margin = 3 * max(int(gf_radius), int(jb_diameter), int(edge_snap_band), int(cfg["decontam_band"]),
                              int(cfg["chroma_lock_band"]), int(uncertainty_band_px), 8)
         recorded = False
+        guide_t = img_t[..., :3]      # an RGBA picture: the stages are guided by its colour, alpha is only passed on
         for b in range(B):
             _ic_check()  # L9.547: Stop within one frame
-            rgb = img_t[b].cpu().numpy()
+            rgb = guide_t[b].cpu().numpy()
             m = m_t[b].cpu().numpy()
             if not band_mode:
-                out_np[b] = _stages(rgb, m, img_t[b:b + 1], b == 0)
+                out_np[b] = _stages(rgb, m, guide_t[b:b + 1], b == 0)
                 continue
             u = unc_np[b]
             if not u.any():
@@ -1514,7 +1515,7 @@ class MaskRefineMEC:
             x0, x1 = max(0, int(xs.min()) - margin), min(Wf, int(xs.max()) + 1 + margin)
             crop_fracs.append(((y1 - y0) * (x1 - x0)) / float(Hf * Wf))
             sub = _stages(np.ascontiguousarray(rgb[y0:y1, x0:x1]), np.ascontiguousarray(m[y0:y1, x0:x1]),
-                          img_t[b:b + 1, y0:y1, x0:x1], not recorded)
+                          guide_t[b:b + 1, y0:y1, x0:x1], not recorded)
             recorded = True
             res = m.copy()
             res[y0:y1, x0:x1] = np.where(u[y0:y1, x0:x1], sub, m[y0:y1, x0:x1])

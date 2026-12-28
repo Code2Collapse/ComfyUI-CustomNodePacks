@@ -41,7 +41,7 @@ _RAFT_CHUNK = 8  # frame pairs per RAFT forward pass
 
 def _to_raft(images: torch.Tensor, device: torch.device) -> torch.Tensor:
     """Comfy IMAGE (B,H,W,C) [0,1] -> RAFT input (B,C,H,W) [0,255]."""
-    x = images.to(device).permute(0, 3, 1, 2).contiguous() * 255.0
+    x = images[..., :3].to(device).permute(0, 3, 1, 2).contiguous() * 255.0
     return x.clamp(0.0, 255.0)
 
 
@@ -129,7 +129,7 @@ def _lk_pyramid_flow(a: torch.Tensor, b: torch.Tensor, levels: int = 3,
 def _rgb_to_gray(x_b3hw: torch.Tensor) -> torch.Tensor:
     w = torch.tensor([0.299, 0.587, 0.114], device=x_b3hw.device,
                      dtype=x_b3hw.dtype).view(1, 3, 1, 1)
-    return (x_b3hw * w).sum(dim=1, keepdim=True)
+    return (x_b3hw[:, :3] * w).sum(dim=1, keepdim=True)     # an RGBA frame: motion is read from the colour
 
 
 # =====================================================================
