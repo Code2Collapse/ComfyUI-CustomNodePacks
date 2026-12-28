@@ -20,19 +20,21 @@
 import { installPreviewRestore } from "./c2c_preview_restore.js";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { measureRootContent, installResizeFloor } from "./c2c_ui/index.js";
+import { installResizeFloor } from "./c2c_ui/index.js";
 import { setHidden, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { afterRender, rebindNode } from "./_vue_dom_rebind.js";
 import { sectionOf, sectionOpen, updateSectionBar } from "./_c2c_sections.js";
 import {
     MARGIN,
     DEFAULT_ASPECT,
+    PREVIEW_MIN_H,
     buildDom,
     setLoading,
     setAlphaChecker,
     renderChips,
     attachPauseObservers,
-    reservedHeight,
+    minPanelHeight,
+    previewHeight,
 } from "./c2c_video_player_ui.js";
 import { attachPlayer, holdPlayerWidth, playerButton } from "./c2c_video_player.js";
 import { attachABView, WIPE_SHAPES } from "./_c2c_ab_view.js";
@@ -351,8 +353,8 @@ function applyVisibility(node, info) {
     }
     vueSyncNodeWidgets(node);
     const sz = node.computeSize?.();
-    if (sz) node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);
-    vueFitNodeHeight(node);                              // A28: Nodes 2.0 fits to its content (never refitted before)
+    if (sz) node.setSize([Math.max(node.size[0], sz[0]), Math.max(node.size[1], sz[1])]);
+    if (!node._c2cSaveShown) vueFitNodeHeight(node);     // A28: preserve user-enlarged preview height once shown
     node.setDirtyCanvas?.(true, true);
 }
 
@@ -399,36 +401,67 @@ function mountSaveWidget(node) {
     ui.summary = summary;
 
     const nodeWidth = () => node.size?.[0] || 360;
-    const getReserved = (w) => reservedHeight(w || nodeWidth(), shown, aspect, ui);
-    const fitNode = () => requestAnimationFrame(() => {
+    const getMinH = () => minPanelHeight(shown, ui);
+    const syncVueFloor = () => {
+        try {
+            ui.root.style.minHeight = vueNodesActive() ? `${Math.max(0, getMinH() - 2 * MARGIN)}px` : "";
+        } catch (_e) { /* ignore */ }
+    };
+    const fitNode = (extraPreviewH = 0) => requestAnimationFrame(() => {
         if (!node.graph) return;
+        syncVueFloor();
+        const need = node.computeSize?.();
+        if (!need || !node.setSize) return;
+        const targetH = Math.max(node.size[1], need[1] + Math.max(0, extraPreviewH));
         if (vueNodesActive()) {
-            vueFitNodeHeight(node);
+            if (targetH > node.size[1] + 2) node.setSize([Math.max(node.size[0], need[0]), targetH]);
+            else if (!shown) vueFitNodeHeight(node);
             node.setDirtyCanvas?.(true, true);
             return;
         }
-        const need = node.computeSize?.();
-        if (!need || !node.setSize) return;
-        node.setSize([node.size[0], need[1]]);
+        if (targetH > node.size[1] + 1 || need[0] > node.size[0] + 1) {
+            node.setSize([Math.max(node.size[0], need[0]), targetH]);
+        }
         node.setDirtyCanvas?.(true, true);
     });
 
+    let player = null;
     const widgetRef = node.addDOMWidget("c2c_preview", "div", ui.root, {
         serialize: false,
         margin: MARGIN,
-        getMinHeight: () => getReserved(nodeWidth()),
-        getMaxHeight: () => getReserved(nodeWidth()),
+        getMinHeight: () => getMinH(),
     });
-    widgetRef.computeSize = (w) => [w, getReserved(Math.max(w || 0, nodeWidth()))];
-    widgetRef.computeLayoutSize = undefined;   // Nodes 2.0: fixed height, never flex-grow into runaway spare height
-    const uninstallFloor = installResizeFloor(ui.root, measureRootContent);
+    // Elastic AusBoss fillNodeHeight contract: no computeSize + no maxHeight -> distributeSpace hands
+    // 100% of spare height when the user resizes the node taller in both Classic and Nodes 2.0.
+    delete widgetRef.computeSize;
+    widgetRef.computeLayoutSize = () => {
+        syncVueFloor();
+        return {
+            minWidth: Math.max(280, Math.ceil(player ? player.minWidth() : 280)),
+            minHeight: getMinH(),
+        };
+    };
+    const uninstallFloor = installResizeFloor(ui.root, () => Math.max(0, getMinH() - 2 * MARGIN));
     const cleanupVideo = attachPauseObservers(node, ui.video);
 
     // player on the whole trimmed clip; its selection is the export range
     ui.track.hidden = true;
     ui.labelLeft.parentElement.hidden = true;
-    const player = attachPlayer(ui.timeline, ui.video, {
+    ab = attachABView(ui.viewport, ui.video, {
+        labels: ["source", "saved"],
+        onZoomChange: (z) => {
+            ui.previewWrap?.toggleAttribute?.("data-c2c-zoomed", z > 1.001);
+            player?.syncZoomLabel?.(z);
+        },
+        onDblClickAtFit: () => player?.toggleFullscreen?.(),
+    });
+    player = attachPlayer(ui.timeline, ui.video, {
         fullscreenTarget: ui.root,
+        viewportEl: ui.viewport,
+        previewWrap: ui.previewWrap,
+        abView: ab,
+        filterTarget: ab.wrap,
+        onLayoutChange: () => fitNode(),
         verb: "write",
         inTitle: "First frame to write (export range In)",
         outTitle: "Last frame to write (export range Out)",
@@ -443,7 +476,6 @@ function mountSaveWidget(node) {
             node.setDirtyCanvas?.(true, true);
         },
     });
-    ab = attachABView(ui.viewport, ui.video, { labels: ["source", "saved"] });
     holdPlayerWidth(node, player);                      // the transport on ONE line (L9.52)
 
     // A/B + view tools
@@ -491,6 +523,7 @@ function mountSaveWidget(node) {
 
     const setShown = (on) => {
         shown = on;
+        node._c2cSaveShown = on;
         if (ui.previewWrap) ui.previewWrap.hidden = !on;
         ui.timeline.hidden = !on;
         tools.hidden = !on;
@@ -637,12 +670,13 @@ function mountSaveWidget(node) {
     // ── a run's result ──
     const showResult = (data) => {
         if (!data) return;
+        const wasShown = shown;
         last = data;
         setShown(true);
         // L7.116: a file written with a pixel aspect is shown at its display aspect (PAR > 1 widens)
         const pa = Array.isArray(data.pixel_aspect) && data.pixel_aspect[1] ? data.pixel_aspect[0] / data.pixel_aspect[1] : 1;
         aspect = (data.width && data.height) ? (data.width * pa) / data.height : DEFAULT_ASPECT;
-        if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
+        ui.root.style.setProperty("--c2c-aspect", String(aspect));
         if (ui.video) ui.video.style.objectFit = pa !== 1 ? "fill" : "";
         setAlphaChecker(ui, Boolean(
             data?.has_alpha || data?.alpha || /^rgba$/i.test(data?.channels || "")
@@ -720,7 +754,7 @@ function mountSaveWidget(node) {
         const warns = Array.isArray(data.warnings) ? data.warnings : [];
         ui.status.setText([...parts, ...warns].join(" "), warns.length ? "warn" : "default");
         schedulePath();                                           // the version advanced
-        fitNode();
+        fitNode(!wasShown ? Math.max(0, previewHeight(nodeWidth(), aspect, true) - PREVIEW_MIN_H) : 0);
     };
     node._c2cSaveShowResult = showResult;
 
@@ -902,8 +936,9 @@ if (!globalThis.__c2cSaveVideoExt) {
                     if (node.__c2cCard && !node.__c2cCard.disposed) {
                         try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
                     }
+                    // Only heal runaway pre-run bloat (>1800px) when no preview is shown; preserve user-resized heights
                     const sz = node.computeSize?.();
-                    if (sz && node.size?.[1] > sz[1] + 24) {
+                    if (!node._c2cSaveShown && sz && node.size?.[1] > Math.max(1800, sz[1] + 240)) {
                         node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
                         vueFitNodeHeight(node);
                         node.setDirtyCanvas?.(true, true);

@@ -318,7 +318,7 @@ app.registerExtension({
 
             // ── Build DOM widget ─────────────────────────────
             const wrap = document.createElement("div");
-            wrap.style.cssText = "position:relative;width:calc(100% - 12px);margin:6px;background:var(--c2c-scrimDark2);border:1px solid var(--c2c-border);border-radius:6px;overflow:hidden;min-height:240px;";
+            wrap.style.cssText = "position:relative;width:calc(100% - 12px);height:100%;display:flex;flex-direction:column;box-sizing:border-box;margin:6px;background:var(--c2c-scrimDark2);border:1px solid var(--c2c-border);border-radius:6px;overflow:hidden;min-height:240px;";
             wrap.setAttribute("role", "group");
             wrap.setAttribute("aria-label", "A/B media comparer canvas");
 
@@ -410,6 +410,8 @@ reading…`;
             holdPlayerWidth(node, cmp.player);      // the transport on one line (L9.52)
             const playerHost = cmp.root;
             playerHost.style.display = "none";
+            playerHost.style.flex = "1 1 0";
+            playerHost.style.minHeight = "0";
             wrap.appendChild(playerHost);
             const _sp = { active: false, key: "" };
             const srcUrl = (src) => (src && src.kind === "video" ? (src.el?.currentSrc || src.el?.src || "") : "");
@@ -731,7 +733,7 @@ reading…`;
             // 40px strip.
             // L9.40: in synced_player the v2 player (video, transport, metrics strip, tools) sets the floor, so
             // the node grows to show all of it instead of clipping it to the canvas modes' 240 px.
-            const playerNeed = () => Math.max(252, Math.ceil(playerHost.scrollHeight) + 14);
+            const playerNeed = () => Math.max(252, Math.ceil(cmp.minHeight?.() || 340));
             node.addDOMWidget("comparer_view", "COMPARER", wrap, {
                 serialize: false,
                 getMinHeight: () => (_sp.active ? playerNeed() : 252),

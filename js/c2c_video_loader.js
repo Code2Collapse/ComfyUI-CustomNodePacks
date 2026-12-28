@@ -5,12 +5,13 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { measureRootContent, installResizeFloor } from "./c2c_ui/index.js";
+import { installResizeFloor } from "./c2c_ui/index.js";
 import { setHidden, vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
 import { relayoutNode } from "./_c2c_node_layout.js";
 import {
     MARGIN,
     DEFAULT_ASPECT,
+    PREVIEW_MIN_H,
     buildDom,
     setEmpty,
     setLoading,
@@ -18,7 +19,8 @@ import {
     renderChips,
     renderTimeline,
     attachPauseObservers,
-    reservedHeight,
+    minPanelHeight,
+    previewHeight,
 } from "./c2c_video_player_ui.js";
 import {
     attachPlayer, holdPlayerWidth, playerButton, selectionFromWidgets, widgetsFromSelection,
@@ -197,6 +199,9 @@ function mountLoaderWidget(node, cfg) {
     let cleanupVideo = () => {};
     let domain = { frames: 1, fps: 24 };
     let previewSrc = "";
+    let lastPreviewBaseParams = null;
+    let loadedPreviewW = 0;
+    let didInitialGrow = false;
     let ux = null;
 
     // The player replaces the static selection bar: it shows the whole clip, the playhead and the selection, and its
@@ -207,6 +212,9 @@ function mountLoaderWidget(node, cfg) {
         ui.labelLeft.parentElement.hidden = true;
         player = attachPlayer(ui.timeline, ui.video, {
             fullscreenTarget: ui.root,
+            viewportEl: ui.viewport,
+            previewWrap: ui.previewWrap,
+            onLayoutChange: () => fitNode(),
             onSelect: (inF, outF) => {
                 const n = selectionNames(cfg);
                 const nth = Number(widgetValue(node, n.nth) ?? 1) || 1;
@@ -253,6 +261,9 @@ function mountLoaderWidget(node, cfg) {
                 fitNode();
             },
         });
+        ui.timeline.addEventListener("click", (e) => {
+            if (e.target?.closest?.(".c2c-vcrop__bar")) player?.resetZoom?.();
+        }, true);
     }
 
     const refresh = async () => {
@@ -264,6 +275,8 @@ function mountLoaderWidget(node, cfg) {
             ui.status.setText("", "default");
             if (cfg.hasPreview) ui.video?.removeAttribute("src");
             previewSrc = "";
+            loadedPreviewW = 0;
+            lastPreviewBaseParams = null;
             return;
         }
 
@@ -283,8 +296,7 @@ function mountLoaderWidget(node, cfg) {
             aspect = (probeJson.width && probeJson.height)
                 ? (probeJson.display_aspect || probeJson.width / probeJson.height)
                 : DEFAULT_ASPECT;
-            if (ui.viewport) ui.viewport.style.aspectRatio = String(aspect);
-            ui.root.style.setProperty("--c2c-aspect", String(aspect));      // the full-screen view keeps it
+            ui.root.style.setProperty("--c2c-aspect", String(aspect));      // drives container-query & fullscreen sizing
 
             renderTimeline(ui, probeJson);
             setAlphaChecker(ui, Boolean(probeJson?.has_alpha || probeJson?.alpha));
@@ -325,15 +337,19 @@ function mountLoaderWidget(node, cfg) {
                 const count = probeJson.selection?.count ?? selW.count;
                 player.setSelection({ in: selW.in, out: selW.in + Math.max(0, count - 1) * nth, count, nth });
 
-                // L9.415: request preview width matched to node width × DPR (bucketed to 64px so tiny drags don't re-encode)
+                // L9.415: request preview width matched to stage width × DPR (bucketed to 64px so tiny drags don't re-encode)
                 const wantPreviewW = () => {
-                    const rawW = Math.round((Number(node.size?.[0]) || 360) * Math.min(2, window.devicePixelRatio || 1));
+                    const cssW = Math.max(Number(ui.previewWrap?.clientWidth) || 0, Number(node.size?.[0]) || 360);
+                    const rawW = Math.round(cssW * Math.min(2, window.devicePixelRatio || 1));
                     return Math.max(256, Math.min(1920, Math.ceil(rawW / 64) * 64));
                 };
-                pParams.set("preview_w", String(wantPreviewW()));
+                const targetW = Math.max(loadedPreviewW || 0, wantPreviewW());
+                lastPreviewBaseParams = new URLSearchParams(pParams.toString());
+                pParams.set("preview_w", String(targetW));
                 const previewUrl = api.apiURL("/c2c/video/preview?" + pParams.toString());
                 if (previewUrl !== previewSrc) {        // a new clip or rate; moving a handle never re-encodes
                     previewSrc = previewUrl;
+                    loadedPreviewW = targetW;
                     ui.viewport.querySelector(".c2c-ui-empty")?.remove();
                     setLoading(ui, true, aspect);
                     ui.video.src = previewUrl;
@@ -346,8 +362,11 @@ function mountLoaderWidget(node, cfg) {
                     setLoading(ui, false, aspect);
                 }
             } else if (cfg.hasPreview && ui.video) {
-                const rawW = Math.round((Number(node.size?.[0]) || 360) * Math.min(2, window.devicePixelRatio || 1));
-                params.set("preview_w", String(Math.max(256, Math.min(1920, Math.ceil(rawW / 64) * 64))));
+                const cssW = Math.max(Number(ui.previewWrap?.clientWidth) || 0, Number(node.size?.[0]) || 360);
+                const targetW = Math.max(256, Math.min(1920, Math.ceil(Math.round(cssW * Math.min(2, window.devicePixelRatio || 1)) / 64) * 64));
+                lastPreviewBaseParams = new URLSearchParams(params.toString());
+                params.set("preview_w", String(targetW));
+                loadedPreviewW = targetW;
                 const previewUrl = api.apiURL("/c2c/video/preview?" + params.toString());
                 ui.viewport.querySelector(".c2c-ui-empty")?.remove();
                 setLoading(ui, true, aspect);
@@ -361,7 +380,11 @@ function mountLoaderWidget(node, cfg) {
                 setLoading(ui, false, aspect);
             }
 
-            fitNode();
+            const initExtra = !didInitialGrow && cfg.hasPreview
+                ? Math.max(0, previewHeight(nodeWidth(), aspect, true) - PREVIEW_MIN_H)
+                : 0;
+            didInitialGrow = true;
+            fitNode(initExtra);
         } catch (err) {
             if (err.name === "AbortError") return;
             ux?.update(null);
@@ -379,41 +402,87 @@ function mountLoaderWidget(node, cfg) {
     };
 
     const nodeWidth = () => Math.max(280, Math.min(1200, node.size?.[0] || 340));
-    const getReserved = (w) => reservedHeight(w || nodeWidth(), cfg.hasPreview, aspect, ui);
-    const fitNode = () => requestAnimationFrame(() => {
+    const getMinH = () => minPanelHeight(cfg.hasPreview, ui);
+    const syncVueFloor = () => {
+        try {
+            ui.root.style.minHeight = vueNodesActive() ? `${Math.max(0, getMinH() - 2 * MARGIN)}px` : "";
+        } catch (_e) { /* ignore */ }
+    };
+    const fitNode = (extraPreviewH = 0) => requestAnimationFrame(() => {
         if (!node.graph) return;
+        syncVueFloor();
         if (node.__c2cCard && !node.__c2cCard.disposed) {
             try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
         }
-        if (vueNodesActive()) {
-            // In Nodes 2.0, heal any previously bloated saved height (>1400px) before fitting
-            const need = node.computeSize?.();
-            if (need && node.size?.[1] > Math.max(1400, need[1] + 240)) {
-                node.setSize?.([node.size[0], need[1]]);
-            }
-            vueFitNodeHeight(node);
-            return;
-        }
         const need = node.computeSize?.();
         if (!need || !node.setSize) return;
-        node.setSize([node.size[0], need[1]]);
+        const targetH = Math.max(node.size[1], need[1] + Math.max(0, extraPreviewH));
+        if (vueNodesActive()) {
+            if (targetH > node.size[1] + 2) {
+                node.setSize?.([Math.max(node.size[0], need[0]), targetH]);
+            }
+            node.setDirtyCanvas?.(true, true);
+            return;
+        }
+        if (targetH > node.size[1] + 1 || need[0] > node.size[0] + 1) {
+            node.setSize([Math.max(node.size[0], need[0]), targetH]);
+        }
         node.setDirtyCanvas?.(true, true);
     });
     const widgetRef = node.addDOMWidget("c2c_preview", "div", ui.root, {
         serialize: false,
         margin: MARGIN,
-        getMinHeight: () => getReserved(nodeWidth()),
-        getMaxHeight: () => getReserved(nodeWidth()),
+        getMinHeight: () => getMinH(),
     });
-    // A28: LiteGraph's computeSize passes the node's MINIMUM content width, core's arrange the real one; a
-    // width-derived height measured at the smaller width left the node ~120 px taller than computeSize (measured)
-    widgetRef.computeSize = (w) => [w, getReserved(Math.max(w || 0, nodeWidth()))];
-    widgetRef.computeLayoutSize = undefined;   // Nodes 2.0: fixed height, never flex-grow into runaway spare height
+    // Elastic AusBoss fillNodeHeight contract: no computeSize + no maxHeight -> resizing the node taller/wider
+    // grows the preview smoothly in both Classic LiteGraph and Nodes 2.0 without any ceiling.
+    delete widgetRef.computeSize;
+    widgetRef.computeLayoutSize = () => {
+        syncVueFloor();
+        return {
+            minWidth: Math.max(280, Math.ceil(player ? player.minWidth() : 280)),
+            minHeight: getMinH(),
+        };
+    };
     if (player) holdPlayerWidth(node, player);          // the transport on ONE line (L9.52)
     if (cfg.hideCorePreview) muteCorePreviewSize(node);
     tagDomWidget(widgetRef);       // Nodes 2.0 inside a new subgraph shows a stale copy; _vue_dom_rebind swaps ours in
 
-    const uninstallFloor = installResizeFloor(ui.root, measureRootContent);
+    const uninstallFloor = installResizeFloor(ui.root, () => Math.max(0, getMinH() - 2 * MARGIN));
+
+    // Upgrade preview_w upward when user resizes the node wider or enters fullscreen (keeps fullscreen HD)
+    let hiResTimer = 0;
+    const maybeUpgradePreview = () => {
+        if (!cfg.hasPreview || !ui.video || !lastPreviewBaseParams || !previewSrc || tornDown) return;
+        const cssW = Number(ui.previewWrap?.clientWidth) || 0;
+        if (cssW < 120) return;
+        const desiredW = Math.max(256, Math.min(1920, Math.ceil(Math.round(cssW * Math.min(2, window.devicePixelRatio || 1)) / 64) * 64));
+        if (desiredW <= loadedPreviewW + 256) return;
+        const nextParams = new URLSearchParams(lastPreviewBaseParams.toString());
+        nextParams.set("preview_w", String(desiredW));
+        const nextUrl = api.apiURL("/c2c/video/preview?" + nextParams.toString());
+        if (nextUrl === previewSrc) return;
+        const savedFrame = player?.state?.frame ?? 0;
+        const wasPlaying = (player?.state?.rate || 0) > 0;
+        previewSrc = nextUrl;
+        loadedPreviewW = desiredW;
+        ui.video.src = nextUrl;
+        const restore = () => {
+            if (player) player.seekFrame(savedFrame);
+            if (wasPlaying) ui.video?.play?.().catch(() => {});
+        };
+        ui.video.addEventListener("loadedmetadata", restore, { once: true });
+    };
+    const scheduleUpgrade = () => {
+        clearTimeout(hiResTimer);
+        hiResTimer = setTimeout(maybeUpgradePreview, 500);
+    };
+    const stageRo = (ui.previewWrap && typeof ResizeObserver === "function")
+        ? new ResizeObserver(scheduleUpgrade)
+        : null;
+    stageRo?.observe(ui.previewWrap);
+    const onFsUpgrade = () => { if (document.fullscreenElement === ui.root) scheduleUpgrade(); };
+    document.addEventListener("fullscreenchange", onFsUpgrade);
 
     const hookWidget = (name) => {
         const w = node.widgets?.find((x) => x.name === name);
@@ -453,6 +522,9 @@ function mountLoaderWidget(node, cfg) {
             teardownTimer = null;
             if (node.graph) return;                     // moved (into or out of a subgraph), not deleted
             tornDown = true;
+            clearTimeout(hiResTimer);
+            stageRo?.disconnect();
+            document.removeEventListener("fullscreenchange", onFsUpgrade);
             cleanupVideo();
             player?.destroy();
             crop?.destroy();
@@ -806,7 +878,7 @@ function hideCorePreview(node) {
             vueFitNodeHeight(node);
         } else {
             const need = node.computeSize?.();
-            if (need) node.setSize([node.size[0], need[1]]);
+            if (need) node.setSize([Math.max(node.size[0], need[0]), Math.max(node.size[1], need[1])]);
         }
         node.setDirtyCanvas?.(true, true);
     }

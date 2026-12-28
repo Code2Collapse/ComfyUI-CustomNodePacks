@@ -6,23 +6,32 @@
 import { ensureStyles } from "./theme.js";
 import { emptyState, statusLine } from "./components.js";
 
-export const STYLE_ID = "c2c-vloader-v2";
+export const STYLE_ID = "c2c-vloader-v3";
 export const MARGIN = 2;
 export const TIMELINE_H = 28;
 export const INFO_H = 26;
 export const GAP = 6;
-export const PREVIEW_MIN_H = 120;
+export const PREVIEW_MIN_H = 140;
 export const DEFAULT_ASPECT = 16 / 9;
 
 export function ensureVloaderStyles() {
     ensureStyles();
     if (document.getElementById(STYLE_ID)) return;
     document.getElementById("c2c-vloader-v1")?.remove();
+    document.getElementById("c2c-vloader-v2")?.remove();
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-.c2c-vloader { display: flex; flex-direction: column; gap: ${GAP}px; width: 100%; }
-.c2c-vloader__preview .c2c-ui-stage__viewport { position: relative; width: 100%; max-height: 260px; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; }
+.c2c-vloader { display: flex; flex-direction: column; gap: ${GAP}px; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; }
+.c2c-vloader > :not(.c2c-vloader__preview) { flex: none; }
+.c2c-vloader__preview { position: relative; flex: 1 1 0; min-height: ${PREVIEW_MIN_H}px; width: 100%;
+  display: flex; align-items: center; justify-content: center; background: var(--cu-sunken);
+  border-radius: 6px; overflow: hidden; container-type: size; }
+.c2c-vloader__preview .c2c-ui-stage__viewport { position: relative;
+  width: min(100cqw, calc(100cqh * var(--c2c-aspect, 1.7778)));
+  height: min(100cqh, calc(100cqw / var(--c2c-aspect, 1.7778)));
+  max-height: none; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; flex: none; }
+.c2c-vloader__preview[data-c2c-zoomed="1"] .c2c-ui-stage__viewport { width: 100%; height: 100%; }
 .c2c-vloader__preview--alpha .c2c-ui-stage__viewport {
   background-color: #16141f;
   background-image:
@@ -33,7 +42,7 @@ export function ensureVloaderStyles() {
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
-.c2c-vloader__video { width: 100%; height: 100%; display: block; object-fit: contain; background: var(--cu-ground); }
+.c2c-vloader__video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; background: var(--cu-ground); }
 .c2c-vloader__preview--alpha .c2c-vloader__video,
 .c2c-vloader__preview--alpha .c2c-ab__b { background: transparent !important; }
 .c2c-vloader__video:not([src]) { display: none; }   /* empty: the message gets the whole viewport, not a sliver (L9.89) */
@@ -70,9 +79,9 @@ export function fmtNum(n) {
     return Number(n).toLocaleString("en-US");
 }
 
-export const PREVIEW_MAX_H = 260;
-export const REST_MAX_H = 220;
-export const RESERVED_MAX_H = 500;
+export const PREVIEW_MAX_H = 520;
+export const REST_MAX_H = 420;
+export const RESERVED_MAX_H = 960;
 
 export function previewHeight(width, aspect, hasPreview) {
     if (!hasPreview) return 0;
@@ -94,6 +103,12 @@ export function restHeight(ui) {
     return Math.min(REST_MAX_H, n ? h + GAP * (n - 1) : TIMELINE_H + INFO_H + GAP);
 }
 
+export function minPanelHeight(hasPreview, ui) {
+    let h = restHeight(ui);
+    if (hasPreview) h += PREVIEW_MIN_H + GAP;
+    return Math.min(RESERVED_MAX_H, h + 2 * MARGIN);
+}
+
 export function reservedHeight(width, hasPreview, aspect, ui) {
     let h = restHeight(ui);
     if (hasPreview) h += previewHeight(Math.max(1, width - 2 * MARGIN), aspect, true) + GAP;
@@ -104,6 +119,7 @@ export function buildDom(cfg) {
     ensureVloaderStyles();
     const root = document.createElement("div");
     root.className = "c2c-ui c2c-vloader";
+    root.style.setProperty("--c2c-aspect", String(DEFAULT_ASPECT));
 
     let previewWrap = null;
     let viewport = null;
@@ -115,7 +131,6 @@ export function buildDom(cfg) {
         previewWrap.className = "c2c-vloader__preview c2c-ui-stage";
         viewport = document.createElement("div");
         viewport.className = "c2c-ui-stage__viewport";
-        viewport.style.aspectRatio = String(DEFAULT_ASPECT);
         loadingEl = document.createElement("div");
         loadingEl.className = "c2c-vloader__loading";
         loadingEl.hidden = true;
@@ -189,7 +204,7 @@ export function setEmpty(ui, cfg) {
 
 export function setLoading(ui, on, aspect) {
     if (!ui.viewport) return;
-    ui.viewport.style.aspectRatio = String(aspect || DEFAULT_ASPECT);
+    ui.root?.style.setProperty("--c2c-aspect", String(aspect || DEFAULT_ASPECT));
     ui.loadingEl.hidden = !on;
     if (on) ui.viewport.querySelector(".c2c-ui-empty")?.remove();
 }

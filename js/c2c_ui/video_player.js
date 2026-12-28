@@ -28,16 +28,19 @@ import {
 
 export { timecode, selectionFromWidgets, widgetsFromSelection };
 
-const STYLE_ID = "c2c-vplayer-v3";
+const STYLE_ID = "c2c-vplayer-v4";
 const UNIT_KEY = "c2c.vplayer.unit";
+const VOL_KEY = "c2c.vplayer.vol";
+const MUTE_KEY = "c2c.vplayer.muted";
 const THUMB_RELEASE_MS = 8000;
+let _vfUid = 0;
 
 function ensureStyles() {
     // the --cu-* tokens this sheet uses come from c2c_ui/theme.js: a player outside a .c2c-ui root (the compare
     // view) had none of them before the theme sheet was on the page (L9.321, matrix R1)
     ensureUiTokens();
     if (document.getElementById(STYLE_ID)) return;
-    for (const old of ["c2c-vplayer-v1", "c2c-vplayer-v2"]) document.getElementById(old)?.remove();
+    for (const old of ["c2c-vplayer-v1", "c2c-vplayer-v2", "c2c-vplayer-v3"]) document.getElementById(old)?.remove();
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
@@ -53,21 +56,31 @@ function ensureStyles() {
 .c2c-vplayer__btn:focus-visible { outline: 1px solid var(--cu-accent); outline-offset: 1px; }
 .c2c-vplayer__btn[aria-pressed="true"] { background: var(--cu-accent); color: var(--cu-ground); border-color: var(--cu-accent); }
 .c2c-vplayer__btn:disabled { opacity: 0.4; cursor: default; }
+.c2c-vplayer__vol { width: 42px; height: 14px; margin: 0 2px; accent-color: var(--cu-accent); cursor: pointer; vertical-align: middle; }
 .c2c-vplayer__frame { font-size: 10px; color: var(--cu-ink-soft); font-variant-numeric: tabular-nums;
   white-space: nowrap; cursor: text; border-radius: 3px; padding: 0 3px; }
 .c2c-vplayer__frame:hover { background: var(--cu-raised); color: var(--cu-ink); }
 .c2c-vplayer__frame-input { width: 96px; height: 18px; font-size: 11px; padding: 0 4px;
   border-radius: 3px; border: 1px solid var(--cu-accent); background: var(--cu-ground); color: var(--cu-ink);
   font-variant-numeric: tabular-nums; }
+.c2c-vplayer__sel-wrap { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.c2c-vplayer__sel-edit { cursor: text; border-radius: 3px; padding: 0 3px; color: var(--cu-ink-soft); }
+.c2c-vplayer__sel-edit:hover { background: var(--cu-raised); color: var(--cu-ink); }
 .c2c-vplayer__track { position: relative; height: 18px; margin: 0 4px; border-radius: 4px; background: var(--cu-edge);
   cursor: pointer; touch-action: none; }
 .c2c-vplayer__sel { position: absolute; top: 3px; bottom: 3px; background: var(--cu-accent); opacity: 0.55; border-radius: 2px; }
+.c2c-vplayer__grip { position: absolute; top: 50%; left: 50%; width: 22px; height: 10px; transform: translate(-50%, -50%);
+  border-radius: 5px; background: var(--cu-ground); border: 1px solid var(--cu-accent); cursor: grab; z-index: 2;
+  display: flex; align-items: center; justify-content: center; gap: 2px; box-sizing: border-box; }
+.c2c-vplayer__grip:active { cursor: grabbing; }
+.c2c-vplayer__grip > i { display: block; width: 1px; height: 5px; background: var(--cu-ink); pointer-events: none; opacity: 0.85; }
+.c2c-vplayer__grip[hidden] { display: none !important; }
 .c2c-vplayer__handle { position: absolute; top: 0; bottom: 0; width: 8px; margin-left: -4px; border-radius: 3px;
-  background: var(--cu-accent); cursor: ew-resize; box-shadow: 0 0 0 1px var(--cu-ground); }
+  background: var(--cu-accent); cursor: ew-resize; box-shadow: 0 0 0 1px var(--cu-ground); z-index: 3; }
 .c2c-vplayer__head { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--cu-ink);
-  pointer-events: none; }
+  pointer-events: none; z-index: 4; }
 .c2c-vplayer__hover { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--cu-ink-soft); opacity: 0.7;
-  pointer-events: none; display: none; }
+  pointer-events: none; display: none; z-index: 3; }
 .c2c-vplayer__ruler { position: relative; height: 13px; margin: 0 4px 1px; pointer-events: none; }
 .c2c-vplayer__tick { position: absolute; top: 0; width: 1px; background: var(--cu-edge-strong); }
 .c2c-vplayer__tick--major { height: 5px; }
@@ -76,21 +89,36 @@ function ensureStyles() {
   transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .c2c-vplayer__labels { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 8px;
   row-gap: 1px; margin: 0 4px; font-size: 10px; color: var(--cu-ink-soft); font-variant-numeric: tabular-nums; }
+.c2c-vplayer__qc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 4px 0; padding: 4px 6px;
+  border-radius: 5px; background: var(--cu-sunken); border: 1px solid var(--cu-edge); font-size: 10px; color: var(--cu-ink-soft); }
+.c2c-vplayer__qc[hidden] { display: none !important; }
+.c2c-vplayer__qc-ctrl { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
+.c2c-vplayer__qc-ctrl input[type="range"] { width: 58px; height: 14px; accent-color: var(--cu-accent); cursor: pointer; }
+.c2c-vplayer__qc-val { min-width: 28px; text-align: right; color: var(--cu-ink); cursor: pointer; }
+.c2c-vplayer__guides { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.c2c-vplayer__guides[hidden] { display: none !important; }
 .c2c-vplayer__thumb { position: absolute; bottom: 100%; margin-bottom: 4px; width: 132px; padding: 3px; border-radius: 5px;
   background: var(--cu-ground); border: 1px solid var(--cu-edge-strong); box-shadow: 0 4px 12px rgba(0,0,0,0.35);
-  pointer-events: none; display: none; z-index: 5; transform: translateX(-50%); }
+  pointer-events: none; display: none; z-index: 6; transform: translateX(-50%); }
 .c2c-vplayer__thumb video { display: block; width: 100%; height: auto; border-radius: 3px; background: #000; }
 .c2c-vplayer__thumb span { display: block; text-align: center; font-size: 10px; color: var(--cu-ink);
   font-variant-numeric: tabular-nums; margin-top: 2px; }
-.c2c-vloader:fullscreen { background: var(--cu-ground, #111); padding: 16px; box-sizing: border-box; overflow: auto;
-  display: flex; flex-direction: column; justify-content: center; }
-.c2c-vloader:fullscreen .c2c-ui-stage__viewport {
-  width: min(100%, calc((100vh - 190px) * var(--c2c-aspect, 1.7778))); margin: 0 auto; }
+.c2c-vloader:fullscreen { width: 100vw; height: 100vh; background: var(--cu-ground, #09080c); padding: 12px 16px;
+  box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; gap: 6px; justify-content: flex-start; }
+.c2c-vloader:fullscreen .c2c-vloader__preview { flex: 1 1 0; min-height: 0; width: 100%; max-height: none; }
+.c2c-vloader:fullscreen .c2c-ui-stage__viewport { max-height: none; }
+.c2c-vloader:fullscreen[data-c2c-fs-hud="min"] .c2c-vloader__info,
+.c2c-vloader:fullscreen[data-c2c-fs-hud="min"] .c2c-vloader__summary,
+.c2c-vloader:fullscreen[data-c2c-fs-hud="min"] .c2c-vloader__source,
+.c2c-vloader:fullscreen[data-c2c-fs-hud="min"] .c2c-ui-status { display: none !important; }
+.c2c-vplayer__fs-only { display: none; }
+.c2c-vloader:fullscreen .c2c-vplayer__fs-only,
+.c2c-cmp:fullscreen .c2c-vplayer__fs-only { display: inline-flex; }
 `;
     document.head.appendChild(s);
 }
 
-const BAR_FALLBACK = 340;     // what the bar measured at the default font (used until it can be measured)
+const BAR_FALLBACK = 430;     // what the bar measured at the default font (used until it can be measured)
 const BAR_SLACK = 16;         // speed "0.25×", loop "ping-pong", unit "time": labels that change after measuring
 let barCache = 0;
 
@@ -150,7 +178,7 @@ function btn(text, title, onClick) {
     b.textContent = text;
     b.title = title;
     b.setAttribute("aria-label", title);
-    b.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+    b.addEventListener("click", (e) => { e.stopPropagation(); onClick(e); });
     return b;
 }
 
@@ -175,6 +203,102 @@ function writeUnit(u) {
     try { localStorage.setItem(UNIT_KEY, u); } catch (_e) { /* private window: per-session only */ }
 }
 
+function readAudioPrefs() {
+    try {
+        const v = parseFloat(localStorage.getItem(VOL_KEY));
+        const m = localStorage.getItem(MUTE_KEY);
+        return {
+            vol: Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1,
+            muted: m == null ? true : m === "1",
+        };
+    } catch (_e) {
+        return { vol: 1, muted: true };
+    }
+}
+
+function writeAudioPrefs(vol, muted) {
+    try {
+        localStorage.setItem(VOL_KEY, String(vol));
+        localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
+    } catch (_e) { /* ignore */ }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const CHANNEL_MATRICES = {
+    RGB: "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0",
+    R: "1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 1 0",
+    G: "0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 1 0",
+    B: "0 0 1 0 0  0 0 1 0 0  0 0 1 0 0  0 0 0 1 0",
+    Y: "0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0",
+};
+
+function createVfxFilterSvg() {
+    const id = `c2c-vf-${++_vfUid}`;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    svg.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;";
+    const defs = document.createElementNS(SVG_NS, "defs");
+    const filter = document.createElementNS(SVG_NS, "filter");
+    filter.setAttribute("id", id);
+    filter.setAttribute("color-interpolation-filters", "sRGB");
+    const cm = document.createElementNS(SVG_NS, "feColorMatrix");
+    cm.setAttribute("type", "matrix");
+    cm.setAttribute("values", CHANNEL_MATRICES.RGB);
+    const ct = document.createElementNS(SVG_NS, "feComponentTransfer");
+    const funcs = [];
+    for (const tag of ["feFuncR", "feFuncG", "feFuncB"]) {
+        const f = document.createElementNS(SVG_NS, tag);
+        f.setAttribute("type", "gamma");
+        f.setAttribute("amplitude", "1");
+        f.setAttribute("exponent", "1");
+        f.setAttribute("offset", "0");
+        ct.appendChild(f);
+        funcs.push(f);
+    }
+    filter.append(cm, ct);
+    defs.appendChild(filter);
+    svg.appendChild(defs);
+    return {
+        svg,
+        id,
+        update(ev, gamma, channel) {
+            const gain = Math.pow(2, ev);
+            const exp = 1 / Math.max(0.1, gamma);
+            cm.setAttribute("values", CHANNEL_MATRICES[channel] || CHANNEL_MATRICES.RGB);
+            for (const f of funcs) {
+                f.setAttribute("amplitude", gain.toFixed(4));
+                f.setAttribute("exponent", exp.toFixed(4));
+            }
+        },
+    };
+}
+
+function createGuidesOverlay() {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.classList.add("c2c-vplayer__guides");
+    svg.hidden = true;
+    const mk = (tag, attrs) => {
+        const el = document.createElementNS(SVG_NS, tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+        svg.appendChild(el);
+    };
+    // Rule of thirds
+    for (const p of ["33.333", "66.667"]) {
+        mk("line", { x1: p, y1: "0", x2: p, y2: "100", stroke: "rgba(255,255,255,0.28)", "stroke-width": "0.25", "vector-effect": "non-scaling-stroke" });
+        mk("line", { x1: "0", y1: p, x2: "100", y2: p, stroke: "rgba(255,255,255,0.28)", "stroke-width": "0.25", "vector-effect": "non-scaling-stroke" });
+    }
+    // 90% action safe & 80% title safe
+    mk("rect", { x: "5", y: "5", width: "90", height: "90", fill: "none", stroke: "rgba(255,255,255,0.35)", "stroke-width": "0.3", "stroke-dasharray": "2 2", "vector-effect": "non-scaling-stroke" });
+    mk("rect", { x: "10", y: "10", width: "80", height: "80", fill: "none", stroke: "rgba(244,63,94,0.45)", "stroke-width": "0.3", "stroke-dasharray": "1.5 1.5", "vector-effect": "non-scaling-stroke" });
+    // Center crosshair
+    mk("line", { x1: "48", y1: "50", x2: "52", y2: "50", stroke: "rgba(255,255,255,0.55)", "stroke-width": "0.35", "vector-effect": "non-scaling-stroke" });
+    mk("line", { x1: "50", y1: "48", x2: "50", y2: "52", stroke: "rgba(255,255,255,0.55)", "stroke-width": "0.35", "vector-effect": "non-scaling-stroke" });
+    return svg;
+}
+
 /**
  * Build the player inside ``host`` (the loader's timeline container) and drive ``video``.
  * opts.onSelect(inFrame, outFrame) is called when a handle is released or I/O / select-all is pressed.
@@ -190,20 +314,25 @@ export function attachPlayer(host, video, opts = {}) {
     root.title = "Click to focus. Space play / pause, Left / Right step (Shift: 10), J / K / L shuttle, "
         + "Up / Down speed, Home / End, I / O set in / out, F full screen";
 
+    const audioPrefs = readAudioPrefs();
     const state = {
         frames: 1, fps: 24, step: 1, previewFrames: 1, previewFps: 24, in: 0, out: 0, count: 1, nth: 1,
         loop: "selection", speed: 1, rate: 0, frame: 0, ready: false, cb: 0, revRaf: 0, revLast: 0, revAcc: 0,
         unit: readUnit(),
+        vol: audioPrefs.vol, muted: audioPrefs.muted,
+        qcOpen: false, qcFsExplicit: false,
+        ev: 0, gamma: 1, channel: "RGB", guides: false, fsHudMin: false,
+        zoom: 1, tx: 0, ty: 0,
     };
 
     // ── transport bar ──
     const bar = document.createElement("div");
     bar.className = "c2c-vplayer__bar";
     const bFirst = btn("⏮", "First frame of the selection (Home)", () => { stop(); seek(state.in); });
-    const bPrev = btn("◀|", "Previous frame (Left; Shift+Left: 10 frames)", () => { stop(); seek(state.frame - state.step); });
+    const bPrev = btn("◀|", "Previous frame (Left / , ; Shift+click: 10 frames)", (e) => { stop(); seek(state.frame - state.step * (e?.shiftKey ? 10 : 1)); });
     const bBack = btn("◀", "Play backwards (J; again: faster)", () => playAt(-state.speed));
     const bPlay = btn("▶", "Play / pause (Space)", () => togglePlay());
-    const bNext = btn("|▶", "Next frame (Right; Shift+Right: 10 frames)", () => { stop(); seek(state.frame + state.step); });
+    const bNext = btn("|▶", "Next frame (Right / . ; Shift+click: 10 frames)", (e) => { stop(); seek(state.frame + state.step * (e?.shiftKey ? 10 : 1)); });
     const bLast = btn("⏭", "Last frame of the selection (End)", () => { stop(); seek(state.out); });
     const bSpeed = btn("1×", "Playback speed (Up / Down). Click: faster; Shift+click: slower", () => {});
     bSpeed.addEventListener("click", (e) => setSpeed(nextSpeed(state.speed, e.shiftKey ? -1 : 1)), { capture: true });
@@ -213,10 +342,32 @@ export function attachPlayer(host, video, opts = {}) {
     const bAll = btn("all", "Select the whole clip", () => { state.in = 0; state.out = state.frames - 1; commit(); });
     const bIn = btn("[ in", `Set the first frame to ${verb} here (I)`, () => setIn(state.frame));
     const bOut = btn("out ]", `Set the last frame to ${verb} here (O)`, () => setOut(state.frame));
+    const bMute = btn("🔇", "Mute / unmute audio (M)", () => toggleMute());
+    const volSlider = document.createElement("input");
+    volSlider.type = "range";
+    volSlider.min = "0";
+    volSlider.max = "1";
+    volSlider.step = "0.05";
+    volSlider.value = String(state.vol);
+    volSlider.className = "c2c-vplayer__vol";
+    volSlider.title = "Audio volume";
+    volSlider.setAttribute("aria-label", "Audio volume");
+    volSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
+    volSlider.addEventListener("input", (e) => {
+        e.stopPropagation();
+        state.vol = Math.max(0, Math.min(1, parseFloat(volSlider.value) || 0));
+        if (state.vol > 0 && state.muted) state.muted = false;
+        applyAudio();
+    });
     const bUnit = btn("frames", "Show frames or time on the ruler and labels", () => {
         state.unit = state.unit === "time" ? "frames" : "time";
         writeUnit(state.unit);
         renderButtons(); renderRuler(); renderSelection(); renderFrame();
+    });
+    const bQc = btn("QC", "Toggle VFX View & QC controls (Zoom, EV, Gamma, Channels, Guides, Snapshot, PiP)", () => {
+        state.qcOpen = !state.qcOpen;
+        if (isFullscreen()) state.qcFsExplicit = true;
+        renderQcVisibility();
     });
     const bFull = btn("⛶", "Full screen (F)", () => toggleFullscreen());
     const frameLabel = document.createElement("span");
@@ -224,16 +375,22 @@ export function attachPlayer(host, video, opts = {}) {
     frameLabel.title = "Click to type a frame number or a timecode (hh:mm:ss:ff)";
     // one line (L9.52): the frame box sits under the track, between the selection and the count
     bar.append(group(bFirst, bPrev, bBack, bPlay, bNext, bLast), sep(), group(bSpeed, bLoop), sep(),
-               group(bIn, bOut, bAll), sep(), group(bUnit, bFull));
+               group(bIn, bOut, bAll), sep(), group(bMute, volSlider), sep(), group(bUnit, bQc, bFull));
 
     // ── scrubber ──
     const ruler = document.createElement("div");
     ruler.className = "c2c-vplayer__ruler";
     const track = document.createElement("div");
     track.className = "c2c-vplayer__track";
-    track.title = `Drag to scrub; drag the handles to choose the frames to ${verb}; hover to preview a frame`;
+    track.title = `Drag to scrub; drag handles to trim (${verb}); drag center grip or Alt+drag selection to slide range; hover for preview`;
     const sel = document.createElement("div");
     sel.className = "c2c-vplayer__sel";
+    const grip = document.createElement("div");
+    grip.className = "c2c-vplayer__grip";
+    grip.title = "Drag to slide the entire In–Out range preserving exact frame count";
+    grip.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+    grip.hidden = true;
+    sel.appendChild(grip);
     const hIn = document.createElement("div");
     hIn.className = "c2c-vplayer__handle";
     hIn.title = opts.inTitle || "First frame to load (skip_first_frames)";
@@ -254,16 +411,237 @@ export function attachPlayer(host, video, opts = {}) {
     const labels = document.createElement("div");
     labels.className = "c2c-vplayer__labels";
     const lSel = document.createElement("span");
+    lSel.className = "c2c-vplayer__sel-wrap";
+    const lIn = document.createElement("span");
+    lIn.className = "c2c-vplayer__sel-edit";
+    lIn.title = "Click to type exact In frame or timecode";
+    const lSepDot = document.createElement("span");
+    lSepDot.textContent = "·";
+    const lOut = document.createElement("span");
+    lOut.className = "c2c-vplayer__sel-edit";
+    lOut.title = "Click to type exact Out frame or timecode";
+    const lSpan = document.createElement("span");
+    lSel.append(lIn, lSepDot, lOut, lSpan);
     const lCount = document.createElement("span");
     labels.append(lSel, frameLabel, lCount);
 
-    root.append(bar, track, ruler, labels, thumb);
+    // ── Pro VFX View / QC bar (collapsible on node, auto-shown in fullscreen) ──
+    const qcBar = document.createElement("div");
+    qcBar.className = "c2c-vplayer__qc";
+    qcBar.hidden = true;
+    const vfFilter = createVfxFilterSvg();
+    root.appendChild(vfFilter.svg);
+
+    const viewportEl = opts.viewportEl || null;
+    const previewWrap = opts.previewWrap || viewportEl?.parentElement || null;
+    const abView = opts.abView || null;
+    const filterTarget = opts.filterTarget || abView?.wrap || video || null;
+    const guidesEl = viewportEl ? createGuidesOverlay() : null;
+    if (guidesEl && viewportEl) viewportEl.appendChild(guidesEl);
+
+    const bZoomOut = btn("−", "Zoom out", () => zoomBy(1 / 1.25));
+    const bZoomPct = btn("100%", "Reset zoom to Fit (0)", () => resetZoom());
+    const bZoomIn = btn("+", "Zoom in", () => zoomBy(1.25));
+    const bOneToOne = btn("1:1", "One source pixel per screen pixel", () => zoomOneToOne());
+
+    const evWrap = document.createElement("label");
+    evWrap.className = "c2c-vplayer__qc-ctrl";
+    evWrap.title = "Preview Exposure (EV). Double-click value to reset to 0.0";
+    const evSlider = document.createElement("input");
+    evSlider.type = "range"; evSlider.min = "-3"; evSlider.max = "3"; evSlider.step = "0.1"; evSlider.value = "0";
+    const evVal = document.createElement("span");
+    evVal.className = "c2c-vplayer__qc-val"; evVal.textContent = "0.0";
+    evWrap.append("EV", evSlider, evVal);
+
+    const gamWrap = document.createElement("label");
+    gamWrap.className = "c2c-vplayer__qc-ctrl";
+    gamWrap.title = "Preview Gamma. Double-click value to reset to 1.00";
+    const gamSlider = document.createElement("input");
+    gamSlider.type = "range"; gamSlider.min = "0.4"; gamSlider.max = "2.5"; gamSlider.step = "0.05"; gamSlider.value = "1";
+    const gamVal = document.createElement("span");
+    gamVal.className = "c2c-vplayer__qc-val"; gamVal.textContent = "1.00";
+    gamWrap.append("γ", gamSlider, gamVal);
+
+    const chGroup = group();
+    const chBtns = {};
+    for (const ch of ["RGB", "R", "G", "B", "Y"]) {
+        const cb = btn(ch, ch === "Y" ? "Luminance (Rec.709 Y)" : `${ch} channel view`, () => {
+            state.channel = ch;
+            applyVfxFilter();
+            renderQcButtons();
+        });
+        chBtns[ch] = cb;
+        chGroup.appendChild(cb);
+    }
+
+    const bGuides = btn("⊞", "Safe guides & rule of thirds (G)", () => {
+        state.guides = !state.guides;
+        if (guidesEl) guidesEl.hidden = !state.guides;
+        renderQcButtons();
+    });
+    const bSnap = btn("📷", "Save current decoded frame as PNG", () => snapshotFrame());
+    const bPip = btn("⧉", "Picture-in-Picture pop-out window", () => togglePip());
+    if (typeof document === "undefined" || !document.pictureInPictureEnabled) bPip.hidden = true;
+    const bHud = btn("HUD", "Toggle minimal HUD in fullscreen (H)", () => toggleFsHud());
+    bHud.classList.add("c2c-vplayer__fs-only");
+    const bResetView = btn("↺", "Reset zoom, exposure, gamma, channel and guides (0)", () => resetView());
+
+    for (const sl of [evSlider, gamSlider]) sl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    evSlider.addEventListener("input", (e) => { e.stopPropagation(); state.ev = parseFloat(evSlider.value) || 0; applyVfxFilter(); renderQcButtons(); });
+    evVal.addEventListener("dblclick", (e) => { e.stopPropagation(); state.ev = 0; evSlider.value = "0"; applyVfxFilter(); renderQcButtons(); });
+    gamSlider.addEventListener("input", (e) => { e.stopPropagation(); state.gamma = parseFloat(gamSlider.value) || 1; applyVfxFilter(); renderQcButtons(); });
+    gamVal.addEventListener("dblclick", (e) => { e.stopPropagation(); state.gamma = 1; gamSlider.value = "1"; applyVfxFilter(); renderQcButtons(); });
+
+    qcBar.append(
+        group(bZoomOut, bZoomPct, bZoomIn, bOneToOne), sep(),
+        evWrap, gamWrap, sep(),
+        chGroup, sep(),
+        group(bGuides, bSnap, bPip, bHud, bResetView),
+    );
+
+    root.append(bar, track, ruler, labels, qcBar, thumb);
     host.appendChild(root);
 
     let editingFrame = false;
+    let editingIn = false;
+    let editingOut = false;
     const pct = (f) => (state.frames > 1 ? (f / (state.frames - 1)) * 100 : 0);
     const clamp = (f) => Math.max(0, Math.min(state.frames - 1, Math.round(f)));
     const fmtFrame = (f) => (state.unit === "time" ? timecode(f, state.fps) : fmtNum(f));
+    const isFullscreen = () => {
+        const t = opts.fullscreenTarget || host;
+        return typeof document !== "undefined" && document.fullscreenElement === t;
+    };
+
+    function applyAudio() {
+        if (video) {
+            video.volume = state.vol;
+            video.muted = state.muted || state.vol <= 0.001;
+        }
+        volSlider.value = String(state.vol);
+        writeAudioPrefs(state.vol, state.muted);
+        renderButtons();
+    }
+    function toggleMute() {
+        state.muted = !state.muted;
+        if (!state.muted && state.vol <= 0.01) state.vol = 0.8;
+        applyAudio();
+    }
+
+    function applyVfxFilter() {
+        if (!filterTarget) return;
+        const neutral = Math.abs(state.ev) < 0.001 && Math.abs(state.gamma - 1) < 0.001 && state.channel === "RGB";
+        if (neutral) {
+            filterTarget.style.filter = "";
+        } else {
+            vfFilter.update(state.ev, state.gamma, state.channel);
+            filterTarget.style.filter = `url(#${vfFilter.id})`;
+        }
+    }
+
+    function applyLocalZoom() {
+        if (!video || abView) return;
+        const z = state.zoom;
+        video.style.transformOrigin = "0 0";
+        video.style.transform = z > 1.001 ? `translate(${state.tx}px, ${state.ty}px) scale(${z})` : "";
+        previewWrap?.toggleAttribute?.("data-c2c-zoomed", z > 1.001);
+        syncZoomLabel(z);
+    }
+    function syncZoomLabel(z) {
+        const v = Number(z) || 1;
+        state.zoom = v;
+        bZoomPct.textContent = `${Math.round(v * 100)}%`;
+        bZoomPct.setAttribute("aria-pressed", String(v > 1.001));
+    }
+    function setZoom(z, cx, cy) {
+        if (abView) { abView.setZoom?.(z); syncZoomLabel(abView.state?.zoom ?? z); return; }
+        if (!video || !viewportEl) return;
+        if (viewportEl.querySelector?.(".c2c-vcrop--edit")) return;
+        const nz = Math.max(1, Math.min(16, Number(z) || 1));
+        if (nz <= 1.001) { resetZoom(); return; }
+        const r = viewportEl.getBoundingClientRect();
+        const px = cx != null ? cx : (r.width || 1) / 2;
+        const py = cy != null ? cy : (r.height || 1) / 2;
+        const ratio = nz / (state.zoom || 1);
+        state.tx = px - (px - state.tx) * ratio;
+        state.ty = py - (py - state.ty) * ratio;
+        state.zoom = nz;
+        applyLocalZoom();
+    }
+    function zoomBy(factor) {
+        if (abView) { abView.zoomBy?.(factor); syncZoomLabel(abView.state?.zoom ?? 1); return; }
+        setZoom((state.zoom || 1) * factor);
+    }
+    function resetZoom() {
+        if (abView) { abView.fit?.(); syncZoomLabel(1); return; }
+        state.zoom = 1; state.tx = 0; state.ty = 0;
+        applyLocalZoom();
+    }
+    function zoomOneToOne() {
+        if (abView) { abView.oneToOne?.(); syncZoomLabel(abView.state?.zoom ?? 1); return; }
+        if (!video?.videoWidth || !viewportEl) return;
+        const r = viewportEl.getBoundingClientRect();
+        const s = Math.min(r.width / video.videoWidth, r.height / (video.videoHeight || 1));
+        if (!(s > 0)) return;
+        const nz = Math.max(1, Math.min(16, 1 / s));
+        state.zoom = 1; state.tx = 0; state.ty = 0;
+        setZoom(nz);
+    }
+    function snapshotFrame() {
+        if (!video?.videoWidth) return;
+        try {
+            const c = document.createElement("canvas");
+            c.width = video.videoWidth;
+            c.height = video.videoHeight;
+            const ctx = c.getContext("2d");
+            ctx.drawImage(video, 0, 0, c.width, c.height);
+            const a = document.createElement("a");
+            a.download = `frame_${String(state.frame).padStart(5, "0")}.png`;
+            a.href = c.toDataURL("image/png");
+            a.click();
+        } catch (_e) { /* tainted or unavailable */ }
+    }
+    async function togglePip() {
+        if (!video || !document.pictureInPictureEnabled) return;
+        try {
+            if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+            else await video.requestPictureInPicture();
+        } catch (_e) { /* user gesture / policy */ }
+    }
+    function toggleFsHud() {
+        const t = opts.fullscreenTarget || host;
+        if (!t) return;
+        state.fsHudMin = !state.fsHudMin;
+        if (state.fsHudMin) t.setAttribute("data-c2c-fs-hud", "min");
+        else t.removeAttribute("data-c2c-fs-hud");
+        renderQcButtons();
+        requestAnimationFrame(renderRuler);
+    }
+    function resetView() {
+        resetZoom();
+        state.ev = 0; evSlider.value = "0";
+        state.gamma = 1; gamSlider.value = "1";
+        state.channel = "RGB";
+        state.guides = false;
+        if (guidesEl) guidesEl.hidden = true;
+        applyVfxFilter();
+        renderQcButtons();
+    }
+    function renderQcButtons() {
+        evVal.textContent = `${state.ev >= 0 ? "+" : ""}${state.ev.toFixed(1)}`;
+        gamVal.textContent = state.gamma.toFixed(2);
+        for (const [ch, b] of Object.entries(chBtns)) b.setAttribute("aria-pressed", String(state.channel === ch));
+        bGuides.setAttribute("aria-pressed", String(state.guides));
+        bHud.setAttribute("aria-pressed", String(state.fsHudMin));
+        const active = Math.abs(state.ev) >= 0.001 || Math.abs(state.gamma - 1) >= 0.001 || state.channel !== "RGB" || state.guides || state.zoom > 1.001;
+        bQc.setAttribute("aria-pressed", String(state.qcOpen || active));
+    }
+    function renderQcVisibility() {
+        const show = isFullscreen() ? (state.qcFsExplicit ? state.qcOpen : true) : state.qcOpen;
+        qcBar.hidden = !show;
+        renderQcButtons();
+        try { opts.onLayoutChange?.(); } catch (_e) { /* ignore */ }
+    }
 
     function renderButtons() {
         bSpeed.textContent = `${state.speed}×`;
@@ -273,20 +651,28 @@ export function attachPlayer(host, video, opts = {}) {
         bPlay.textContent = state.rate > 0 ? "⏸" : "▶";
         bBack.textContent = state.rate < 0 ? "⏸" : "◀";
         bBack.setAttribute("aria-pressed", String(state.rate < 0));
+        const isMuted = state.muted || state.vol <= 0.001;
+        bMute.textContent = isMuted ? "🔇" : "🔊";
+        bMute.setAttribute("aria-pressed", String(!isMuted));
+        renderQcButtons();
     }
 
     function renderSelection() {
         sel.style.left = `${pct(state.in)}%`;
         sel.style.width = `${Math.max(0.4, pct(state.out) - pct(state.in))}%`;
+        grip.hidden = !(state.frames > 1 && (state.out - state.in) < (state.frames - 1));
         hIn.style.left = `${pct(state.in)}%`;
         hOut.style.left = `${pct(state.out)}%`;
-        // L9.410: trim readout in frames AND time; the old wording stays as the tooltip
-        lSel.textContent = trimReadout(state.in, state.out, state.fps);
+        // L9.410: trim readout in frames AND time; in/out clickable to type exact frames
+        if (!editingIn) lIn.textContent = `in ${fmtFrame(state.in)}`;
+        if (!editingOut) lOut.textContent = `out ${fmtFrame(state.out)}`;
+        const selFrames = Math.max(1, state.out - state.in + 1);
+        lSpan.textContent = `· ${fmtNum(selFrames)} f · ${formatSeconds(selFrames / state.fps)}`;
         if (state.unit === "time") {
             const a = state.in / state.fps, b = state.out / state.fps;
-            lSel.title = `${formatSeconds(a)} – ${formatSeconds(b)} of ${formatSeconds((state.frames - 1) / state.fps)}`;
+            lSel.title = `${trimReadout(state.in, state.out, state.fps)} (${formatSeconds(a)} – ${formatSeconds(b)})`;
         } else {
-            lSel.title = `frames ${fmtNum(state.in)}–${fmtNum(state.out)} of ${fmtNum(state.frames)}`;
+            lSel.title = `${trimReadout(state.in, state.out, state.fps)} (of ${fmtNum(state.frames)})`;
         }
         const every = state.nth > 1 ? ` (every ${state.nth}${state.nth === 2 ? "nd" : state.nth === 3 ? "rd" : "th"})` : "";
         const span = formatSeconds((state.out - state.in + 1) / state.fps);
@@ -477,27 +863,38 @@ export function attachPlayer(host, video, opts = {}) {
             else target.requestFullscreen?.().then(() => root.focus({ preventScroll: true })).catch(() => {});
         } catch (_e) { /* not allowed here */ }
     }
-    const onFsChange = () => requestAnimationFrame(renderRuler);
+    const onFsChange = () => {
+        const fs = isFullscreen();
+        if (!fs) {
+            state.qcFsExplicit = false;
+            if (state.fsHudMin) {
+                state.fsHudMin = false;
+                (opts.fullscreenTarget || host)?.removeAttribute?.("data-c2c-fs-hud");
+            }
+        }
+        renderQcVisibility();
+        requestAnimationFrame(renderRuler);
+    };
     document.addEventListener("fullscreenchange", onFsChange);
 
-    // ── frame box: type a frame or a timecode ──
-    frameLabel.addEventListener("click", (e) => {
-        e.stopPropagation();
+    // ── inline numeric/timecode editor helper (frame / in / out) ──
+    function openFrameEditor(el, initialVal, ariaLabel, setFlag, onApply) {
         stop();
         const input = document.createElement("input");
         input.className = "c2c-vplayer__frame-input";
-        input.value = String(state.frame);
-        input.setAttribute("aria-label", "Go to frame or timecode");
+        input.value = String(initialVal);
+        input.setAttribute("aria-label", ariaLabel);
         let finished = false;
         const finish = (go) => {
-            if (finished) return;                   // removing the input blurs it: the blur must not finish twice
+            if (finished) return;
             finished = true;
             if (go) {
                 const f = parseFrameInput(input.value, state.fps);
-                if (f != null) seek(f);
+                if (f != null) onApply(f);
             }
-            editingFrame = false;
-            input.replaceWith(frameLabel);
+            setFlag(false);
+            input.replaceWith(el);
+            renderSelection();
             renderFrame();
             root.focus({ preventScroll: true });
         };
@@ -507,10 +904,22 @@ export function attachPlayer(host, video, opts = {}) {
             else if (ev.key === "Escape") finish(false);
         });
         input.addEventListener("blur", () => finish(true));
-        editingFrame = true;
-        frameLabel.replaceWith(input);
+        setFlag(true);
+        el.replaceWith(input);
         input.focus();
         input.select();
+    }
+    frameLabel.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openFrameEditor(frameLabel, state.frame, "Go to frame or timecode", (v) => { editingFrame = v; }, (f) => seek(f));
+    });
+    lIn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openFrameEditor(lIn, state.in, "Set In frame or timecode", (v) => { editingIn = v; }, (f) => { setIn(f); seek(state.in); });
+    });
+    lOut.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openFrameEditor(lOut, state.out, "Set Out frame or timecode", (v) => { editingOut = v; }, (f) => { setOut(f); seek(state.out); });
     });
 
     // ── hover thumbnail: a second, small decoder on the same preview ──
@@ -572,14 +981,20 @@ export function attachPlayer(host, video, opts = {}) {
         if (!thumbRelease) thumbRelease = setTimeout(() => { thumbRelease = 0; releaseThumb(); }, THUMB_RELEASE_MS);
     }
 
-    // ── pointer: scrub the track, drag the handles ──
+    // ── pointer: scrub the track, drag the handles, or slide the selection range ──
     let drag = null;
     let dragHead = 0;                 // playhead at drag start: a snap target while a handle drags it along
+    let slideStart = null;
+    const rawFrameFromEvent = (e) => {
+        const r = track.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+        return clamp(x * (state.frames - 1));
+    };
     const frameFromEvent = (e) => {
         const r = track.getBoundingClientRect();
         const x = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
         const f = clamp(x * (state.frames - 1));
-        if (!drag || e.shiftKey || state.frames < 2) return f;          // Shift = no snapping
+        if (!drag || drag === "slide" || e.shiftKey || state.frames < 2) return f; // Shift = no snapping
         const targets = snapTargets({
             frames: state.frames,
             inF: drag === "in" ? null : state.in,
@@ -592,8 +1007,11 @@ export function attachPlayer(host, video, opts = {}) {
         e.stopPropagation();
         e.preventDefault();
         root.focus({ preventScroll: true });
-        drag = e.target === hIn ? "in" : e.target === hOut ? "out" : "seek";
+        const hitGrip = e.target === grip || e.target?.closest?.(".c2c-vplayer__grip");
+        const hitSlide = hitGrip || (e.altKey && (e.target === sel || e.target?.closest?.(".c2c-vplayer__sel")));
+        drag = e.target === hIn ? "in" : e.target === hOut ? "out" : hitSlide ? "slide" : "seek";
         dragHead = state.frame;
+        slideStart = drag === "slide" ? { f0: rawFrameFromEvent(e), in0: state.in, out0: state.out } : null;
         try { track.setPointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
         hideHover();
         stop();
@@ -602,6 +1020,17 @@ export function attachPlayer(host, video, opts = {}) {
     track.addEventListener("pointermove", (e) => {
         if (!drag) { if (e.pointerType !== "touch") showHover(e); return; }
         e.stopPropagation();
+        if (drag === "slide" && slideStart) {
+            const df = rawFrameFromEvent(e) - slideStart.f0;
+            const span = slideStart.out0 - slideStart.in0;
+            const maxIn = Math.max(0, state.frames - 1 - span);
+            const nextIn = Math.max(0, Math.min(maxIn, slideStart.in0 + df));
+            state.in = nextIn;
+            state.out = nextIn + span;
+            renderSelection();
+            seek(state.in);
+            return;
+        }
         const f = frameFromEvent(e);
         if (drag === "seek") seek(f);
         else if (drag === "in") { state.in = Math.min(f, state.out); renderSelection(); seek(state.in); }
@@ -613,11 +1042,74 @@ export function attachPlayer(host, video, opts = {}) {
         e.stopPropagation();
         const was = drag;
         drag = null;
+        slideStart = null;
         try { track.releasePointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
         if (was !== "seek") commit();
     };
     track.addEventListener("pointerup", endDrag);
     track.addEventListener("pointercancel", endDrag);
+
+    // ── stage click-to-play, dblclick-fullscreen, and LoadVideo zoom/pan ──
+    const stageInteractive = viewportEl || video?.parentElement || null;
+    let stageDown = null;
+    let localPan = null;
+    const onStageDown = (e) => {
+        if (e.button !== 0 && e.button !== 1) return;
+        if (e.target?.closest?.(".c2c-ab__divider, .c2c-vcrop--edit")) return;
+        if (!abView && (e.button === 1 || (e.button === 0 && state.zoom > 1.001))) {
+            e.preventDefault(); e.stopPropagation();
+            localPan = { x: e.clientX - state.tx, y: e.clientY - state.ty };
+            try { stageInteractive.setPointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
+            return;
+        }
+        if (e.button === 0) stageDown = { x: e.clientX, y: e.clientY };
+    };
+    const onStageMove = (e) => {
+        if (!localPan) return;
+        e.stopPropagation();
+        state.tx = e.clientX - localPan.x;
+        state.ty = e.clientY - localPan.y;
+        applyLocalZoom();
+    };
+    const onStageUp = (e) => {
+        if (localPan) {
+            localPan = null;
+            try { stageInteractive.releasePointerCapture(e.pointerId); } catch (_e) { /* ignore */ }
+            return;
+        }
+        if (!stageDown) return;
+        const dx = e.clientX - stageDown.x, dy = e.clientY - stageDown.y;
+        stageDown = null;
+        if (Math.hypot(dx, dy) >= 4) return;
+        if (e.target?.closest?.(".c2c-ab__divider, .c2c-vcrop--edit, button, input, select")) return;
+        if (opts.clickToPlay !== false && !(abView && (abView.state?.zoom || 1) > 1.001)) {
+            root.focus({ preventScroll: true });
+            togglePlay();
+        }
+    };
+    const onStageDblClick = (e) => {
+        if (abView) return; // abView handles fit / onDblClickAtFit
+        if (e.target?.closest?.(".c2c-vcrop--edit, button, input, select")) return;
+        e.stopPropagation();
+        if (state.zoom > 1.001) resetZoom();
+        else toggleFullscreen();
+    };
+    const onStageWheel = (e) => {
+        if (abView) return; // abView owns wheel zoom
+        if (!isFullscreen() && !e.ctrlKey) return; // let canvas zoom normally unless Ctrl+Wheel or fullscreen
+        if (stageInteractive?.querySelector?.(".c2c-vcrop--edit")) return;
+        e.preventDefault(); e.stopPropagation();
+        const r = stageInteractive.getBoundingClientRect();
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        setZoom((state.zoom || 1) * factor, e.clientX - r.left, e.clientY - r.top);
+    };
+    if (stageInteractive) {
+        stageInteractive.addEventListener("pointerdown", onStageDown);
+        stageInteractive.addEventListener("pointermove", onStageMove);
+        stageInteractive.addEventListener("pointerup", onStageUp);
+        stageInteractive.addEventListener("dblclick", onStageDblClick);
+        stageInteractive.addEventListener("wheel", onStageWheel, { passive: false });
+    }
 
     // ── keys ──
     root.addEventListener("keydown", (e) => {
@@ -627,12 +1119,18 @@ export function attachPlayer(host, video, opts = {}) {
             " ": () => togglePlay(),
             ArrowLeft: () => { stop(); seek(state.frame - state.step * big); },
             ArrowRight: () => { stop(); seek(state.frame + state.step * big); },
+            ",": () => { stop(); seek(state.frame - state.step * big); },
+            ".": () => { stop(); seek(state.frame + state.step * big); },
             ArrowUp: () => setSpeed(nextSpeed(state.speed, 1)),
             ArrowDown: () => setSpeed(nextSpeed(state.speed, -1)),
             Home: () => { stop(); seek(state.in); }, End: () => { stop(); seek(state.out); },
             i: () => setIn(state.frame), o: () => setOut(state.frame),
             j: () => shuttleKey("j"), k: () => shuttleKey("k"), l: () => shuttleKey("l"),
             f: () => toggleFullscreen(),
+            m: () => toggleMute(),
+            g: () => { state.guides = !state.guides; if (guidesEl) guidesEl.hidden = !state.guides; renderQcButtons(); },
+            h: () => { if (isFullscreen()) toggleFsHud(); },
+            "0": () => resetView(),
         };
         const fn = map[k] || map[k.toLowerCase?.()];
         if (!fn || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -673,6 +1171,7 @@ export function attachPlayer(host, video, opts = {}) {
         video.addEventListener("seeked", onSeeked);
     }
 
+    applyAudio();
     renderButtons();
     renderSelection();
     renderFrame();
@@ -681,6 +1180,13 @@ export function attachPlayer(host, video, opts = {}) {
         root,
         /** The width the transport bar needs on ONE line (layout px, the widest labels allowed for). */
         minWidth: () => barWidth(bar),
+        toggleFullscreen,
+        resetZoom,
+        setZoom,
+        syncZoomLabel,
+        setAspect(a) {
+            if (a > 0) (opts.fullscreenTarget || host)?.style?.setProperty?.("--c2c-aspect", String(a));
+        },
         /** Whole-clip domain (frames after force_rate) and how the preview samples it. */
         setDomain({ frames, fps, step = 1, previewFrames, previewFps }) {
             state.frames = Math.max(1, frames | 0);
@@ -695,7 +1201,7 @@ export function attachPlayer(host, video, opts = {}) {
         },
         /** The node's current selection (from its widgets and the server's exact count). */
         setSelection({ in: a, out: b, count, nth }) {
-            if (drag === "in" || drag === "out") return;    // never fight the user's drag
+            if (drag === "in" || drag === "out" || drag === "slide") return;    // never fight the user's drag
             state.in = clamp(a);
             state.out = Math.max(state.in, clamp(b));
             state.count = Math.max(0, count | 0);
@@ -714,6 +1220,17 @@ export function attachPlayer(host, video, opts = {}) {
             if (thumbRelease) clearTimeout(thumbRelease);
             ro?.disconnect();
             document.removeEventListener("fullscreenchange", onFsChange);
+            if (stageInteractive) {
+                stageInteractive.removeEventListener("pointerdown", onStageDown);
+                stageInteractive.removeEventListener("pointermove", onStageMove);
+                stageInteractive.removeEventListener("pointerup", onStageUp);
+                stageInteractive.removeEventListener("dblclick", onStageDblClick);
+                stageInteractive.removeEventListener("wheel", onStageWheel);
+            }
+            if (filterTarget) filterTarget.style.filter = "";
+            if (video && !abView) video.style.transform = "";
+            guidesEl?.remove();
+            vfFilter.svg.remove();
             if (video) {
                 video.removeEventListener("play", onPlay);
                 video.removeEventListener("pause", onPause);

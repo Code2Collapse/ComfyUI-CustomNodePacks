@@ -187,6 +187,7 @@ export function attachABView(viewport, a, opts = {}) {
         if (now - st.flickerT > 500) { st.flickerOn = !st.flickerOn; st.flickerT = now; }
         b.style.opacity = st.flickerOn ? "1" : "0";
     }
+    let lastZoom = 1;
     function render() {
         const showB = st.hasB && st.mode !== "A";
         b.hidden = !showB;
@@ -201,6 +202,10 @@ export function attachABView(viewport, a, opts = {}) {
         badge.hidden = st.mode !== "difference";
         placeDivider();
         stage.style.transform = `translate(${st.tx}px, ${st.ty}px) scale(${st.zoom})`;
+        if (st.zoom !== lastZoom) {
+            lastZoom = st.zoom;
+            try { opts.onZoomChange?.(st.zoom); } catch (_e) { /* ignore */ }
+        }
         if (showB) syncB();
     }
 
@@ -244,7 +249,11 @@ export function attachABView(viewport, a, opts = {}) {
     });
     wrap.addEventListener("pointerup", () => { panFrom = null; });
     wrap.addEventListener("pointerleave", () => { loupe.hidden = true; });
-    wrap.addEventListener("dblclick", (e) => { e.stopPropagation(); fit(); });
+    wrap.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (st.zoom > 1.001) fit();
+        else opts.onDblClickAtFit?.();
+    });
 
     const probe = document.createElement("canvas");
     probe.width = 21;
@@ -284,6 +293,18 @@ export function attachABView(viewport, a, opts = {}) {
         return onBSide(st.shape, st.pos, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
     }
     function fit() { st.zoom = 1; st.tx = 0; st.ty = 0; render(); }
+    function setZoom(z) {
+        const nz = Math.max(1, Math.min(16, Number(z) || 1));
+        if (nz <= 1.001) { fit(); return; }
+        const r = wrap.getBoundingClientRect();
+        const cx = (r.width || 1) / 2, cy = (r.height || 1) / 2;
+        const ratio = nz / (st.zoom || 1);
+        st.tx = cx - (cx - st.tx) * ratio;
+        st.ty = cy - (cy - st.ty) * ratio;
+        st.zoom = nz;
+        render();
+    }
+    function zoomBy(factor) { setZoom((st.zoom || 1) * (Number(factor) || 1)); }
     function oneToOne() {
         const cr = contentRect(a);
         if (!a.videoWidth || !cr.scale) return;
@@ -313,7 +334,10 @@ export function attachABView(viewport, a, opts = {}) {
         setGain(g) { st.gain = Math.max(1, Math.min(64, Number(g) || 1)); render(); },
         setLoupe(on) { st.loupe = !!on; if (!on) loupe.hidden = true; },
         setLabels(la, lb) { labA.textContent = la; labB.textContent = lb; },
+        wrap,
         fit,
+        setZoom,
+        zoomBy,
         oneToOne,
         get state() { return { ...st }; },
         destroy() {

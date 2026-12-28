@@ -12,17 +12,21 @@
 import { attachPlayer, playerButton } from "../c2c_ui/video_player.js";
 import { attachABView, WIPE_SHAPES } from "../c2c_ui/ab_view.js";
 
-const STYLE_ID = "c2c-cmpplayer-v1";
+const STYLE_ID = "c2c-cmpplayer-v2";
 const METRIC_COLOURS = { psnr: "#58c4dc", ssim: "#9bd66f", delta_e: "#f08a5d" };
 
 function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
+    document.getElementById("c2c-cmpplayer-v1")?.remove();
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-.c2c-cmp { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.c2c-cmp { display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; }
+.c2c-cmp > :not(.c2c-cmp__view) { flex: none; }
 .c2c-cmp [hidden] { display: none !important; }   /* display: grid / flex below would beat [hidden] */
-.c2c-cmp__view { position: relative; width: 100%; background: var(--cu-sunken, #111); border-radius: 6px; overflow: hidden; }
+.c2c-cmp__view { position: relative; flex: 1 1 0; min-height: 160px; width: 100%; background: var(--cu-sunken, #111); border-radius: 6px; overflow: hidden; }
+.c2c-cmp:fullscreen { width: 100vw; height: 100vh; padding: 12px 16px; background: var(--cu-ground, #09080c); box-sizing: border-box; overflow: hidden; }
+.c2c-cmp:fullscreen .c2c-cmp__view { flex: 1 1 0; min-height: 0; width: 100%; height: 100%; max-height: none; }
 .c2c-cmp__view--alpha,
 .c2c-cmp__cell--alpha {
   background-color: #16141f !important;
@@ -80,7 +84,6 @@ export function createComparePlayer(opts = {}) {
     root.dataset.c2cCompare = "player";
     const view = document.createElement("div");
     view.className = "c2c-cmp__view";
-    view.style.aspectRatio = "16 / 9";
     const vA = document.createElement("video");
     vA.muted = true;
     vA.playsInline = true;
@@ -103,9 +106,21 @@ export function createComparePlayer(opts = {}) {
     root.append(view, timeline, metricsBox, readout, tools);
 
     const st = { fps: 24, offset: 0, sources: {}, labels: {}, metrics: null, mode: "wipe", frames: 1, active: false };
-    const player = attachPlayer(timeline, vA, { verb: "loop", fullscreenTarget: root,
-                                                inTitle: "Loop start", outTitle: "Loop end" });
-    const ab = attachABView(view, vA, { labels: ["A", "B"] });
+    let player = null;
+    const ab = attachABView(view, vA, {
+        labels: ["A", "B"],
+        onZoomChange: (z) => player?.syncZoomLabel?.(z),
+        onDblClickAtFit: () => player?.toggleFullscreen?.(),
+    });
+    player = attachPlayer(timeline, vA, {
+        verb: "loop",
+        fullscreenTarget: root,
+        viewportEl: view,
+        abView: ab,
+        filterTarget: ab.wrap,
+        inTitle: "Loop start",
+        outTitle: "Loop end",
+    });
 
     // grid / side-by-side cells: A is shown by a follower too, so all cells are equal
     const cells = {};
@@ -257,6 +272,8 @@ export function createComparePlayer(opts = {}) {
     return {
         root,
         player,             // the transport (its one-line width keeps the node wide enough, L9.52)
+        minHeight: () => 160 + (timeline.offsetHeight || 68) + (tools.offsetHeight || 26)
+            + (metricsBox.hidden ? 0 : 50) + (readout.offsetHeight || 16) + 20,
         /** sources: {a, b, c, d} urls (video or still), labels, fps, frames (of A), offset. */
         setSources({ sources = {}, labels = {}, fps = 24, frames = 0, offset: off = 0, aspect, hasAlpha = false }) {
             st.sources = sources;
@@ -264,7 +281,7 @@ export function createComparePlayer(opts = {}) {
             st.fps = fps > 0 ? fps : 24;
             st.offset = off | 0;
             offset.value = String(st.offset);
-            if (aspect) view.style.aspectRatio = String(aspect);
+            if (aspect) root.style.setProperty("--c2c-aspect", String(aspect));
             const isAlphaUrl = (u) => /\.webm(\?|$)|alpha=1/i.test(String(u || ""));
             const anyAlpha = Boolean(hasAlpha || isAlphaUrl(sources.a) || isAlphaUrl(sources.b));
             view.classList.toggle("c2c-cmp__view--alpha", anyAlpha);
