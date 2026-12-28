@@ -6504,5 +6504,204 @@
    }
   ],
   "note": "L7.66 (owner D0.48): Mask Combine has every operation of the old node, results are bit-identical."
+ },
+ {
+  "old_node_id": "BBoxFromMask",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [
+   "padding",
+   "padding_x",
+   "padding_y",
+   "threshold"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "mask",
+    "old_id": "mask"
+   },
+   {
+    "new_id": "box_padding",
+    "old_id": "padding"
+   },
+   {
+    "new_id": "box_padding_x",
+    "old_id": "padding_x"
+   },
+   {
+    "new_id": "box_padding_y",
+    "old_id": "padding_y"
+   },
+   {
+    "new_id": "box_threshold",
+    "old_id": "threshold"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "box: from mask"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 3
+   },
+   {
+    "old_idx": 1,
+    "new_idx": 4
+   },
+   {
+    "old_idx": 2,
+    "new_idx": 5
+   },
+   {
+    "old_idx": 3,
+    "new_idx": 6
+   },
+   {
+    "old_idx": 4,
+    "new_idx": 7
+   },
+   {
+    "old_idx": 5,
+    "new_idx": 2
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'box: from mask' runs the same code, results are identical."
+ },
+ {
+  "old_node_id": "BBoxToMask",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [
+   "image_width",
+   "image_height"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "bbox",
+    "old_id": "bbox"
+   },
+   {
+    "new_id": "size_as",
+    "old_id": "reference_image"
+   },
+   {
+    "new_id": "rect_image_width",
+    "old_id": "image_width"
+   },
+   {
+    "new_id": "rect_image_height",
+    "old_id": "image_height"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "box: to mask"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 0
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'box: to mask' runs the same code, results are identical."
+ },
+ {
+  "old_node_id": "BBoxPad",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [
+   "pad_left",
+   "pad_right",
+   "pad_top",
+   "pad_bottom",
+   "image_width",
+   "image_height"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "bbox",
+    "old_id": "bbox"
+   },
+   {
+    "new_id": "pad_left",
+    "old_id": "pad_left"
+   },
+   {
+    "new_id": "pad_right",
+    "old_id": "pad_right"
+   },
+   {
+    "new_id": "pad_top",
+    "old_id": "pad_top"
+   },
+   {
+    "new_id": "pad_bottom",
+    "old_id": "pad_bottom"
+   },
+   {
+    "new_id": "pad_image_width",
+    "old_id": "image_width"
+   },
+   {
+    "new_id": "pad_image_height",
+    "old_id": "image_height"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "box: pad"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 3
+   },
+   {
+    "old_idx": 1,
+    "new_idx": 2
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'box: pad' runs the same code, results are identical."
+ },
+ {
+  "old_node_id": "BBoxCrop",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [],
+  "input_mapping": [
+   {
+    "new_id": "image",
+    "old_id": "image"
+   },
+   {
+    "new_id": "bbox",
+    "old_id": "bbox"
+   },
+   {
+    "new_id": "mask",
+    "old_id": "mask"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "box: crop"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 1
+   },
+   {
+    "old_idx": 1,
+    "new_idx": 0
+   },
+   {
+    "old_idx": 2,
+    "new_idx": 3
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'box: crop' runs the same code, results are identical."
  }
 ]

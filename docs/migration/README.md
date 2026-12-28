@@ -18,10 +18,10 @@ warning per server run that names its replacement.
 | MaskCompositeAdvanced | removed 2026-12-28, migrated on load | Mask Combine (C2C), same operation | bit-exact | [MaskCompositeAdvanced](MaskCompositeAdvanced.md) |
 | MaskMath | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `math` | bit-exact | [MaskMath](MaskMath.md) |
 | MaskPreviewOverlay | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `preview overlay` | bit-exact | [MaskPreviewOverlay](MaskPreviewOverlay.md) |
-| BBoxFromMask | registered, deprecated | none | not applicable | [BBoxFromMask](BBoxFromMask.md) |
-| BBoxToMask | registered, deprecated | core Create Solid Mask + Combine Masks | bit-exact | [BBoxToMask](BBoxToMask.md) |
-| BBoxPad | registered, deprecated | none | not applicable | [BBoxPad](BBoxPad.md) |
-| BBoxCrop | registered, deprecated | core Crop Image + Crop Mask | bit-exact | [BBoxCrop](BBoxCrop.md) |
+| BBoxFromMask | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `box: from mask` | identical | [BBoxFromMask](BBoxFromMask.md) |
+| BBoxToMask | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `box: to mask` | identical | [BBoxToMask](BBoxToMask.md) |
+| BBoxPad | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `box: pad` | identical | [BBoxPad](BBoxPad.md) |
+| BBoxCrop | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `box: crop` | identical | [BBoxCrop](BBoxCrop.md) |
 | SimpleWatermarkRemover | not a C2C node (ComfyUI-AusBoss id) | n/a | n/a | [SimpleWatermarkRemover](SimpleWatermarkRemover.md) |
 
 The five registered nodes stay registered because none has a full replacement. Removing any of them with automatic

@@ -998,20 +998,6 @@ try:
 except Exception:  # noqa: BLE001 - no server (import-only tests) or no aiohttp
     pass
 
-# ── Legacy nodes (deprecated — kept so old workflows load) ────────────
-try:
-    from .nodes.legacy_compat import (
-        NODE_CLASS_MAPPINGS as _LEGACY_MAPPINGS,
-        NODE_DISPLAY_NAME_MAPPINGS as _LEGACY_DISPLAY,
-    )
-except Exception as _leg_exc:  # pragma: no cover
-    _LEGACY_MAPPINGS, _LEGACY_DISPLAY = {}, {}
-    _c2c_rec_fail(
-        "legacy_compat", _leg_exc,
-        hint="Legacy workflow-compat nodes failed to import. Check nodes/legacy_compat.py.",
-        group="nodes",
-    )
-
 _C2C_FAMILIES = [
     ("Vault", _VAULT_MAPPINGS, _VAULT_DISPLAY),
     ("Folder Incrementer", _FOLDER_MAPPINGS, _FOLDER_DISPLAY),
@@ -1069,7 +1055,6 @@ _C2C_FAMILIES = [
     ("Control AOV", _CONTROLFORGE_MAPPINGS, _CONTROLFORGE_DISPLAY),
     ("Clipboard TCL", _TCL_MAPPINGS, _TCL_DISPLAY),
     ("Restored VFX", _RESTORED_MAPPINGS, _RESTORED_DISPLAY),
-    ("Legacy (deprecated)", _LEGACY_MAPPINGS, _LEGACY_DISPLAY),
 ]
 
 NODE_CLASS_MAPPINGS = {}

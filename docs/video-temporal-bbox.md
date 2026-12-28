@@ -197,7 +197,8 @@ links and values carried over.
 
 Other nodes this page used to describe:
 - **BBox From Mask, BBox To Mask, BBox Pad, BBox Crop** (`BBoxFromMask`, `BBoxToMask`, `BBoxPad`, `BBoxCrop`) are
-  legacy nodes, still registered under 🐺 C2C/🧰 Core/Legacy and marked deprecated. Their core replacements:
+  now modes of [Mask Tools](mask-editing.md#mask-tools-masktoolsmec) (`box: from mask`, `box: to mask`, `box: pad`,
+  `box: crop`). Saved workflows switch over by themselves. Details:
   [BBoxFromMask](migration/BBoxFromMask.md), [BBoxToMask](migration/BBoxToMask.md),
   [BBoxPad](migration/BBoxPad.md), [BBoxCrop](migration/BBoxCrop.md).
 - **BBox Create** (`BBoxCreate`) was removed from this pack in April 2026 (it duplicated Impact Pack and core nodes;

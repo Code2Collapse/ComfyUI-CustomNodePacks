@@ -1,18 +1,14 @@
-# BBoxToMask (legacy): core Create Solid Mask + Combine Masks
+# BBoxToMask: now Mask Tools (C2C), mode `box: to mask`
 
-**Status:** still registered and marked DEPRECATED. It is not migrated automatically: the replacement is two core
-nodes, and a migration row maps one node to one node. It logs one warning per run that describes the replacement.
+**Status:** removed as a separate node on 2026-12-28 (L7.66, owner decision D0.48). Saved workflows, subgraphs and API
+prompts that name `BBoxToMask` are changed to Mask Tools when they load; values and links are kept.
 
-| Old input | Core replacement |
+| Old input | Mask Tools input |
 |---|---|
-| image_width, image_height | Create Solid Mask: value 0, width, height (the destination) |
-| bbox `[x, y, w, h]` | Create Solid Mask: value 1, width w, height h (the source), then Combine Masks with x, y and operation `add` |
-| reference_image (optional) | no single input; read its size with Get Image Size and wire it to the first Solid Mask |
+| bbox | bbox |
+| image_width, image_height | rect_image_width, rect_image_height |
+| reference_image | size_as |
 
-**Parity:** bit-exact (`torch.equal`) for box `[6, 4, 10, 7]` on a 32x24 canvas. The core `execute` bodies were taken
-from the installed core 0.39.0 file and run (`test_bbox_to_mask_matches_core_solid_mask_plus_combine`).
+**Outputs:** the mask is the `mask` output.
 
-Difference: the old node clipped a box with a negative x or y. Core x and y start at 0.
-
-**Owner decision (not taken):** keep it, or remove it. Removal needs a two-node expansion, which the migration does
-not support.
+**Parity:** identical results. The mode runs the old node's code (tests/test_l766_box_modes.py).

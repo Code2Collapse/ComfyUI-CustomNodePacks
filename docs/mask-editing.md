@@ -50,6 +50,12 @@ A mode that needs a socket you did not connect stops with `Mask Tools (<mode>): 
 | `edge spread` | Works on the picture, not the matte: pushes colour from inside the matte outward under its edge by `edge_spread` pixels, to remove a dark fringe. The matte is `mask`, or the image's alpha when no mask is connected. |
 | `shuffle` | Rebuilds the channels: each of `shuffle_out_R` / `_G` / `_B` / `_A` takes `R`, `G`, `B`, `A`, `Lum`, an inverted channel (`InvR` ...), `zero` or `one`. The new alpha leaves on `mask`; `shuffle_premultiply_output` multiplies the colour by it. An image without alpha counts as alpha 1. |
 | `transform` | The former Mask Transform XY: grow / erode per axis (`transform_expand_x` / `_y`), blur per axis (`transform_blur_x` / `_y`), shift (`transform_offset_x` / `_y`), then `transform_feather`, `transform_threshold` and `transform_invert`, in that order. |
+| `math` | One calculation on the matte, chosen in `math_operation` (add, multiply, power, invert, clamp, remap range, quantize, hysteresis threshold, gamma, contrast, difference from a value). Only the values the calculation uses are shown. |
+| `preview overlay` | Shows `mask` on `image`: tinted, alone, side by side, on a checkerboard or as an outline. The picture leaves on `image`. |
+| `box: from mask` | The box around the matte, over all frames, with optional padding. An empty matte gives the whole picture. |
+| `box: to mask` | A filled rectangle from `bbox`. The size comes from `size_as`, or from the width and height fields. |
+| `box: pad` | Makes `bbox` larger (or smaller, with negative values) on each side and keeps it inside the picture. |
+| `box: crop` | Cuts `image`, and `mask` when connected, to `bbox`. |
 
 ### Reading the outputs
 
@@ -57,6 +63,7 @@ A mode that needs a socket you did not connect stops with `Mask Tools (<mode>): 
   empty mask when none was connected.
 - `image`: in `edge spread` and `shuffle`, the processed picture (RGB). In every other mode, the matte as a grey
   image, so you can look at it with Preview Image.
+- `bbox`, `x`, `y`, `width`, `height`: the box of a `box:` mode; in every other mode, the box around the result matte.
 - `report`: one line, for example `Mask Tools: grade processed 24 frame(s). Coverage 37.5%.` (coverage = the mean
   matte value in percent), plus notes such as a resized plate, a held plate frame, or `frame 3: no face in face_pose -
   picture axes used`. `key: luma` writes several lines instead (mode used, thresholds, mean luminance, coverage per

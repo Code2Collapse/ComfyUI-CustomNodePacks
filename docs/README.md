@@ -134,17 +134,6 @@ All nodes sit under **🐺 C2C/🧰 Core/** in the node menu. The categories bel
 |---|---|---|---|
 | Layer Effects (C2C) | `LayerEffectsMEC` | [layer-effects](./layer-effects.md#layer-effects-c2c-layereffectsmec) | [ref](../NODE_REFERENCE.md#layereffectsmec) |
 
-### Legacy
-
-Deprecated, kept so saved workflows load. No guide: each has a migration page with its replacement and the measured parity.
-
-| Node | id | Migration page | Parameters |
-|---|---|---|---|
-| BBox Crop (MEC) (legacy) | `BBoxCrop` | [migration/BBoxCrop.md](migration/BBoxCrop.md) | [ref](../NODE_REFERENCE.md#bboxcrop) |
-| BBox From Mask (MEC) (legacy) | `BBoxFromMask` | [migration/BBoxFromMask.md](migration/BBoxFromMask.md) | [ref](../NODE_REFERENCE.md#bboxfrommask) |
-| BBox Pad (MEC) (legacy) | `BBoxPad` | [migration/BBoxPad.md](migration/BBoxPad.md) | [ref](../NODE_REFERENCE.md#bboxpad) |
-| BBox To Mask (MEC) (legacy) | `BBoxToMask` | [migration/BBoxToMask.md](migration/BBoxToMask.md) | [ref](../NODE_REFERENCE.md#bboxtomask) |
-
 ### Magnific
 
 | Node | id | Guide | Parameters |

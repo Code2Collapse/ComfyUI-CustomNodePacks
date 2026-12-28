@@ -1,17 +1,13 @@
-# BBoxFromMask (legacy): no equivalent node
+# BBoxFromMask: now Mask Tools (C2C), mode `box: from mask`
 
-**Status:** still registered and marked DEPRECATED. It is not migrated. It logs one warning per run saying there is
-no replacement. Keep using it.
+**Status:** removed as a separate node on 2026-12-28 (L7.66, owner decision D0.48). Saved workflows, subgraphs and API
+prompts that name `BBoxFromMask` are changed to Mask Tools when they load; values and links are kept.
 
-| Output | Notes |
+| Old input | Mask Tools input |
 |---|---|
-| bbox (BBOX `[x, y, w, h]`), x, y, width, height (INT), bbox_str (JSON) | No C2C or core 0.39 node returns this BBOX type. Core's BOUNDING_BOX (`{x, y, width, height}`) is a different type and cannot be wired in its place |
+| mask | mask |
+| padding, padding_x, padding_y, threshold | box_padding, box_padding_x, box_padding_y, box_threshold |
 
-Known behaviour, unchanged:
-- It reads frame 0 only.
-- An empty mask returns the full frame.
+**Outputs:** bbox, x, y, width, height keep their names; `bbox_str` is the `report` output.
 
-**Parity:** not applicable. There is no successor. The output is unchanged by the notice (tested).
-
-**Owner decision (not taken):** keep it, or add a BOUNDING_BOX output to a current node and migrate. Adding that
-output is a new feature, so it is out of scope for L9.176.
+**Parity:** identical results. The mode runs the old node's code (tests/test_l766_box_modes.py).

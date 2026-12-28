@@ -12,7 +12,6 @@ except ImportError:  # imported stand-alone
         return None
 
 import json
-import logging
 
 import torch
 import torch.nn.functional as F
@@ -20,30 +19,6 @@ import torch.nn.functional as F
 from .utils import normalize_bbox as _norm_bbox
 
 _LEGACY_CATEGORY = "\U0001f43a C2C/\U0001f9f0 Core/Legacy"
-
-# L9.176 (A25 migration assistant): what to use instead, said once per node id per server run. These ids are still
-# registered, so nothing migrates them automatically (the front end and the API-prompt hook only migrate ids that are
-# really gone); the node keeps running exactly as before. Parity numbers: docs/migration/<id>.md.
-_log = logging.getLogger("C2C.legacy")
-_NOTICE = {
-    "BBoxFromMask": "no current node returns this BBOX; keep this node.",
-    "BBoxToMask": "core Create Solid Mask (0, width, height) + Combine Masks ('add', a Solid Mask 1.0 of the box size "
-                  "at x, y) gives the same mask.",
-    "BBoxPad": "no current node pads this BBOX; keep this node.",
-    "BBoxCrop": "core Crop Image (crop_region) + Crop Mask give the same crop for a box inside the image.",
-}
-_NOTICED: set = set()
-
-
-def _deprecation_notice(node_id: str) -> None:
-    """One logger.warning per id per process (L9.176); never raises, never changes an output."""
-    if node_id in _NOTICED:
-        return
-    _NOTICED.add(node_id)
-    _log.warning("[C2C] %s is deprecated (kept so saved workflows load and run unchanged; it is still registered, "
-                 "so it is not migrated). Instead: %s See docs/migration/%s.md", node_id,
-                 _NOTICE.get(node_id, "see the node description."), node_id)
-
 
 class MaskPreviewOverlay:                     # L7.66: no node of its own any more - the code of Mask Tools mode preview overlay
     """Generate a preview image with the mask overlaid on the source image.
@@ -434,7 +409,7 @@ except ImportError:  # pragma: no cover - the dilation loop stays as the fallbac
     _hysteresis_cc = None
 
 
-class BBoxFromMask:
+class BBoxFromMask:                     # L7.66: a Mask Tools box mode
     """Extract the tight bounding box of non-zero pixels in a mask."""
 
     DEPRECATED = True
@@ -463,7 +438,6 @@ class BBoxFromMask:
     DESCRIPTION = "Deprecated — kept so old workflows load. No unified successor."
 
     def extract(self, mask, padding, padding_x, padding_y, threshold):
-        _deprecation_notice("BBoxFromMask")
         m = mask
         if m.dim() == 3:
             # audit 2026-11-27 (c2c_backend_audit "BBoxFromMask drops frames 1..B-1"): the box of a batch is the box
@@ -496,7 +470,7 @@ class BBoxFromMask:
         return (bbox, x_min, y_min, bw, bh, json.dumps(bbox))
 
 
-class BBoxToMask:
+class BBoxToMask:                     # L7.66: a Mask Tools box mode
     """Convert a bounding box to a filled rectangular mask."""
 
     DEPRECATED = True
@@ -524,7 +498,6 @@ class BBoxToMask:
     DESCRIPTION = "Deprecated — kept so old workflows load. No unified successor."
 
     def convert(self, bbox, image_width, image_height, reference_image=None):
-        _deprecation_notice("BBoxToMask")
         if reference_image is not None:
             _, h, w, _ = reference_image.shape
             image_height, image_width = int(h), int(w)
@@ -539,7 +512,7 @@ class BBoxToMask:
         return (mask,)
 
 
-class BBoxPad:
+class BBoxPad:                     # L7.66: a Mask Tools box mode
     """Add asymmetric padding to a bounding box with clamping."""
 
     DEPRECATED = True
@@ -572,7 +545,6 @@ class BBoxPad:
     DESCRIPTION = "Deprecated — kept so old workflows load. No unified successor."
 
     def pad(self, bbox, pad_left, pad_right, pad_top, pad_bottom, image_width, image_height):
-        _deprecation_notice("BBoxPad")
         x, y, bw, bh = _norm_bbox(bbox)
         x, y, bw, bh = int(x), int(y), int(bw), int(bh)
         x1 = max(0, x - pad_left)
@@ -583,7 +555,7 @@ class BBoxPad:
         return (out, json.dumps(out))
 
 
-class BBoxCrop:
+class BBoxCrop:                     # L7.66: a Mask Tools box mode
     """Crop an image and its mask to a bounding box region."""
 
     DEPRECATED = True
@@ -612,7 +584,6 @@ class BBoxCrop:
     )
 
     def crop(self, image, bbox, mask=None):
-        _deprecation_notice("BBoxCrop")
         x, y, bw, bh = _norm_bbox(bbox)
         x, y, bw, bh = int(x), int(y), int(bw), int(bh)
         B, H, W, C = image.shape
@@ -636,16 +607,7 @@ class BBoxCrop:
         return (cropped, cropped_mask, [x1, y1, x2 - x1, y2 - y1])
 
 
-NODE_CLASS_MAPPINGS = {
-    "BBoxFromMask": BBoxFromMask,
-    "BBoxToMask": BBoxToMask,
-    "BBoxPad": BBoxPad,
-    "BBoxCrop": BBoxCrop,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "BBoxFromMask": "BBox From Mask (MEC) (legacy)",
-    "BBoxToMask": "BBox To Mask (MEC) (legacy)",
-    "BBoxPad": "BBox Pad (MEC) (legacy)",
-    "BBoxCrop": "BBox Crop (MEC) (legacy)",
-}
+# L7.66 (owner D0.48): none of these is a node any more. They are the code of Mask Tools modes (MaskCompositeAdvanced: the
+# parity reference for Mask Combine); the old ids migrate through nodes/_legacy_replacements.json.
+NODE_CLASS_MAPPINGS: dict = {}
+NODE_DISPLAY_NAME_MAPPINGS: dict = {}

@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-28 Box tools are modes of Mask Tools (L7.66):** BBox From Mask, To Mask, Pad and Crop are now `box: from mask`, `box: to mask`, `box: pad` and `box: crop` in **Mask Tools (C2C)**. The node also gives the box around its matte (box, x, y, width, height) in every mode. Results are identical and saved workflows switch over by themselves. No legacy nodes are left in the menu.
 - **2026-12-28 Exact blur on small masks (L9.679):** Latent Mask Ops blurred masks up to about 160 px at reduced GPU precision for some clip lengths (up to 25 steps at 16 bit). It now always uses full 32-bit float.
 - **2026-12-28 One node to combine masks (L7.66):** Mask Composite Advanced is now part of **Mask Combine (C2C)**, which gained plain subtract, hard xor, blend, invert first / others and threshold, for any number of masks. Results are identical; saved workflows and API prompts switch over by themselves.
 - **2026-12-28 Mask Math and Mask Preview Overlay are now modes of Mask Tools (L7.66):** pick `math` or `preview overlay` in **Mask Tools (C2C)**; only the controls that mode uses are shown, and the results are identical. Saved workflows and API prompts with the two old nodes switch over by themselves, with their values and links. See [docs/MIGRATION.md](docs/MIGRATION.md).
@@ -180,7 +181,7 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **140** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **136** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
@@ -234,11 +235,10 @@
 | Nano Banana | 1 |
 | Control AOV | 1 |
 | Restored VFX | 3 |
-| Legacy (deprecated) | 4 |
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 140 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, Latent Stats Normalizer 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Image Suite 13, Latent Mask Ops 1, Olm VFX Color/LUT/Scopes 4, Pixaroma Pro & DragCrop 4, Face Crop & Stitch Pro 2, VFX Comp & Optics Pro 4, VFX Element Replace Pro 4, VFX 2D Prep Pro (Rust) 2, Flow-DiT Pro Guidance 1, Nano Banana 1, Control AOV 1, Restored VFX 3, Legacy (deprecated) 4) - 0 failed`
+`[C2C] CustomNodePacks: 136 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, Latent Stats Normalizer 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Image Suite 13, Latent Mask Ops 1, Olm VFX Color/LUT/Scopes 4, Pixaroma Pro & DragCrop 4, Face Crop & Stitch Pro 2, VFX Comp & Optics Pro 4, VFX Element Replace Pro 4, VFX 2D Prep Pro (Rust) 2, Flow-DiT Pro Guidance 1, Nano Banana 1, Control AOV 1, Restored VFX 3) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -383,7 +383,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[C2C] CustomNodePacks: 140 nodes loaded (...)` in the console to confirm (the number changes between versions).
+Look for `[C2C] CustomNodePacks: 136 nodes loaded (...)` in the console to confirm (the number changes between versions).
 
 ---
 
@@ -422,7 +422,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **140 nodes** (125 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **136 nodes** (121 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 
@@ -545,15 +545,6 @@ CustomNodePacks registers **140 nodes** (125 when ComfyUI-OmniScale is installed
 | Node | id | What it does |
 |---|---|---|
 | Layer Effects (C2C) | [`LayerEffectsMEC`](NODE_REFERENCE.md#layereffectsmec) | Photoshop-style layer effects in one node: drop shadow, outer glow, gradient map, gradient overlay, colour overlay, inner glow, inner shadow and stroke. |
-
-### 🐺 C2C/🧰 Core/Legacy
-
-| Node | id | What it does |
-|---|---|---|
-| BBox Crop (MEC) (legacy) | [`BBoxCrop`](NODE_REFERENCE.md#bboxcrop) | Deprecated — kept so old workflows load. |
-| BBox From Mask (MEC) (legacy) | [`BBoxFromMask`](NODE_REFERENCE.md#bboxfrommask) | Deprecated — kept so old workflows load. |
-| BBox Pad (MEC) (legacy) | [`BBoxPad`](NODE_REFERENCE.md#bboxpad) | Deprecated — kept so old workflows load. |
-| BBox To Mask (MEC) (legacy) | [`BBoxToMask`](NODE_REFERENCE.md#bboxtomask) | Deprecated — kept so old workflows load. |
 
 ### 🐺 C2C/🧰 Core/Magnific
 
@@ -885,6 +876,7 @@ These ids were folded into the nodes above (or moved to another pack). A saved w
 | `LoadVideoPathC2C` | `LoadVideoC2C` |
 | `LuminanceKeyerMEC` | `MaskToolsMEC` |
 | `MaskAreaProbeMEC` | `ImageStatsProbeMEC` |
+| `BBoxCrop`, `BBoxFromMask`, `BBoxPad`, `BBoxToMask` | `MaskToolsMEC` |
 | `MaskBatchCombineMEC` | `MaskToolsMEC` |
 | `MaskCompositeAdvanced` | `MaskCombineMEC` |
 | `MaskDrawFrame` | `ImageMaskEditorC2C` |

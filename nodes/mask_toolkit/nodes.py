@@ -12,6 +12,8 @@
 """MEC Mask toolkit nodes — torch-native, batch-correct."""
 from __future__ import annotations
 
+import json
+
 try:  # L9.525: Stop-button check (no-op without ComfyUI)
     from .._interrupt_check import check as _ic_check
 except ImportError:  # imported stand-alone
@@ -429,7 +431,8 @@ def _engine(name):
         return MaskTransformXY
     if name in _D048_MODES:                                # the former Mask Math / Mask Preview Overlay nodes' code
         from .. import legacy_compat
-        return legacy_compat.MaskMath if name == "math" else legacy_compat.MaskPreviewOverlay
+        return getattr(legacy_compat, {"math": "MaskMath", "preview": "MaskPreviewOverlay", "box": "BBoxFromMask",
+                                       "rect": "BBoxToMask", "pad": "BBoxPad", "cut": "BBoxCrop"}[name])
     return {"colour_key": MaskFromColorMEC, "gradient": MaskGradientMEC, "grain": MaskGrainMEC,
             "motion_blur": MaskMotionBlurMEC, "edge_spread": EdgeSpreadMEC}[name]
 
@@ -458,6 +461,11 @@ MASK_TOOL_MODES = (
     ("math", "math", ("operation", "value_a", "value_b")),
     ("preview overlay", "preview", ("display_mode", "overlay_color_r", "overlay_color_g", "overlay_color_b", "opacity",
                                     "edge_width", "show_bbox", "bbox_color_r", "bbox_color_g", "bbox_color_b")),
+    # L7.66: the former BBox From Mask / To Mask / Pad / Crop nodes
+    ("box: from mask", "box", ("padding", "padding_x", "padding_y", "threshold")),
+    ("box: to mask", "rect", ("image_width", "image_height")),
+    ("box: pad", "pad", ("pad_left", "pad_right", "pad_top", "pad_bottom", "image_width", "image_height")),
+    ("box: crop", "cut", ()),
 )
 # modes added after the node shipped: their controls are OPTIONAL inputs after the sockets, so a saved node keeps
 # every widget value in place (values are restored by position) and an older API prompt without them stays valid
@@ -465,7 +473,8 @@ _APPENDED_MODES = {"transform"}
 # L9.172 (A25): their controls are optional inputs placed after the L7.48 grade extras (the very end), so every widget
 # that existed before keeps its position
 _A25_MODES = {"chroma_key", "temporal_cleanup"}
-_D048_MODES = {"math", "preview"}          # L7.66: their controls come after the A25 ones
+_BOX_MODES = {"box", "rect", "pad", "cut"}
+_D048_MODES = {"math", "preview"} | _BOX_MODES          # L7.66: their controls come after the A25 ones
 _NEW_MODE_PARAMS = {
     "difference_key": {
         "tolerance": ("FLOAT", {"default": 0.08, "min": 0.0, "max": 1.0, "step": 0.005,
@@ -678,6 +687,11 @@ def _directional(mask: torch.Tensor, left: int, right: int, up: int, down: int) 
     return x.squeeze(1)
 
 
+def _norm_box(box) -> list:
+    from ..utils import normalize_bbox
+    return [int(v) for v in normalize_bbox(box)]
+
+
 class MaskToolsMEC:
     """Mask Tools: colour / luma / difference keys, matte grade, directional grow and shrink, combine, gradient, grain,
     motion blur, edge spread and channel shuffle - one mode at a time."""
@@ -719,29 +733,35 @@ class MaskToolsMEC:
                                                "the green / blue screen plate). Temporal cleanup: the clip, for "
                                                "protect_motion."}),
                 "mask": ("MASK", {"tooltip": "grade, grow / shrink, combine (first matte), grain, motion blur, "
-                                             "transform, temporal cleanup; edge spread's matte; gradient's size when "
+                                             "transform, temporal cleanup, box: from mask, box: crop; edge spread's matte; gradient's size when "
                                              "nothing else gives one."}),
                 "mask_b": ("MASK", {"tooltip": "combine: the second matte."}),
                 "plate": ("IMAGE", {"tooltip": "key: difference - the clean plate (same shot, without the subject)."}),
-                "size_as": ("IMAGE", {"tooltip": "gradient: take the size from this image."}),
+                "size_as": ("IMAGE", {"tooltip": "gradient, box: to mask, box: pad: take the size from this image."}),
                 **appended,
                 **_grow_extra_inputs(),          # L9.281: appended LAST so saved widget positions never shift
                 **_grade_extra_inputs(),         # L7.48: appended after them, same reason
                 **a25,                           # L9.172 (A25): chroma key + temporal cleanup, appended LAST
                 **d048,                          # L7.66 (D0.48): math + preview overlay, appended after them
-                "bbox": ("BBOX", {"tooltip": "preview overlay: the box to draw with show_bbox. Not connected = the "
-                                             "box around the mask."}),
+                "bbox": ("BBOX", {"tooltip": "box: to mask, box: pad, box: crop: the box to use. preview overlay: the "
+                                             "box to draw with show_bbox (not connected = the box around the mask)."}),
             },
         }
 
-    RETURN_TYPES = ("MASK", "IMAGE", "STRING")
-    RETURN_NAMES = ("mask", "image", "report")
+    # L7.66: the box outputs are appended, so saved links keep their output
+    RETURN_TYPES = ("MASK", "IMAGE", "STRING", "BBOX", "INT", "INT", "INT", "INT")
+    RETURN_NAMES = ("mask", "image", "report", "bbox", "x", "y", "width", "height")
     OUTPUT_TOOLTIPS = (
         "The matte (shuffle: the new alpha; edge spread: the matte it used).",
         "edge spread / shuffle / preview overlay: the processed picture. Other modes: the matte as a grey image, to look at.",
-        "What the node did, and anything worth knowing (clamped values, resized inputs).",
+        "What the node did, and anything worth knowing (clamped values, resized inputs). Box modes: the box as text, "
+        "[x, y, width, height].",
+        "Box modes: the box. Other modes: the box around the matte (values from 0.5 up, over all frames; an empty matte "
+        "gives the whole picture).",
+        "Left edge of the box in pixels.", "Top edge of the box in pixels.", "Width of the box in pixels.",
+        "Height of the box in pixels.",
     )
-    FUNCTION = "execute"
+    FUNCTION = "execute_all"        # L7.66: execute() keeps its 3 values for Python callers
     CATEGORY = _CATEGORY
     DESCRIPTION = (
         "Keyers and matte operations in one node: colour, luma and difference keys; grade (gain, gamma, clamp, "
@@ -750,7 +770,8 @@ class MaskToolsMEC:
         "grain; motion blur; edge spread; channel shuffle; transform (grow, blur and offset per axis, feather, "
         "threshold, invert); chroma key with despill (green / blue / custom screen); temporal cleanup of a matte "
         "over a clip (median / mean window, hysteresis, motion protection); math on a matte (quantize, clamp, "
-        "hysteresis threshold and more); preview overlay (the matte shown on the picture)."
+        "hysteresis threshold and more); preview overlay (the matte shown on the picture); box around a matte, box to "
+        "matte, pad a box, crop to a box."
     )
 
     @classmethod
@@ -762,6 +783,21 @@ class MaskToolsMEC:
         if value is None:
             raise ValueError(f"Mask Tools ({mode}): connect {what}.")
         return value
+
+    def execute_all(self, mode="key: colour", **kw):
+        """execute(), then the box: the box modes' own, else the box around the matte."""
+        self._box = None
+        mask, image, report = self.execute(mode=mode, **kw)
+        box = self._box
+        if box is None:
+            m = mask if mask.dim() == 3 else mask.unsqueeze(0)
+            hit = torch.zeros(m.shape[1:], dtype=torch.bool, device=m.device)
+            for f in m:
+                hit |= f >= 0.5
+            rows, cols = hit.any(1).nonzero(), hit.any(0).nonzero()
+            box = [0, 0, m.shape[2], m.shape[1]] if not len(rows) else [
+                int(cols[0]), int(rows[0]), int(cols[-1] - cols[0]) + 1, int(rows[-1] - rows[0]) + 1]
+        return (mask, image, report, box, *box)
 
     def execute(self, mode="key: colour", image=None, mask=None, mask_b=None, plate=None, size_as=None, bbox=None,
                 **kw):
@@ -873,6 +909,26 @@ class MaskToolsMEC:
             (img,) = _engine(key)().preview(self._need(image, "an image", mode), self._need(mask, "a mask", mode),
                                             bbox=getattr(self, "_bbox", None), **a)
             return mask, img, build_report(f"Mask Tools: preview overlay ({a['display_mode']})", img.shape[0], [])
+        if key in _BOX_MODES:                            # L7.66: the BBox nodes' code; the report is their JSON text
+            eng, box = _engine(key)(), getattr(self, "_bbox", None)
+            if key == "box":
+                src = self._need(mask, "a mask", mode)
+                self._box, *_xywh, text = eng.extract(src, **a)
+                return src, None, text
+            self._need(box, "a box to bbox", mode)
+            if key == "cut":
+                img, m, self._box = eng.crop(self._need(image, "an image", mode), box, mask)
+                return m, img, json.dumps(self._box)
+            if key == "rect":
+                (m,) = eng.convert(box, a["image_width"], a["image_height"], size_as)
+                self._box = _norm_box(box)
+                return m, None, json.dumps(self._box)
+            if size_as is not None:
+                a["image_height"], a["image_width"] = int(size_as.shape[1]), int(size_as.shape[2])
+            self._box, text = eng.pad(box, **a)
+            if mask is None:
+                (mask,) = _engine("rect")().convert(self._box, a["image_width"], a["image_height"])
+            return mask, None, text
         m = ensure_bhw_mask(self._need(mask, "a mask", mode), "Mask Tools")
         if key == "grade":
             ge = getattr(self, "_grade_extra", None) or {k: v[1].get("default") for k, v in _grade_extra_inputs().items()}
@@ -964,7 +1020,8 @@ if declare_layout is not None:
         out["preview_opacity"] = {"c2c_show_if": {"mode": ["preview overlay"], "preview_display_mode": ["overlay"]}}
         for n in ("preview_bbox_color_r", "preview_bbox_color_g", "preview_bbox_color_b"):
             out[n] = {"c2c_show_if": {"mode": ["preview overlay"], "preview_show_bbox": [True]}}
-        for n in ("gradient_width", "gradient_height"):
+        for n in ("gradient_width", "gradient_height", "rect_image_width", "rect_image_height",
+                  "pad_image_width", "pad_image_height"):
             out.setdefault(n, {})["c2c_hide_if_linked"] = ["size_as"]
         # L9.281 directional grow (grow_angle / grow_units / grow_falloff / grow_follow_face get the grow / shrink
         # rule from their prefix above, no section, like the other grow controls): following the face's tilt only
