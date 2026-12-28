@@ -208,8 +208,9 @@ function _heightPass() {
         if (left <= 1) _heightQueue.delete(node); else _heightQueue.set(node, left - 1);
         // only the graph on screen has elements, and ids repeat between graphs
         if (!isVueNodes() || !node.graph || node.graph !== app?.canvas?.graph || node.flags?.collapsed || node.__c2cFromWorkflow) continue;
+        if (node.__c2cCard && !node.__c2cCard.disposed) continue;
         if ((app?.canvas?.ds?.scale ?? 1) < 0.5 || app?.configuringGraph) continue;
-        if (node.__mecVueFitPending) { _heightQueue.set(node, left); continue; }
+        if (node.__mecVueFitPending || node.__mecVueNudgePending) { _heightQueue.set(node, left); continue; }
         const el = document.querySelector(`.lg-node[data-node-id="${node.id}"]`);
         if (!el || el.offsetParent === null || el.offsetWidth < 120) continue;
         const chrome = _vueChromeHeight(el);

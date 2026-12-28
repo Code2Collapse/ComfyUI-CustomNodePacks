@@ -77,7 +77,17 @@ export const CARDS = {
             hints: ["grow"],
         }),
     ],
-    MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" } }),  // a share of the box, not px
+    MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" }, labels: { sam_model_name: "SAM model" } }),  // a share of the box, not px
+    SAMMaskGeneratorMEC: (d) => {
+        const rows = autoRows(d, { labels: { sam_model_name: "SAM model" } });
+        const i = rows.findIndex((r) => r.widget === "sam_model_name");
+        if (i > 0) {
+            const [sam] = rows.splice(i, 1);
+            delete sam.group;
+            rows.unshift(sam);
+        }
+        return rows;
+    },
     VFXElementReplacePrepC2C: (d) => autoRows(d, {
         units: { target_size: "px", mask_expand_px: "px", control_mask_dilate_px: "px" },
         more: ["control_mask_dilate_px", "ref_fill_ratio", "control_guide_mode"],
@@ -313,7 +323,7 @@ export function buildUniversalRows(nodeData, node = null) {
     const entries = inputSpecEntries(nodeData);
     if (!entries.length) return null;
     if (hasSectionLayout(nodeData, node)) {
-        return autoRows(nodeData, {});
+        return autoRows(nodeData, { labels: { sam_model_name: "SAM model" } });
     }
     let more = [];
     let moreLabel = "More";
@@ -321,7 +331,7 @@ export function buildUniversalRows(nodeData, node = null) {
         more = entries.slice(6).map(([n]) => n);
         moreLabel = "More";
     }
-    return autoRows(nodeData, { more, moreLabel });
+    return autoRows(nodeData, { more, moreLabel, labels: { sam_model_name: "SAM model" } });
 }
 
 const getSetting = (id, dflt) => {
@@ -385,9 +395,9 @@ function keepHelpInHeader(node, state) {
     };
 }
 
-function fitNode(node) {
+function fitNode(node, opts) {
     vueSyncNodeWidgets(node);
-    vueFitNodeHeight(node);
+    vueFitNodeHeight(node, opts);
 }
 
 /** Mount the card on one node (no-op when off, unknown type, or already mounted). */
@@ -588,6 +598,7 @@ export function mountCard(node) {
         if (state && vueNodesActive()) {
             vueSyncNodeWidgets(node);
             if (!node.__c2cFromWorkflow) vueFitNodeHeight(node);
+            else if (!node.__c2cPlayer && state.managed.length >= 10) vueFitNodeHeight(node, { healBloatedOnly: true });
         }
         return state;
     } catch (err) {

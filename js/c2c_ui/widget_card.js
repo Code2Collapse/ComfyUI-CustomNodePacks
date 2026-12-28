@@ -30,7 +30,7 @@ import {
     CARD_PAD, GROUP_HEIGHT, HINT_HEIGHT, ROW_GAP, ROW_HEIGHT, SECTION_HEIGHT, WRAPPER_INSET, WRAPPER_TOP,
     cardHeight, commitEdit, commitWidgetValue, comboValues, groupCount, isControl, isFloatWidget, isHeader, isSection,
     normaliseRows, rowKind, rowTops, controlWidth, scrubSteps, shortHint, socketMap, stepDecimals, visibleRows, widgetTooltip,
-    prettyLabel,
+    prettyLabel, stripCommonLabelPrefix,
 } from "./widget_card_core.js";
 import { ensureStyles } from "./theme.js";
 import { keepKeyInField, makeScrubInput } from "./scrub_input.js";
@@ -1149,6 +1149,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         const vis = visibleRows(list, vals, groups, ctx);
         state.visible = vis;
         const shown = new Set(vis);
+        const visLabeled = [];
         for (const e of state.entries) {
             const on = shown.has(e.row);
             e.element.hidden = !on;
@@ -1159,27 +1160,32 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             if (!on || !e.name) continue;
             if (e.labelEl) {
                 const w = findWidget(node, e.name);
-                const nextLabel = (w?.label && w.label !== e.name) ? w.label : (e.row.label ?? prettyLabel(e.name));
-                if (e.labelEl.textContent !== nextLabel) e.labelEl.textContent = nextLabel;
+                const baseLabel = (w?.label && w.label !== e.name) ? w.label : (e.row.label ?? prettyLabel(e.name));
+                visLabeled.push({ widget: e.name, label: baseLabel, el: e.labelEl });
             }
             const linked = isLinked(node, e.name);
             e.element.classList.toggle("is-linked", linked);
             for (const s of e.syncs) { try { s(vals); } catch (err) { console.error(err); } }
         }
+        if (visLabeled.length) {
+            const stripped = stripCommonLabelPrefix(visLabeled);
+            for (const item of visLabeled) {
+                const nextLabel = stripped.get(item.widget) ?? item.label;
+                item.el.dataset.fullLabel = item.label;
+                if (item.el.textContent !== nextLabel) item.el.textContent = nextLabel;
+            }
+        }
         // Store relative offsets (base 0) so w.y getter adds live state.widget.y once LiteGraph lays out the node (N1)
         sockets = socketMap(list, vis, 0);
-        // D2 (Nodes 2.0): NodeSlots only renders input dots for non-widgeted or already-linked inputs.
-        // While a card hides a widget in VueNodes, detach slot.widget on visible/linked card rows so native
-        // 2-in-* sockets stay renderable and wireable; onSerialize and dispose() restore slot.widget losslessly.
+        // D2 (Nodes 2.0): only keep sockets detached for linked or explicitly exposed (c2c_slot_getset.js) inputs so
+        // unwired card rows stay compact (~406px) instead of listing every hidden control as a left socket.
         if (Array.isArray(node.inputs)) {
-            const visNames = new Set(vis.filter((r) => r?.widget).map((r) => r.widget));
-            const vue = isVue();
             for (const mw of state.managed) {
                 const slot = widgetSlot(node, mw.name);
                 if (!slot) continue;
                 if (slot.widget && !slot.__c2cOrigWidget) slot.__c2cOrigWidget = slot.widget;
                 if (!slot.__c2cOrigWidget) continue;
-                const wantSocket = (vue && visNames.has(mw.name)) || slot.link != null || Boolean(slot.__c2cExposed);
+                const wantSocket = slot.link != null || Boolean(slot.__c2cExposed);
                 if (wantSocket) {
                     if (slot.widget) { slot.widget = undefined; delete slot.pos; }
                 } else if (!slot.widget) {
@@ -1195,10 +1201,11 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             const change = first ? 0 : h - state.height;
             state.height = h;
             if (typeof fit === "function" && isVue()) {
-                // Never refit a workflow-loaded node on initial mount (prevents size drift on tab/workflow swap);
-                // only refit on interactive height changes or freshly added nodes.
+                // Never refit a workflow-loaded node on initial mount unless healing a bloated pre-card height (L9.678).
                 if (!first || (!state.restoring && !node.__c2cFromWorkflow)) {
                     try { fit(node); } catch (_e) { /* cosmetic */ }
+                } else if (first && node.__c2cFromWorkflow && !node.__c2cPlayer && state.managed.length >= 10) {
+                    try { fit(node, { healBloatedOnly: true }); } catch (_e) { /* cosmetic */ }
                 }
             } else if (!state.restoring && node.size) {
                 if (!first || !node.__c2cFromWorkflow) {
@@ -1249,10 +1256,17 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         queueMicrotask(() => {
             syncAllManagedHide();
             try { refresh(); } finally { state.restoring = false; }
-            // a save made before the card fits the classic rows: never leave the card clipped
+            // a save made before the card fits the classic rows: never leave the card clipped or bloated
             try {
-                const floor = node.computeSize()[1];
-                if (!isVue() && node.size[1] < floor) node.setSize([node.size[0], floor]);
+                if (isVue() && typeof fit === "function" && !node.__c2cPlayer && state.managed.length >= 10) {
+                    fit(node, { healBloatedOnly: true });
+                } else {
+                    const floor = node.computeSize()[1];
+                    if (!isVue() && node.size[1] < floor) node.setSize([node.size[0], floor]);
+                    else if (!isVue() && !node.__c2cPlayer && state.managed.length >= 10 && node.size[1] > floor + 400) {
+                        node.setSize([node.size[0], floor]);
+                    }
+                }
             } catch (_e) { /* cosmetic */ }
         });
     }));

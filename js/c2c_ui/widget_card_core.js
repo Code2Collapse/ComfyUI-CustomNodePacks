@@ -396,6 +396,34 @@ export function prettyLabel(name) {
     return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
 
+/**
+ * Strip redundant shared leading words from visible row labels (e.g. "Preview display mode", "Preview opacity" ->
+ * "Display mode", "Opacity") so narrow card label columns don't truncate to "Preview o..." x3.
+ */
+export function stripCommonLabelPrefix(items) {
+    const out = new Map();
+    if (!Array.isArray(items)) return out;
+    for (const it of items) out.set(it.widget, String(it.label ?? ""));
+    if (items.length < 2) return out;
+    const skipFirst = items.length >= 3 && /^(mode|operation|backend|task|action)$/i.test(String(items[0].widget || ""));
+    const group = skipFirst ? items.slice(1) : items;
+    const split = group.map((it) => String(it.label || "").trim().split(/\s+/).filter(Boolean));
+    const minLen = Math.min(...split.map((w) => w.length));
+    let k = 0;
+    while (k + 1 < minLen) {
+        const w0 = split[0][k].toLowerCase();
+        if (split.every((w) => w[k].toLowerCase() === w0)) k += 1;
+        else break;
+    }
+    if (k > 0) {
+        for (let i = 0; i < group.length; i++) {
+            const rem = split[i].slice(k).join(" ");
+            if (rem) out.set(group[i].widget, rem[0].toUpperCase() + rem.slice(1));
+        }
+    }
+    return out;
+}
+
 /** First sentence of a tooltip, clipped, for the one-line inline hint under a row. */
 export function shortHint(text, max = 64) {
     const t = String(text || "").replace(/\s+/g, " ").trim();

@@ -138,28 +138,40 @@ function _isPromotedSubgraphWidget(node, w) {
 
 export function vueSyncNodeWidgets(node) {
     if (!node?.widgets || !_vueNodesActive()) return;
-    for (const w of node.widgets) {
-        if (!w) continue;
-        w.options = w.options || {};
-        if (_isPromotedSubgraphWidget(node, w)) {
-            w.options.hidden = false;
-            continue;
+    const mirrorHidden = () => {
+        for (const w of node.widgets || []) {
+            if (!w) continue;
+            w.options = w.options || {};
+            if (_isPromotedSubgraphWidget(node, w)) {
+                w.options.hidden = false;
+                continue;
+            }
+            // any "…hidden" type: the MaskOps spec folding uses "c2c-hidden"
+            w.options.hidden = String(w.type).includes("hidden") || w.hidden === true;
         }
-        // any "…hidden" type: the MaskOps spec folding uses "c2c-hidden"
-        w.options.hidden = String(w.type).includes("hidden") || w.hidden === true;
-    }
-    // Only nudge once the Vue component for this node exists on the CURRENTLY displayed graph.
-    if (!_vueNodeEl(node)) return;
+    };
+    mirrorHidden();
+    // Wait up to 60 frames if the Vue component for this node hasn't mounted yet (first-add L9.678).
     if (node.__mecVueNudgePending) return;
     node.__mecVueNudgePending = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    let wait = 60, settle = 2;
+    const tick = () => {
+        if (!node.graph) { node.__mecVueNudgePending = false; return; }
+        if (!_vueNodeEl(node)) {
+            if (--wait > 0) { requestAnimationFrame(tick); return; }
+            node.__mecVueNudgePending = false;
+            return;
+        }
+        if (--settle > 0) { requestAnimationFrame(tick); return; }
         node.__mecVueNudgePending = false;
+        mirrorHidden();
         try {
             const d = node.addWidget("number", "__mec_vue_sync__", 0, () => {}, { serialize: false });
             const i = node.widgets.indexOf(d);
             if (i >= 0) node.widgets.splice(i, 1);
         } catch (_) { /* node may be mid-removal */ }
-    }));
+    };
+    requestAnimationFrame(tick);
 }
 
 function _vueChromeHeight(el) {
@@ -181,13 +193,27 @@ function _vueChromeHeight(el) {
 // temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, subtracting the
 // REAL rendered Vue header + border/padding (not hardcoded NODE_TITLE_HEIGHT=30, which caused +12-16px growth on
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
-export function vueFitNodeHeight(node) {
-    if (!node || !_vueNodesActive() || node.__mecVueFitPending) return;
+export function vueFitNodeHeight(node, opts = {}) {
+    if (!node || !_vueNodesActive()) return;
+    const healOnly = Boolean(opts?.healBloatedOnly);
+    if (node.__mecVueFitPending) {
+        node.__mecVueFitQueued = true;
+        if (!healOnly) node.__mecVueFitQueuedFull = true;
+        return;
+    }
     if (window.app?.configuringGraph) return;
     if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) return;
     node.__mecVueFitPending = true;
     let wait = 60, settle = 2;
-    const done = () => { node.__mecVueFitPending = false; };
+    const done = () => {
+        node.__mecVueFitPending = false;
+        if (node.__mecVueFitQueued) {
+            const full = !!node.__mecVueFitQueuedFull;
+            node.__mecVueFitQueued = false;
+            node.__mecVueFitQueuedFull = false;
+            vueFitNodeHeight(node, { healBloatedOnly: !full });
+        }
+    };
     const step = () => {
         if (window.app?.configuringGraph || (window.app?.canvas?.ds?.scale ?? 1) < 0.5) { done(); return; }
         const el = _vueNodeEl(node);
@@ -211,6 +237,13 @@ export function vueFitNodeHeight(node) {
         done();
         try {
             if (!node.graph) return;
+            if (healOnly) {
+                if (targetH > 0 && before > targetH + 200) {
+                    node.setSize([width, targetH]);
+                    node.setDirtyCanvas?.(true, true);
+                }
+                return;
+            }
             const nextH = targetH > 0 ? targetH : before;
             if (Math.abs(nextH - before) >= 4) {
                 node.setSize([width, nextH]);

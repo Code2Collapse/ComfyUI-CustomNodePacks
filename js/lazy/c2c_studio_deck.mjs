@@ -861,12 +861,13 @@ const DECK_SPECS = {
         },
     },
     MaskCombineMEC: {
-        id: "mask_combine", title: "Boolean Mask Ops", minW: 310, height: 102,
+        id: "mask_combine", title: "Boolean Mask Ops", minW: 320, height: 126,
         segs: [
-            { widget: "operation", items: [["union (max)", "∪ Union"], ["add (clamped)", "+ Add"], ["subtract (first minus rest)", "− Sub"], ["intersect (min)", "∩ Int"]] },
-            { widget: "operation", items: [["multiply", "× Mul"], ["screen", "◐ Scr"], ["difference", "Δ Diff"], ["average", "∅ Avg"]] },
+            { widget: "operation", items: [["union (max)", "∪ Union"], ["add (clamped)", "+ Add"], ["subtract (first minus rest)", "− Sub"], ["subtract (plain a - b)", "− Plain"]] },
+            { widget: "operation", items: [["intersect (min)", "∩ Int"], ["multiply", "× Mul"], ["screen", "◐ Scr"], ["xor (hard)", "⊕ XOR"]] },
+            { widget: "operation", items: [["difference", "Δ Diff"], ["average", "∅ Avg"], ["blend", "◧ Blend"]] },
         ],
-        toggles: [["invert_result", "Invert Result"]],
+        toggles: [["invert_result", "Invert"], ["invert_first", "Inv A"], ["invert_others", "Inv Rest"]],
     },
     LatentMaskOpsC2C: {
         id: "latent_mask", title: "Model Stride & Bead Protection", minW: 320, height: 112,
@@ -1047,33 +1048,6 @@ const DECK_SPECS = {
             ["Smooth 16px", { feather_px: 16.0, blend_strength: 1.0 }],
             ["Wide 32px", { feather_px: 32.0, blend_strength: 1.0 }],
         ],
-    },
-    MaskCompositeAdvanced: {
-        id: "mask_comp_adv", title: "Advanced Mask Composite", minW: 310, height: 102,
-        segs: [
-            { widget: "operation", items: [["union", "Union"], ["intersect", "Int"], ["subtract", "Sub"], ["xor", "XOR"]] },
-            { widget: "operation", items: [["blend", "Blend"], ["min", "Min"], ["max", "Max"], ["difference", "Diff"]] },
-        ],
-        toggles: [["invert_a", "Inv A"], ["invert_b", "Inv B"]],
-    },
-    MaskMath: {
-        id: "mask_math", title: "Mask Math Operator", minW: 310, height: 86,
-        segs: [
-            { widget: "operation", items: [["add_scalar", "+ Add"], ["multiply_scalar", "× Mul"], ["power", "Pow"], ["invert", "Invert"]] },
-            { widget: "operation", items: [["clamp", "Clamp"], ["remap_range", "Remap"], ["quantize", "Quant"], ["threshold_hysteresis", "Hyst"]] },
-        ],
-    },
-    MaskPreviewOverlay: {
-        id: "mask_prev_ov", title: "Overlay Inspection Mode", minW: 310, height: 90,
-        segs: [
-            { widget: "display_mode", items: [["overlay", "Overlay"], ["mask_only", "Mask"], ["side_by_side", "A|B"], ["checkerboard", "Alpha"], ["edge_highlight", "Edge"]] },
-        ],
-        presets: [
-            ["Violet", { overlay_color_r: 0.62, overlay_color_g: 0.36, overlay_color_b: 1.0, opacity: 0.45 }],
-            ["Crimson", { overlay_color_r: 1.0, overlay_color_g: 0.16, overlay_color_b: 0.33, opacity: 0.45 }],
-            ["Emerald", { overlay_color_r: 0.2, overlay_color_g: 0.9, overlay_color_b: 0.5, opacity: 0.4 }],
-        ],
-        toggles: [["show_bbox", "BBox"]],
     },
     MaskFailureExplainerMEC: {
         id: "mask_fail_exp", title: "Auto-Fix Preview Mode", minW: 310, height: 84,
