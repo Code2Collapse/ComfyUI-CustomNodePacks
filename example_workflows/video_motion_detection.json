@@ -2163,14 +2163,14 @@
     },
     {
       "id": 3,
-      "type": "MaskPreviewOverlay",
+      "type": "MaskToolsMEC",
       "pos": [
         998,
         110
       ],
       "size": [
-        354.734375,
-        379
+        355,
+        480
       ],
       "flags": {},
       "order": 2,
@@ -2178,244 +2178,907 @@
       "showAdvanced": null,
       "inputs": [
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "image",
-          "locked": null,
           "name": "image",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
           "type": "IMAGE",
-          "pos": null,
-          "link": 4
+          "link": 4,
+          "shape": 7
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "mask",
-          "locked": null,
           "name": "mask",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
           "type": "MASK",
-          "pos": null,
-          "link": 2
+          "link": 2,
+          "shape": 7
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "bbox",
-          "locked": null,
+          "name": "mask_b",
+          "type": "MASK",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "plate",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "size_as",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "face_pose",
+          "type": "POSE_KEYPOINT",
+          "link": null,
+          "shape": 7
+        },
+        {
           "name": "bbox",
-          "nameLocked": null,
-          "removable": null,
-          "shape": 7,
           "type": "BBOX",
-          "pos": null,
-          "link": null
+          "link": null,
+          "shape": 7
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "display_mode",
-          "locked": null,
-          "name": "display_mode",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "mode",
           "type": "COMBO",
           "widget": {
-            "name": "display_mode"
+            "name": "mode"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "overlay_color_r",
-          "locked": null,
-          "name": "overlay_color_r",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "colour_key_color",
+          "type": "STRING",
+          "widget": {
+            "name": "colour_key_color"
+          },
+          "link": null
+        },
+        {
+          "name": "colour_key_colorspace",
+          "type": "COMBO",
+          "widget": {
+            "name": "colour_key_colorspace"
+          },
+          "link": null
+        },
+        {
+          "name": "colour_key_tolerance",
           "type": "FLOAT",
           "widget": {
-            "name": "overlay_color_r"
+            "name": "colour_key_tolerance"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "overlay_color_g",
-          "locked": null,
-          "name": "overlay_color_g",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "colour_key_soft_falloff",
           "type": "FLOAT",
           "widget": {
-            "name": "overlay_color_g"
+            "name": "colour_key_soft_falloff"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "overlay_color_b",
-          "locked": null,
-          "name": "overlay_color_b",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
-          "type": "FLOAT",
-          "widget": {
-            "name": "overlay_color_b"
-          },
-          "link": null
-        },
-        {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "opacity",
-          "locked": null,
-          "name": "opacity",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
-          "type": "FLOAT",
-          "widget": {
-            "name": "opacity"
-          },
-          "link": null
-        },
-        {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "edge_width",
-          "locked": null,
-          "name": "edge_width",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
-          "type": "INT",
-          "widget": {
-            "name": "edge_width"
-          },
-          "link": null
-        },
-        {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "show_bbox",
-          "locked": null,
-          "name": "show_bbox",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "colour_key_invert",
           "type": "BOOLEAN",
           "widget": {
-            "name": "show_bbox"
+            "name": "colour_key_invert"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "bbox_color_r",
-          "locked": null,
-          "name": "bbox_color_r",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
-          "type": "FLOAT",
+          "name": "luma_key_mode",
+          "type": "COMBO",
           "widget": {
-            "name": "bbox_color_r"
+            "name": "luma_key_mode"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "bbox_color_g",
-          "locked": null,
-          "name": "bbox_color_g",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "luma_key_low",
           "type": "FLOAT",
           "widget": {
-            "name": "bbox_color_g"
+            "name": "luma_key_low"
           },
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "bbox_color_b",
-          "locked": null,
-          "name": "bbox_color_b",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "luma_key_high",
           "type": "FLOAT",
           "widget": {
-            "name": "bbox_color_b"
+            "name": "luma_key_high"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_gamma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "luma_key_gamma"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_falloff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "luma_key_falloff"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "luma_key_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_channel",
+          "type": "COMBO",
+          "widget": {
+            "name": "luma_key_channel"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_low_soft",
+          "type": "FLOAT",
+          "widget": {
+            "name": "luma_key_low_soft"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_high_soft",
+          "type": "FLOAT",
+          "widget": {
+            "name": "luma_key_high_soft"
+          },
+          "link": null
+        },
+        {
+          "name": "luma_key_invert_key",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "luma_key_invert_key"
+          },
+          "link": null
+        },
+        {
+          "name": "difference_key_tolerance",
+          "type": "FLOAT",
+          "widget": {
+            "name": "difference_key_tolerance"
+          },
+          "link": null
+        },
+        {
+          "name": "difference_key_softness",
+          "type": "FLOAT",
+          "widget": {
+            "name": "difference_key_softness"
+          },
+          "link": null
+        },
+        {
+          "name": "difference_key_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "difference_key_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_gain",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_gain"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_gamma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_gamma"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_clamp",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "grade_clamp"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "grade_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_left",
+          "type": "INT",
+          "widget": {
+            "name": "grow_left"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_right",
+          "type": "INT",
+          "widget": {
+            "name": "grow_right"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_up",
+          "type": "INT",
+          "widget": {
+            "name": "grow_up"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_down",
+          "type": "INT",
+          "widget": {
+            "name": "grow_down"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_feather",
+          "type": "INT",
+          "widget": {
+            "name": "grow_feather"
+          },
+          "link": null
+        },
+        {
+          "name": "combine_op",
+          "type": "COMBO",
+          "widget": {
+            "name": "combine_op"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_width",
+          "type": "INT",
+          "widget": {
+            "name": "gradient_width"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_height",
+          "type": "INT",
+          "widget": {
+            "name": "gradient_height"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_type",
+          "type": "COMBO",
+          "widget": {
+            "name": "gradient_type"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_angle",
+          "type": "FLOAT",
+          "widget": {
+            "name": "gradient_angle"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_center_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "gradient_center_x"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_center_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "gradient_center_y"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_start",
+          "type": "FLOAT",
+          "widget": {
+            "name": "gradient_start"
+          },
+          "link": null
+        },
+        {
+          "name": "gradient_end",
+          "type": "FLOAT",
+          "widget": {
+            "name": "gradient_end"
+          },
+          "link": null
+        },
+        {
+          "name": "grain_amount",
+          "type": "INT",
+          "widget": {
+            "name": "grain_amount"
+          },
+          "link": null
+        },
+        {
+          "name": "grain_seed",
+          "type": "INT",
+          "widget": {
+            "name": "grain_seed"
+          },
+          "link": null
+        },
+        {
+          "name": "grain_size",
+          "type": "INT",
+          "widget": {
+            "name": "grain_size"
+          },
+          "link": null
+        },
+        {
+          "name": "grain_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "grain_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "motion_blur_angle",
+          "type": "FLOAT",
+          "widget": {
+            "name": "motion_blur_angle"
+          },
+          "link": null
+        },
+        {
+          "name": "motion_blur_distance",
+          "type": "INT",
+          "widget": {
+            "name": "motion_blur_distance"
+          },
+          "link": null
+        },
+        {
+          "name": "motion_blur_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "motion_blur_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "edge_spread",
+          "type": "INT",
+          "widget": {
+            "name": "edge_spread"
+          },
+          "link": null
+        },
+        {
+          "name": "edge_spread_invert_mask",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "edge_spread_invert_mask"
+          },
+          "link": null
+        },
+        {
+          "name": "shuffle_out_R",
+          "type": "COMBO",
+          "widget": {
+            "name": "shuffle_out_R"
+          },
+          "link": null
+        },
+        {
+          "name": "shuffle_out_G",
+          "type": "COMBO",
+          "widget": {
+            "name": "shuffle_out_G"
+          },
+          "link": null
+        },
+        {
+          "name": "shuffle_out_B",
+          "type": "COMBO",
+          "widget": {
+            "name": "shuffle_out_B"
+          },
+          "link": null
+        },
+        {
+          "name": "shuffle_out_A",
+          "type": "COMBO",
+          "widget": {
+            "name": "shuffle_out_A"
+          },
+          "link": null
+        },
+        {
+          "name": "shuffle_premultiply_output",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "shuffle_premultiply_output"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_expand_x",
+          "type": "INT",
+          "widget": {
+            "name": "transform_expand_x"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_expand_y",
+          "type": "INT",
+          "widget": {
+            "name": "transform_expand_y"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_blur_x",
+          "type": "FLOAT",
+          "widget": {
+            "name": "transform_blur_x"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_blur_y",
+          "type": "FLOAT",
+          "widget": {
+            "name": "transform_blur_y"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_offset_x",
+          "type": "INT",
+          "widget": {
+            "name": "transform_offset_x"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_offset_y",
+          "type": "INT",
+          "widget": {
+            "name": "transform_offset_y"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_feather",
+          "type": "FLOAT",
+          "widget": {
+            "name": "transform_feather"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_threshold",
+          "type": "FLOAT",
+          "widget": {
+            "name": "transform_threshold"
+          },
+          "link": null
+        },
+        {
+          "name": "transform_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "transform_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_angle",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grow_angle"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_units",
+          "type": "COMBO",
+          "widget": {
+            "name": "grow_units"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_falloff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grow_falloff"
+          },
+          "link": null
+        },
+        {
+          "name": "grow_follow_face",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "grow_follow_face"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_blackpoint",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_blackpoint"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_whitepoint",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_whitepoint"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_lift",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_lift"
+          },
+          "link": null
+        },
+        {
+          "name": "grade_offset",
+          "type": "FLOAT",
+          "widget": {
+            "name": "grade_offset"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_screen",
+          "type": "COMBO",
+          "widget": {
+            "name": "chroma_key_screen"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_color",
+          "type": "STRING",
+          "widget": {
+            "name": "chroma_key_color"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_balance",
+          "type": "FLOAT",
+          "widget": {
+            "name": "chroma_key_balance"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_gain",
+          "type": "FLOAT",
+          "widget": {
+            "name": "chroma_key_gain"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_clip_black",
+          "type": "FLOAT",
+          "widget": {
+            "name": "chroma_key_clip_black"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_clip_white",
+          "type": "FLOAT",
+          "widget": {
+            "name": "chroma_key_clip_white"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_despill",
+          "type": "COMBO",
+          "widget": {
+            "name": "chroma_key_despill"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_despill_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "chroma_key_despill_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_key_invert",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "chroma_key_invert"
+          },
+          "link": null
+        },
+        {
+          "name": "temporal_cleanup_window",
+          "type": "INT",
+          "widget": {
+            "name": "temporal_cleanup_window"
+          },
+          "link": null
+        },
+        {
+          "name": "temporal_cleanup_method",
+          "type": "COMBO",
+          "widget": {
+            "name": "temporal_cleanup_method"
+          },
+          "link": null
+        },
+        {
+          "name": "temporal_cleanup_hysteresis",
+          "type": "FLOAT",
+          "widget": {
+            "name": "temporal_cleanup_hysteresis"
+          },
+          "link": null
+        },
+        {
+          "name": "temporal_cleanup_protect_motion",
+          "type": "FLOAT",
+          "widget": {
+            "name": "temporal_cleanup_protect_motion"
+          },
+          "link": null
+        },
+        {
+          "name": "math_operation",
+          "type": "COMBO",
+          "widget": {
+            "name": "math_operation"
+          },
+          "link": null
+        },
+        {
+          "name": "math_value_a",
+          "type": "FLOAT",
+          "widget": {
+            "name": "math_value_a"
+          },
+          "link": null
+        },
+        {
+          "name": "math_value_b",
+          "type": "FLOAT",
+          "widget": {
+            "name": "math_value_b"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_display_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "preview_display_mode"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_overlay_color_r",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_overlay_color_r"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_overlay_color_g",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_overlay_color_g"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_overlay_color_b",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_overlay_color_b"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_opacity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_opacity"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_edge_width",
+          "type": "INT",
+          "widget": {
+            "name": "preview_edge_width"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_show_bbox",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "preview_show_bbox"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_bbox_color_r",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_bbox_color_r"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_bbox_color_g",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_bbox_color_g"
+          },
+          "link": null
+        },
+        {
+          "name": "preview_bbox_color_b",
+          "type": "FLOAT",
+          "widget": {
+            "name": "preview_bbox_color_b"
           },
           "link": null
         }
       ],
       "outputs": [
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "preview",
-          "locked": null,
-          "name": "preview",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "name": "mask",
+          "type": "MASK",
+          "links": []
+        },
+        {
+          "name": "image",
           "type": "IMAGE",
-          "pos": null,
-          "slot_index": null,
-          "links": null
+          "links": []
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
         }
       ],
       "title": "Preview Motion Mask",
       "properties": {
-        "Node name for S&R": "MaskPreviewOverlay"
+        "Node name for S&R": "MaskToolsMEC"
       },
       "widgets_values": [
+        "preview overlay",
+        "#FFFFFF",
+        "rgb",
+        50,
+        10,
+        false,
+        "auto",
+        0,
+        1,
+        1,
+        1,
+        false,
+        "luma",
+        0,
+        0,
+        false,
+        0.08,
+        0.05,
+        false,
+        1,
+        1,
+        true,
+        false,
+        0,
+        0,
+        0,
+        0,
+        0,
+        "union",
+        512,
+        512,
+        "linear",
+        0,
+        0.5,
+        0.5,
+        0,
+        1,
+        6,
+        0,
+        "randomize",
+        4,
+        false,
+        0,
+        20,
+        false,
+        4,
+        false,
+        "R",
+        "G",
+        "B",
+        "A",
+        false,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.5,
+        false,
+        0,
+        "px",
+        0,
+        true,
+        0,
+        1,
+        0,
+        0,
+        "green",
+        "#00B140",
+        0.5,
+        1,
+        0,
+        1,
+        "average",
+        1,
+        false,
+        2,
+        "median",
+        0,
+        0,
+        "invert",
+        0,
+        1,
         "overlay",
         1,
         0.3,
@@ -2428,16 +3091,101 @@
         0
       ],
       "widgets_values_named": {
-        "display_mode": "overlay",
-        "overlay_color_r": 1,
-        "overlay_color_g": 0.3,
-        "overlay_color_b": 0,
-        "opacity": 0.4,
-        "edge_width": 2,
-        "show_bbox": false,
-        "bbox_color_r": 0,
-        "bbox_color_g": 1,
-        "bbox_color_b": 0
+        "mode": "preview overlay",
+        "colour_key_color": "#FFFFFF",
+        "colour_key_colorspace": "rgb",
+        "colour_key_tolerance": 50,
+        "colour_key_soft_falloff": 10,
+        "colour_key_invert": false,
+        "luma_key_mode": "auto",
+        "luma_key_low": 0,
+        "luma_key_high": 1,
+        "luma_key_gamma": 1,
+        "luma_key_falloff": 1,
+        "luma_key_invert": false,
+        "luma_key_channel": "luma",
+        "luma_key_low_soft": 0,
+        "luma_key_high_soft": 0,
+        "luma_key_invert_key": false,
+        "difference_key_tolerance": 0.08,
+        "difference_key_softness": 0.05,
+        "difference_key_invert": false,
+        "grade_gain": 1,
+        "grade_gamma": 1,
+        "grade_clamp": true,
+        "grade_invert": false,
+        "grow_left": 0,
+        "grow_right": 0,
+        "grow_up": 0,
+        "grow_down": 0,
+        "grow_feather": 0,
+        "combine_op": "union",
+        "gradient_width": 512,
+        "gradient_height": 512,
+        "gradient_type": "linear",
+        "gradient_angle": 0,
+        "gradient_center_x": 0.5,
+        "gradient_center_y": 0.5,
+        "gradient_start": 0,
+        "gradient_end": 1,
+        "grain_amount": 6,
+        "grain_seed": 0,
+        "control_after_generate": "randomize",
+        "grain_size": 4,
+        "grain_invert": false,
+        "motion_blur_angle": 0,
+        "motion_blur_distance": 20,
+        "motion_blur_invert": false,
+        "edge_spread": 4,
+        "edge_spread_invert_mask": false,
+        "shuffle_out_R": "R",
+        "shuffle_out_G": "G",
+        "shuffle_out_B": "B",
+        "shuffle_out_A": "A",
+        "shuffle_premultiply_output": false,
+        "transform_expand_x": 0,
+        "transform_expand_y": 0,
+        "transform_blur_x": 0,
+        "transform_blur_y": 0,
+        "transform_offset_x": 0,
+        "transform_offset_y": 0,
+        "transform_feather": 0,
+        "transform_threshold": 0.5,
+        "transform_invert": false,
+        "grow_angle": 0,
+        "grow_units": "px",
+        "grow_falloff": 0,
+        "grow_follow_face": true,
+        "grade_blackpoint": 0,
+        "grade_whitepoint": 1,
+        "grade_lift": 0,
+        "grade_offset": 0,
+        "chroma_key_screen": "green",
+        "chroma_key_color": "#00B140",
+        "chroma_key_balance": 0.5,
+        "chroma_key_gain": 1,
+        "chroma_key_clip_black": 0,
+        "chroma_key_clip_white": 1,
+        "chroma_key_despill": "average",
+        "chroma_key_despill_strength": 1,
+        "chroma_key_invert": false,
+        "temporal_cleanup_window": 2,
+        "temporal_cleanup_method": "median",
+        "temporal_cleanup_hysteresis": 0,
+        "temporal_cleanup_protect_motion": 0,
+        "math_operation": "invert",
+        "math_value_a": 0,
+        "math_value_b": 1,
+        "preview_display_mode": "overlay",
+        "preview_overlay_color_r": 1,
+        "preview_overlay_color_g": 0.3,
+        "preview_overlay_color_b": 0,
+        "preview_opacity": 0.4,
+        "preview_edge_width": 2,
+        "preview_show_bbox": false,
+        "preview_bbox_color_r": 0,
+        "preview_bbox_color_g": 1,
+        "preview_bbox_color_b": 0
       },
       "color": "#12132f",
       "bgcolor": "#0c0d23"
@@ -2447,7 +3195,7 @@
       "type": "BBoxFromMask",
       "pos": [
         998,
-        569
+        650
       ],
       "size": [
         317.203125,
@@ -2664,7 +3412,7 @@
       "type": "PreviewImage",
       "pos": [
         998,
-        920
+        981
       ],
       "size": [
         225,

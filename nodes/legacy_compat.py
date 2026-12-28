@@ -26,15 +26,10 @@ _LEGACY_CATEGORY = "\U0001f43a C2C/\U0001f9f0 Core/Legacy"
 # really gone); the node keeps running exactly as before. Parity numbers: docs/migration/<id>.md.
 _log = logging.getLogger("C2C.legacy")
 _NOTICE = {
-    "MaskPreviewOverlay": "no node gives the same preview picture; for a matte check use Mask Tools (C2C) (its "
-                          "image output is the matte as grey) or MaskOpsMEC's preview output.",
     "MaskCompositeAdvanced": "Mask Tools (C2C) mode 'combine' gives the same result for union, intersect, subtract "
                              "(also min = intersect, max = union, difference = xor), core Combine Masks for xor; "
                              "invert_a / invert_b = Invert Mask, threshold = Threshold Mask (> instead of >=); "
                              "'blend' has no replacement.",
-    "MaskMath": "Mask Tools (C2C) mode 'grade' gives the same result for invert, multiply_scalar (gain), add_scalar "
-                "(offset), power / gamma (gamma), remap_range (black / white point) and contrast (gain + offset); "
-                "clamp, quantize, threshold_hysteresis and abs_diff_from_value have no replacement.",
     "BBoxFromMask": "no current node returns this BBOX; keep this node.",
     "BBoxToMask": "core Create Solid Mask (0, width, height) + Combine Masks ('add', a Solid Mask 1.0 of the box size "
                   "at x, y) gives the same mask.",
@@ -54,7 +49,7 @@ def _deprecation_notice(node_id: str) -> None:
                  _NOTICE.get(node_id, "see the node description."), node_id)
 
 
-class MaskPreviewOverlay:
+class MaskPreviewOverlay:                     # L7.66: no node of its own any more - the code of Mask Tools mode preview overlay
     """Generate a preview image with the mask overlaid on the source image.
     Supports custom overlay colour, edge highlight, bbox drawing, and
     side-by-side comparison."""
@@ -109,8 +104,6 @@ class MaskPreviewOverlay:
     def preview(self, image, mask, display_mode, overlay_color_r, overlay_color_g,
                 overlay_color_b, opacity, edge_width, show_bbox,
                 bbox_color_r, bbox_color_g, bbox_color_b, bbox=None):
-        _deprecation_notice("MaskPreviewOverlay")
-
         image = image[..., :3]          # audit 2026-11-27: an RGBA image crashed 4 of the 5 modes; the preview is RGB
         B, H, W, C = image.shape
         m = mask.clone().to(image.device)
@@ -326,7 +319,7 @@ class MaskCompositeAdvanced:
         return (out.clamp(0, 1),)
 
 
-class MaskMath:
+class MaskMath:                     # L7.66: no node of its own any more - the code of Mask Tools mode math
     """Perform mathematical operations on masks for fine-grained control."""
 
     DEPRECATED = True
@@ -358,7 +351,6 @@ class MaskMath:
     DESCRIPTION = "Deprecated — kept so old workflows load. No unified successor."
 
     def compute(self, mask, operation, value_a, value_b):
-        _deprecation_notice("MaskMath")
         m = mask.clone()
 
         if operation == "add_scalar":
@@ -650,9 +642,7 @@ class BBoxCrop:
 
 
 NODE_CLASS_MAPPINGS = {
-    "MaskPreviewOverlay": MaskPreviewOverlay,
     "MaskCompositeAdvanced": MaskCompositeAdvanced,
-    "MaskMath": MaskMath,
     "BBoxFromMask": BBoxFromMask,
     "BBoxToMask": BBoxToMask,
     "BBoxPad": BBoxPad,
@@ -660,9 +650,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MaskPreviewOverlay": "Mask Preview Overlay (MEC) (legacy)",
     "MaskCompositeAdvanced": "Mask Composite Advanced (MEC) (legacy)",
-    "MaskMath": "Mask Math (MEC) (legacy)",
     "BBoxFromMask": "BBox From Mask (MEC) (legacy)",
     "BBoxToMask": "BBox To Mask (MEC) (legacy)",
     "BBoxPad": "BBox Pad (MEC) (legacy)",

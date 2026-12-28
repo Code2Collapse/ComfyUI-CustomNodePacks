@@ -6318,5 +6318,126 @@
    "preset"
   ],
   "note": "L9.547 S4 Mask + Matting Studio, removed by owner order 2026-12-15 (D-L9.547b): MaskOpsMEC with the same widget values; the preset choice is dropped (its quality / clean-up values are not re-applied)"
+ },
+ {
+  "old_node_id": "MaskMath",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [
+   "operation",
+   "value_a",
+   "value_b"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "mask",
+    "old_id": "mask"
+   },
+   {
+    "new_id": "math_operation",
+    "old_id": "operation"
+   },
+   {
+    "new_id": "math_value_a",
+    "old_id": "value_a"
+   },
+   {
+    "new_id": "math_value_b",
+    "old_id": "value_b"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "math"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 0
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'math' runs the same code, results are bit-identical."
+ },
+ {
+  "old_node_id": "MaskPreviewOverlay",
+  "new_node_id": "MaskToolsMEC",
+  "old_widget_ids": [
+   "display_mode",
+   "overlay_color_r",
+   "overlay_color_g",
+   "overlay_color_b",
+   "opacity",
+   "edge_width",
+   "show_bbox",
+   "bbox_color_r",
+   "bbox_color_g",
+   "bbox_color_b"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "image",
+    "old_id": "image"
+   },
+   {
+    "new_id": "mask",
+    "old_id": "mask"
+   },
+   {
+    "new_id": "bbox",
+    "old_id": "bbox"
+   },
+   {
+    "new_id": "preview_display_mode",
+    "old_id": "display_mode"
+   },
+   {
+    "new_id": "preview_overlay_color_r",
+    "old_id": "overlay_color_r"
+   },
+   {
+    "new_id": "preview_overlay_color_g",
+    "old_id": "overlay_color_g"
+   },
+   {
+    "new_id": "preview_overlay_color_b",
+    "old_id": "overlay_color_b"
+   },
+   {
+    "new_id": "preview_opacity",
+    "old_id": "opacity"
+   },
+   {
+    "new_id": "preview_edge_width",
+    "old_id": "edge_width"
+   },
+   {
+    "new_id": "preview_show_bbox",
+    "old_id": "show_bbox"
+   },
+   {
+    "new_id": "preview_bbox_color_r",
+    "old_id": "bbox_color_r"
+   },
+   {
+    "new_id": "preview_bbox_color_g",
+    "old_id": "bbox_color_g"
+   },
+   {
+    "new_id": "preview_bbox_color_b",
+    "old_id": "bbox_color_b"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "preview overlay"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 1
+   }
+  ],
+  "dropped": [],
+  "note": "L7.66 (owner D0.48): Mask Tools mode 'preview overlay' runs the same code, results are bit-identical."
  }
 ]

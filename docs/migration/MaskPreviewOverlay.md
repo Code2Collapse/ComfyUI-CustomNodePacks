@@ -1,19 +1,13 @@
-# MaskPreviewOverlay (legacy): no equivalent node
+# MaskPreviewOverlay: now Mask Tools (C2C), mode `preview overlay`
 
-**Status:** still registered and marked DEPRECATED. It is an output node with one IMAGE output, `preview`. It is not
-migrated, because no current node draws the same picture. Its five display modes are overlay, mask_only,
-side_by_side, checkerboard and edge_highlight, with edge contours and a bbox. It logs one warning per run that points
-to the nearest tools:
-- Mask Tools (C2C): its `image` output is the matte as a grey image.
-- MaskOpsMEC: its preview output.
+**Status:** removed as a separate node on 2026-12-28 (L7.66, owner decision D0.48). Saved workflows, subgraphs and API
+prompts that name `MaskPreviewOverlay` are changed to Mask Tools when they load; values and links are kept.
 
-| Old input | Nearest current tool |
+| Old input | Mask Tools input |
 |---|---|
-| image, mask, display_mode = mask_only | Mask Tools (any mode), `image` output = the matte as grey. Not the same node graph |
-| the other display modes, colours, opacity, edge_width, show_bbox, bbox | none |
+| image, mask, bbox | image, mask, bbox |
+| every other input | the same name with `preview_` in front, for example preview_opacity |
 
-**Parity:** not applicable. There is no successor to compare with. The test checks that the deprecation notice leaves
-the output unchanged (two runs, `torch.equal`), that the notice is logged once, and that the signature is unchanged.
+**Output:** the old `preview` output is Mask Tools output 2, `image`.
 
-**Owner decision (not taken):** keep it as is (recommended, since nothing replaces it), or extend a current preview
-node first.
+**Parity:** bit-exact. The mode runs the old node's code (tests/test_l766_mask_modes.py).

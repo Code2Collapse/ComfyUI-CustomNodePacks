@@ -427,6 +427,9 @@ def _engine(name):
     if name == "transform":
         from ..mask_transform_xy import MaskTransformXY
         return MaskTransformXY
+    if name in _D048_MODES:                                # the former Mask Math / Mask Preview Overlay nodes' code
+        from .. import legacy_compat
+        return legacy_compat.MaskMath if name == "math" else legacy_compat.MaskPreviewOverlay
     return {"colour_key": MaskFromColorMEC, "gradient": MaskGradientMEC, "grain": MaskGrainMEC,
             "motion_blur": MaskMotionBlurMEC, "edge_spread": EdgeSpreadMEC}[name]
 
@@ -451,6 +454,10 @@ MASK_TOOL_MODES = (
     # L9.172 (A25 spec item 82): chroma key + despill, temporal matte cleanup - appended LAST (old saves keep values)
     ("key: chroma", "chroma_key", None),
     ("temporal cleanup", "temporal_cleanup", None),
+    # L7.66 (owner D0.48): the former Mask Math and Mask Preview Overlay nodes, appended LAST for the same reason
+    ("math", "math", ("operation", "value_a", "value_b")),
+    ("preview overlay", "preview", ("display_mode", "overlay_color_r", "overlay_color_g", "overlay_color_b", "opacity",
+                                    "edge_width", "show_bbox", "bbox_color_r", "bbox_color_g", "bbox_color_b")),
 )
 # modes added after the node shipped: their controls are OPTIONAL inputs after the sockets, so a saved node keeps
 # every widget value in place (values are restored by position) and an older API prompt without them stays valid
@@ -458,6 +465,7 @@ _APPENDED_MODES = {"transform"}
 # L9.172 (A25): their controls are optional inputs placed after the L7.48 grade extras (the very end), so every widget
 # that existed before keeps its position
 _A25_MODES = {"chroma_key", "temporal_cleanup"}
+_D048_MODES = {"math", "preview"}          # L7.66: their controls come after the A25 ones
 _NEW_MODE_PARAMS = {
     "difference_key": {
         "tolerance": ("FLOAT", {"default": 0.08, "min": 0.0, "max": 1.0, "step": 0.005,
@@ -683,8 +691,10 @@ class MaskToolsMEC:
             "tooltip": "What the node does. Each mode shows only its own controls."})}
         appended = {}
         a25 = {}
+        d048 = {}
         for label, key, params in MASK_TOOL_MODES:
-            target = appended if key in _APPENDED_MODES else (a25 if key in _A25_MODES else required)
+            target = (appended if key in _APPENDED_MODES else a25 if key in _A25_MODES
+                      else d048 if key in _D048_MODES else required)
             if params is None:
                 spec = _NEW_MODE_PARAMS[key]
                 names = list(spec)
@@ -718,6 +728,9 @@ class MaskToolsMEC:
                 **_grow_extra_inputs(),          # L9.281: appended LAST so saved widget positions never shift
                 **_grade_extra_inputs(),         # L7.48: appended after them, same reason
                 **a25,                           # L9.172 (A25): chroma key + temporal cleanup, appended LAST
+                **d048,                          # L7.66 (D0.48): math + preview overlay, appended after them
+                "bbox": ("BBOX", {"tooltip": "preview overlay: the box to draw with show_bbox. Not connected = the "
+                                             "box around the mask."}),
             },
         }
 
@@ -725,7 +738,7 @@ class MaskToolsMEC:
     RETURN_NAMES = ("mask", "image", "report")
     OUTPUT_TOOLTIPS = (
         "The matte (shuffle: the new alpha; edge spread: the matte it used).",
-        "edge spread / shuffle: the processed picture. Other modes: the matte as a grey image, to look at.",
+        "edge spread / shuffle / preview overlay: the processed picture. Other modes: the matte as a grey image, to look at.",
         "What the node did, and anything worth knowing (clamped values, resized inputs).",
     )
     FUNCTION = "execute"
@@ -736,7 +749,8 @@ class MaskToolsMEC:
         "down) with a feather; combine two mattes; gradient; "
         "grain; motion blur; edge spread; channel shuffle; transform (grow, blur and offset per axis, feather, "
         "threshold, invert); chroma key with despill (green / blue / custom screen); temporal cleanup of a matte "
-        "over a clip (median / mean window, hysteresis, motion protection)."
+        "over a clip (median / mean window, hysteresis, motion protection); math on a matte (quantize, clamp, "
+        "hysteresis threshold and more); preview overlay (the matte shown on the picture)."
     )
 
     @classmethod
@@ -749,14 +763,15 @@ class MaskToolsMEC:
             raise ValueError(f"Mask Tools ({mode}): connect {what}.")
         return value
 
-    def execute(self, mode="key: colour", image=None, mask=None, mask_b=None, plate=None, size_as=None, **kw):
+    def execute(self, mode="key: colour", image=None, mask=None, mask_b=None, plate=None, size_as=None, bbox=None,
+                **kw):
         key = _MODE_KEY.get(mode)
         if key is None:
             raise ValueError(f"Mask Tools: unknown mode {mode!r}.")
         params = dict((k, p) for _l, k, p in MASK_TOOL_MODES)[key]
         names = list(params) if params is not None else list(_NEW_MODE_PARAMS[key])
         args = {p: kw[mask_tool_widget(key, p)] for p in names if mask_tool_widget(key, p) in kw}
-        if key in (_APPENDED_MODES | _A25_MODES) and len(args) < len(names):   # an optional control left out
+        if key in (_APPENDED_MODES | _A25_MODES | _D048_MODES) and len(args) < len(names):   # an optional control left out
             optional = self.INPUT_TYPES()["optional"]
             for p in names:
                 w = mask_tool_widget(key, p)
@@ -765,6 +780,7 @@ class MaskToolsMEC:
         # L9.281: the grow extras (appended inputs) reach _run through the instance, its signature stays
         self._grow_extra = {k: kw.get(k, v[1].get("default")) for k, v in _grow_extra_inputs().items()}
         self._grade_extra = {k: kw.get(k, v[1].get("default")) for k, v in _grade_extra_inputs().items()}
+        self._bbox = bbox
         with torch.no_grad():
             out_mask, out_image, report = self._run(key, mode, args, image, mask, mask_b, plate, size_as)
         if out_image is None and out_mask is not None:
@@ -849,6 +865,14 @@ class MaskToolsMEC:
                                         float(a["protect_motion"]), image)
             return clone_output(g), None, build_report("Mask Tools: temporal cleanup", src.shape[0], notes,
                                                        coverage=float(g.mean()) * 100.0)
+        if key == "math":                                # L7.66: Mask Math's code, bit for bit
+            (g,) = _engine(key)().compute(self._need(mask, "a mask", mode), **a)
+            return g, None, build_report(f"Mask Tools: math ({a['operation']})", g.shape[0] if g.dim() == 3 else 1, [],
+                                         coverage=float(g.float().mean()) * 100.0)
+        if key == "preview":                             # L7.66: Mask Preview Overlay's code, bit for bit
+            (img,) = _engine(key)().preview(self._need(image, "an image", mode), self._need(mask, "a mask", mode),
+                                            bbox=getattr(self, "_bbox", None), **a)
+            return mask, img, build_report(f"Mask Tools: preview overlay ({a['display_mode']})", img.shape[0], [])
         m = ensure_bhw_mask(self._need(mask, "a mask", mode), "Mask Tools")
         if key == "grade":
             ge = getattr(self, "_grade_extra", None) or {k: v[1].get("default") for k, v in _grade_extra_inputs().items()}
@@ -895,9 +919,10 @@ NODE_CLASS_MAPPINGS = {
 }
 
 # L9.172 (A25): the inputs appended after the A28 pin (read by tests/test_a28_cnp_a_layout.py) - the chroma key and
-# temporal cleanup controls, in INPUT_TYPES order
+# temporal cleanup controls, then math + preview overlay (L7.66), in INPUT_TYPES order
 APPENDED_AFTER_A28 = tuple(mask_tool_widget(k, p) for _l, k, _p in MASK_TOOL_MODES if k in _A25_MODES
-                           for p in _NEW_MODE_PARAMS[k])
+                           for p in _NEW_MODE_PARAMS[k]) + tuple(
+    mask_tool_widget(k, p) for _l, k, ps in MASK_TOOL_MODES if k in _D048_MODES for p in ps)
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MaskToolsMEC": "Mask Tools (C2C)",
@@ -929,6 +954,16 @@ if declare_layout is not None:
             out[n] = {"c2c_show_if": {"mode": ["key: luma"], "luma_key_mode": ["custom"]}}
         if "chroma_key_color" in out:            # L9.172: the colour is read only for a custom screen
             out["chroma_key_color"] = {"c2c_show_if": {"mode": ["key: chroma"], "chroma_key_screen": ["custom"]}}
+        for n in ("math_value_a", "math_value_b"):    # L7.66: only what the chosen calculation reads
+            two = ["clamp", "remap_range", "threshold_hysteresis", "contrast"]
+            out[n] = {"c2c_show_if": {"mode": ["math"], "math_operation": two if n[-1] == "b" else [
+                "add_scalar", "multiply_scalar", "power", "quantize", "gamma", "abs_diff_from_value", *two]}}
+        tinted = ["overlay", "mask_only", "checkerboard", "edge_highlight"]      # side_by_side draws no tint or outline
+        for n in ("preview_overlay_color_r", "preview_overlay_color_g", "preview_overlay_color_b", "preview_edge_width"):
+            out[n] = {"c2c_show_if": {"mode": ["preview overlay"], "preview_display_mode": tinted}}
+        out["preview_opacity"] = {"c2c_show_if": {"mode": ["preview overlay"], "preview_display_mode": ["overlay"]}}
+        for n in ("preview_bbox_color_r", "preview_bbox_color_g", "preview_bbox_color_b"):
+            out[n] = {"c2c_show_if": {"mode": ["preview overlay"], "preview_show_bbox": [True]}}
         for n in ("gradient_width", "gradient_height"):
             out.setdefault(n, {})["c2c_hide_if_linked"] = ["size_as"]
         # L9.281 directional grow (grow_angle / grow_units / grow_falloff / grow_follow_face get the grow / shrink

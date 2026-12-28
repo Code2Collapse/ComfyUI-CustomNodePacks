@@ -16,13 +16,13 @@ warning per server run that names its replacement.
 | VideoStabilizerFlowMEC | removed; same switch | VideoStabilizerMEC, method=dense_flow | bit-exact | [VideoStabilizerFlowMEC](VideoStabilizerFlowMEC.md) |
 | VideoStabilizerAutoMEC | removed; same switch | VideoStabilizerMEC, method from force_backend | bit-exact | [VideoStabilizerAutoMEC](VideoStabilizerAutoMEC.md) |
 | MaskCompositeAdvanced | registered, deprecated | Mask Tools (C2C) combine / core masks, by operation | exact for 7 of 8 operations; blend has none | [MaskCompositeAdvanced](MaskCompositeAdvanced.md) |
-| MaskMath | registered, deprecated | Mask Tools (C2C) grade, by operation | 7 of 11 operations, max error 1.2e-7 | [MaskMath](MaskMath.md) |
-| MaskPreviewOverlay | registered, deprecated | none with the same picture | not applicable | [MaskPreviewOverlay](MaskPreviewOverlay.md) |
+| MaskMath | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `math` | bit-exact | [MaskMath](MaskMath.md) |
+| MaskPreviewOverlay | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `preview overlay` | bit-exact | [MaskPreviewOverlay](MaskPreviewOverlay.md) |
 | BBoxFromMask | registered, deprecated | none | not applicable | [BBoxFromMask](BBoxFromMask.md) |
 | BBoxToMask | registered, deprecated | core Create Solid Mask + Combine Masks | bit-exact | [BBoxToMask](BBoxToMask.md) |
 | BBoxPad | registered, deprecated | none | not applicable | [BBoxPad](BBoxPad.md) |
 | BBoxCrop | registered, deprecated | core Crop Image + Crop Mask | bit-exact | [BBoxCrop](BBoxCrop.md) |
 | SimpleWatermarkRemover | not a C2C node (ComfyUI-AusBoss id) | n/a | n/a | [SimpleWatermarkRemover](SimpleWatermarkRemover.md) |
 
-The seven registered nodes stay registered because none has a full replacement. Removing any of them with automatic
+The five registered nodes stay registered because none has a full replacement. Removing any of them with automatic
 migration would drop operations that no current node has. That is an owner decision, listed on each page.

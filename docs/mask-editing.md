@@ -97,9 +97,10 @@ These ids were merged. Saved workflows load them as the node and mode below, wit
 
 The full list, including the input renames, is in [MIGRATION.md](MIGRATION.md).
 
-Three older nodes are still registered so old workflows load, but are hidden from search and get no guide here:
-Mask Composite Advanced ([`MaskCompositeAdvanced`](migration/MaskCompositeAdvanced.md)), Mask Math
-([`MaskMath`](migration/MaskMath.md)) and Mask Preview Overlay ([`MaskPreviewOverlay`](migration/MaskPreviewOverlay.md)).
+Mask Composite Advanced ([`MaskCompositeAdvanced`](migration/MaskCompositeAdvanced.md)) is still registered so old
+workflows load, but is hidden from search and gets no guide here. Mask Math
+([`MaskMath`](migration/MaskMath.md)) and Mask Preview Overlay ([`MaskPreviewOverlay`](migration/MaskPreviewOverlay.md)) are
+now the Mask Tools modes `math` and `preview overlay`.
 
 Mask Batch Manager (`MaskBatchManager`) is no longer part of the pack (removed in commit 71b56e8) and has no
 automatic replacement.

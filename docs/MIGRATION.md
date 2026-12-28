@@ -1,6 +1,6 @@
 # Node migration guide (legacy → unified)
 
-70 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
+72 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
 
 When a workflow loads, the pack migrates every node whose id is gone automatically (setting: C2C › Workflows › Migrate old C2C nodes on load; off = ComfyUI offers the replacement instead). Links and values move to the successor; one notice lists what was updated, what changes on the successor, and anything that could not be carried over - nothing is dropped silently. A successor from another pack (core, NukeMax) has to be installed; otherwise the node is left as it was and the notice says so.
 
@@ -86,6 +86,8 @@ When a workflow loads, the pack migrates every node whose id is gone automatical
 | SemanticSegmentMEC (model_name = segformer_face) | SegmentC2C | target='face parts', parse_mode='classes together' | classes_csv→prompt | — | — | 0→0, 1→3 | D0.48 slice 5 (L7.66): Semantic Segment is Segment (C2C) target face parts (segformer_face) or clothes (segformer_clothes) with parse_mode 'classes together' - the same parser call, mask bit-exact. info (old slot 1) moves to Segment's info (3), which carries the old info under parser_info. Inert while SemanticSegmentMEC is still registered (removal = slice 8). |
 | SemanticSegmentMEC (model_name = segformer_clothes) | SegmentC2C | target='clothes', parse_mode='classes together' | classes_csv→prompt | — | — | 0→0, 1→3 | D0.48 slice 5 (L7.66): Semantic Segment is Segment (C2C) target face parts (segformer_face) or clothes (segformer_clothes) with parse_mode 'classes together' - the same parser call, mask bit-exact. info (old slot 1) moves to Segment's info (3), which carries the old info under parser_info. Inert while SemanticSegmentMEC is still registered (removal = slice 8). |
 | MaskOpsStudioMEC | MaskOpsMEC | — | — | — | preset | 0→19, 1→1, 2→20, 3→21 | L9.547 S4 Mask + Matting Studio, removed by owner order 2026-12-15 (D-L9.547b): MaskOpsMEC with the same widget values; the preset choice is dropped (its quality / clean-up values are not re-applied) |
+| MaskMath | MaskToolsMEC | mode='math' | operation→math_operation, value_a→math_value_a, value_b→math_value_b | — | — | 0→0 | L7.66 (owner D0.48): Mask Tools mode 'math' runs the same code, results are bit-identical. |
+| MaskPreviewOverlay | MaskToolsMEC | mode='preview overlay' | display_mode→preview_display_mode, overlay_color_r→preview_overlay_color_r, overlay_color_g→preview_overlay_color_g, overlay_color_b→preview_overlay_color_b, opacity→preview_opacity, edge_width→preview_edge_width, show_bbox→preview_show_bbox, bbox_color_r→preview_bbox_color_r, bbox_color_g→preview_bbox_color_g, bbox_color_b→preview_bbox_color_b | — | — | 0→1 | L7.66 (owner D0.48): Mask Tools mode 'preview overlay' runs the same code, results are bit-identical. |
 
 ## Removed nodes with no successor (2)
 
@@ -96,15 +98,13 @@ A loading workflow drops these nodes and their links, and the notice names each 
 | InsightStatusMEC | per-node time and memory show as the Insight badges under each node. | L7.65 P26 (owner-approved removal): printed whether the Insight executor wrap is installed; the Insight overlay (js/nukenodemax/insight_overlay.js) shows per-node time and memory itself. |
 | IntegrityStatusMEC | the integrity report is in the Diagnostics sidebar, Integrity tab. | L7.65 P26 (owner-approved removal): printed the latest integrity scan; the Diagnostics sidebar's Integrity tab shows it. |
 
-## Deprecated nodes kept as-is (7)
+## Deprecated nodes kept as-is (5)
 
 These classes have no unified successor. They are registered with `DEPRECATED = True` (hidden from search; old workflows still load).
 
 | Node id | Display name | Description |
 |---------|--------------|-------------|
-| MaskPreviewOverlay | Mask Preview Overlay (MEC) (legacy) | Deprecated — kept so old workflows load. Closest current node: MaskOpsMEC preview output. |
 | MaskCompositeAdvanced | Mask Composite Advanced (MEC) (legacy) | Deprecated — kept so old workflows load. Closest current node: core MaskComposite (fewer operations). |
-| MaskMath | Mask Math (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
 | BBoxFromMask | BBox From Mask (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
 | BBoxToMask | BBox To Mask (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
 | BBoxPad | BBox Pad (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
