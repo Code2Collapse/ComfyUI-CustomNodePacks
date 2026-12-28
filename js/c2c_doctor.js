@@ -127,18 +127,22 @@ function _pushErr(kind, payload) {
     if (window.__C2C_DOCTOR_ERR_HOOKED__) return;
     window.__C2C_DOCTOR_ERR_HOOKED__ = true;
 
+    const _BENIGN_CONSOLE_RE = /Unknown message type\s+assets\.seed\./i;
     const origErr = console.error.bind(console);
     console.error = function (...args) {
+        let benign = false;
         try {
             const msg = args.map((a) =>
                 a instanceof Error ? `${a.message}\n${a.stack || ""}`
                                    : typeof a === "string" ? a
                                    : JSON.stringify(a)).join(" ");
-            // Suppress our own re-entrancy
-            if (!String(msg).includes("[c2c-doctor]")) {
+            benign = _BENIGN_CONSOLE_RE.test(msg);
+            // Suppress our own re-entrancy and harmless core WS boot notices
+            if (!benign && !String(msg).includes("[c2c-doctor]")) {
                 _pushErr("console.error", { message: String(msg).slice(0, 2000) });
             }
         } catch {}
+        if (benign) return;
         return origErr(...args);
     };
     window.addEventListener("error", (e) => {
