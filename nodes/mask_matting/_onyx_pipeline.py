@@ -792,7 +792,7 @@ def _signed_distance(m: np.ndarray) -> np.ndarray:
 
 
 def merge_bidirectional(fwd: torch.Tensor, seen_f: torch.Tensor, bwd: torch.Tensor, seen_b: torch.Tensor,
-                        objects: Sequence[ObjectSpec], *, mode: str = "nearest", agree_iou: float = 0.70,
+                        objects: Sequence[ObjectSpec], *, mode: str = "nearest", agree_iou: float = 0.5,
                         stats: Optional[Dict[str, Any]] = None) -> torch.Tensor:
     """Per object and frame: the pass whose nearest conditioning keyframe is closer (forward: the latest keyframe at or
     before the frame; backward: the earliest at or after it); a frame only one pass reached keeps that pass.
