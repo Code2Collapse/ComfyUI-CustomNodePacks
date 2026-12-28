@@ -144,7 +144,6 @@ Deprecated, kept so saved workflows load. No guide: each has a migration page wi
 | BBox From Mask (MEC) (legacy) | `BBoxFromMask` | [migration/BBoxFromMask.md](migration/BBoxFromMask.md) | [ref](../NODE_REFERENCE.md#bboxfrommask) |
 | BBox Pad (MEC) (legacy) | `BBoxPad` | [migration/BBoxPad.md](migration/BBoxPad.md) | [ref](../NODE_REFERENCE.md#bboxpad) |
 | BBox To Mask (MEC) (legacy) | `BBoxToMask` | [migration/BBoxToMask.md](migration/BBoxToMask.md) | [ref](../NODE_REFERENCE.md#bboxtomask) |
-| Mask Composite Advanced (MEC) (legacy) | `MaskCompositeAdvanced` | [migration/MaskCompositeAdvanced.md](migration/MaskCompositeAdvanced.md) | [ref](../NODE_REFERENCE.md#maskcompositeadvanced) |
 
 ### Magnific
 

@@ -1,24 +1,23 @@
-# MaskCompositeAdvanced (legacy): replaced by operation
+# MaskCompositeAdvanced: now Mask Combine (C2C)
 
-**Status:** still registered and marked DEPRECATED (category Legacy). It is not migrated automatically, because no
-single node does all eight operations. It logs one warning per run that names the replacement for each operation.
-Saved workflows keep running unchanged. There is no kill switch, because nothing was removed.
+**Status:** removed as a separate node on 2026-12-28 (L7.66, owner decision D0.48). Saved workflows, subgraphs and API
+prompts that name `MaskCompositeAdvanced` are changed to Mask Combine (`MaskCombineMEC`) when they load; values and
+links are kept.
 
-| Old operation | Replacement | Parity (2x24x32 masks, seeded) |
-|---|---|---|
-| union, max | Mask Tools (C2C), mode `combine`, op `union` | bit-exact |
-| intersect, min | Mask Tools `combine`, op `intersect` | bit-exact |
-| subtract | Mask Tools `combine`, op `subtract` | bit-exact |
-| difference (\|a-b\|) | Mask Tools `combine`, op `xor` (it computes \|a-b\|) | bit-exact |
-| xor (binarised at 0.5) | core Combine Masks (MaskComposite), `xor`, x=y=0 | bit-exact, including pixels at exactly 0.5 |
-| blend | none | no replacement (Mask Tools has no weighted mix) |
-
-| Old input | Replacement |
+| Old operation | Mask Combine operation |
 |---|---|
-| mask_a / mask_b | mask / mask_b (Mask Tools), or destination / source (core) |
-| invert_a, invert_b | core Invert Mask in front: bit-exact (tested with union) |
-| threshold > 0 | core Threshold Mask after the combine. **Differs:** core keeps values `> t`, the old node kept values `>= t`. In the test, 93 of 1536 pixels differ, all where the value is exactly 0.5 |
-| different batch sizes or frame sizes | the old node broadcast the batch and resized mask_b bilinearly; Mask Tools `combine` raises ValueError instead (tested) |
+| union, max | union (max) |
+| intersect, min | intersect (min) |
+| subtract | subtract (plain a - b) |
+| xor | xor (hard) |
+| blend | blend |
+| difference | difference |
 
-**Owner decision (not taken):** whether to remove this node with automatic migration. The `c2c_by_value` rows can
-send each operation to its own successor. `blend`, `threshold` with `>=`, and the size handling would change or be lost.
+| Old input | Mask Combine input |
+|---|---|
+| mask_a, mask_b | the first and second mask socket |
+| blend_factor, threshold | blend_factor, threshold |
+| invert_a, invert_b | invert_first, invert_others |
+
+**Parity:** bit-exact for every operation, with inverts, threshold, one frame against a clip, and different sizes
+(tests/test_l766_mask_combine.py).

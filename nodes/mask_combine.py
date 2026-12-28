@@ -27,6 +27,11 @@ OPERATIONS = {
     "screen": "1 - (1 - a)(1 - b)...: a soft union that brightens overlaps without hard clipping.",
     "difference": "Absolute difference, chained in socket order (|a - b|, then against c...). Shows where masks disagree.",
     "average": "Mean of all masks.",
+    # L7.66 (owner D0.48): the operations of the former Mask Composite Advanced node, appended so saved values keep
+    "subtract (plain a - b)": "First minus every other mask, clipped at 0. Unlike the other subtract, two half-grey edges "
+                              "cancel out completely (0.5 - 0.5 = 0).",
+    "xor (hard)": "Areas covered by an odd number of masks. Each mask is cut at 0.5 first, so the result has hard edges.",
+    "blend": "Cross-fade from the first mask to the next by blend_factor (chained in socket order).",
 }
 SIZE_MODES = ("resize to first mask", "error")
 
@@ -80,12 +85,12 @@ def conform(items: list[tuple[str, torch.Tensor]], size_mode: str) -> tuple[list
     return out, notes
 
 
-def combine(ms: list[torch.Tensor], operation: str) -> torch.Tensor:
+def combine(ms: list[torch.Tensor], operation: str, blend_factor: float = 0.5) -> torch.Tensor:
     """Running in-place reduction: peak memory is the result plus at most 1 frame temporary, whatever the mask count
     or resolution (avoids allocating full-clip float32 copies on 158x4K video)."""
     if operation not in OPERATIONS:
         raise ValueError(f"Mask Combine: unknown operation {operation!r}; choose one of {', '.join(OPERATIONS)}.")
-    if len(ms) == 1 and operation != "screen":      # L9.607 X23: screen = 1-(1-m), not bit-equal to m in float32
+    if len(ms) == 1 and operation not in ("screen", "xor (hard)"):      # L9.607 X23: screen = 1-(1-m), not bit-equal to m in float32
         m0 = ms[0]
         if m0.dtype == torch.float32 and m0.is_contiguous():
             # Fast check: avoid cloning a multi-GB single-mask passthrough when already in [0, 1]
@@ -96,6 +101,8 @@ def combine(ms: list[torch.Tensor], operation: str) -> torch.Tensor:
     r = ms[0].expand(frames, -1, -1).float().clone() if ms[0].shape[0] != frames else ms[0].float().clone()
     if operation == "screen":
         r.clamp_(0.0, 1.0).neg_().add_(1.0)                          # in-place: r holds prod(1 - m)
+    elif operation == "xor (hard)":
+        r = (r > 0.5).float()
     for m in ms[1:]:
         if operation == "union (max)":
             torch.maximum(r, m, out=r)
@@ -113,6 +120,15 @@ def combine(ms: list[torch.Tensor], operation: str) -> torch.Tensor:
             r.mul_(m)
         elif operation == "difference":
             r.sub_(m).abs_()
+        elif operation == "subtract (plain a - b)":
+            r.sub_(m).clamp_(min=0.0)
+        elif operation == "xor (hard)":
+            for fi in range(r.shape[0]):
+                r[fi].sub_((m[fi] > 0.5).float()).abs_()
+        elif operation == "blend":
+            r.mul_(1 - blend_factor)
+            for fi in range(r.shape[0]):
+                r[fi].add_(m[fi] * blend_factor)
     if operation == "average":
         r.div_(len(ms))
     elif operation == "screen":
@@ -144,6 +160,17 @@ class MaskCombineMEC(io.ComfyNode):
                                tooltip="Masks whose size differs from the first connected mask: resize them to it "
                                        "(bilinear, soft) or stop with an error."),
                 io.Boolean.Input("invert_result", default=False, tooltip="Output 1 - result."),
+                # L7.66: appended and optional, so saved workflows keep their values
+                io.Float.Input("blend_factor", default=0.5, min=0.0, max=1.0, step=0.01, optional=True,
+                               tooltip="blend only: 0 = all of the first mask, 1 = all of the last one.",
+                               extra_dict={"c2c_show_if": {"operation": ["blend"]}}),
+                io.Boolean.Input("invert_first", default=False, optional=True,
+                                 tooltip="Invert the first connected mask before combining."),
+                io.Boolean.Input("invert_others", default=False, optional=True,
+                                 tooltip="Invert every mask after the first before combining."),
+                io.Float.Input("threshold", default=0.0, min=0.0, max=1.0, step=0.01, optional=True,
+                               tooltip="Make the combined mask hard: values at or above this become 1, the rest 0. "
+                                       "0 = keep soft edges. Applied before invert_result."),
             ],
             outputs=[
                 io.Mask.Output("mask", tooltip="The combined mask, 0..1, the size of the first connected mask."),
@@ -153,12 +180,17 @@ class MaskCombineMEC(io.ComfyNode):
 
     @classmethod
     def execute(cls, masks: io.Autogrow.Type = None, operation: str = "union (max)",
-                size_mismatch: str = SIZE_MODES[0], invert_result: bool = False) -> io.NodeOutput:
+                size_mismatch: str = SIZE_MODES[0], invert_result: bool = False, blend_factor: float = 0.5,
+                invert_first: bool = False, invert_others: bool = False, threshold: float = 0.0) -> io.NodeOutput:
         items = ordered_masks(masks)
         if not items:
             raise ValueError("Mask Combine: no mask is connected. Connect at least one mask.")
         ms, notes = conform(items, size_mismatch)
-        out = combine(ms, operation)
+        if invert_first or invert_others:
+            ms = [1.0 - m if (invert_others if i else invert_first) else m for i, m in enumerate(ms)]
+        out = combine(ms, operation, blend_factor)
+        if threshold > 0:
+            out = (out >= threshold).float()
         if invert_result:
             out = 1.0 - out
         if notes:

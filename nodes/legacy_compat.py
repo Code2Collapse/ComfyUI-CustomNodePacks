@@ -26,10 +26,6 @@ _LEGACY_CATEGORY = "\U0001f43a C2C/\U0001f9f0 Core/Legacy"
 # really gone); the node keeps running exactly as before. Parity numbers: docs/migration/<id>.md.
 _log = logging.getLogger("C2C.legacy")
 _NOTICE = {
-    "MaskCompositeAdvanced": "Mask Tools (C2C) mode 'combine' gives the same result for union, intersect, subtract "
-                             "(also min = intersect, max = union, difference = xor), core Combine Masks for xor; "
-                             "invert_a / invert_b = Invert Mask, threshold = Threshold Mask (> instead of >=); "
-                             "'blend' has no replacement.",
     "BBoxFromMask": "no current node returns this BBOX; keep this node.",
     "BBoxToMask": "core Create Solid Mask (0, width, height) + Combine Masks ('add', a Solid Mask 1.0 of the box size "
                   "at x, y) gives the same mask.",
@@ -229,7 +225,7 @@ class MaskPreviewOverlay:                     # L7.66: no node of its own any mo
         return frame
 
 
-class MaskCompositeAdvanced:
+class MaskCompositeAdvanced:         # L7.66: no node any more (Mask Combine does it); kept as the parity reference
     """Combine two masks using various boolean / blending operations with
     optional per-mask invert and output threshold."""
 
@@ -268,7 +264,6 @@ class MaskCompositeAdvanced:
 
     def composite(self, mask_a, mask_b, operation, blend_factor,
                   invert_a, invert_b, threshold):
-        _deprecation_notice("MaskCompositeAdvanced")
         a = mask_a.clone()
         b = mask_b.clone()
 
@@ -642,7 +637,6 @@ class BBoxCrop:
 
 
 NODE_CLASS_MAPPINGS = {
-    "MaskCompositeAdvanced": MaskCompositeAdvanced,
     "BBoxFromMask": BBoxFromMask,
     "BBoxToMask": BBoxToMask,
     "BBoxPad": BBoxPad,
@@ -650,7 +644,6 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MaskCompositeAdvanced": "Mask Composite Advanced (MEC) (legacy)",
     "BBoxFromMask": "BBox From Mask (MEC) (legacy)",
     "BBoxToMask": "BBox To Mask (MEC) (legacy)",
     "BBoxPad": "BBox Pad (MEC) (legacy)",

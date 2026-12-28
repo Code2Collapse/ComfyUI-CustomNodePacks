@@ -1,6 +1,6 @@
 # Node migration guide (legacy → unified)
 
-72 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
+73 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
 
 When a workflow loads, the pack migrates every node whose id is gone automatically (setting: C2C › Workflows › Migrate old C2C nodes on load; off = ComfyUI offers the replacement instead). Links and values move to the successor; one notice lists what was updated, what changes on the successor, and anything that could not be carried over - nothing is dropped silently. A successor from another pack (core, NukeMax) has to be installed; otherwise the node is left as it was and the notice says so.
 
@@ -88,6 +88,7 @@ When a workflow loads, the pack migrates every node whose id is gone automatical
 | MaskOpsStudioMEC | MaskOpsMEC | — | — | — | preset | 0→19, 1→1, 2→20, 3→21 | L9.547 S4 Mask + Matting Studio, removed by owner order 2026-12-15 (D-L9.547b): MaskOpsMEC with the same widget values; the preset choice is dropped (its quality / clean-up values are not re-applied) |
 | MaskMath | MaskToolsMEC | mode='math' | operation→math_operation, value_a→math_value_a, value_b→math_value_b | — | — | 0→0 | L7.66 (owner D0.48): Mask Tools mode 'math' runs the same code, results are bit-identical. |
 | MaskPreviewOverlay | MaskToolsMEC | mode='preview overlay' | display_mode→preview_display_mode, overlay_color_r→preview_overlay_color_r, overlay_color_g→preview_overlay_color_g, overlay_color_b→preview_overlay_color_b, opacity→preview_opacity, edge_width→preview_edge_width, show_bbox→preview_show_bbox, bbox_color_r→preview_bbox_color_r, bbox_color_g→preview_bbox_color_g, bbox_color_b→preview_bbox_color_b | — | — | 0→1 | L7.66 (owner D0.48): Mask Tools mode 'preview overlay' runs the same code, results are bit-identical. |
+| MaskCompositeAdvanced | MaskCombineMEC | size_mismatch='resize to first mask' | mask_a→masks.mask_0, mask_b→masks.mask_1, invert_a→invert_first, invert_b→invert_others | operation→operation (union→union (max), max→union (max), intersect→intersect (min), min→intersect (min), subtract→subtract (plain a - b), xor→xor (hard), blend→blend, difference→difference) | — | 0→0 | L7.66 (owner D0.48): Mask Combine has every operation of the old node, results are bit-identical. |
 
 ## Removed nodes with no successor (2)
 
@@ -98,13 +99,12 @@ A loading workflow drops these nodes and their links, and the notice names each 
 | InsightStatusMEC | per-node time and memory show as the Insight badges under each node. | L7.65 P26 (owner-approved removal): printed whether the Insight executor wrap is installed; the Insight overlay (js/nukenodemax/insight_overlay.js) shows per-node time and memory itself. |
 | IntegrityStatusMEC | the integrity report is in the Diagnostics sidebar, Integrity tab. | L7.65 P26 (owner-approved removal): printed the latest integrity scan; the Diagnostics sidebar's Integrity tab shows it. |
 
-## Deprecated nodes kept as-is (5)
+## Deprecated nodes kept as-is (4)
 
 These classes have no unified successor. They are registered with `DEPRECATED = True` (hidden from search; old workflows still load).
 
 | Node id | Display name | Description |
 |---------|--------------|-------------|
-| MaskCompositeAdvanced | Mask Composite Advanced (MEC) (legacy) | Deprecated — kept so old workflows load. Closest current node: core MaskComposite (fewer operations). |
 | BBoxFromMask | BBox From Mask (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
 | BBoxToMask | BBox To Mask (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |
 | BBoxPad | BBox Pad (MEC) (legacy) | Deprecated — kept so old workflows load. No unified successor. |

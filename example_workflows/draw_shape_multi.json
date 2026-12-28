@@ -3313,78 +3313,74 @@
     },
     {
       "id": 4,
-      "type": "MaskCompositeAdvanced",
+      "type": "MaskCombineMEC",
       "pos": [
         993,
         650
       ],
       "size": [
         390.09375,
-        219
+        410
       ],
       "flags": {},
       "order": 4,
       "mode": 0,
-      "showAdvanced": null,
       "inputs": [
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "mask_a",
-          "locked": null,
-          "name": "mask_a",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "label": "mask 0",
+          "localized_name": "mask_0",
+          "name": "masks.mask_0",
+          "shape": 7,
           "type": "MASK",
-          "pos": null,
           "link": 3
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "mask_b",
-          "locked": null,
-          "name": "mask_b",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "label": "mask 1",
+          "localized_name": "mask_1",
+          "name": "masks.mask_1",
+          "shape": 7,
           "type": "MASK",
-          "pos": null,
           "link": 5
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "operation",
-          "locked": null,
-          "name": "operation",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
-          "type": "COMBO",
-          "widget": {
-            "name": "operation"
-          },
+          "label": "mask 2",
+          "localized_name": "mask_2",
+          "name": "masks.mask_2",
+          "shape": 7,
+          "type": "MASK",
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
+          "localized_name": "operation",
+          "name": "operation",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "operation"
+          }
+        },
+        {
+          "localized_name": "size_mismatch",
+          "name": "size_mismatch",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "size_mismatch"
+          }
+        },
+        {
+          "localized_name": "invert_result",
+          "name": "invert_result",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "invert_result"
+          }
+        },
+        {
           "localized_name": "blend_factor",
-          "locked": null,
           "name": "blend_factor",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "shape": 7,
           "type": "FLOAT",
           "widget": {
             "name": "blend_factor"
@@ -3392,95 +3388,112 @@
           "link": null
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "invert_a",
-          "locked": null,
-          "name": "invert_a",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "localized_name": "invert_first",
+          "name": "invert_first",
+          "shape": 7,
           "type": "BOOLEAN",
+          "link": null,
           "widget": {
-            "name": "invert_a"
-          },
-          "link": null
+            "name": "invert_first"
+          }
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "invert_b",
-          "locked": null,
-          "name": "invert_b",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "localized_name": "invert_others",
+          "name": "invert_others",
+          "shape": 7,
           "type": "BOOLEAN",
+          "link": null,
           "widget": {
-            "name": "invert_b"
-          },
-          "link": null
+            "name": "invert_others"
+          }
         },
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
           "localized_name": "threshold",
-          "locked": null,
           "name": "threshold",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "shape": 7,
           "type": "FLOAT",
+          "link": null,
           "widget": {
             "name": "threshold"
-          },
-          "link": null
+          }
         }
       ],
       "outputs": [
         {
-          "color_off": null,
-          "color_on": null,
-          "dir": null,
-          "label": null,
-          "localized_name": "MASK",
-          "locked": null,
-          "name": "MASK",
-          "nameLocked": null,
-          "removable": null,
-          "shape": null,
+          "localized_name": "mask",
+          "name": "mask",
           "type": "MASK",
-          "pos": null,
-          "slot_index": null,
-          "links": null
+          "links": []
+        },
+        {
+          "localized_name": "mask_count",
+          "name": "mask_count",
+          "type": "INT",
+          "links": []
         }
       ],
       "title": "Combine Shapes",
       "properties": {
-        "Node name for S&R": "MaskCompositeAdvanced"
+        "Node name for S&R": "MaskCombineMEC"
       },
       "widgets_values": [
-        "union",
+        "union (max)",
+        "resize to first mask",
+        false,
         0.5,
         false,
         false,
         0
       ],
       "widgets_values_named": {
-        "operation": "union",
+        "operation": "union (max)",
+        "size_mismatch": "resize to first mask",
+        "invert_result": false,
         "blend_factor": 0.5,
-        "invert_a": false,
-        "invert_b": false,
+        "invert_first": false,
+        "invert_others": false,
         "threshold": 0
       },
       "color": "#12132f",
-      "bgcolor": "#0c0d23"
+      "bgcolor": "#0c0d23",
+      "c2c_widgets_named": {
+        "operation": "union (max)",
+        "size_mismatch": "resize to first mask",
+        "invert_result": false,
+        "blend_factor": 0.5,
+        "invert_first": false,
+        "invert_others": false,
+        "threshold": 0,
+        "__c2c_names": [
+          "operation",
+          "size_mismatch",
+          "invert_result",
+          "blend_factor",
+          "invert_first",
+          "invert_others",
+          "threshold"
+        ]
+      },
+      "extensions": {
+        "c2c_widgets_named": {
+          "operation": "union (max)",
+          "size_mismatch": "resize to first mask",
+          "invert_result": false,
+          "blend_factor": 0.5,
+          "invert_first": false,
+          "invert_others": false,
+          "threshold": 0,
+          "__c2c_names": [
+            "operation",
+            "size_mismatch",
+            "invert_result",
+            "blend_factor",
+            "invert_first",
+            "invert_others",
+            "threshold"
+          ]
+        }
+      }
     },
     {
       "id": 5,

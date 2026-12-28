@@ -6439,5 +6439,70 @@
   ],
   "dropped": [],
   "note": "L7.66 (owner D0.48): Mask Tools mode 'preview overlay' runs the same code, results are bit-identical."
+ },
+ {
+  "old_node_id": "MaskCompositeAdvanced",
+  "new_node_id": "MaskCombineMEC",
+  "old_widget_ids": [
+   "operation",
+   "blend_factor",
+   "invert_a",
+   "invert_b",
+   "threshold"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "masks.mask_0",
+    "old_id": "mask_a"
+   },
+   {
+    "new_id": "masks.mask_1",
+    "old_id": "mask_b"
+   },
+   {
+    "new_id": "blend_factor",
+    "old_id": "blend_factor"
+   },
+   {
+    "new_id": "invert_first",
+    "old_id": "invert_a"
+   },
+   {
+    "new_id": "invert_others",
+    "old_id": "invert_b"
+   },
+   {
+    "new_id": "threshold",
+    "old_id": "threshold"
+   },
+   {
+    "new_id": "size_mismatch",
+    "set_value": "resize to first mask"
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 0
+   }
+  ],
+  "dropped": [],
+  "c2c_values": [
+   {
+    "new_id": "operation",
+    "old_id": "operation",
+    "map": {
+     "union": "union (max)",
+     "max": "union (max)",
+     "intersect": "intersect (min)",
+     "min": "intersect (min)",
+     "subtract": "subtract (plain a - b)",
+     "xor": "xor (hard)",
+     "blend": "blend",
+     "difference": "difference"
+    }
+   }
+  ],
+  "note": "L7.66 (owner D0.48): Mask Combine has every operation of the old node, results are bit-identical."
  }
 ]

@@ -15,7 +15,7 @@ warning per server run that names its replacement.
 | VideoStabilizerClassicMEC | removed; `C2C_LEGACY_STABILIZERS=1` restores it | VideoStabilizerMEC, method=classic | bit-exact | [VideoStabilizerClassicMEC](VideoStabilizerClassicMEC.md) |
 | VideoStabilizerFlowMEC | removed; same switch | VideoStabilizerMEC, method=dense_flow | bit-exact | [VideoStabilizerFlowMEC](VideoStabilizerFlowMEC.md) |
 | VideoStabilizerAutoMEC | removed; same switch | VideoStabilizerMEC, method from force_backend | bit-exact | [VideoStabilizerAutoMEC](VideoStabilizerAutoMEC.md) |
-| MaskCompositeAdvanced | registered, deprecated | Mask Tools (C2C) combine / core masks, by operation | exact for 7 of 8 operations; blend has none | [MaskCompositeAdvanced](MaskCompositeAdvanced.md) |
+| MaskCompositeAdvanced | removed 2026-12-28, migrated on load | Mask Combine (C2C), same operation | bit-exact | [MaskCompositeAdvanced](MaskCompositeAdvanced.md) |
 | MaskMath | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `math` | bit-exact | [MaskMath](MaskMath.md) |
 | MaskPreviewOverlay | removed 2026-12-28, migrated on load | Mask Tools (C2C), mode `preview overlay` | bit-exact | [MaskPreviewOverlay](MaskPreviewOverlay.md) |
 | BBoxFromMask | registered, deprecated | none | not applicable | [BBoxFromMask](BBoxFromMask.md) |

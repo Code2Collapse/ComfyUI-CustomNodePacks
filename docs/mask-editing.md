@@ -97,8 +97,8 @@ These ids were merged. Saved workflows load them as the node and mode below, wit
 
 The full list, including the input renames, is in [MIGRATION.md](MIGRATION.md).
 
-Mask Composite Advanced ([`MaskCompositeAdvanced`](migration/MaskCompositeAdvanced.md)) is still registered so old
-workflows load, but is hidden from search and gets no guide here. Mask Math
+Mask Composite Advanced ([`MaskCompositeAdvanced`](migration/MaskCompositeAdvanced.md)) is now **Mask Combine**
+(`MaskCombineMEC`), which has all its operations for any number of masks. Mask Math
 ([`MaskMath`](migration/MaskMath.md)) and Mask Preview Overlay ([`MaskPreviewOverlay`](migration/MaskPreviewOverlay.md)) are
 now the Mask Tools modes `math` and `preview overlay`.
 
