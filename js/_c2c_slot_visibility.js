@@ -338,6 +338,33 @@ export function installSlotHiding(node, computeFn) {
         };
     }
 
+    const origSerialize = node.onSerialize;
+    node.onSerialize = function (o) {
+        const r = origSerialize?.apply(this, arguments);
+        const stripPos = (live, ser) => {
+            if (!Array.isArray(live) || !Array.isArray(ser)) return;
+            for (let i = 0; i < live.length; i++) {
+                if (live[i]?.__c2cPos && ser[i]) delete ser[i].pos;
+            }
+        };
+        stripPos(this.inputs, o?.inputs);
+        stripPos(this.outputs, o?.outputs);
+        return r;
+    };
+
+    const origConfigure = node.onConfigure;
+    node.onConfigure = function (info) {
+        const r = origConfigure?.apply(this, arguments);
+        const cleanZeroPos = (list) => {
+            for (const s of list || []) {
+                if (Array.isArray(s?.pos) && s.pos[0] === 0 && s.pos[1] === 0) delete s.pos;
+            }
+        };
+        cleanZeroPos(this.inputs);
+        cleanZeroPos(this.outputs);
+        return r;
+    };
+
     const origRemoved = node.onRemoved;
     node.onRemoved = function (...a) {
         try { state.observer?.disconnect?.(); } catch (_e) { /* ignore */ }
@@ -351,8 +378,29 @@ export function installSlotHiding(node, computeFn) {
         const next = state.computeFn?.(node) || {};
         state.hiddenIn = next.hiddenIn instanceof Set ? next.hiddenIn : new Set();
         state.hiddenOut = next.hiddenOut instanceof Set ? next.hiddenOut : new Set();
+        const vue = isVueActive();
+        const mark = (list, hidden) => (list || []).forEach((s, i) => {
+            if (!s) return;
+            if (!vue && hidden.has(i)) {
+                if (!s.__c2cPos) {
+                    Object.defineProperty(s, "pos", { value: [0, 0], writable: true, configurable: true, enumerable: false });
+                    Object.defineProperty(s, "__c2cPos", { value: true, configurable: true, enumerable: false });
+                }
+            } else if (s.__c2cPos) {
+                delete s.pos;
+                delete s.__c2cPos;
+            }
+        });
+        mark(node.inputs, state.hiddenIn);
+        mark(node.outputs, state.hiddenOut);
         applyDomSlots(node, state);
         node._widgetSlotsDirty = true;
+        if (!vue && node.size && typeof node.computeSize === "function") {
+            const sz = node.computeSize();
+            if (Array.isArray(sz) && sz[1] > 0) {
+                node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+            }
+        }
         node.setDirtyCanvas?.(true, true);
     };
 
