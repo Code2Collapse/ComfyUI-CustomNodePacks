@@ -3375,7 +3375,7 @@ export function createViewer(node, opts) {
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
     return {
-        root: host, panel: root, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
+        root: host, panel: root, advRow, heightFor, syncFromWidget, destroy, showResult, showLive, clearLive,
         setFrame, setAnchorFrame, addKeyframeAnchor, removeKeyframeAnchor, getKeyframes, previewPointsMask,
         setPreGradePreview,
         getPreGradePreview: () => ({ ...st.preGrade }),
