@@ -157,8 +157,7 @@ function mount() {
         if (_unregister || _retryTimer) return;
         if (tryRegister()) return;
         let tries = 0;
-        // c2c-allow-interval: boot wait for C2COmniBar
-        _retryTimer = setInterval(() => {
+        _retryTimer = setInterval(() => { // c2c-allow-interval: boot wait for C2COmniBar
             if (tryRegister() || ++tries >= MAX_RETRIES) {
                 clearInterval(_retryTimer);
                 _retryTimer = null;
