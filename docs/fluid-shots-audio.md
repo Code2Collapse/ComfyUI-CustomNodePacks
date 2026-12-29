@@ -143,7 +143,14 @@ Encoder (inputs after `motion_metric`, in order):
 | `mask` | - | Retimed in lockstep with the images (same schedule, same warp) |
 | `roi_mask` | - | `auto_flow` only: motion is measured inside the mask, so a background pan adds no in-betweens |
 | `audio` | - | Stretched onto the slowed timeline (resampled, so pitch drops with the slowdown; the decoder undoes it). Grid-pad frames are silent |
-| `video_info` | - | Passed on with the slowed frame count (fps unchanged); the original is stored in the TIMEMAP |
+| `video_info` | - | Passed on with the slowed frame count (fps unchanged); the original is stored in the TIMEMAP. From another Fluid Shot Encoder: this clip follows that encoder (below) |
+| `follow_time_map` | - | The `time_map` of another Fluid Shot Encoder; this clip follows it (below). Wins over `video_info` |
+
+**Two clips in step (plate + matte).** Give the plate to one encoder and the matte to a second one, then wire the
+plate encoder's `video_info` into the matte encoder's `video_info` (or its `time_map` into `follow_time_map`, which also
+works when no `video_info` is wired). The matte then gets the same in-betweens on the same frames, warped with the
+plate's motion, and the same end padding. The matte encoder's own timing settings are not used. Both clips need the same
+number of frames; if not, the node stops and says so.
 
 New outputs after `time_map`: `normalized_mask`, `normalized_audio`, `video_info`, `motion_report_json` (motion and
 in-betweens per pair, scene cuts, the engine that ran, notes, and the TIMEMAP). The node also sends

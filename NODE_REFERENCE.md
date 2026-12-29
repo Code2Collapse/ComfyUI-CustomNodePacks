@@ -5113,7 +5113,8 @@ Analyzes optical-flow speed and inserts in-between frames on fast sections so mo
 | `mask` | `MASK` |  | Retimed in lockstep with the images (same in-between schedule and the same warp). |
 | `roi_mask` | `MASK` |  | auto_flow: measure motion only inside this mask (white), so a camera pan in the background does not add in-betweens. |
 | `audio` | `AUDIO` |  | Stretched onto the slowed timeline (the inverse of the decoder's audio retime) for audio-video models; grid-pad frames get silence. |
-| `video_info` | `*` |  | Load Video's video_info: passed on with the slowed frame count (fps unchanged); the original is kept in the TIMEMAP for the decoder. |
+| `video_info` | `*` |  | Load Video's video_info: passed on with the slowed frame count (fps unchanged); the original is kept in the TIMEMAP for the decoder. From another Fluid Shot Encoder: this clip follows that encoder's timing frame for frame (see follow_time_map). |
+| `follow_time_map` | `TIMEMAP` |  | The time_map of another Fluid Shot Encoder (the plate). This clip then gets the same in-betweens on the same frames, made with the plate's motion, and the same end padding; the timing settings of this node are not used. Both clips need the same number of frames. Wins over video_info. |
 
 **Outputs**
 

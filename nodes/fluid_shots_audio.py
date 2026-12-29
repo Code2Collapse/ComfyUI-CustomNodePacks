@@ -710,11 +710,71 @@ def _json_safe(obj):
         return None
 
 
+# ── one schedule for several encoders (L9.681, owner 2026-12-29) ───────────────────────────────────────────────────
+_LEADER_KEY = "c2c_fluid_time_map"      # where an encoder puts its TIMEMAP inside the video_info it passes on
+_KEEP_MOTION_BYTES = 512 * 1024 * 1024  # RAFT / DIS flow kept for followers; later pairs keep the small Farneback flow
+
+
+class _TimeMap(dict):
+    """The TIMEMAP dict, plus what does not belong in JSON: the motion each in-between was made with. A second encoder
+    that follows this one warps its own frames (a matte) with that motion, so its edges land on the plate's edges.
+    A TIMEMAP that went through JSON is a plain dict: the schedule still holds, the follower measures its own flow."""
+    motion = None        # {pair: ("flow", [h,w,2] fp32) | ("bidir", engine, fwd, bwd) | ("duplicate",)}
+    size = None          # (H, W) of the leader's frames
+    pair_px = None       # motion per pair, for the node's graph
+
+
+def _small_flow(f):
+    """[H,W,2] pixels -> float16 at most _FLOW_HQ_LONG_SIDE long, still in pixels of its own size."""
+    H, W = int(f.shape[0]), int(f.shape[1])
+    s = min(1.0, _FLOW_HQ_LONG_SIDE / float(max(H, W)))
+    return _resize_flow(f, max(1, int(round(H * s))), max(1, int(round(W * s)))).half()
+
+
+def _resize_flow(f, H, W):
+    h, w = int(f.shape[0]), int(f.shape[1])
+    f = f.float()
+    if (h, w) == (H, W):
+        return f
+    y = torch.nn.functional.interpolate(f.permute(2, 0, 1)[None], size=(H, W), mode="bilinear",
+                                        align_corners=False)[0].permute(1, 2, 0)
+    return (y * torch.tensor([W / float(w), H / float(h)], dtype=torch.float32)).contiguous()
+
+
+def _leader_time_map(follow_time_map, video_info, n_src, notes):
+    """(leader TIMEMAP, "time_map" | "video_info") or (None, None). Raises when the two clips cannot be in step."""
+    if follow_time_map is not None:
+        tm, source = follow_time_map, "time_map"
+        if not (isinstance(tm, dict) and tm.get("kind") == "fluid_shot"):
+            raise ValueError("Fluid Shot Encoder: follow_time_map is not a Fluid Shot TIMEMAP. Wire the time_map "
+                             "output of the other Fluid Shot Encoder.")
+    else:
+        tm, source = (video_info.get(_LEADER_KEY) if isinstance(video_info, dict) else None), "video_info"
+        if not (isinstance(tm, dict) and tm.get("kind") == "fluid_shot"):
+            return None, None
+    count, out = int(tm.get("src_count") or 0), int(tm.get("out_count") or 0)
+    if source == "video_info" and n_src == out != count:
+        notes.append("video_info comes from an encoder that already slowed this clip: its schedule is not used again.")
+        return None, None
+    if n_src != count:
+        raise ValueError(f"Fluid Shot Encoder: this clip has {n_src} frames, but the encoder it follows (through "
+                         f"{source}) had {count}. Both must get the same frames: load the matte with the same start, "
+                         f"count and frame rate as the plate, or unplug {source} to slow this clip on its own.")
+    pos = [int(p) for p in tm.get("original_positions") or []]
+    pad = int(tm.get("grid_pad_tail") or 0)
+    if len(pos) != count or (pos and (pos[0] != 0 or any(b <= a for a, b in zip(pos, pos[1:]))
+                                      or pad < 0 or pos[-1] + 1 + pad != out)):
+        raise ValueError(f"Fluid Shot Encoder: the TIMEMAP from {source} is damaged (its frame positions do not add "
+                         f"up). Run the leading encoder again.")
+    return tm, source
+
+
 def _retimed_video_info(video_info, n_frames):
     """video_info with the frame count (and duration) of `n_frames`; fps unchanged (the slowed clip plays longer)."""
     if not isinstance(video_info, dict):
         return video_info
     vi = dict(video_info)
+    vi.pop(_LEADER_KEY, None)                 # the schedule belongs to the encoder that made it
     for cnt, dur, fps in (("loaded_frame_count", "loaded_duration", "loaded_fps"),
                           ("frame_count", "duration", "fps")):
         if cnt in vi:
@@ -775,6 +835,10 @@ def _motion_in_roi(flow, rescale, metric, sel):
             if tsel.any():
                 best = max(best, float(np.percentile(mag[ys, xs][tsel], 95.0)))
     return best * rescale
+
+
+class _Followed(Exception):
+    """Leaves the motion measurement of one pair early: the leading encoder already decided its in-betweens."""
 
 
 class FluidShotEncoderMEC:
@@ -847,7 +911,14 @@ class FluidShotEncoderMEC:
                                                "audio retime) for audio-video models; grid-pad frames get silence."}),
                 "video_info": ("*", {"tooltip": "Load Video's video_info: passed on with the slowed frame count "
                                                 "(fps unchanged); the original is kept in the TIMEMAP for the "
-                                                "decoder."}),
+                                                "decoder. From another Fluid Shot Encoder: this clip follows that "
+                                                "encoder's timing frame for frame (see follow_time_map)."}),
+                # L9.681 - appended, a socket only (no saved widget value moves)
+                "follow_time_map": ("TIMEMAP", {"tooltip":
+                    "The time_map of another Fluid Shot Encoder (the plate). This clip (a matte, a depth or control "
+                    "video) then gets the same in-betweens on the same frames, made with the plate's motion, and the "
+                    "same end padding; the timing settings of this node are not used. Both clips need the same number "
+                    "of frames. Wins over video_info."}),
             },
         }
 
@@ -874,7 +945,7 @@ class FluidShotEncoderMEC:
     def encode(self, images, max_px_per_frame, scene_cut_threshold=0.0, motion_metric="global p95",
                mode="auto_flow", slow_factor=2.0, interp_engine=INTERP_ENGINES[0], frame_grid="none",
                max_out_factor=4.0, ramp_curve_json="", external_curve_text="", mask=None, roi_mask=None, audio=None,
-               video_info=None):
+               video_info=None, follow_time_map=None):
         if motion_metric not in MOTION_METRICS:
             raise ValueError(f"FluidShotEncoder: unknown motion_metric {motion_metric!r}; use one of "
                              f"{', '.join(MOTION_METRICS)}.")
@@ -896,6 +967,22 @@ class FluidShotEncoderMEC:
         B = images.shape[0]
         H, W = int(images.shape[1]), int(images.shape[2])
         mask_b = _mask_batch(mask, int(B), H, W, "FluidShotEncoder")
+        leader, follow_source = _leader_time_map(follow_time_map, video_info, int(B), notes)
+        lead_motion = {}
+        if leader is not None:
+            if roi_mask is not None:
+                notes.append("roi_mask is not used while this encoder follows another one.")
+                roi_mask = None
+            extended, cut_thr = False, 0.0
+            lead_motion, lead_size = getattr(leader, "motion", None) or {}, getattr(leader, "size", None)
+            if lead_motion and abs(lead_size[1] / lead_size[0] - W / H) > 0.01 * W / H:
+                lead_motion = {}
+                notes.append("This clip has another picture shape than the one it follows: same timing, but the "
+                             "in-betweens use this clip's own motion.")
+            elif not lead_motion and int(leader["out_count"]) > int(B):
+                notes.append("The followed TIMEMAP carries no motion (it was loaded from text): same timing, but the "
+                             "in-betweens use this clip's own motion.")
+        kept, kept_bytes = {}, 0
         roi_b = None
         if roi_mask is not None and mode == "auto_flow":
             roi_b = roi_mask if roi_mask.ndim == 3 else roi_mask.unsqueeze(0)
@@ -921,7 +1008,13 @@ class FluidShotEncoderMEC:
             max_px = max(0.5, float(max_px_per_frame))
             planned = None
             try:
-                if mode == "uniform":
+                if leader is not None:
+                    lp = [int(p) for p in leader["original_positions"]]
+                    planned = [b - a - 1 for a, b in zip(lp, lp[1:])]
+                    scene_cuts = [int(c) for c in leader.get("scene_cuts") or []]
+                    lead_px = getattr(leader, "pair_px", None) or leader.get("pair_motion") or []
+                    all_motion = list(lead_px) if len(lead_px) == B - 1 else [None] * (int(B) - 1)
+                elif mode == "uniform":
                     planned = plan_inserts([max(1.0, float(slow_factor))] * (B - 1))
                 elif mode == "manual_curve":
                     planned = plan_inserts(_clamp_factors(parse_ramp_curve_json(ramp_curve_json, int(B)), notes))
@@ -932,7 +1025,7 @@ class FluidShotEncoderMEC:
             except CurveError as exc:
                 field = "ramp_curve_json" if mode == "manual_curve" else "external_curve_text"
                 raise ValueError(f"Fluid Shot Encoder: {field} cannot be used - {exc}") from None
-            if engine_key != "farneback":
+            if engine_key != "farneback" and any(k not in lead_motion for k, n in enumerate(planned or [1]) if n):
                 engine_used, rife_model = _resolve_engine(engine_key, notes)
 
             prev_gray = None
@@ -940,11 +1033,16 @@ class FluidShotEncoderMEC:
                 _ic_check()
                 a_t, b_t = images[i], images[i + 1]
                 n_insert, flow, is_cut = 0, None, False
+                measure = leader is None or (planned[i] > 0 and i not in lead_motion)
                 try:
+                    if not measure:
+                        raise _Followed
                     g0 = prev_gray if prev_gray is not None else _to_gray_u8(a_t, scale)
                     g1 = _to_gray_u8(b_t, scale)
                     prev_gray = g1
                     flow, motion = _flow_and_motion(g0, g1, rescale)
+                    if leader is not None:
+                        raise _Followed
                     if roi_b is not None:
                         m_roi = _motion_in_roi(flow, rescale, motion_metric, _roi_small(roi_b, i, flow.shape[:2]))
                         if m_roi is None:
@@ -965,6 +1063,9 @@ class FluidShotEncoderMEC:
                     if motion > max_px and planned is None:
                         n_insert = min(_MAX_INSERTS_PER_PAIR,
                                        int(math.ceil(motion / max_px)) - 1)
+                except _Followed:                     # the leader decided the timing; no motion statistics needed
+                    if not measure:
+                        prev_gray = None
                 except Exception as exc:  # noqa: BLE001 — flow failure = no inserts
                     if len(all_motion) < i + 1:
                         all_motion.append(None)
@@ -974,7 +1075,7 @@ class FluidShotEncoderMEC:
                     n_insert = 0 if is_cut else int(planned[i])
                 inserts.append(int(n_insert))
 
-                if n_insert > 0 and len(out_frames) + n_insert + (B - 1 - i) > max_out:
+                if leader is None and n_insert > 0 and len(out_frames) + n_insert + (B - 1 - i) > max_out:
                     raise RuntimeError(
                         f"Fluid Shot Encoder would make more than {max_out} frames from {B} (pair {i}: {n_insert} "
                         f"in-betweens). Raise max_px_per_frame (now {max_px:g}) or split the clip at the fast cut."
@@ -984,9 +1085,16 @@ class FluidShotEncoderMEC:
                         f"slowdown, or split the clip.")
                 if n_insert > 0:
                     ts = [k / float(n_insert + 1) for k in range(1, n_insert + 1)]
+                    keep = []
                     used = self._synth(engine_used, rife_model, images, mask_b, i, flow, ts, out_frames, out_masks,
-                                       notes)
+                                       notes, given=lead_motion.get(i), keep=keep)
                     engines_ran.add(used)
+                    size = sum(x.element_size() * x.nelement() for x in keep[0] if torch.is_tensor(x)) if keep else 0
+                    if keep and kept_bytes + size > _KEEP_MOTION_BYTES:
+                        keep, size = [], 0
+                    if keep or flow is not None:
+                        kept[i] = keep[0] if keep else ("flow", np.asarray(flow, dtype=np.float32))
+                        kept_bytes += size
                     for t in ts:
                         src_of_output.append(float(i) + t)
 
@@ -1002,10 +1110,15 @@ class FluidShotEncoderMEC:
             normalized = images
         unpadded = int(normalized.shape[0])
         grid_pad = 0
+        if leader is not None:
+            frame_grid = str(leader.get("frame_grid") or "none")
         if frame_grid != "none" and unpadded >= 1:
-            fg = _frame_grid_mod()
-            plan = fg.plan_fit(unpadded, fg.GRIDS[_GRID_KEY[frame_grid]])
-            grid_pad = int(plan.pad)
+            if leader is not None:
+                grid_pad = int(leader.get("grid_pad_tail") or 0)
+            else:
+                fg = _frame_grid_mod()
+                plan = fg.plan_fit(unpadded, fg.GRIDS[_GRID_KEY[frame_grid]])
+                grid_pad = int(plan.pad)
             if grid_pad > 0:
                 normalized = torch.cat([normalized, normalized[-1:].expand(grid_pad, -1, -1, -1)], dim=0)
                 if out_masks is not None:
@@ -1013,10 +1126,16 @@ class FluidShotEncoderMEC:
                 src_of_output.extend([src_of_output[-1]] * grid_pad)
         norm_mask = torch.stack(out_masks, dim=0) if out_masks else (mask_b if mask_b is not None else None)
 
-        tm = {"kind": "fluid_shot", "src_count": int(B),
-              "out_count": int(normalized.shape[0]),
-              "original_positions": original_positions,
-              "src_of_output": src_of_output}
+        tm = _TimeMap({"kind": "fluid_shot", "src_count": int(B),
+                       "out_count": int(normalized.shape[0]),
+                       "original_positions": original_positions,
+                       "src_of_output": src_of_output})
+        tm.motion, tm.size, tm.pair_px = kept, (H, W), list(all_motion)
+        if leader is not None:                    # the settings that made this timing are the leader's, not ours
+            tm.update({k: leader[k] for k in ("motion_metric", "pair_motion", "scene_cuts", "slow_factor")
+                       if k in leader})
+            tm["following"] = follow_source
+            mode = str(leader.get("mode") or "auto_flow")
         if extended and B >= 2:                   # L9.171: only when a new feature is on (old TIMEMAPs unchanged)
             tm.update(motion_metric=motion_metric, pair_motion=pair_motion)
             if cut_thr > 0.0:
@@ -1024,7 +1143,7 @@ class FluidShotEncoderMEC:
         # L9.631: new keys only when a new feature is on
         if mode != "auto_flow":
             tm.update(mode=mode, pair_inserts=list(inserts))
-            if mode == "uniform":
+            if mode == "uniform" and leader is None:
                 tm["slow_factor"] = float(slow_factor)
         used_name = "+".join(sorted(engines_ran)) if engines_ran else engine_used
         if engine_key != "farneback":
@@ -1033,12 +1152,18 @@ class FluidShotEncoderMEC:
             tm["roi_mask"] = True
         if frame_grid != "none":
             tm.update(frame_grid=frame_grid, unpadded_out_count=unpadded, grid_pad_tail=grid_pad)
+        if follow_source == "video_info" and isinstance(leader.get("video_info"), dict):
+            video_info = dict(leader["video_info"])          # the info from before the leader slowed it
+        if isinstance(video_info, dict) and _LEADER_KEY in video_info:
+            video_info = {k: v for k, v in video_info.items() if k != _LEADER_KEY}
         if video_info is not None:
             tm["video_info"] = _json_safe(video_info)
 
         out_audio = _expand_audio(audio, src_of_output[:unpadded] if grid_pad else src_of_output, int(B), grid_pad) \
             if audio is not None else None
         out_vi = _retimed_video_info(video_info, int(normalized.shape[0])) if video_info is not None else None
+        if isinstance(out_vi, dict):
+            out_vi[_LEADER_KEY] = tm
         report = {"mode": mode, "interp_engine": engine_key, "engine_used": used_name,
                   "src_count": int(B), "out_count": int(normalized.shape[0]), "unpadded_out_count": unpadded,
                   "grid_pad": grid_pad, "frame_grid": frame_grid, "pair_motion": all_motion, "inserts": inserts,
@@ -1048,14 +1173,23 @@ class FluidShotEncoderMEC:
                                  "unpadded_out_count": unpadded, "grid_pad": grid_pad, "pair_motion": all_motion,
                                  "inserts": inserts, "scene_cuts": scene_cuts, "engine_used": used_name,
                                  "mode": mode, "frame_grid": frame_grid}]}
+        if leader is not None:
+            report["following"] = follow_source
+            ui["c2c_fluid_enc"][0].update(following=True, follow_source=follow_source)
         logger.info("FluidShotEncoder: %d -> %d frames (max %.1fpx/frame).",
                     B, normalized.shape[0], max(0.5, float(max_px_per_frame)))
         return {"ui": ui, "result": (normalized, tm, norm_mask, out_audio, out_vi, json.dumps(report))}
 
     @staticmethod
-    def _synth(engine, rife_model, images, mask_b, i, flow, ts, out_frames, out_masks, notes):
-        """Append the in-betweens of pair i (and of the mask, same schedule and warp). Returns the engine that ran."""
+    def _synth(engine, rife_model, images, mask_b, i, flow, ts, out_frames, out_masks, notes,
+               given=None, keep=None):
+        """Append the in-betweens of pair i (and of the mask, same schedule and warp). Returns the engine that ran.
+        given: the motion of the encoder this one follows. keep: list that receives the motion used here."""
         a_t, b_t = images[i], images[i + 1]
+        if given is not None:
+            engine = {"flow": "farneback", "duplicate": "duplicate"}.get(given[0]) or given[1]
+            if given[0] == "flow":
+                flow = np.asarray(given[1], dtype=np.float32)
         if engine in ("raft_bidirectional", "opencv_dis", "rife", "duplicate"):
             try:
                 mids, mmids = [], []
@@ -1077,7 +1211,10 @@ class FluidShotEncoderMEC:
                             mmids.append(_rife_mid(rife_model, m3a, m3b, t).mean(dim=-1).to(mask_b.dtype))
                 else:
                     a, b = a_t.detach().float().cpu(), b_t.detach().float().cpu()
-                    fwd, bwd = _bidir_flow(a, b, engine)
+                    if given is not None:
+                        fwd, bwd = (_resize_flow(f, int(a.shape[0]), int(a.shape[1])) for f in given[2:4])
+                    else:
+                        fwd, bwd = _bidir_flow(a, b, engine)
                     s = max(1.0, max(int(a.shape[0]), int(a.shape[1])) / float(_FLOW_HQ_LONG_SIDE))
                     va, vb = _consistency(fwd, bwd, _CONSISTENCY_PX * s), _consistency(bwd, fwd, _CONSISTENCY_PX * s)
                     for t in ts:
@@ -1090,6 +1227,9 @@ class FluidShotEncoderMEC:
                 out_frames.extend(m.to(images.device) for m in mids)
                 if out_masks is not None:
                     out_masks.extend(m.to(mask_b.device) for m in mmids)
+                if keep is not None and engine != "rife":     # RIFE gives no flow: followers get the Farneback one
+                    keep.append(("duplicate",) if engine == "duplicate" else given if given is not None else
+                                ("bidir", engine, _small_flow(fwd), _small_flow(bwd)))
                 return engine
             except Exception as exc:  # noqa: BLE001 - this pair falls back to the farneback warp
                 msg = f"{engine} failed on pair {i} ({type(exc).__name__}: {exc}); Farneback used there."
@@ -1097,6 +1237,8 @@ class FluidShotEncoderMEC:
                 if len(notes) < 40:
                     notes.append(msg)
         # farneback: exactly the pre-L9.631 path
+        if keep is not None and given is not None and given[0] == "flow":
+            keep.append(given)
         a_f = a_t.detach().cpu().float().numpy()
         b_f = b_t.detach().cpu().float().numpy()
         for t in ts:

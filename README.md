@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-29 Fluid Shot Encoder: a matte stays in step with its plate (L9.682):** wire the plate encoder's `video_info` into the matte encoder's `video_info` (or `time_map` into the new last input `follow_time_map`) and both clips get the same in-betweens on the same frames, the matte warped with the plate's own motion. Different frame counts stop with a clear message.
 - **2026-12-29 Video Comparer (L9.589):** `align_b` lines B up with A before comparing (shift, zoom + shift, affine), A and B are passed on as outputs, an Erase mix can be saved from the full-precision frames as PNG 8 / 16-bit, layered PSD or EXR (server side; the brush in the player follows), and saved Image Comparer workflows now change over on load.
 - **2026-12-29 Film Grain (L9.589):** nine ready looks (`stock`), one seed per frame so a clip rendered in parts keeps the same grain (`seed_mode`, `frame_offset`), grain in stops for scene-linear EXR plates (`grain_space`), and `auto`: fit the grain to the picture or copy the grain of another picture (`grain_from`). Old workflows give exactly the same result.
 - **2026-12-29 Mask Refiner quick clean (L9.589):** new `clean_preset` with seven one-click clean-ups (anti-speck, fill holes, smooth contours, tight edge, soft edge, clean all, video steady), the ten settings behind them, and a `mask_inverted` output. Off by default; old workflows give the same result.
