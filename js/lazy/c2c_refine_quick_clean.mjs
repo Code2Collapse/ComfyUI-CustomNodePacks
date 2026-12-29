@@ -165,7 +165,7 @@ function findCardCtl(entryEl) {
         const hit = entryEl.querySelector(".c2c-card__ctl");
         if (hit) return hit;
     }
-    return (entryEl.children || []).find((c) => c?.classList?.contains?.("c2c-card__ctl")) || null;
+    return Array.from(entryEl.children || []).find((c) => c?.classList?.contains?.("c2c-card__ctl")) || null;
 }
 
 function findInlineGhost(ctl) {
@@ -174,7 +174,7 @@ function findInlineGhost(ctl) {
         const hit = ctl.querySelector(".c2c-rqc-inline");
         if (hit) return hit;
     }
-    return (ctl.children || []).find((c) => c?.classList?.contains?.("c2c-rqc-inline")) || null;
+    return Array.from(ctl.children || []).find((c) => c?.classList?.contains?.("c2c-rqc-inline")) || null;
 }
 
 function clearCardRowGhosts(node) {
