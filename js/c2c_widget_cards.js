@@ -78,6 +78,9 @@ export const CARDS = {
         }),
     ],
     MaskOpsMEC: (d) => autoRows(d, { units: { sam_box_crop_pad: "" }, labels: { sam_model_name: "SAM model" } }),  // a share of the box, not px
+    MaskRefineMEC: (d) => autoRows(d, {
+        units: { grow_frames: "f", smooth_frames: "f", feather_sigma: "px", uncertainty_band_px: "px", anchor_grow_px: "px" },
+    }).map((r) => (r.widget === "clean_preset" ? { ...r, kind: "hidden" } : r)),
     SAMMaskGeneratorMEC: (d) => {
         const rows = autoRows(d, { labels: { sam_model_name: "SAM model" } });
         const i = rows.findIndex((r) => r.widget === "sam_model_name");
@@ -600,6 +603,7 @@ export function mountCard(node) {
             if (!node.__c2cFromWorkflow) vueFitNodeHeight(node);
             else if (!node.__c2cPlayer && state.managed.length >= 10) vueFitNodeHeight(node, { healBloatedOnly: true });
         }
+        try { node.__c2cOnRelayout?.(); } catch (_e) { /* cosmetic */ }
         return state;
     } catch (err) {
         __c2cReport("c2c_widget_cards", err);

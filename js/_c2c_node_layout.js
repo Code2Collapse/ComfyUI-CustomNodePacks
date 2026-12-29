@@ -360,6 +360,9 @@ export function relayoutNode(node) {
         if (node.__c2cCard && !node.__c2cCard.disposed) {
             try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
         }
+        if (typeof node.__c2cOnRelayout === "function") {
+            try { node.__c2cOnRelayout(); } catch (_e) { /* cosmetic */ }
+        }
         fit(node);
     }
 }
