@@ -603,9 +603,11 @@ function _hookOmniBar() {
     };
     if (tryReg()) return;
     let n = 0;
-    const iv = setInterval(() => { // c2c-allow-interval: wait for OmniBar, cap 40×500ms
-        if (tryReg() || ++n > 40) clearInterval(iv);
-    }, 500);
+    const tick = () => {
+        if (tryReg() || ++n > 40) return;
+        setTimeout(tick, 500);
+    };
+    setTimeout(tick, 500);
 }
 
 

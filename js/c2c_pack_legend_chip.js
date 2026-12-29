@@ -30,9 +30,9 @@ const CSS = `
 .c2c-pack-legend {
     display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
     padding: 3px 8px; border-radius: 999px;
-    background: var(--cu-sunken, #0a0b20); border: 1px solid var(--cu-edge, #2e2c61);
-    color: var(--cu-ink-soft, #bab7db);
-    font: 500 10.5px/1.15 var(--cu-font-ui, system-ui, -apple-system, sans-serif);
+    background: var(--cu-sunken); border: 1px solid var(--cu-edge);
+    color: var(--cu-ink-soft);
+    font: 500 11px/1.15 var(--cu-font-ui, system-ui, -apple-system, sans-serif);
     cursor: default; user-select: none;
 }
 .c2c-pack-legend[hidden] { display: none; }
@@ -157,18 +157,20 @@ function mount() {
         if (_unregister || _retryTimer) return;
         if (tryRegister()) return;
         let tries = 0;
-        _retryTimer = setInterval(() => { // c2c-allow-interval: boot wait for C2COmniBar
+        const step = () => {
             if (tryRegister() || ++tries >= MAX_RETRIES) {
-                clearInterval(_retryTimer);
                 _retryTimer = null;
+                return;
             }
-        }, RETRY_MS);
+            _retryTimer = setTimeout(step, RETRY_MS);
+        };
+        _retryTimer = setTimeout(step, RETRY_MS);
     } catch (err) { __c2cReport("c2c_pack_legend_chip:mount", err); }
 }
 
 function unmount() {
     try {
-        if (_retryTimer) { clearInterval(_retryTimer); _retryTimer = null; }
+        if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
         if (typeof _unregister === "function") _unregister();
         _unregister = null;
         _lastSig = null;

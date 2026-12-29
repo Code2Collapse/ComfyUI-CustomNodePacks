@@ -36,51 +36,51 @@ function ensureDeckStyles() {
     s.id = STYLE_ID;
     s.textContent = `
 .c2c-dk{box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:5px;padding:6px 7px;
-  border-radius:7px;background:#110e14;
-  border:1px solid color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent,#e11d48)) 20%,rgba(255,255,255,.05));
-  color:#f3eef0;font:11.5px/1.3 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
+  border-radius:7px;background:var(--cu-panel);
+  border:1px solid color-mix(in srgb,var(--c2c-node-stripe,var(--cu-accent)) 20%,rgba(255,255,255,.05));
+  color:var(--cu-ink);font:11.5px/1.3 var(--cu-font-ui,system-ui,-apple-system,Segoe UI,sans-serif);user-select:none}
 .c2c-dk *{box-sizing:border-box}
-.c2c-dk__cap{flex:0 0 auto;font:600 9.5px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
-  color:#988f9c;padding:1px 1px 0}
+.c2c-dk__cap{flex:0 0 auto;font:600 11px/1 var(--cu-font-mono,ui-monospace,monospace);letter-spacing:.09em;text-transform:uppercase;
+  color:var(--cu-ink-dim);padding:1px 1px 0}
 .c2c-dk__row{flex:0 0 auto;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .c2c-dk__row--nowrap{flex-wrap:nowrap}
 .c2c-dk__seg{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:5px;
-  background:#1c171e;border:1px solid rgba(255,255,255,.04);min-width:0}
+  background:var(--cu-raised);border:1px solid rgba(255,255,255,.04);min-width:0}
 .c2c-dk__seg button{flex:1 1 auto;min-width:44px;height:22px;padding:0 6px;border:none;border-radius:3px;
-  background:transparent;color:#aea5b3;font:600 10px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
+  background:transparent;color:var(--cu-ink-soft);font:600 11px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;
   white-space:nowrap;transition:background .12s,color .12s}
-.c2c-dk__seg button:hover{color:#fff;background:rgba(225,29,72,.2)}
-.c2c-dk__seg button.is-on{background:#e11d48;color:#ffffff;font-weight:700}
+.c2c-dk__seg button:hover{color:var(--cu-on-accent);background:rgba(225,29,72,.2)}
+.c2c-dk__seg button.is-on{background:var(--cu-accent);color:var(--cu-on-accent);font-weight:700}
 .c2c-dk__chips{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px}
 .c2c-dk__chip{height:22px;padding:0 8px;border-radius:5px;border:1px solid rgba(255,255,255,.05);
-  background:#1c171e;color:#c9c0cc;font:600 10px/1 var(--cu-font-mono,ui-monospace,monospace);
+  background:var(--cu-raised);color:var(--cu-ink-soft);font:600 11px/1 var(--cu-font-mono,ui-monospace,monospace);
   cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:border-color .12s,background .12s,color .12s;white-space:nowrap}
-.c2c-dk__chip:hover{border-color:rgba(225,29,72,.6);color:#fff;background:#271e26}
-.c2c-dk__chip.is-on{border-color:rgba(255,42,75,.75);background:rgba(225,29,72,.28);color:#fff}
-.c2c-dk__chip--danger{border-color:rgba(255,42,75,.42);background:rgba(255,42,75,.12);color:#ff8ea3}
-.c2c-dk__chip--danger:hover{border-color:#ff2a4b;background:rgba(255,42,75,.28);color:#fff}
-.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid rgba(255,255,255,.06);background:#1f1921;
-  color:#e8dfe3;font:600 10.5px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;white-space:nowrap;transition:all .12s}
-.c2c-dk__btn:hover{border-color:rgba(225,29,72,.62);background:#2b2029;color:#fff}
-.c2c-dk__btn--pri{border-color:rgba(225,29,72,.52);background:rgba(225,29,72,.24);color:#fff}
+.c2c-dk__chip:hover{border-color:rgba(225,29,72,.6);color:var(--cu-on-accent);background:color-mix(in srgb,var(--cu-raised) 80%,var(--cu-edge-strong))}
+.c2c-dk__chip.is-on{border-color:rgba(255,42,75,.75);background:rgba(225,29,72,.28);color:var(--cu-on-accent)}
+.c2c-dk__chip--danger{border-color:rgba(255,42,75,.42);background:rgba(255,42,75,.12);color:var(--cu-series-4)}
+.c2c-dk__chip--danger:hover{border-color:var(--cu-danger);background:rgba(255,42,75,.28);color:var(--cu-on-accent)}
+.c2c-dk__btn{height:22px;padding:0 8px;border-radius:5px;border:1px solid rgba(255,255,255,.06);background:var(--cu-raised);
+  color:var(--cu-ink);font:600 11px/1 var(--cu-font-ui,system-ui,sans-serif);cursor:pointer;white-space:nowrap;transition:all .12s}
+.c2c-dk__btn:hover{border-color:rgba(225,29,72,.62);background:color-mix(in srgb,var(--cu-raised) 78%,var(--cu-edge-strong));color:var(--cu-on-accent)}
+.c2c-dk__btn--pri{border-color:rgba(225,29,72,.52);background:rgba(225,29,72,.24);color:var(--cu-on-accent)}
 .c2c-dk__inp{flex:1 1 auto;min-width:0;height:23px;padding:0 7px;border-radius:5px;border:1px solid rgba(255,255,255,.05);
-  background:#19141c;color:#f3eef0;font:11px/1 var(--cu-font-mono,monospace);outline:none;transition:border-color .12s}
-.c2c-dk__inp:focus{border-color:#e11d48}
+  background:var(--cu-raised);color:var(--cu-ink);font:11px/1 var(--cu-font-mono,monospace);outline:none;transition:border-color .12s}
+.c2c-dk__inp:focus{border-color:var(--cu-accent)}
 .c2c-dk__canvas{flex:0 0 auto;width:100%;height:118px;display:block;border-radius:6px;border:1px solid rgba(225,29,72,.25);
-  background:#09070b;touch-action:none}
-.c2c-dk__hud{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px;font:600 9.5px/1.2 var(--cu-font-mono,monospace);color:#c2b8c6}
-.c2c-dk__badge{padding:1px 6px;border-radius:4px;background:#1e1821;border:1px solid rgba(255,255,255,.07);color:#dfd6dc}
-.c2c-dk__badge--v{border-color:rgba(225,29,72,.55);background:rgba(225,29,72,.2);color:#ffd6df}
+  background:var(--cu-sunken);touch-action:none}
+.c2c-dk__hud{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px;font:600 11px/1.2 var(--cu-font-mono,monospace);color:var(--cu-ink-soft)}
+.c2c-dk__badge{padding:1px 6px;border-radius:4px;background:var(--cu-raised);border:1px solid rgba(255,255,255,.07);color:var(--cu-ink)}
+.c2c-dk__badge--v{border-color:rgba(225,29,72,.55);background:rgba(225,29,72,.2);color:var(--cu-ink)}
 .c2c-dk__list{display:flex;flex-direction:column;gap:3px;max-height:140px;overflow-y:auto;padding-right:2px}
 .c2c-dk__item{display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:5px;
-  border:1px solid transparent;background:#1a151d;cursor:pointer;transition:border-color .12s,background .12s}
-.c2c-dk__item:hover{border-color:rgba(225,29,72,.48);background:#261d26}
+  border:1px solid transparent;background:var(--cu-raised);cursor:pointer;transition:border-color .12s,background .12s}
+.c2c-dk__item:hover{border-color:rgba(225,29,72,.48);background:color-mix(in srgb,var(--cu-raised) 80%,var(--cu-edge-strong))}
 .c2c-dk__item.is-on{border-color:rgba(255,42,75,.72);background:rgba(225,29,72,.24)}
-.c2c-dk__item-idx{font:700 9.5px/1 var(--cu-font-mono,monospace);color:#ff4d6a;flex:none;min-width:18px}
+.c2c-dk__item-idx{font:700 11px/1 var(--cu-font-mono,monospace);color:var(--cu-accent-hover);flex:none;min-width:18px}
 .c2c-dk__item-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font:10.5px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:#f0e9ec}
-.c2c-dk__item-del{border:none;background:transparent;color:#8e8291;cursor:pointer;padding:0 3px;font-size:11px}
-.c2c-dk__item-del:hover{color:#ff2a4b}
+  font:11px/1.25 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink)}
+.c2c-dk__item-del{border:none;background:transparent;color:var(--cu-ink-dim);cursor:pointer;padding:0 3px;font-size:11px}
+.c2c-dk__item-del:hover{color:var(--cu-danger)}
 `;
     document.head.appendChild(s);
 }
@@ -270,7 +270,7 @@ function attachOpticalLensStudio(node) {
         }
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "#05040a";
+        ctx.fillStyle = "rgb(5, 4, 10)";
         ctx.fillRect(0, 0, W, H);
 
         const inv = Boolean(getW(node, "invert_undistort")?.value) ? -1 : 1;
@@ -373,7 +373,7 @@ function attachOpticalDefocusStudio(node) {
         }
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "#05040a";
+        ctx.fillStyle = "rgb(5, 4, 10)";
         ctx.fillRect(0, 0, W, H);
 
         const rad = numW(node, "blur_radius", 8);
@@ -394,7 +394,7 @@ function attachOpticalDefocusStudio(node) {
         ctx.beginPath();
         ctx.ellipse(bx, by, rx * 1.4, ry * 1.4, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = "#fda4af";
+        ctx.strokeStyle = "rgb(253, 164, 175)";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.ellipse(bx, by, rx, ry, 0, 0, Math.PI * 2);
@@ -410,7 +410,7 @@ function attachOpticalDefocusStudio(node) {
         ctx.fillRect(z0, gy0, Math.max(2, z1 - z0), gh);
 
         // CoC blur curve
-        ctx.strokeStyle = "#fb7185";
+        ctx.strokeStyle = "rgb(251, 113, 133)";
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         for (let i = 0; i <= 40; i++) {
@@ -425,12 +425,12 @@ function attachOpticalDefocusStudio(node) {
 
         // Focus plane vertical line
         const fx = gx0 + fd * gw;
-        ctx.strokeStyle = "#f5d0fe";
+        ctx.strokeStyle = "rgb(245, 208, 254)";
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.moveTo(fx, gy0); ctx.lineTo(fx, gy1); ctx.stroke();
 
-        ctx.fillStyle = "#8a7db3";
-        ctx.font = "600 9px ui-monospace,monospace";
+        ctx.fillStyle = "rgb(138, 125, 179)";
+        ctx.font = "600 11px ui-monospace,monospace";
         ctx.fillText("NEAR", gx0, H - 6);
         ctx.textAlign = "right";
         ctx.fillText("FAR", gx1, H - 6);
@@ -516,7 +516,7 @@ function attachFaceCropStudio(node) {
         }
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "#05040a";
+        ctx.fillStyle = "rgb(5, 4, 10)";
         ctx.fillRect(0, 0, W, H);
 
         const arStr = String(getW(node, "aspect_ratio")?.value || "1:1 (Square)");
@@ -533,9 +533,9 @@ function attachFaceCropStudio(node) {
         const fx = (W - fw) * 0.5, fy = (H - fh) * 0.5;
 
         // Crop frame
-        ctx.fillStyle = "#141016";
+        ctx.fillStyle = "rgb(20, 16, 22)";
         ctx.fillRect(fx, fy, fw, fh);
-        ctx.strokeStyle = "#e11d48";
+        ctx.strokeStyle = "rgb(225, 29, 72)";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(fx + 0.5, fy + 0.5, fw - 1, fh - 1);
 
@@ -555,7 +555,7 @@ function attachFaceCropStudio(node) {
         const cx = fx + fw * (0.5 - hOff * 0.5);
         const cy = fy + fh * (0.5 + vOff * 0.5);
         ctx.fillStyle = "rgba(225,29,72,0.22)";
-        ctx.strokeStyle = "#fda4af";
+        ctx.strokeStyle = "rgb(253, 164, 175)";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.ellipse(cx, cy, faceW * 0.5, faceH * 0.5, 0, 0, Math.PI * 2);

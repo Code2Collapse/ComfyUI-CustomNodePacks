@@ -13,7 +13,7 @@ import { attachPlayer, playerButton } from "../c2c_ui/video_player.js";
 import { attachABView, WIPE_SHAPES } from "../c2c_ui/ab_view.js";
 
 const STYLE_ID = "c2c-cmpplayer-v2";
-const METRIC_COLOURS = { psnr: "#58c4dc", ssim: "#9bd66f", delta_e: "#f08a5d" };
+const METRIC_COLOURS = { psnr: "rgb(88, 196, 220)", ssim: "rgb(155, 214, 111)", delta_e: "rgb(240, 138, 93)" };
 
 function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -24,36 +24,36 @@ function ensureStyles() {
 .c2c-cmp { display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; }
 .c2c-cmp > :not(.c2c-cmp__view) { flex: none; }
 .c2c-cmp [hidden] { display: none !important; }   /* display: grid / flex below would beat [hidden] */
-.c2c-cmp__view { position: relative; flex: 1 1 0; min-height: 160px; width: 100%; background: var(--cu-sunken, #111); border-radius: 6px; overflow: hidden; }
-.c2c-cmp:fullscreen { width: 100vw; height: 100vh; padding: 12px 16px; background: var(--cu-ground, #09080c); box-sizing: border-box; overflow: hidden; }
+.c2c-cmp__view { position: relative; flex: 1 1 0; min-height: 160px; width: 100%; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; }
+.c2c-cmp:fullscreen { width: 100vw; height: 100vh; padding: 12px 16px; background: var(--cu-ground); box-sizing: border-box; overflow: hidden; }
 .c2c-cmp:fullscreen .c2c-cmp__view { flex: 1 1 0; min-height: 0; width: 100%; height: 100%; max-height: none; }
 .c2c-cmp__view--alpha,
 .c2c-cmp__cell--alpha {
-  background-color: #16141f !important;
+  background-color: var(--cu-sunken) !important;
   background-image:
-    linear-gradient(45deg, #272336 25%, transparent 25%),
-    linear-gradient(-45deg, #272336 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #272336 75%),
-    linear-gradient(-45deg, transparent 75%, #272336 75%) !important;
+    linear-gradient(45deg, var(--cu-raised) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--cu-raised) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--cu-raised) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--cu-raised) 75%) !important;
   background-size: 16px 16px !important;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0 !important;
 }
 .c2c-cmp__view--alpha video,
 .c2c-cmp__cell--alpha video { background: transparent !important; }
 .c2c-cmp__view > video { width: 100%; height: 100%; display: block; object-fit: contain; }
-.c2c-cmp__grid { position: absolute; inset: 0; display: grid; gap: 2px; background: var(--cu-ground, #000); z-index: 6; }
+.c2c-cmp__grid { position: absolute; inset: 0; display: grid; gap: 2px; background: var(--cu-ground); z-index: 6; }
 .c2c-cmp__grid[data-n="2"] { grid-template-columns: 1fr 1fr; }
 .c2c-cmp__grid[data-n="4"] { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
-.c2c-cmp__cell { position: relative; overflow: hidden; background: var(--cu-sunken, #111); }
+.c2c-cmp__cell { position: relative; overflow: hidden; background: var(--cu-sunken); }
 .c2c-cmp__cell video { width: 100%; height: 100%; object-fit: contain; display: block; }
-.c2c-cmp__cell span { position: absolute; left: 4px; top: 4px; font-size: 10px; padding: 0 5px; border-radius: 3px;
-  background: var(--cu-raised, #222); color: var(--cu-ink, #eee); opacity: 0.85; }
+.c2c-cmp__cell span { position: absolute; left: 4px; top: 4px; font-size: 11px; padding: 0 5px; border-radius: 3px;
+  background: var(--cu-raised); color: var(--cu-ink); opacity: 0.85; }
 .c2c-cmp__tools { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
-.c2c-cmp__offset { width: 54px; font-size: 10px; background: var(--cu-raised, #222); color: var(--cu-ink, #eee);
-  border: 1px solid var(--cu-edge-strong, #444); border-radius: 4px; padding: 1px 4px; }
+.c2c-cmp__offset { width: 54px; font-size: 11px; background: var(--cu-raised); color: var(--cu-ink);
+  border: 1px solid var(--cu-edge-strong); border-radius: 4px; padding: 1px 4px; }
 .c2c-cmp__metrics { position: relative; height: 46px; width: 100%; cursor: crosshair; }
 .c2c-cmp__metrics canvas { width: 100%; height: 100%; display: block; }
-.c2c-cmp__readout { font-size: 10px; color: var(--cu-ink-soft, #aaa); font-variant-numeric: tabular-nums; min-height: 13px; }
+.c2c-cmp__readout { font-size: 11px; color: var(--cu-ink-soft); font-variant-numeric: tabular-nums; min-height: 13px; }
 `;
     document.head.appendChild(s);
 }
@@ -216,7 +216,7 @@ export function createComparePlayer(opts = {}) {
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
         c.clearRect(0, 0, w, h);
         const css = getComputedStyle(root);
-        c.fillStyle = css.getPropertyValue("--cu-sunken").trim() || "#111";
+        c.fillStyle = css.getPropertyValue("--cu-sunken").trim() || "rgb(17, 17, 17)";
         c.fillRect(0, 0, w, h);
         const n = m.frames || 1;
         const x = (i) => (n > 1 ? (i / (n - 1)) * (w - 2) + 1 : w / 2);
@@ -241,7 +241,7 @@ export function createComparePlayer(opts = {}) {
             c.fillRect(x(i) - 1, 0, 2, 5);
         }
         const f = Math.floor((vA.currentTime || 0) * st.fps + 1e-3);
-        c.fillStyle = css.getPropertyValue("--cu-ink").trim() || "#eee";
+        c.fillStyle = css.getPropertyValue("--cu-ink").trim() || "rgb(238, 238, 238)";
         c.fillRect(x(Math.min(n - 1, f)) - 0.5, 0, 1, h);
     }
     function frameAt(ev) {

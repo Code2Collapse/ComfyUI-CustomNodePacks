@@ -165,7 +165,7 @@ const CSS = `
   background: var(--cu-sunken);
   border-top: 1px solid var(--cu-edge);
   color: var(--cu-ink-dim);
-  font-size: 10.5px;
+  font-size: 11px;
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -347,13 +347,13 @@ const CSS = `
   white-space: nowrap;
 }
 .c2c-body .c2c-body-part__tag {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--cu-warn);
   flex-shrink: 0;
 }
 .c2c-body .c2c-body-mini-btn {
   padding: 2px 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   border-radius: 4px;
   border: 1px solid var(--cu-edge-strong);
   background: var(--cu-raised);
@@ -551,7 +551,7 @@ const CSS = `
   position: relative;
   z-index: 1;
   padding-right: 4px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--cu-ink-dim);
   pointer-events: none;
 }
@@ -618,16 +618,16 @@ function parseColorRgb(str, fallback) {
 function readPalette(el) {
     const cs = getComputedStyle(el);
     const get = (name, fb) => (cs.getPropertyValue(name) || "").trim() || fb;
-    const ground = get("--cu-ground", "#07081a");
-    const paper = get("--cu-sunken", "#0a0b20");
-    const accent = get("--cu-accent", "#b494ff");
-    const cyan = get("--cu-series-5", "#7fd4f2");
-    const teal = get("--cu-series-2", "#76dccb");
-    const warn = get("--cu-warn", "#f3d288");
-    const danger = get("--cu-danger", "#ff4d6a");
-    const ok = get("--cu-ok", "#7fe0ab");
-    const ink = get("--cu-ink", "#eceaf8");
-    const dim = get("--cu-ink-dim", "#9c99cc");
+    const ground = get("--cu-ground", "rgb(7, 8, 26)");
+    const paper = get("--cu-sunken", "rgb(10, 11, 32)");
+    const accent = get("--cu-accent", "rgb(180, 148, 255)");
+    const cyan = get("--cu-series-5", "rgb(127, 212, 242)");
+    const teal = get("--cu-series-2", "rgb(118, 220, 203)");
+    const warn = get("--cu-warn", "rgb(243, 210, 136)");
+    const danger = get("--cu-danger", "rgb(255, 77, 106)");
+    const ok = get("--cu-ok", "rgb(127, 224, 171)");
+    const ink = get("--cu-ink", "rgb(236, 234, 248)");
+    const dim = get("--cu-ink-dim", "rgb(156, 153, 204)");
     return {
         css: { ground, paper, accent, cyan, teal, warn, danger, ok, ink, dim },
         gl: {

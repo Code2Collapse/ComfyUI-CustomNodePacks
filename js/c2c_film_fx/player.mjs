@@ -95,7 +95,7 @@ export async function play(id, opt = {}) {
         let raf = 0, t = 0, last = null, slowStreak = 0, over = false;
         const end = (why, err) => {
             if (over) return;
-            over = true; cancelAnimationFrame(raf); clearInterval(guard);
+            over = true; cancelAnimationFrame(raf); clearTimeout(guard);
             removeEventListener("pointerdown", skip, true); removeEventListener("keydown", key, true);
             removeEventListener("resize", size); document.removeEventListener("visibilitychange", hide);
             try { fx.dispose(); } catch (_) { /* already gone */ }
@@ -105,7 +105,7 @@ export async function play(id, opt = {}) {
         const skip = () => end("skipped"), key = (e) => { if (e.key === "Escape") end("skipped"); }, hide = () => { if (document.hidden) end("hidden"); };
         const size = () => { try { fx.resize(innerWidth, innerHeight, _scale(q) * cut); } catch (e) { end("fault", e); } };
         // a tab that stops giving frames must not keep the picture on screen
-        const born = performance.now(), guard = setInterval(() => { if (performance.now() - born > (fx.total / rate) * 2 + 2500) end("timeout"); }, 1000);
+        const guard = setTimeout(() => end("timeout"), Math.ceil((fx.total / rate) * 2 + 2500));
         const tick = (now) => {
             if (over) return;
             const dt = last === null ? 0 : now - last; last = now;

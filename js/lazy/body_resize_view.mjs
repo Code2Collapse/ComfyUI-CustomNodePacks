@@ -239,7 +239,7 @@ export class BodyView {
         const { pw, ph, w } = this.meta, c = (this["c_" + which] ??= new OffscreenCanvas(pw, ph)), g = c.getContext("2d"), k = pw / w;
         g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, pw, ph); g.lineCap = g.lineJoin = "round";
         for (const s of strokes) {
-            g.strokeStyle = g.fillStyle = s.add ? "#fff" : "#000";
+            g.strokeStyle = g.fillStyle = s.add ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
             g.lineWidth = 2 * s.r * k;
             g.beginPath();
             if (s.pts.length === 1) { g.arc(s.pts[0][0] * k, s.pts[0][1] * k, s.r * k, 0, 7); g.fill(); continue; }

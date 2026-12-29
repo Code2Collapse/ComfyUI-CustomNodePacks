@@ -15,10 +15,10 @@ function paint(el, text) {
     const err = /error|failed|mismatch|device-side|different devices/i.test(t);
     const warn = /\[no \]|not usable|nothing to split|unsupported|one gpu|left in place|pass-through|nothing moved|stayed on|stays on|could not move/i.test(t);
     const col = err
-        ? "var(--c2c-danger, #ff2a4b)"
+        ? "var(--c2c-danger)"
         : warn
-            ? "var(--c2c-warn, #d9a962)"
-            : "var(--c2c-mauve, #f43f5e)";
+            ? "var(--c2c-warn)"
+            : "var(--c2c-mauve)";
     el.style.borderLeft = `3px solid ${col}`;
 }
 
@@ -40,12 +40,12 @@ function refit(node) {
 function makePill(label, tone = "dim") {
     const span = document.createElement("span");
     const styles = {
-        violet: "border:1px solid rgba(251, 113, 133,.55);background:rgba(251, 113, 133,.14);color:#ddd6fe;",
-        crimson: "border:1px solid rgba(255,42,75,.55);background:rgba(255,42,75,.14);color:#ffb3c1;",
-        dim: "border:1px solid var(--c2c-border, #241b3b);background:var(--c2c-bg2, #05040a);color:var(--c2c-sub, #b4acc9);",
+        violet: "border:1px solid rgba(251, 113, 133,.55);background:rgba(251, 113, 133,.14);color:var(--cu-ink);",
+        crimson: "border:1px solid rgba(255,42,75,.55);background:rgba(255,42,75,.14);color:var(--cu-ink);",
+        dim: "border:1px solid var(--c2c-border);background:var(--c2c-bg2);color:var(--c2c-sub);",
     };
     span.style.cssText = "display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;"
-        + "font:600 10px/1.3 ui-monospace,monospace;white-space:nowrap;" + (styles[tone] || styles.dim);
+        + "font:600 11px/1.3 ui-monospace,monospace;white-space:nowrap;" + (styles[tone] || styles.dim);
     span.textContent = label;
     return span;
 }
@@ -96,7 +96,7 @@ function ensureReport(node, spec) {
     const textEl = document.createElement("div");
     textEl.style.cssText = "font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;"
         + `max-height:${spec.height}px;padding:4px 6px;border-radius:4px;`
-        + "background:var(--c2c-bg3, #030206);color:var(--c2c-fg, #ece9f6);";
+        + "background:var(--c2c-bg3);color:var(--c2c-fg);";
     textEl.textContent = node.properties?.[spec.key] || spec.empty;
     paint(textEl, textEl.textContent);
     wrap.appendChild(textEl);

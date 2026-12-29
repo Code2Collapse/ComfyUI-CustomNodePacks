@@ -92,18 +92,18 @@ const CSS = `
 .c2cv-msg--badge { inset:auto 8px 8px auto; align-items:center; justify-content:flex-end; padding:5px 10px; border-radius:10px;
   max-width:58%; text-align:right; font-size:11px; line-height:1.35; background:color-mix(in srgb, var(--cu-ground) 82%, transparent);
   border:1px solid var(--cu-edge-strong); }
-.c2cv-tag { position:absolute; left:6px; top:6px; font-size:10px; padding:2px 7px; border-radius:8px;
+.c2cv-tag { position:absolute; left:6px; top:6px; font-size:11px; padding:2px 7px; border-radius:8px;
   background:color-mix(in srgb, var(--cu-ground) 78%, transparent); color:var(--cu-ink-soft); pointer-events:none;
   white-space:nowrap; max-width:calc(100% - 12px); overflow:hidden; text-overflow:ellipsis; }
 /* L9.415: compact view-only inspect HUD (gain EV / channel solo / 1:1 & step zoom / 4x pixel loupe) */
 .c2cv-inspect { position:absolute; right:6px; top:6px; z-index:4; display:flex; align-items:center; gap:2px;
   padding:2px 4px; border-radius:8px; background:color-mix(in srgb, var(--cu-ground) 82%, transparent);
-  border:1px solid var(--cu-edge-strong); font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  border:1px solid var(--cu-edge-strong); font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace; }
 .c2cv-insp-btn { height:18px; min-width:18px; padding:0 5px; margin:0; border-radius:4px; cursor:pointer;
   border:1px solid transparent; background:transparent; color:var(--cu-ink-soft); font:inherit;
   display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
 .c2cv-insp-btn:hover { background:color-mix(in srgb, var(--cu-edge-strong) 55%, transparent); color:var(--cu-ink); }
-.c2cv-insp-btn.is-active { border-color:var(--cu-accent); color:#fff;
+.c2cv-insp-btn.is-active { border-color:var(--cu-accent); color:var(--cu-on-accent);
   background:color-mix(in srgb, var(--cu-accent) 28%, transparent); }
 .c2cv-insp-sep { width:1px; height:12px; background:var(--cu-edge-strong); margin:0 1px; flex:none; }
 /* L9.390: the shared c2c_ui timeline, sized to the old scrub + gap + ruler rows so FIXED stays exact */
@@ -129,7 +129,7 @@ const CSS = `
 .c2cv-status--danger { color:var(--cu-danger); }
 .c2cv-status--ok { color:var(--cu-ok); }
 .c2cv-tools .c2c-ui-pillbar { flex:none; }
-.c2cv-tools .c2c-ui-pill { font-size:10.5px; padding:2px 6px; }
+.c2cv-tools .c2c-ui-pill { font-size:11px; padding:2px 6px; }
 .c2cv-dim { color:var(--cu-ink-dim); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   min-width:0; }
 .c2cv-chip { display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 8px; border-radius:10px;
@@ -147,18 +147,18 @@ const CSS = `
 .c2cv-spacer { flex:1 1 auto; }
 .c2cv [hidden] { display:none !important; }
 /* L9.428 wave 1: the tool palette, brush readout, live look and the object chips */
-.c2cv-toolbox .c2c-ui-pill { font-size:10.5px; padding:2px 5px; white-space:nowrap; }
+.c2cv-toolbox .c2c-ui-pill { font-size:11px; padding:2px 5px; white-space:nowrap; }
 /* single-line content-sized tool bar: never wraps onto 2 rows */
 .c2cv-toolbox .c2c-ui-pillbar { display:inline-flex !important; flex-wrap:nowrap !important; gap:2px; align-items:center; }
 .c2cv-toolbox .c2cv-row { gap:2px; }
-.c2cv-toolbox .c2c-ui-btn { padding:0 5px; font-size:10.5px; }
+.c2cv-toolbox .c2c-ui-btn { padding:0 5px; font-size:11px; }
 .c2cv-toolbox .c2cv-icon { width:22px; }
-.c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge,#211936); font-size:10.5px; color:var(--cu-ink,#ece9f6); }
+.c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge); font-size:11px; color:var(--cu-ink); }
 .c2cv-pen-bar[hidden] { display:none; }
-.c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge,#211936); background:var(--cu-well,#0d0917); color:var(--cu-ink,#ece9f6); font-size:10.5px; cursor:pointer; }
-.c2cv-pen-bar button.is-add { background:rgba(251, 113, 133,0.28); border-color:#f43f5e; color:#f3e8ff; }
-.c2cv-pen-bar button.is-cut { background:rgba(239,68,68,0.28); border-color:#ef4444; color:#fee2e2; }
-.c2cv-pen-bar button.is-ok { background:rgba(225, 29, 72,0.45); border-color:#f43f5e; color:#ffffff; font-weight:600; }
+.c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge); background:var(--cu-sunken); color:var(--cu-ink); font-size:11px; cursor:pointer; }
+.c2cv-pen-bar button.is-add { background:rgba(251, 113, 133,0.28); border-color:var(--cu-accent); color:var(--cu-ink); }
+.c2cv-pen-bar button.is-cut { background:rgba(239,68,68,0.28); border-color:var(--cu-danger); color:var(--cu-ink); }
+.c2cv-pen-bar button.is-ok { background:rgba(225, 29, 72,0.45); border-color:var(--cu-accent); color:var(--cu-on-accent); font-weight:600; }
 /* the brush readout sits on the frame (top right), so the six tool pills keep their full labels at any tool */
 .c2cv-tag--brush { left:auto; right:6px; max-width:45%; }
 .c2cv-objchip { cursor:pointer; gap:3px; padding:0 4px 0 8px; background:transparent; font:inherit; margin:0; }
@@ -205,11 +205,11 @@ function tokens(root) {
     const cs = getComputedStyle(root);
     const get = (name, fallback) => (cs.getPropertyValue(name) || "").trim() || fallback;
     return {
-        accent: get("--cu-accent", "#b494ff"), danger: get("--cu-danger", "#f27a92"), ok: get("--cu-ok", "#7fe0ab"),
-        warn: get("--cu-warn", "#f3d288"), ink: get("--cu-ink", "#e8e6f7"), dim: get("--cu-ink-dim", "#9593c4"),
-        ground: get("--cu-ground", "#07081a"), sunken: get("--cu-sunken", "#0c0d23"),
-        edge: get("--cu-edge-strong", "#3b3a68"),
-        series: [1, 2, 3, 4, 5, 6].map((i) => get(`--cu-series-${i}`, "#76dccb")),
+        accent: get("--cu-accent", "rgb(180, 148, 255)"), danger: get("--cu-danger", "rgb(242, 122, 146)"), ok: get("--cu-ok", "rgb(127, 224, 171)"),
+        warn: get("--cu-warn", "rgb(243, 210, 136)"), ink: get("--cu-ink", "rgb(232, 230, 247)"), dim: get("--cu-ink-dim", "rgb(149, 147, 196)"),
+        ground: get("--cu-ground", "rgb(7, 8, 26)"), sunken: get("--cu-sunken", "rgb(12, 13, 35)"),
+        edge: get("--cu-edge-strong", "rgb(59, 58, 104)"),
+        series: [1, 2, 3, 4, 5, 6].map((i) => get(`--cu-series-${i}`, "rgb(118, 220, 203)")),
     };
 }
 
@@ -583,7 +583,7 @@ export function createViewer(node, opts) {
         colourFitChip.label.textContent = info.text;
         colourFitChip.chip.title = info.title;
         colourFitChip.outlierFrame = info.outlierFrame;
-        colourFitChip.chip.style.borderColor = info.outlierFrame != null ? "var(--cu-warn, #f59e0b)" : "";
+        colourFitChip.chip.style.borderColor = info.outlierFrame != null ? "var(--cu-warn)" : "";
         colourFitChip.chip.style.cursor = info.outlierFrame != null ? "pointer" : "default";
     }
     function showExposure(l) {
@@ -632,7 +632,7 @@ export function createViewer(node, opts) {
     view.append(brushInfo);
     // Nuke-style live pixel HUD (XY · linear RGB · Zoom%) at bottom-right of canvas
     const nukeHud = el("div", "c2cv-tag");
-    nukeHud.style.cssText = "top:auto; bottom:8px; left:auto; right:8px; font-family:monospace; font-size:10px; padding:2px 6px; background:rgba(5,4,10,0.82); border:1px solid var(--cu-edge,#211936); pointer-events:none;";
+    nukeHud.style.cssText = "top:auto; bottom:8px; left:auto; right:8px; font-family:monospace; font-size:11px; padding:2px 6px; background:rgba(5,4,10,0.82); border:1px solid var(--cu-edge); pointer-events:none;";
     nukeHud.hidden = true;
     view.append(nukeHud);
     let _pixCache = { frame: -1, w: 0, h: 0, data: null };
@@ -737,11 +737,11 @@ export function createViewer(node, opts) {
     const colModeBtn = document.createElement("button");
     colModeBtn.type = "button";
     const colTolLbl = document.createElement("span");
-    colTolLbl.style.cssText = "font-size:10.5px; color:var(--cu-ink,#ece9f6); min-width:40px;";
+    colTolLbl.style.cssText = "font-size:11px; color:var(--cu-ink); min-width:40px;";
     const colTolSlider = document.createElement("input");
     colTolSlider.type = "range";
     colTolSlider.min = "2"; colTolSlider.max = "36"; colTolSlider.step = "0.5";
-    colTolSlider.style.cssText = "width:76px; accent-color:#f43f5e; cursor:pointer;";
+    colTolSlider.style.cssText = "width:76px; accent-color:var(--cu-accent); cursor:pointer;";
     const colFloodBtn = document.createElement("button");
     colFloodBtn.type = "button";
     const colChromaBtn = document.createElement("button");
@@ -2546,7 +2546,7 @@ export function createViewer(node, opts) {
             if (ix >= 0 && ix < st.plate.width && iy >= 0 && iy < st.plate.height) coordTxt = `${ix},${iy}`;
         }
         g.fillStyle = T.ink;
-        g.font = "600 9.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+        g.font = "600 11px ui-monospace,SFMono-Regular,Menlo,monospace";
         g.textBaseline = "middle";
         const info = [coordTxt, rgbTxt].filter(Boolean).join(" · ") || "4× loupe";
         g.fillText(info, lx + 4, ly + LSIZE + 10, LSIZE - 8);
@@ -2680,7 +2680,7 @@ export function createViewer(node, opts) {
                 g.lineTo(splitX, r.y + r.h);
                 g.stroke();
                 g.setLineDash([]);
-                g.font = "600 9.5px monospace";
+                g.font = "600 11px monospace";
                 const pill = (txt, px, py) => {
                     const tw = g.measureText(txt).width + 10;
                     g.fillStyle = "rgba(5,4,10,0.78)";
@@ -2892,8 +2892,8 @@ export function createViewer(node, opts) {
                     if (hasIn) { g.beginPath(); g.arc(X(nd.inX), Y(nd.inY), 3, 0, Math.PI * 2); g.fill(); }
                     if (hasOut) { g.beginPath(); g.arc(X(nd.outX), Y(nd.outY), 3, 0, Math.PI * 2); g.fill(); }
                 }
-                g.fillStyle = i === 0 ? col : "#ffffff";
-                g.strokeStyle = i === 0 ? "#ffffff" : col;
+                g.fillStyle = i === 0 ? col : "rgb(255, 255, 255)";
+                g.strokeStyle = i === 0 ? "rgb(255, 255, 255)" : col;
                 g.lineWidth = 1.5;
                 g.fillRect(ax - 3.5, ay - 3.5, 7, 7);
                 g.strokeRect(ax - 3.5, ay - 3.5, 7, 7);
@@ -2953,7 +2953,7 @@ export function createViewer(node, opts) {
                 g.setLineDash([4, 3]);
                 g.strokeRect(x0, y0, bw, bh);
                 g.setLineDash([]);
-                g.font = "600 9px monospace";
+                g.font = "600 11px monospace";
                 g.fillStyle = T.warn;
                 g.fillText(`CUT #${ci + 1}`, x0 + 3, Math.max(r.y + 10, y0 - 3));
                 g.restore();
@@ -3011,7 +3011,7 @@ export function createViewer(node, opts) {
         cut.height = pImg.naturalHeight;
         const cg = cut.getContext("2d");
         if (st.view === "alpha" || alphaSolo) {
-            cg.fillStyle = "#000";
+            cg.fillStyle = "rgb(0, 0, 0)";
             cg.fillRect(0, 0, cut.width, cut.height);
             cg.drawImage(whiteOf(aImg), 0, 0, cut.width, cut.height);
         } else if (st.view === "overlay") {
@@ -3141,7 +3141,7 @@ export function createViewer(node, opts) {
         const g = c.getContext("2d");
         g.drawImage(aImg, 0, 0);
         g.globalCompositeOperation = "source-in";
-        g.fillStyle = "#fff";
+        g.fillStyle = "rgb(255, 255, 255)";
         g.fillRect(0, 0, c.width, c.height);
         _white.set(aImg, c);
         return c;
@@ -3152,9 +3152,9 @@ export function createViewer(node, opts) {
             checker = document.createElement("canvas");
             checker.width = checker.height = 16;
             const cg = checker.getContext("2d");
-            cg.fillStyle = "#6b6b75";
+            cg.fillStyle = "rgb(107, 107, 117)";
             cg.fillRect(0, 0, 16, 16);
-            cg.fillStyle = "#9a9aa6";
+            cg.fillStyle = "rgb(154, 154, 166)";
             cg.fillRect(0, 0, 8, 8);
             cg.fillRect(8, 8, 8, 8);
         }
@@ -3563,13 +3563,13 @@ export function createViewer(node, opts) {
         const l = st.live;
         const p = st.plate;
         const r = fitRect(cw, ch, p ? p.width : l.w, p ? p.height : l.h);
-        g.fillStyle = "#000";
+        g.fillStyle = "rgb(0, 0, 0)";
         g.fillRect(r.x, r.y, r.w, r.h);
         if (liveImg) g.drawImage(liveImg, r.x, r.y, r.w, r.h);
         // L9.587 S7 translucent live telemetry HUD pill in top-left of stage
         if (liveText) {
             g.save();
-            g.font = "600 10.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+            g.font = "600 11px ui-monospace,SFMono-Regular,Menlo,monospace";
             const tw = Math.min(r.w - 16, g.measureText(liveText).width + 16);
             const hx = r.x + 8, hy = r.y + 8, hh = 20;
             g.beginPath();
@@ -3579,7 +3579,7 @@ export function createViewer(node, opts) {
             g.strokeStyle = l.cache_hit ? "rgba(251, 113, 133,0.85)" : "rgba(225, 29, 72,0.42)";
             g.lineWidth = 1;
             g.stroke();
-            g.fillStyle = l.cache_hit ? "#ffe4e9" : "#ece7f8";
+            g.fillStyle = l.cache_hit ? "rgb(255, 228, 233)" : "rgb(236, 231, 248)";
             g.textBaseline = "middle";
             g.fillText(liveText, hx + 8, hy + hh * 0.5 + 0.5, tw - 16);
             g.restore();

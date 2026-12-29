@@ -162,11 +162,11 @@ function thumbCellHtml(card, { h = 120, fallback = "prompt" } = {}) {
     const label = unverified ? "unverified \u00b7 click to reveal" : "NSFW \u00b7 click to reveal";
     const imgTag = img
         ? `<img src="${_esc(img)}" loading="lazy" style="width:100%;height:${h}px;object-fit:cover;background:var(--c2c-bg);${blurred ? "filter:blur(20px)" : ""}"/>`
-        : `<div style="height:${h}px;display:flex;align-items:center;justify-content:center;color:var(--c2c-sub);font-size:10px">${_esc(fallback)}</div>`;
+        : `<div style="height:${h}px;display:flex;align-items:center;justify-content:center;color:var(--c2c-sub);font-size:11px">${_esc(fallback)}</div>`;
     const overlay = blurred
         ? `<div class="ph-nsfw-reveal" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;background:rgba(0,0,0,0.45);cursor:pointer">
              <span style="font-size:18px">\ud83d\udd1e</span>
-             <span style="font-size:9px;color:var(--c2c-white);letter-spacing:0.5px">${label}</span>
+             <span style="font-size:11px;color:var(--c2c-white);letter-spacing:0.5px">${label}</span>
            </div>`
         : "";
     return `<div style="position:relative;width:100%">${imgTag}${overlay}</div>`;
@@ -417,11 +417,11 @@ function renderSidebar(modal) {
     host.innerHTML = `
       <div style="font-size:11px;color:var(--c2c-sub);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">Filters</div>
       <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0"><input type="checkbox" id="ph-use-ckpt" ${_state.useFlags.ckpt ? "checked" : ""}/> Use my checkpoint</label>
-      <div style="font-size:10px;color:var(--c2c-sub);margin:0 0 6px 22px">${f.checkpoint ? stripExt(f.checkpoint) : "(none detected)"}</div>
+      <div style="font-size:11px;color:var(--c2c-sub);margin:0 0 6px 22px">${f.checkpoint ? stripExt(f.checkpoint) : "(none detected)"}</div>
       <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0"><input type="checkbox" id="ph-use-loras" ${_state.useFlags.loras ? "checked" : ""}/> Use my LoRAs (${f.loras?.length || 0})</label>
       <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0"><input type="checkbox" id="ph-use-prompt" ${_state.useFlags.prompt ? "checked" : ""}/> Seed from graph prompt</label>
       <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0"><input type="checkbox" id="ph-use-dims" ${_state.useFlags.dims ? "checked" : ""}/> Dims ${f.width && f.height ? `${f.width}×${f.height}` : ""}</label>
-      <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:10px">Query</label>
+      <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:10px">Query</label>
       <input id="ph-query" type="text" value="${_esc(_state.q)}" placeholder="search terms" style="${inputStyle()}"/>
       <button id="ph-apply" style="${btnPrimary()};margin-top:10px;width:100%">Apply →</button>
       <button id="ph-rescan" style="${btnGhost()};margin-top:6px;width:100%">Re-scan graph</button>`;
@@ -476,7 +476,7 @@ function renderGrid(modal, opts = {}) {
         c.innerHTML = `
           ${_thumbWithOverlays(card, { fallback: card.kind || "prompt" })}
           <div style="padding:6px;display:flex;flex-direction:column;gap:2px">
-            <div style="font-size:10px;color:var(--c2c-fg);max-height:54px;overflow:hidden">${_esc((card.prompt || card.model || card.id || "").slice(0, 90))}</div>
+            <div style="font-size:11px;color:var(--c2c-fg);max-height:54px;overflow:hidden">${_esc((card.prompt || card.model || card.id || "").slice(0, 90))}</div>
             ${_cardBadgesHtml(card)}
           </div>`;
         c.onclick = () => { _state.selected = card; renderPreview(modal); };
@@ -504,20 +504,20 @@ function renderPreview(modal) {
           <img src="${_esc(card.image)}" style="width:100%;border-radius:6px;background:var(--c2c-bg);${previewBlurred ? "filter:blur(24px)" : ""}"/>
           ${previewBlurred ? `<div class="ph-nsfw-reveal" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:rgba(0,0,0,0.45);cursor:pointer;border-radius:6px">
               <span style="font-size:22px">\u{1F51E}</span>
-              <span style="font-size:10px;color:var(--c2c-white);letter-spacing:0.5px">NSFW \u00b7 click to reveal</span>
+              <span style="font-size:11px;color:var(--c2c-white);letter-spacing:0.5px">NSFW \u00b7 click to reveal</span>
             </div>` : ""}
         </div>` : ""}
       <div style="margin-top:8px;font-size:11px;color:var(--c2c-sub)">Prompt</div>
       <div style="font-size:11px;white-space:pre-wrap;border:1px solid var(--c2c-border);border-radius:5px;padding:6px;margin-top:2px;max-height:160px;overflow:auto">${_esc(card.prompt || "(none)")}</div>
       ${card.negative ? `<div style="margin-top:6px;font-size:11px;color:var(--c2c-sub)">Negative</div>
         <div style="font-size:11px;white-space:pre-wrap;border:1px solid var(--c2c-border);border-radius:5px;padding:6px;margin-top:2px;max-height:100px;overflow:auto">${_esc(card.negative)}</div>` : ""}
-      ${params.length ? `<div style="margin-top:6px;font-size:10px;color:var(--c2c-sub)">${params.join(" · ")}</div>` : ""}
+      ${params.length ? `<div style="margin-top:6px;font-size:11px;color:var(--c2c-sub)">${params.join(" · ")}</div>` : ""}
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
         <button id="ph-apply-graph" style="${btnPrimary()}">Apply to graph</button>
         <button id="ph-copy" style="${btnGhost()}">Copy</button>
         ${card.permalink ? `<button id="ph-open" style="${btnGhost()}">Open original ↗</button>` : ""}
       </div>
-      <div id="ph-apply-msg" style="margin-top:8px;font-size:10px;color:var(--c2c-sub)"></div>`;
+      <div id="ph-apply-msg" style="margin-top:8px;font-size:11px;color:var(--c2c-sub)"></div>`;
 
     p.querySelector("#ph-apply-graph").onclick = () => applyCardToGraph(modal, card);
     p.querySelector("#ph-copy").onclick = () => {
@@ -598,7 +598,7 @@ async function renderBuilder(modal, grid) {
     }
     const tax = _taxonomyCache;
     const rows = (tax.categories || []).map(cat => `
-        <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:8px">${_esc(cat.label)}</label>
+        <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:8px">${_esc(cat.label)}</label>
         <select data-cat="${_esc(cat.key)}" style="${inputStyle()}">
           <option value="">—</option>
           ${(cat.options || []).map(o => `<option value="${_esc(o)}">${_esc(o)}</option>`).join("")}
@@ -608,15 +608,15 @@ async function renderBuilder(modal, grid) {
       <div style="max-width:520px">
         <div style="font-size:11px;color:var(--c2c-sub);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px">Promptomania Builder (native)</div>
         ${rows}
-        <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:10px">Negative preset</label>
+        <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:10px">Negative preset</label>
         <select id="ph-b-neg" style="${inputStyle()}"><option value="">—</option>${negs}</select>
-        <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:10px">Composed positive</label>
+        <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:10px">Composed positive</label>
         <textarea id="ph-b-pos" rows="3" style="${inputStyle()};font-family:ui-monospace,monospace"></textarea>
         <div style="display:flex;gap:6px;margin-top:10px">
           <button id="ph-b-apply" style="${btnPrimary()}">Apply to graph</button>
           <button id="ph-b-copy" style="${btnGhost()}">Copy</button>
         </div>
-        <div id="ph-b-msg" style="margin-top:8px;font-size:10px;color:var(--c2c-sub)"></div>
+        <div id="ph-b-msg" style="margin-top:8px;font-size:11px;color:var(--c2c-sub)"></div>
       </div>`;
 
     const recompose = () => {
@@ -650,13 +650,13 @@ function renderImage2Prompt(modal, grid) {
         <input type="file" id="ph-i-file" accept="image/*" style="${inputStyle()}"/>
         <div id="ph-i-thumb" style="margin-top:8px"></div>
         <button id="ph-i-go" style="${btnPrimary()};margin-top:8px" disabled>Interrogate</button>
-        <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:10px">Result prompt</label>
+        <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:10px">Result prompt</label>
         <textarea id="ph-i-out" rows="4" style="${inputStyle()};font-family:ui-monospace,monospace"></textarea>
         <div style="display:flex;gap:6px;margin-top:8px">
           <button id="ph-i-apply" style="${btnPrimary()}">Apply to positive</button>
           <button id="ph-i-copy" style="${btnGhost()}">Copy</button>
         </div>
-        <div id="ph-i-msg" style="margin-top:8px;font-size:10px;color:var(--c2c-sub)">Note: first run downloads CLIP/BLIP weights.</div>
+        <div id="ph-i-msg" style="margin-top:8px;font-size:11px;color:var(--c2c-sub)">Note: first run downloads CLIP/BLIP weights.</div>
       </div>`;
     let b64 = "";
     grid.querySelector("#ph-i-file").onchange = (e) => {
@@ -703,12 +703,12 @@ function renderWorkflowSidebar(modal, host) {
               <span title="${_esc(d.path)}" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${d.exists === false ? "color:var(--c2c-red)" : ""}">${_esc(d.path)}${d.exists === false ? " [missing]" : ""}</span>
               <span data-lib-rm="${i}" style="cursor:pointer;color:var(--c2c-sub)">\u00d7</span>
             </div>`).join("")
-        : `<div style="font-size:10px;color:var(--c2c-sub)">No folders yet.</div>`;
+        : `<div style="font-size:11px;color:var(--c2c-sub)">No folders yet.</div>`;
 
     host.innerHTML = `
       <div style="font-size:11px;color:var(--c2c-sub);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">Search scope</div>
       <div style="display:flex;gap:4px">${scopeBtn("local", "Local")}${scopeBtn("online", "Online")}${scopeBtn("both", "Both")}</div>
-      <label style="display:block;font-size:10px;color:var(--c2c-sub);margin-top:12px">Query</label>
+      <label style="display:block;font-size:11px;color:var(--c2c-sub);margin-top:12px">Query</label>
       <input id="ph-wf-query" type="text" value="${_esc(_state.q)}" placeholder="e.g. generate video from an image" style="${inputStyle()}"/>
       <button id="ph-wf-apply" style="${btnPrimary()};margin-top:10px;width:100%">Search \u2192</button>
       <div style="font-size:11px;color:var(--c2c-sub);text-transform:uppercase;letter-spacing:0.5px;margin:16px 0 6px">Local folders</div>
@@ -849,12 +849,12 @@ function renderWorkflows(modal, grid, opts = {}) {
             wrap.style.cssText = gridCss;
             for (const fp of _wf.local) {
                 const chips = (fp.nodes || []).slice(0, 6).map((nt) =>
-                    `<span style="display:inline-block;margin:2px;padding:1px 6px;border-radius:3px;font-size:9px;color:var(--c2c-fg);background:${nodeColorCss(nt)}" title="${_esc(capabilityFor(nt))}">${_esc(nt)}</span>`).join("");
+                    `<span style="display:inline-block;margin:2px;padding:1px 6px;border-radius:3px;font-size:11px;color:var(--c2c-fg);background:${nodeColorCss(nt)}" title="${_esc(capabilityFor(nt))}">${_esc(nt)}</span>`).join("");
                 const card = document.createElement("div");
                 card.style.cssText = `${box()};padding:8px;display:flex;flex-direction:column;gap:4px`;
                 card.innerHTML = `
                   <div style="font-size:12px;font-weight:600;color:var(--c2c-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${_esc(fp.path)}">${_esc(fp.filename)}</div>
-                  <div style="font-size:10px;color:var(--c2c-sub)">${fp.node_count} nodes${fp.score ? ` \u00b7 score ${fp.score.toFixed(1)}` : ""}</div>
+                  <div style="font-size:11px;color:var(--c2c-sub)">${fp.node_count} nodes${fp.score ? ` \u00b7 score ${fp.score.toFixed(1)}` : ""}</div>
                   <div>${chips}</div>
                   <div style="display:flex;gap:6px;margin-top:4px">
                     <button class="wf-open" style="${btnPrimary()};padding:4px 10px;font-size:11px">Open in canvas</button>
@@ -898,7 +898,7 @@ function renderWorkflows(modal, grid, opts = {}) {
                   ${_thumbWithOverlays(c, { fallback: "workflow" })}
                   <div style="padding:6px;display:flex;flex-direction:column;gap:2px">
                     <div style="font-size:11px;font-weight:600;color:var(--c2c-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${_esc(title)}">${_esc(title.slice(0, 70) || "workflow")}</div>
-                    ${sub ? `<div style="font-size:9px;color:var(--c2c-sub)">${_esc(sub)}</div>` : ""}
+                    ${sub ? `<div style="font-size:11px;color:var(--c2c-sub)">${_esc(sub)}</div>` : ""}
                     ${_cardBadgesHtml(c)}
                   </div>`;
                 el.onclick = () => { _state.selected = c; renderPreview(modal); };
@@ -984,7 +984,7 @@ function _chipHtml(label, opts = {}) {
     } = opts;
     return (
         `<span title="${_esc(title || label)}" style="display:inline-block;` +
-            `padding:1px 6px;border-radius:3px;font-size:9px;font-weight:500;` +
+            `padding:1px 6px;border-radius:3px;font-size:11px;font-weight:500;` +
             `background:${bg};color:${fg};border:1px solid ${border};` +
             `margin:1px 2px 0 0;line-height:1.4;${extra}">` +
             _esc(label) +
@@ -1032,7 +1032,7 @@ function _dimsBadgeHtml(card) {
     if (!card || !card.width || !card.height) return "";
     return (
         `<span style="position:absolute;right:4px;bottom:4px;background:rgba(0,0,0,0.55);` +
-            `color:var(--c2c-white);font-size:9px;padding:1px 5px;border-radius:3px;line-height:1.4">` +
+            `color:var(--c2c-white);font-size:11px;padding:1px 5px;border-radius:3px;line-height:1.4">` +
             `${card.width}\u00d7${card.height}` +
         `</span>`
     );

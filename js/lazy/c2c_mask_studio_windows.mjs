@@ -142,7 +142,7 @@ function openPopoutStudio(node, spec) {
 
     if (el && origParent) {
         placeholder = document.createElement("div");
-        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; min-height:110px; color:#9593c4; font-size:12px; border:1px dashed #3b3a68; border-radius:6px;";
+        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; min-height:110px; color:var(--cu-ink-dim); font-size:12px; border:1px dashed var(--cu-edge-strong); border-radius:6px;";
         placeholder.textContent = "Editing in C2C Studio Window…";
         origParent.insertBefore(placeholder, origNext);
         el.style.width = "100%";
@@ -152,7 +152,7 @@ function openPopoutStudio(node, spec) {
         centre.appendChild(el);
     } else {
         const msg = document.createElement("div");
-        msg.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:#9593c4; font-size:13px; text-align:center; padding:24px;";
+        msg.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:var(--cu-ink-dim); font-size:13px; text-align:center; padding:24px;";
         msg.textContent = "Connect an image/mask and run once to load frames into the interactive canvas.";
         centre.appendChild(msg);
     }

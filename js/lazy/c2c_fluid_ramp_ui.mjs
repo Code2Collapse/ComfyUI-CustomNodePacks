@@ -1,7 +1,7 @@
 /**
  * L9.631 — Production Speed-Ramp & Optical-Flow Curve UI for FluidShotEncoderMEC & FluidShotDecoderMEC.
  *
- * Obsidian + Deep Violet (#9b5cff) + Blood Crimson (#ff2a55) Nuke-grade curve HUD:
+ * Obsidian + Deep Violet + Blood Crimson Nuke-grade curve HUD:
  *   - FluidShotEncoderMEC:
  *       * 1-click workflow presets (Auto De-Ramp H3 17n+5, Auto De-Ramp Wan 4n+1, 2x/4x Slow, Manual Curve, External Nuke/CSV)
  *       * HiDPI interactive speed-ramp & flow telemetry canvas:
@@ -76,38 +76,38 @@ function ensureStyles() {
     s.id = STYLE_ID;
     s.textContent = `
 .c2c-fr{display:flex;flex-direction:column;gap:6px;width:100%;height:100%;padding:6px 8px;box-sizing:border-box;
-  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken,#08070f) 96%,#000);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#2c234a) 85%,transparent);
-  font:500 10.5px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink,#e8e4f8);overflow:hidden}
+  border-radius:7px;background:color-mix(in srgb,var(--cu-sunken) 96%,var(--cu-ground));
+  border:1px solid color-mix(in srgb,var(--cu-edge) 85%,transparent);
+  font:500 11px/1.3 var(--cu-font-ui,system-ui,sans-serif);color:var(--cu-ink);overflow:hidden}
 .c2c-fr__row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:none}
-.c2c-fr__btn{padding:2px 6px;border-radius:4px;cursor:pointer;font:600 9.5px/1.3 var(--cu-font-mono,monospace);
-  border:1px solid color-mix(in srgb,var(--cu-edge,#342a57) 90%,transparent);
-  background:color-mix(in srgb,var(--cu-raised,#131024) 92%,transparent);color:#cbc3ea;
+.c2c-fr__btn{padding:2px 6px;border-radius:4px;cursor:pointer;font:600 11px/1.3 var(--cu-font-mono,monospace);
+  border:1px solid color-mix(in srgb,var(--cu-edge) 90%,transparent);
+  background:color-mix(in srgb,var(--cu-raised) 92%,transparent);color:var(--cu-ink-soft);
   transition:border-color .12s,background .12s,color .12s}
-.c2c-fr__btn:hover{border-color:#9b5cff;background:rgba(225, 29, 72,.22);color:#fff}
-.c2c-fr__btn.is-active{border-color:#ff2a55;background:rgba(255,42,85,.22);color:#fff}
+.c2c-fr__btn:hover{border-color:var(--cu-accent);background:rgba(225, 29, 72,.22);color:var(--cu-on-accent)}
+.c2c-fr__btn.is-active{border-color:var(--cu-danger);background:rgba(255,42,85,.22);color:var(--cu-on-accent)}
 .c2c-fr__sp{flex:1}
-.c2c-fr__pill{padding:2px 6px;border-radius:4px;font:700 9.5px/1.2 var(--cu-font-mono,monospace);
-  border:1px solid rgba(225, 29, 72,.5);background:rgba(225, 29, 72,.15);color:#fda4af;white-space:nowrap}
-.c2c-fr__pill--crim{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ff9ab0}
-.c2c-fr__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
-.c2c-fr__pill--follow{border-color:rgba(155,92,255,.7);background:rgba(155,92,255,.22);color:#e6d9ff}
+.c2c-fr__pill{padding:2px 6px;border-radius:4px;font:700 11px/1.2 var(--cu-font-mono,monospace);
+  border:1px solid rgba(225, 29, 72,.5);background:rgba(225, 29, 72,.15);color:var(--cu-series-4);white-space:nowrap}
+.c2c-fr__pill--crim{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:var(--cu-ink)}
+.c2c-fr__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:var(--cu-ok)}
+.c2c-fr__pill--follow{border-color:rgba(155,92,255,.7);background:rgba(155,92,255,.22);color:var(--cu-ink)}
 .c2c-fr__row.is-following .c2c-fr__btn{opacity:.38;pointer-events:none;cursor:not-allowed}
-.c2c-card__row.is-fluid-follow-muted .c2c-card__label{color:var(--cu-ink-dim,#8e7f87)}
+.c2c-card__row.is-fluid-follow-muted .c2c-card__label{color:var(--cu-ink-dim)}
 .c2c-card__row.is-fluid-follow-muted .c2c-card__ctl>*:not(.c2c-fr-ghost){display:none !important}
 .c2c-fr-ghost{flex:1 1 0;min-width:0;height:26px;display:flex;align-items:center;justify-content:center;
   padding:0 8px;border-radius:6px;user-select:none;cursor:not-allowed;
-  background:var(--cu-sunken,#09070b);
-  border:1px dashed var(--cu-edge-strong,#3d2c36);
-  color:var(--cu-ink-dim,#8e7f87);font:500 11px/1 var(--cu-font-mono,monospace);
+  background:var(--cu-sunken);
+  border:1px dashed var(--cu-edge-strong);
+  color:var(--cu-ink-dim);font:500 11px/1 var(--cu-font-mono,monospace);
   font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c2c-fr__stage{position:relative;flex:1;min-height:112px;width:100%;border-radius:6px;overflow:hidden;
-  background:#06050c;border:1px solid #261f42}
+  background:var(--cu-ground);border:1px solid var(--cu-edge)}
 .c2c-fr__canvas{display:block;width:100%;height:100%;cursor:crosshair}
-.c2c-fr__hint{position:absolute;right:6px;top:4px;pointer-events:none;font:600 9px/1.2 var(--cu-font-mono,monospace);
+.c2c-fr__hint{position:absolute;right:6px;top:4px;pointer-events:none;font:600 11px/1.2 var(--cu-font-mono,monospace);
   color:rgba(200,192,235,.68);background:rgba(8,7,15,.72);padding:1px 5px;border-radius:3px}
-.c2c-fr__meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font:500 9.5px/1.25 var(--cu-font-mono,monospace);
-  color:#9d95bf;flex:none}
+.c2c-fr__meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font:500 11px/1.25 var(--cu-font-mono,monospace);
+  color:var(--cu-ink-soft);flex:none}
 `;
     document.head.appendChild(s);
 }
@@ -413,7 +413,7 @@ function mountEncoderUI(node) {
         const plotH = Math.max(1, cssH - padT - padB);
 
         // Grid lines: speed 1x, 0.5x (2x slow), 0.25x (4x slow), 0.125x (8x slow)
-        ctx.font = "600 8.5px ui-monospace,monospace";
+        ctx.font = "600 11px ui-monospace,monospace";
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
         for (const [spd, lbl] of [[1.0, "1x"], [0.5, "2x"], [0.25, "4x"], [0.125, "8x"]]) {
@@ -467,7 +467,7 @@ function mountEncoderUI(node) {
                 if (i === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
             });
-            ctx.strokeStyle = "#9b5cff";
+            ctx.strokeStyle = "rgb(155, 92, 255)";
             ctx.lineWidth = 1.6;
             ctx.stroke();
 
@@ -488,7 +488,7 @@ function mountEncoderUI(node) {
             if (Array.isArray(tel.scene_cuts) && tel.scene_cuts.length) {
                 ctx.save();
                 ctx.setLineDash([3, 3]);
-                ctx.strokeStyle = "#ff2a55";
+                ctx.strokeStyle = "rgb(255, 42, 85)";
                 ctx.lineWidth = 1.4;
                 for (const cutIdx of tel.scene_cuts) {
                     const x = padL + (Number(cutIdx) / Math.max(1, pm.length)) * plotW;
@@ -510,7 +510,7 @@ function mountEncoderUI(node) {
             const sf = Math.max(1, Number(getW(node, "slow_factor")?.value || 2.0));
             const spd = 1.0 / sf;
             const [, y] = toXY(0, spd, cssW, cssH, maxF);
-            ctx.strokeStyle = "#ff2a55";
+            ctx.strokeStyle = "rgb(255, 42, 85)";
             ctx.lineWidth = 2.2;
             ctx.beginPath();
             ctx.moveTo(padL, y);
@@ -525,7 +525,7 @@ function mountEncoderUI(node) {
                 if (i === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
             });
-            ctx.strokeStyle = "#ff2a55";
+            ctx.strokeStyle = "rgb(255, 42, 85)";
             ctx.lineWidth = 2.2;
             ctx.stroke();
 
@@ -542,13 +542,13 @@ function mountEncoderUI(node) {
                 const active = i === st.dragIdx || i === st.hoverIdx;
                 ctx.beginPath();
                 ctx.arc(x, y, active ? 5.5 : 4.2, 0, Math.PI * 2);
-                ctx.fillStyle = active ? "#fff" : "#ff2a55";
+                ctx.fillStyle = active ? "rgb(255, 255, 255)" : "rgb(255, 42, 85)";
                 ctx.fill();
-                ctx.strokeStyle = "#08070f";
+                ctx.strokeStyle = "rgb(8, 7, 15)";
                 ctx.lineWidth = 1.5;
                 ctx.stroke();
                 if (active) {
-                    ctx.fillStyle = "#fff";
+                    ctx.fillStyle = "rgb(255, 255, 255)";
                     ctx.textAlign = "center";
                     ctx.textBaseline = "bottom";
                     ctx.fillText(`f${k.frame} ${(1 / k.speed).toFixed(1)}x`, x, y - 7);

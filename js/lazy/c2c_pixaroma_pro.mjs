@@ -8,11 +8,11 @@ let __c2cLazyExtDef = null;
 import { app } from "../../../scripts/app.js";
 
 const ACCENTS = {
-    violet: "#9b5cff",
-    crimson: "#ff385c",
-    emerald: "#3cd682",
-    amber: "#f5a623",
-    cyan: "#38d9f5",
+    violet: "rgb(155, 92, 255)",
+    crimson: "rgb(255, 56, 92)",
+    emerald: "rgb(60, 214, 130)",
+    amber: "rgb(245, 166, 35)",
+    cyan: "rgb(56, 217, 245)",
 };
 
 function nodesInGroup(graph, group) {
@@ -53,15 +53,15 @@ function mountGroupDashboard(node) {
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:7px;border-radius:7px;"
-        + "background:#0b0b13;border:1px solid #2b2b42;color:#e6e7f7;font:11.5px system-ui,sans-serif;box-sizing:border-box;width:100%;";
+        + "background:var(--cu-sunken);border:1px solid var(--cu-edge);color:var(--cu-ink);font:11.5px system-ui,sans-serif;box-sizing:border-box;width:100%;";
 
     const top = document.createElement("div");
     top.style.cssText = "display:flex;align-items:center;gap:5px;";
     const mkBtn = (txt, tip, fn) => {
         const b = document.createElement("button");
         b.type = "button"; b.textContent = txt; b.title = tip;
-        b.style.cssText = "border:1px solid #323250;background:#151525;color:#cfd1ec;border-radius:4px;"
-            + "padding:2px 7px;font:600 10px ui-monospace,monospace;cursor:pointer;";
+        b.style.cssText = "border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink-soft);border-radius:4px;"
+            + "padding:2px 7px;font:600 11px ui-monospace,monospace;cursor:pointer;";
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
         return b;
@@ -103,7 +103,7 @@ function mountGroupDashboard(node) {
                     render();
                 }
             }, true);
-            chip.style.borderColor = "#7a4cff";
+            chip.style.borderColor = "var(--cu-accent)";
             chip.style.background = "rgba(225, 29, 72,0.16)";
             scenesRow.append(chip);
         }
@@ -111,30 +111,30 @@ function mountGroupDashboard(node) {
         if (!groups.length) {
             const empty = document.createElement("div");
             empty.textContent = "No groups in workflow yet. Add groups to control them here.";
-            empty.style.cssText = "color:#7b7d9c;font:10.5px ui-monospace,monospace;padding:6px 2px;";
+            empty.style.cssText = "color:var(--cu-ink-dim);font:11px ui-monospace,monospace;padding:6px 2px;";
             list.append(empty);
             return;
         }
         for (const grp of groups) {
             const row = document.createElement("div");
             row.style.cssText = "display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:5px;"
-                + "background:#121220;border:1px solid #24243a;";
+                + "background:var(--cu-panel);border:1px solid var(--cu-edge);";
             const dot = document.createElement("span");
-            dot.style.cssText = `width:8px;height:8px;border-radius:50%;flex:none;background:${grp.color || "#9b5cff"};`;
+            dot.style.cssText = `width:8px;height:8px;border-radius:50%;flex:none;background:${grp.color || "var(--cu-accent)"};`;
             const name = document.createElement("span");
             name.textContent = grp.title || "Untitled Group";
             name.style.cssText = "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;";
             const cur = groupModeOf(g, grp);
             const stateBtn = (label, mode, activeColor) => {
                 const b = mkBtn(label, `Set group "${grp.title}" to ${label}`, () => { setGroupMode(g, grp, mode); render(); });
-                if (cur === mode) { b.style.background = activeColor; b.style.color = "#fff"; b.style.borderColor = activeColor; }
+                if (cur === mode) { b.style.background = activeColor; b.style.color = "var(--cu-on-accent)"; b.style.borderColor = activeColor; }
                 return b;
             };
             const solo = mkBtn("Solo", "Enable ONLY this group and bypass all other groups", () => {
                 for (const other of groups) setGroupMode(g, other, other === grp ? 0 : 4);
                 render();
             });
-            row.append(dot, name, stateBtn("On", 0, "#32a868"), stateBtn("Byp", 4, "#9b5cff"), stateBtn("Mute", 2, "#d93855"), solo);
+            row.append(dot, name, stateBtn("On", 0, "var(--cu-ok)"), stateBtn("Byp", 4, "var(--cu-accent)"), stateBtn("Mute", 2, "var(--cu-danger)"), solo);
             list.append(row);
         }
     };
@@ -179,23 +179,23 @@ function mountRichNote(node) {
     let editing = false;
     const wrap = document.createElement("div");
     wrap.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:7px;"
-        + "background:#0b0b14;border:1px solid #2b2b42;color:#e8e9f8;font:12px/1.45 system-ui,sans-serif;box-sizing:border-box;width:100%;";
+        + "background:var(--cu-sunken);border:1px solid var(--cu-edge);color:var(--cu-ink);font:12px/1.45 system-ui,sans-serif;box-sizing:border-box;width:100%;";
 
     const head = document.createElement("div");
-    head.style.cssText = "display:flex;align-items:center;gap:6px;border-bottom:1px solid #232338;padding-bottom:5px;";
+    head.style.cssText = "display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--cu-edge);padding-bottom:5px;";
     const titleEl = document.createElement("div");
     titleEl.style.cssText = "flex:1;font:700 13px system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.textContent = "Edit";
-    toggleBtn.style.cssText = "border:1px solid #323250;background:#161626;color:#cfd1ec;border-radius:4px;padding:1px 7px;font:600 10px ui-monospace,monospace;cursor:pointer;";
+    toggleBtn.style.cssText = "border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink-soft);border-radius:4px;padding:1px 7px;font:600 11px ui-monospace,monospace;cursor:pointer;";
     head.append(titleEl, toggleBtn);
 
     const body = document.createElement("div");
     body.style.cssText = "display:flex;flex-direction:column;gap:4px;max-height:220px;overflow-y:auto;";
     const editor = document.createElement("textarea");
     editor.hidden = true;
-    editor.style.cssText = "width:100%;height:150px;background:#07070e;color:#e6e7f7;border:1px solid #3a3a5c;border-radius:5px;"
+    editor.style.cssText = "width:100%;height:150px;background:var(--cu-ground);color:var(--cu-ink);border:1px solid var(--cu-edge-strong);border-radius:5px;"
         + "padding:6px;font:11.5px/1.4 ui-monospace,monospace;resize:vertical;box-sizing:border-box;";
     editor.addEventListener("pointerdown", (e) => e.stopPropagation());
     editor.addEventListener("keydown", (e) => e.stopPropagation());
@@ -230,7 +230,7 @@ function mountRichNote(node) {
                 });
                 const sp = document.createElement("span");
                 sp.textContent = chk[2];
-                if (done) { sp.style.textDecoration = "line-through"; sp.style.color = "#7c7e9c"; }
+                if (done) { sp.style.textDecoration = "line-through"; sp.style.color = "var(--cu-ink-dim)"; }
                 lbl.append(cb, sp);
                 body.append(lbl);
                 return;
@@ -239,13 +239,13 @@ function mountRichNote(node) {
             if (h) {
                 const hd = document.createElement("div");
                 hd.textContent = h[2];
-                hd.style.cssText = `font:700 ${h[1].length === 1 ? 14 : 12.5}px system-ui,sans-serif;color:#fff;margin-top:3px;`;
+                hd.style.cssText = `font:700 ${h[1].length === 1 ? 14 : 12.5}px system-ui,sans-serif;color:var(--cu-on-accent);margin-top:3px;`;
                 body.append(hd);
                 return;
             }
             const p = document.createElement("div");
             p.textContent = raw;
-            p.style.cssText = "color:#c9cbe6;white-space:pre-wrap;min-height:8px;";
+            p.style.cssText = "color:var(--cu-ink-soft);white-space:pre-wrap;min-height:8px;";
             body.append(p);
         });
     };
@@ -272,18 +272,18 @@ function mountDragCrop(node) {
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:7px;"
-        + "background:#0b0b13;border:1px solid #2b2b42;box-sizing:border-box;width:100%;user-select:none;";
+        + "background:var(--cu-sunken);border:1px solid var(--cu-edge);box-sizing:border-box;width:100%;user-select:none;";
 
     const canvas = document.createElement("canvas");
     canvas.width = 280; canvas.height = 170;
-    canvas.style.cssText = "width:100%;height:170px;display:block;border-radius:5px;background:#07070d;border:1px solid #232338;cursor:move;";
+    canvas.style.cssText = "width:100%;height:170px;display:block;border-radius:5px;background:var(--cu-ground);border:1px solid var(--cu-edge);cursor:move;";
 
     const foot = document.createElement("div");
-    foot.style.cssText = "display:flex;align-items:center;justify-content:space-between;font:600 10px ui-monospace,monospace;color:#9ea0be;";
+    foot.style.cssText = "display:flex;align-items:center;justify-content:space-between;font:600 11px ui-monospace,monospace;color:var(--cu-ink-soft);";
     const readout = document.createElement("span");
     const reset = document.createElement("button");
     reset.type = "button"; reset.textContent = "Full Frame";
-    reset.style.cssText = "border:1px solid #323250;background:#161626;color:#cfd1ec;border-radius:4px;padding:1px 6px;font:600 10px ui-monospace,monospace;cursor:pointer;";
+    reset.style.cssText = "border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink-soft);border-radius:4px;padding:1px 6px;font:600 11px ui-monospace,monospace;cursor:pointer;";
     foot.append(readout, reset);
     wrap.append(canvas, foot);
 
@@ -314,7 +314,7 @@ function mountDragCrop(node) {
         }
         const g = canvas.getContext("2d");
         g.save(); g.scale(dpr, dpr);
-        g.fillStyle = "#12121f"; g.fillRect(0, 0, cw, ch);
+        g.fillStyle = "rgb(18, 18, 31)"; g.fillRect(0, 0, cw, ch);
         const b = getBox();
         const bx = b.x * cw, by = b.y * ch, bw = b.w * cw, bh = b.h * ch;
         // Dim outside
@@ -330,9 +330,9 @@ function mountDragCrop(node) {
             g.beginPath(); g.moveTo(bx, by + bh * f); g.lineTo(bx + bw, by + bh * f); g.stroke();
         }
         // Border + corner handles
-        g.strokeStyle = "#9b5cff"; g.lineWidth = 2;
+        g.strokeStyle = "rgb(155, 92, 255)"; g.lineWidth = 2;
         g.strokeRect(bx, by, bw, bh);
-        g.fillStyle = "#ffffff";
+        g.fillStyle = "rgb(255, 255, 255)";
         for (const [hx, hy] of [[bx, by], [bx + bw, by], [bx, by + bh], [bx + bw, by + bh]]) {
             g.fillRect(hx - 4, hy - 4, 8, 8);
         }

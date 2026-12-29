@@ -356,7 +356,7 @@ app.registerExtension({
 
             // L9.409: float readout of the clicked source pixel in A and B (+ A-B), read from the tensors the node ran on
             const readout = document.createElement("div");
-            readout.style.cssText = "position:absolute;left:8px;top:34px;display:none;white-space:pre;font:11px ui-monospace,monospace;color:var(--c2c-text,#eee);background:rgba(0,0,0,0.72);padding:4px 6px;border-radius:4px;pointer-events:none;";
+            readout.style.cssText = "position:absolute;left:8px;top:34px;display:none;white-space:pre;font:11px ui-monospace,monospace;color:var(--cu-ink);background:rgba(0,0,0,0.72);padding:4px 6px;border-radius:4px;pointer-events:none;";
             stage.appendChild(readout);
             let floatReq = 0;
             const requestFloatPixel = (e) => {
@@ -520,7 +520,7 @@ reading…`;
                     const ch = Math.max(180, Math.min(720, Math.round(cw * ar)));
                     sizeCanvas(cw, ch);
                     ctx.clearRect(0, 0, cw, ch);
-                    const chk = checkerPattern(ctx, "#272336", "#16141f");
+                    const chk = checkerPattern(ctx, "rgb(39, 35, 54)", "rgb(22, 20, 31)");
                     if (chk) { ctx.fillStyle = chk; ctx.fillRect(0, 0, cw, ch); }
                     ctx.drawImage(img.el, 0, 0, cw, ch);
                     modeBadge.textContent = mode;
@@ -546,7 +546,7 @@ reading…`;
                 liveBadge.style.background = rubOn ? "rgba(225,29,72,0.85)" : (isLive ? "rgba(40,180,80,0.85)" : "rgba(200,140,40,0.85)");
 
                 ctx.clearRect(0, 0, cw, ch);
-                const chk = checkerPattern(ctx, "#272336", "#16141f");
+                const chk = checkerPattern(ctx, "rgb(39, 35, 54)", "rgb(22, 20, 31)");
                 if (chk) { ctx.fillStyle = chk; ctx.fillRect(0, 0, cw, ch); }
 
                 if (rubOn) {

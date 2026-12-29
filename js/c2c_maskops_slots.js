@@ -200,7 +200,7 @@ function mountButtons(node, spec) {
         b.textContent = txt;
         b.title = tip;
         b.style.padding = "1px 5px";
-        b.style.fontSize = "10px";
+        b.style.fontSize = "11px";
         b.style.whiteSpace = "nowrap";
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("click", (e) => { e.stopPropagation(); fn(b); });
@@ -212,7 +212,7 @@ function mountButtons(node, spec) {
     const advBtn = advRow.lastElementChild;
     if (advBtn) {
         advBtn.style.padding = "1px 5px";
-        advBtn.style.fontSize = "10px";
+        advBtn.style.fontSize = "11px";
         advBtn.style.whiteSpace = "nowrap";
         advRow.insertBefore(inBtn, advBtn);
         advRow.insertBefore(outBtn, advBtn);

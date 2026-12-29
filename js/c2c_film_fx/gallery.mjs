@@ -3,16 +3,16 @@ import { makeEffect } from "./player.mjs";
 
 const CSS = `
 .c2cfx-back{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(3,5,14,.66)}
-.c2cfx{width:min(1080px,94vw);max-height:88vh;display:flex;flex-direction:column;background:var(--c2c-bg,#0b1020);color:var(--c2c-fg,#e6ecff);border:1px solid var(--c2c-border,#2a3560);border-radius:10px;font:13px/1.4 system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.6)}
-.c2cfx header{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--c2c-border,#2a3560)}
+.c2cfx{width:min(1080px,94vw);max-height:88vh;display:flex;flex-direction:column;background:var(--c2c-bg);color:var(--c2c-fg);border:1px solid var(--c2c-border);border-radius:10px;font:13px/1.4 system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.6)}
+.c2cfx header{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--c2c-border)}
 .c2cfx h2{font-size:16px;font-weight:600;margin:0;flex:1}.c2cfx h3{font-size:13px;font-weight:600;margin:18px 0 8px}.c2cfx h3 small{font-weight:400;opacity:.75}
 .c2cfx main{overflow:auto;padding:0 18px 18px}.c2cfx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(188px,1fr));gap:12px}
-.c2cfx-card{border:1px solid var(--c2c-border,#2a3560);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.03)}
-.c2cfx-card[data-on="1"]{outline:2px solid var(--c2c-accent,#6ea8ff);outline-offset:-1px}
-.c2cfx-pic{display:block;width:100%;aspect-ratio:16/10;background:#05070f;border:0;padding:0;cursor:pointer}.c2cfx-pic canvas{width:100%;height:100%;display:block}
+.c2cfx-card{border:1px solid var(--c2c-border);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.03)}
+.c2cfx-card[data-on="1"]{outline:2px solid var(--cu-accent);outline-offset:-1px}
+.c2cfx-pic{display:block;width:100%;aspect-ratio:16/10;background:var(--cu-ground);border:0;padding:0;cursor:pointer}.c2cfx-pic canvas{width:100%;height:100%;display:block}
 .c2cfx-row{display:flex;align-items:center;gap:6px;padding:7px 9px}.c2cfx-row b{flex:1;font-weight:500;line-height:1.25;min-height:2.5em;display:flex;align-items:center}
-.c2cfx button.b{font:inherit;color:inherit;background:rgba(255,255,255,.07);border:1px solid var(--c2c-border,#2a3560);border-radius:6px;padding:3px 9px;cursor:pointer}
-.c2cfx button.b:hover{background:rgba(255,255,255,.14)}.c2cfx button:focus-visible,.c2cfx input:focus-visible{outline:2px solid var(--c2c-accent,#6ea8ff);outline-offset:1px}
+.c2cfx button.b{font:inherit;color:inherit;background:rgba(255,255,255,.07);border:1px solid var(--c2c-border);border-radius:6px;padding:3px 9px;cursor:pointer}
+.c2cfx button.b:hover{background:rgba(255,255,255,.14)}.c2cfx button:focus-visible,.c2cfx input:focus-visible{outline:2px solid var(--cu-accent);outline-offset:1px}
 .c2cfx label{display:flex;align-items:center;gap:6px;padding:0 9px 8px;opacity:.85;cursor:pointer}.c2cfx p{margin:0;opacity:.85}`;
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
@@ -25,7 +25,7 @@ export function openGallery(api) {
     say.setAttribute("role", "status");
     // Live-Action Movie Clip Upload + GPU Keying Mode + Audio bar
     const upBtn = el("button", "b", "Upload Movie Clip (.mp4/.webm/.gif)");
-    upBtn.style.cssText = "background:rgba(139,92,246,0.22);border-color:rgba(168,85,247,0.65);color:#f3e8ff;";
+    upBtn.style.cssText = "background:rgba(139,92,246,0.22);border-color:rgba(168,85,247,0.65);color:var(--cu-ink);";
     const upInput = document.createElement("input");
     upInput.type = "file"; upInput.accept = ".mp4,.webm,.mov,.m4v,.gif,.webp"; upInput.multiple = true; upInput.style.display = "none";
     upBtn.onclick = () => upInput.click();
@@ -47,7 +47,7 @@ export function openGallery(api) {
         } catch (e) { say.textContent = "Upload error: " + e.message; }
     };
     const keySel = document.createElement("select");
-    keySel.style.cssText = "font:inherit;color:inherit;background:#120d1f;border:1px solid var(--c2c-border,#2a3560);border-radius:6px;padding:3px 7px;";
+    keySel.style.cssText = "font:inherit;color:inherit;background:var(--cu-raised);border:1px solid var(--c2c-border);border-radius:6px;padding:3px 7px;";
     for (const [val, txt] of [["auto", "Key: Auto"], ["chroma_green", "Key: Green Screen"], ["chroma_blue", "Key: Blue Screen"], ["screen_black", "Key: Black Screen"], ["alpha_webm", "Key: Alpha WebM"], ["cinema_letterbox", "Key: Cinema 2.39:1"]]) {
         const o = document.createElement("option"); o.value = val; o.textContent = txt; keySel.append(o);
     }
@@ -76,7 +76,7 @@ export function openGallery(api) {
             use.onclick = () => { api.choose(id); mark(); say.textContent = id === "random" ? "A random effect plays after each run." : `${label} plays after each run.`; };
             cb.onchange = () => { if (cb.checked) chosen.add(id); else chosen.delete(id); api.setSet([...chosen]); };
             const name = el("b", "", label); name.title = label; row.append(name, use); card.append(pic, row);
-            if (id !== "random" && id !== "wires-only" && !id.startsWith("clip:") && id !== "clip-random") { card.append(lab); jobs.push([id, cv]); } else { const c = cv.getContext("2d"); c.fillStyle = id.startsWith("clip:") || id === "clip-random" ? "#c084fc" : "#dfe8ff"; c.font = "600 18px system-ui"; c.textAlign = "center"; c.fillText(id === "random" ? "?" : id === "wires-only" ? "wires" : id === "clip-random" ? "🎬 RANDOM CLIP" : "🎬 LIVE CLIP", 188, 124); }
+            if (id !== "random" && id !== "wires-only" && !id.startsWith("clip:") && id !== "clip-random") { card.append(lab); jobs.push([id, cv]); } else { const c = cv.getContext("2d"); c.fillStyle = id.startsWith("clip:") || id === "clip-random" ? "rgb(192, 132, 252)" : "rgb(223, 232, 255)"; c.font = "600 18px system-ui"; c.textAlign = "center"; c.fillText(id === "random" ? "?" : id === "wires-only" ? "wires" : id === "clip-random" ? "🎬 RANDOM CLIP" : "🎬 LIVE CLIP", 188, 124); }
             grid.append(card); cards.push({ id, el: card, use });
         }
     }

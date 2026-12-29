@@ -45,7 +45,7 @@ const CSS = `
 .c2c-farm-status-running { color:var(--c2c-blue); } .c2c-farm-status-queued, .c2c-farm-status-paused { color:var(--c2c-warn); }
 .c2c-farm-status-cancelled { color:var(--c2c-dim); }
 .c2c-farm-sla-breach { display:inline-block; margin-left:6px; padding:1px 5px; border-radius:4px;
-  font:700 9.5px/1.2 ui-monospace,monospace; background:rgba(255,42,85,.2); border:1px solid #ff2a55; color:#ff9ab0; }
+  font:700 11px/1.2 ui-monospace,monospace; background:rgba(255,42,85,.2); border:1px solid var(--cu-danger); color:var(--cu-ink); }
 .c2c-farm-empty { opacity:0.6; padding:14px; text-align:center; }
 `;
 
@@ -398,7 +398,7 @@ if (!(app.extensions || []).some((e) => e?.name === "C2C.FarmDashboard")) app.re
             ctx.fillStyle = p.pct >= 1 ? C.okBright : C.blue;
             ctx.fillRect(11, 5, Math.max(2, (w - 2) * Math.min(1, p.pct)), 10);
             ctx.fillStyle = C.fg;
-            ctx.font = "9px ui-monospace,monospace";
+            ctx.font = "11px ui-monospace,monospace";
             ctx.textAlign = "left"; ctx.textBaseline = "middle";
             let txt = p.label;
             if (ctx.measureText(txt).width > w - 8) txt = txt.slice(0, 42) + "…";

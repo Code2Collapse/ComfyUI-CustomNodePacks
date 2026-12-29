@@ -225,7 +225,7 @@ export async function playLiveClip(filename, opt = {}) {
     if (title) {
         badge = document.createElement("div");
         badge.textContent = title;
-        badge.style.cssText = "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);padding:6px 20px;border-radius:999px;background:rgba(11,9,18,0.82);border:1px solid rgba(168,85,247,0.55);color:#f2ebff;font:600 13px/1.2 system-ui,sans-serif;letter-spacing:0.22em;text-transform:uppercase;pointer-events:none;z-index:100003;box-shadow:0 8px 32px rgba(0,0,0,0.65);";
+        badge.style.cssText = "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);padding:6px 20px;border-radius:999px;background:rgba(11,9,18,0.82);border:1px solid rgba(168,85,247,0.55);color:var(--cu-ink);font:600 13px/1.2 system-ui,sans-serif;letter-spacing:0.22em;text-transform:uppercase;pointer-events:none;z-index:100003;box-shadow:0 8px 32px rgba(0,0,0,0.65);";
         document.body.appendChild(badge);
     }
 

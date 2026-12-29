@@ -209,7 +209,7 @@ export class FrameStrip {
         cv.style.cssText = "display:block;width:100%;height:100%;";
         const label = document.createElement("span");
         label.style.cssText = [
-            `position:absolute;left:3px;bottom:2px;font:10px/1 sans-serif;color:${C.white};`,
+            `position:absolute;left:3px;bottom:2px;font:11px/1 sans-serif;color:${C.white};`,
             `text-shadow:0 0 2px ${C.black};pointer-events:none;`,
         ].join("");
         label.textContent = String(i + 1);

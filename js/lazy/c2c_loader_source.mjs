@@ -19,19 +19,19 @@ function ensureStyles() {
     s.textContent = `
 .c2c-vloader__source { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .c2c-vloader__source .c2c-ui-btn { padding: 2px 8px; font-size: 11px; min-height: 22px; }
-.c2c-vloader__over { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--cu-ink-soft);
+.c2c-vloader__over { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--cu-ink-soft);
   cursor: pointer; user-select: none; }
 .c2c-vloader__progress { flex: 1 1 100%; height: 4px; border-radius: 2px; background: var(--cu-sunken); overflow: hidden; }
-.c2c-vloader__progress > div { height: 100%; width: 0%; background: var(--cu-accent, #6aa0ff); transition: width .1s linear; }
-.c2c-vloader__chip--warn { border-color: var(--cu-danger, #d05050); color: var(--cu-danger, #d05050); }
+.c2c-vloader__progress > div { height: 100%; width: 0%; background: var(--cu-accent); transition: width .1s linear; }
+.c2c-vloader__chip--warn { border-color: var(--cu-danger); color: var(--cu-danger); }
 .c2c-vloader__chip--pick { cursor: pointer; }
-.c2c-vloader__chip--pick:hover { border-color: var(--cu-accent, #6aa0ff); }
-.c2c-vloader__chip--on { border-color: var(--cu-accent, #6aa0ff); color: var(--cu-ink); }
-.c2c-vloader__cands { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--cu-ink-soft); }
+.c2c-vloader__chip--pick:hover { border-color: var(--cu-accent); }
+.c2c-vloader__chip--on { border-color: var(--cu-accent); color: var(--cu-ink); }
+.c2c-vloader__cands { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--cu-ink-soft); }
 .c2c-vloader__cands button { all: unset; cursor: pointer; padding: 1px 4px; border-radius: 3px;
   font-variant-numeric: tabular-nums; }
 .c2c-vloader__cands button:hover, .c2c-vloader__cands button:focus-visible { background: var(--cu-raised); color: var(--cu-ink); }
-.c2c-vloader--drop { outline: 2px dashed var(--cu-accent, #6aa0ff); outline-offset: -2px; }
+.c2c-vloader--drop { outline: 2px dashed var(--cu-accent); outline-offset: -2px; }
 .c2c-vloader__overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
   background: var(--cu-ground); z-index: 2; }
 .c2c-vloader__overlay--sheet { cursor: zoom-out; }

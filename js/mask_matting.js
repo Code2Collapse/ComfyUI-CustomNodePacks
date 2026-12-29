@@ -374,8 +374,8 @@ function refreshVisibility(node, opts = {}) {
         for (const [val, btn] of node._mecPipeBtns) {
             const on = (val === "onyx") === onyx;
             btn.setAttribute("aria-pressed", on ? "true" : "false");
-            btn.style.background = on ? "color-mix(in srgb, #b494ff 30%, transparent)" : "transparent";
-            btn.style.color = on ? "#f3f1ff" : "#8280ba";
+            btn.style.background = on ? "color-mix(in srgb, var(--cu-accent) 30%, transparent)" : "transparent";
+            btn.style.color = on ? "var(--cu-ink)" : "var(--cu-ink-dim)";
         }
     }
     if (node._mecWarnPill) {
@@ -581,7 +581,7 @@ app.registerExtension({
             seg.setAttribute("role", "group");
             seg.setAttribute("aria-label", "Pipeline");
             seg.style.cssText = "display:inline-flex; flex:none; border:1px solid " +
-                "color-mix(in srgb, #b494ff 45%, transparent); border-radius:5px; overflow:hidden;";
+                "color-mix(in srgb, var(--cu-accent) 45%, transparent); border-radius:5px; overflow:hidden;";
             const pipeBtns = [];
             for (const [val, label, tip] of [
                 ["onyx", "ONYX", "One SAM 3.1 tracking session for the clip, up to 16 objects, tiled ViTMatte at full resolution."],
@@ -591,8 +591,8 @@ app.registerExtension({
                 btn.type = "button";
                 btn.textContent = label;
                 btn.title = tip;
-                btn.style.cssText = "font:600 10px/1 system-ui,sans-serif; letter-spacing:.04em; " +
-                    "padding:4px 8px; border:0; cursor:pointer; background:transparent; color:#8280ba;";
+                btn.style.cssText = "font:600 11px/1 system-ui,sans-serif; letter-spacing:.04em; " +
+                    "padding:4px 8px; border:0; cursor:pointer; background:transparent; color:var(--cu-ink-dim);";
                 btn.addEventListener("pointerdown", (e) => e.stopPropagation());
                 btn.addEventListener("click", (e) => {
                     e.stopPropagation();
@@ -608,12 +608,12 @@ app.registerExtension({
             node._mecPipeBtns = pipeBtns;
             const statusPill = document.createElement("span");
             statusPill.className = "c2ck-pill on";
-            statusPill.style.cssText = "font-size:10px; white-space:nowrap; overflow:hidden; " +
+            statusPill.style.cssText = "font-size:11px; white-space:nowrap; overflow:hidden; " +
                 "text-overflow:ellipsis; min-width:0; flex:1 1 auto;";
             statusPill.textContent = "…";
             const warnPill = document.createElement("span");
             warnPill.className = "c2ck-pill off";
-            warnPill.style.cssText = "font-size:10px; display:none; flex:none; white-space:nowrap;";
+            warnPill.style.cssText = "font-size:11px; display:none; flex:none; white-space:nowrap;";
             statusEl.append(seg, statusPill, warnPill);
             // ComfyUI insets a DOM widget by `margin` (default 10) on every
             // side: a 22 px slot left the pill 2 px, so it spilled over the
@@ -714,7 +714,7 @@ function openMaskOpsWindow(node, initialStep = null) {
 
     if (viewerRoot && origParent) {
         placeholder = document.createElement("div");
-        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; height:120px; color:#9593c4; font-size:12px; border:1px dashed #3b3a68; border-radius:6px;";
+        placeholder.style.cssText = "display:flex; align-items:center; justify-content:center; height:120px; color:var(--cu-ink-dim); font-size:12px; border:1px dashed var(--cu-edge-strong); border-radius:6px;";
         placeholder.textContent = "Mask + Matting Studio Window is open…";
         origParent.insertBefore(placeholder, origNext);
         popBtn = viewerRoot.querySelector(".c2cv-popout");
@@ -725,7 +725,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         centre.appendChild(viewerRoot);
     } else {
         const empty = document.createElement("div");
-        empty.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:#9593c4; font-size:13px; text-align:center; padding:24px;";
+        empty.style.cssText = "display:flex; align-items:center; justify-content:center; height:100%; color:var(--cu-ink-dim); font-size:13px; text-align:center; padding:24px;";
         empty.textContent = "Adjust Mask + Matting settings in the side panel. Enable the Matte Viewer (C2C_VIEWER=1) for live plate scrubbing and click-prompting.";
         centre.appendChild(empty);
     }
@@ -735,7 +735,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const healthWrap = document.createElement("div");
     healthWrap.style.cssText = "display:flex; flex-direction:column; gap:4px; padding:6px 10px; border-top:1px solid var(--cu-edge); background:var(--cu-sunken); flex:none;";
     const healthHdr = document.createElement("div");
-    healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 10.5px var(--cu-font-mono); color:var(--cu-ink-soft);";
+    healthHdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:8px; font:600 11px var(--cu-font-mono); color:var(--cu-ink-soft);";
     const healthStatus = document.createElement("span");
     healthStatus.textContent = "Track Health: no run yet";
     // L9.552 selectable metric pills (Track IoU / Edge Align / Colour Sep) — only shown when real data has those arrays
@@ -759,7 +759,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             const on = k === activeHealthMetric;
             b.setAttribute("aria-pressed", String(on));
             b.style.background = on ? "var(--cu-accent)" : "transparent";
-            b.style.color = on ? "var(--cu-on-accent, #0a0b14)" : "var(--cu-ink-soft)";
+            b.style.color = on ? "var(--cu-on-accent)" : "var(--cu-ink-soft)";
         }
     };
     for (const [key, label, tip] of [
@@ -771,7 +771,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         b.type = "button";
         b.textContent = label;
         b.title = tip;
-        b.style.cssText = "padding:1px 6px; border-radius:4px; border:1px solid var(--cu-edge-strong); font:600 9.5px var(--cu-font-mono); cursor:pointer; background:transparent; color:var(--cu-ink-soft);";
+        b.style.cssText = "padding:1px 6px; border-radius:4px; border:1px solid var(--cu-edge-strong); font:600 11px var(--cu-font-mono); cursor:pointer; background:transparent; color:var(--cu-ink-soft);";
         b.addEventListener("click", () => { activeHealthMetric = key; repaintHealthStrip(); });
         metricBtns.set(key, b);
         healthMetricBar.appendChild(b);
@@ -780,7 +780,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const bleedPreviewBtn = document.createElement("button");
     bleedPreviewBtn.type = "button";
     bleedPreviewBtn.hidden = true;
-    bleedPreviewBtn.style.cssText = "padding:2px 8px; border-radius:5px; border:1px solid rgba(255,42,85,.6); background:rgba(255,42,85,.14); color:#ff829c; font:600 10px var(--cu-font-mono); cursor:pointer;";
+    bleedPreviewBtn.style.cssText = "padding:2px 8px; border-radius:5px; border:1px solid rgba(255,42,85,.6); background:rgba(255,42,85,.14); color:var(--cu-series-4); font:600 11px var(--cu-font-mono); cursor:pointer;";
     let currentBleedPreview = null;
     bleedPreviewBtn.addEventListener("click", () => {
         if (!currentBleedPreview) return;
@@ -801,7 +801,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             im.src = api.apiURL(`/view?${qs}`);
             im.style.cssText = "max-width:92vw;max-height:82vh;object-fit:contain;border-radius:8px;border:1px solid rgba(255,42,85,.55);";
             const cap = document.createElement("div");
-            cap.style.cssText = "color:#f3eaff;font:600 11px var(--cu-font-mono);background:#120d1e;padding:5px 12px;border-radius:6px;border:1px solid rgba(255,42,85,.45);";
+            cap.style.cssText = "color:var(--cu-ink);font:600 11px var(--cu-font-mono);background:var(--cu-panel);padding:5px 12px;border-radius:6px;border:1px solid rgba(255,42,85,.45);";
             cap.textContent = `Worst Protect Bleed · Frame ${currentBleedPreview.frame ?? "?"} (click anywhere or Esc to close)`;
             const dismiss = () => { window.removeEventListener("keydown", onK, true); overlay.remove(); };
             const onK = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); dismiss(); } };
@@ -867,7 +867,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     healthWrap.append(healthHdr, healthStrip.el);
     // L9.547 P0CUT contract telemetry strip: Seed IoU, Cut Tracking guards, start_frame_window & seed_edits_skipped
     const p0cutRow = document.createElement("div");
-    p0cutRow.style.cssText = "display:flex; flex-wrap:wrap; align-items:center; gap:6px; font:600 10px var(--cu-font-mono); color:var(--cu-ink-soft);";
+    p0cutRow.style.cssText = "display:flex; flex-wrap:wrap; align-items:center; gap:6px; font:600 11px var(--cu-font-mono); color:var(--cu-ink-soft);";
     p0cutRow.hidden = true;
     const renderP0CutTelemetry = (rawInfo) => {
         p0cutRow.replaceChildren();
@@ -889,7 +889,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (qc && typeof qc.seed_iou === "number") {
             const pct = Math.round(qc.seed_iou * 100);
             const enforced = Array.isArray(qc.seeds) && qc.seeds.some((s) => s?.enforced);
-            const col = qc.seed_collapse ? "#ff4d6d" : (enforced ? "#f59e0b" : "#34d399");
+            const col = qc.seed_collapse ? "var(--cu-danger)" : (enforced ? "var(--cu-warn)" : "var(--cu-ok)");
             const lbl = qc.seed_collapse ? `Seed Collapse (${pct}% · enforced)` : `Seed IoU ${pct}%${enforced ? " (enforced)" : ""}`;
             const tip = `P0CUT seed fidelity vs Frame-0 hero mask (min ${Math.round((qc.seed_iou_min ?? 0.7) * 100)}%).`
                 + (Array.isArray(qc.seeds) ? "\n" + qc.seeds.map((s) => `obj ${s.obj_id} @ F${s.frame}: ${Math.round((s.seed_iou ?? 0) * 100)}%${s.enforced ? " [enforced]" : ""}`).join("\n") : "");
@@ -899,7 +899,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         if (Array.isArray(cuts) && cuts.length) {
             const localOnly = cuts.filter((c) => c?.local_only).length;
             const rejFrames = cuts.reduce((acc, c) => acc + (Array.isArray(c?.rejected) ? c.rejected.length : 0), 0);
-            const col = localOnly ? "#f59e0b" : "#f43f5e";
+            const col = localOnly ? "var(--cu-warn)" : "var(--cu-accent)";
             const lbl = `Cuts: ${cuts.length} tracked${localOnly ? ` · ${localOnly} local-only` : ""}${rejFrames ? ` · ${rejFrames} guarded` : ""}`;
             const tip = cuts.map((c) =>
                 `obj ${c.obj_id} (cuts [${(c.cuts || []).join(",")}]): seed ${c.seed_area}px, ${c.tracked_frames}f`
@@ -909,10 +909,10 @@ function openMaskOpsWindow(node, initialStep = null) {
             p0cutRow.appendChild(mkPill(lbl, col, tip));
         }
         if (onyx?.start_frame_window?.note) {
-            p0cutRow.appendChild(mkPill(`Window: F${onyx.start_frame_window.start_frame}+`, "#f59e0b", onyx.start_frame_window.note));
+            p0cutRow.appendChild(mkPill(`Window: F${onyx.start_frame_window.start_frame}+`, "var(--cu-warn)", onyx.start_frame_window.note));
         }
         if (onyx?.seed_edits_skipped) {
-            p0cutRow.appendChild(mkPill("Seed edits skipped (fallback)", "#f59e0b", String(onyx.seed_edits_skipped)));
+            p0cutRow.appendChild(mkPill("Seed edits skipped (fallback)", "var(--cu-warn)", String(onyx.seed_edits_skipped)));
         }
         const widened = onyx?.keyframes_widened;
         if (Array.isArray(widened) && widened.length) {
@@ -921,11 +921,11 @@ function openMaskOpsWindow(node, initialStep = null) {
             const tip = "A keyframe with one keep point and no box would have shrunk the object to that part: it was widened with the tracked box.\n"
                 + widened.map((w) => `object ${w.object} @ F${w.frame}: seed ${pc(w.seed_share)} → ${pc(w.widened_share)}${w.cut_parts ? `, ${w.cut_parts} cut part(s) carved out` : ""}`).join("\n")
                 + "\nAdd a box or more keep points on that frame to control it exactly.";
-            p0cutRow.appendChild(mkPill(lbl, "#38bdf8", tip));
+            p0cutRow.appendChild(mkPill(lbl, "var(--c2c-blue)", tip));
         }
         const usedKfs = onyx?.keyframes_used || onyx?.anchors_used;
         if (Array.isArray(usedKfs) && usedKfs.length) {
-            p0cutRow.appendChild(mkPill(`Keyframes: ${usedKfs.map((f) => `F${f}`).join(", ")}`, "#f43f5e",
+            p0cutRow.appendChild(mkPill(`Keyframes: ${usedKfs.map((f) => `F${f}`).join(", ")}`, "var(--cu-accent)",
                 "Keyframes/anchors that re-prompted SAM 3.1 during this run."));
         }
         p0cutRow.hidden = p0cutRow.childElementCount === 0;
@@ -1033,7 +1033,7 @@ function openMaskOpsWindow(node, initialStep = null) {
                 seedChip.type = "button";
                 seedChip.textContent = `F${kf.seed} (seed)`;
                 seedChip.title = `Primary pick/seed frame (F${kf.seed}). Click to jump here.`;
-                seedChip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 24%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+                seedChip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 24%,var(--cu-ground)); color:var(--cu-ink); font:600 11px var(--cu-font-mono); cursor:pointer;";
                 seedChip.addEventListener("click", () => { try { node.__c2cViewer?.setFrame?.(kf.seed); } catch (_e) { /* ignore */ } });
                 anchorChipsWrap.appendChild(seedChip);
             }
@@ -1042,7 +1042,7 @@ function openMaskOpsWindow(node, initialStep = null) {
                 chip.type = "button";
                 chip.textContent = `KF ${frameNum} ×`;
                 chip.title = `Keyframe anchor at frame ${frameNum} (picks v2). Click to remove.`;
-                chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-warn,#f3d288); background:color-mix(in srgb,var(--cu-warn,#f3d288) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+                chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-warn); background:color-mix(in srgb,var(--cu-warn) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 11px var(--cu-font-mono); cursor:pointer;";
                 chip.addEventListener("click", () => {
                     node.__c2cViewer?.removeKeyframeAnchor?.(frameNum);
                     renderAnchors();
@@ -1052,7 +1052,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             }
             if (!(kf.keyframes || []).length) {
                 const hint = document.createElement("span");
-                hint.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim);";
+                hint.style.cssText = "font-size:11px; color:var(--cu-ink-dim);";
                 hint.textContent = kf.seed != null
                     ? "Scrub to a drifted frame & click '+ Anchor' to add a keyframe."
                     : "Pick a subject first, then add keyframe anchors on drifted frames.";
@@ -1063,7 +1063,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const list = parseAnchors();
         if (!list.length) {
             const empty = document.createElement("span");
-            empty.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim);";
+            empty.style.cssText = "font-size:11px; color:var(--cu-ink-dim);";
             empty.textContent = "No external-mask re-anchors set.";
             anchorChipsWrap.appendChild(empty);
             return;
@@ -1074,7 +1074,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             chip.type = "button";
             chip.textContent = `F${item.frame ?? item.mask_frame ?? 0} ×`;
             chip.title = "Click to remove this external-mask re-anchor";
-            chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 10.5px var(--cu-font-mono); cursor:pointer;";
+            chip.style.cssText = "padding:2px 7px; border-radius:5px; border:1px solid var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-ground)); color:var(--cu-ink); font:600 11px var(--cu-font-mono); cursor:pointer;";
             chip.addEventListener("click", () => {
                 const next = parseAnchors().filter((_, j) => j !== idx);
                 setW("anchors", next.length ? JSON.stringify(next) : "");
@@ -1282,10 +1282,10 @@ function openMaskOpsWindow(node, initialStep = null) {
         const items = children.filter(Boolean);
         if (!items.length) return null;
         const det = document.createElement("details");
-        det.style.cssText = "border:1px solid var(--cu-edge,#211936); border-radius:6px; background:var(--cu-sunken,#05040a); padding:5px 8px;";
+        det.style.cssText = "border:1px solid var(--cu-edge); border-radius:6px; background:var(--cu-sunken); padding:5px 8px;";
         const sum = document.createElement("summary");
         sum.textContent = title;
-        sum.style.cssText = "cursor:pointer; user-select:none; font:600 10.5px/1.3 var(--cu-font-ui,sans-serif); letter-spacing:.04em; text-transform:uppercase; color:var(--cu-ink-soft,#b4acc9); list-style:none;";
+        sum.style.cssText = "cursor:pointer; user-select:none; font:600 11px/1.3 var(--cu-font-ui,sans-serif); letter-spacing:.04em; text-transform:uppercase; color:var(--cu-ink-soft); list-style:none;";
         const body = document.createElement("div");
         body.style.cssText = "display:flex; flex-direction:column; gap:7px; margin-top:8px;";
         body.append(...items);
@@ -1297,7 +1297,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const pTarget = document.createElement("div");
     pTarget.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const pickTip = document.createElement("div");
-    pickTip.style.cssText = "font-size:10.5px; line-height:1.4; color:var(--cu-ink-soft,#b4acc9); padding:6px 8px; border-radius:5px; background:var(--cu-ground,#030206); border-left:2px solid var(--cu-accent,#f43f5e);";
+    pickTip.style.cssText = "font-size:11px; line-height:1.4; color:var(--cu-ink-soft); padding:6px 8px; border-radius:5px; background:var(--cu-ground); border-left:2px solid var(--cu-accent);";
     pickTip.textContent = "Tip: Pick (W) = SAM whole object. For a small skin patch / forearm / area between beads, paint with Brush (B) or Pen (N) and pick 'Patch Roto (CT3)' (CoTracker3) or use 2 Sapiens2!";
     const targetPipeRow = mkSelect("Track / Pipeline Mode", "sapiens_pipeline");
     const plateMaxF = Math.max(1, (node.__c2cViewer?.getFrameCount?.() || 1001) - 1);
@@ -1408,7 +1408,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         onChange: (v) => { pgSplitVal = Math.round(Number(v) || 0); pushPreGradeToViewer(); },
     });
     const pgNote = document.createElement("div");
-    pgNote.style.cssText = "font-size:10px; color:var(--cu-ink-dim); line-height:1.35;";
+    pgNote.style.cssText = "font-size:11px; color:var(--cu-ink-dim); line-height:1.35;";
     pgNote.textContent = "Analysis-only: feeds SAM & matter for dark/flat shots; output plate stays untouched.";
     const syncPgVis = () => {
         const m = String(getW("pre_grade_mode")?.value || "off");
@@ -1485,7 +1485,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const pProtect = document.createElement("div");
     pProtect.style.cssText = "display:flex; flex-direction:column; gap:10px;";
     const secWarn = document.createElement("div");
-    secWarn.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:7px 9px; border-radius:6px; border:1px solid rgba(217,169,98,.65); background:rgba(217,169,98,.12); color:#edd8b4; font-size:11px; line-height:1.35;";
+    secWarn.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:7px 9px; border-radius:6px; border:1px solid rgba(217,169,98,.65); background:rgba(217,169,98,.12); color:var(--cu-warn); font-size:11px; line-height:1.35;";
     const secWarnTxt = document.createElement("span");
     secWarnTxt.textContent = "SeC-4B needs a point/box and cannot run Protect from text alone. Wire exclude_mask or switch Segmenter to SAM 3.1.";
     const switchSamBtn = button("Switch Segmenter to SAM 3.1", {
@@ -1524,7 +1524,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const items = node.__c2cViewer?.getExcludeEntries?.() || [];
         if (!items.length) {
             const empty = document.createElement("div");
-            empty.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+            empty.style.cssText = "font-size:11px; color:var(--cu-ink-dim); line-height:1.35;";
             empty.textContent = "No cutout boxes or (−) objects yet. Use Alt-click (Pick W), Neg Box (Box R), Color K Alt-click, or '+ − Object'.";
             excludeListWrap.appendChild(empty);
             return;
@@ -1533,7 +1533,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             const row = document.createElement("div");
             row.style.cssText = "display:flex; align-items:center; gap:6px; padding:3px 6px; border-radius:5px; border:1px solid var(--cu-edge); background:var(--cu-ground); font:11px var(--cu-font-mono);";
             const dot = document.createElement("span");
-            dot.style.cssText = `width:8px; height:8px; border-radius:50%; flex:none; background:${item.color || (item.kind === "cut" ? "#f59e0b" : "#f27a92")};`;
+            dot.style.cssText = `width:8px; height:8px; border-radius:50%; flex:none; background:${item.color || (item.kind === "cut" ? "var(--cu-warn)" : "var(--cu-danger)")};`;
             const lbl = document.createElement("button");
             lbl.type = "button";
             lbl.style.cssText = "flex:1; min-width:0; text-align:left; background:transparent; border:0; color:var(--cu-ink); font:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0;";
@@ -1541,13 +1541,13 @@ function openMaskOpsWindow(node, initialStep = null) {
             lbl.title = `${item.detail}${item.box ? ` · box [${item.box.map((v) => v.toFixed(2)).join(", ")}]` : ""} — click to jump to frame ${item.frame}`;
             lbl.addEventListener("click", () => { try { node.__c2cViewer?.setFrame?.(item.frame); } catch (_e) { /* ignore */ } });
             const tag = document.createElement("span");
-            tag.style.cssText = "font-size:9.5px; color:var(--cu-ink-dim); flex:none;";
+            tag.style.cssText = "font-size:11px; color:var(--cu-ink-dim); flex:none;";
             tag.textContent = item.detail;
             const del = document.createElement("button");
             del.type = "button";
             del.textContent = "×";
             del.title = `Remove ${item.label}`;
-            del.style.cssText = "border:0; background:transparent; color:var(--cu-danger,#f27a92); font:700 12px/1 sans-serif; cursor:pointer; padding:0 3px; flex:none;";
+            del.style.cssText = "border:0; background:transparent; color:var(--cu-danger); font:700 12px/1 sans-serif; cursor:pointer; padding:0 3px; flex:none;";
             del.addEventListener("click", () => {
                 node.__c2cViewer?.removeExclude?.(item);
                 renderExcludeLayers();
@@ -1616,11 +1616,11 @@ function openMaskOpsWindow(node, initialStep = null) {
     }
     syncMattingExpVis();
     const trInfo = document.createElement("div");
-    trInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    trInfo.style.cssText = "font-size:11px; color:var(--cu-ink-dim); line-height:1.35;";
     const tsInfo = document.createElement("div");
-    tsInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    tsInfo.style.cssText = "font-size:11px; color:var(--cu-ink-dim); line-height:1.35;";
     const fgInfo = document.createElement("div");
-    fgInfo.style.cssText = "font-size:10.5px; color:var(--cu-ink-dim); line-height:1.35;";
+    fgInfo.style.cssText = "font-size:11px; color:var(--cu-ink-dim); line-height:1.35;";
     const lastInfoRaw = node.__c2cLastInfo || node.properties?.c2c_last_info;
     try {
         const parsed = typeof lastInfoRaw === "string" ? JSON.parse(lastInfoRaw) : lastInfoRaw;
@@ -1658,12 +1658,12 @@ function openMaskOpsWindow(node, initialStep = null) {
 
             // L9.602: Global band strength + per-part colour-cluster chips
             const partsBox = document.createElement("div");
-            partsBox.style.cssText = "display:flex; flex-direction:column; gap:5px; padding:6px 8px; border-radius:6px; background:#0b0816; border:1px solid #2b1f4a;";
+            partsBox.style.cssText = "display:flex; flex-direction:column; gap:5px; padding:6px 8px; border-radius:6px; background:var(--cu-sunken); border:1px solid var(--cu-edge);";
             const strengthRow = mkSlider("Band Strength", "colour_band_strength", 0, 1, 0.05);
             if (strengthRow) partsBox.appendChild(strengthRow);
 
             const hdr = document.createElement("div");
-            hdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:6px; font:600 10px/1 system-ui,sans-serif; color:#9d90c4; text-transform:uppercase; letter-spacing:.08em;";
+            hdr.style.cssText = "display:flex; align-items:center; justify-content:space-between; gap:6px; font:600 11px/1 system-ui,sans-serif; color:var(--cu-ink-soft); text-transform:uppercase; letter-spacing:.08em;";
             const titleEl = document.createElement("span");
             titleEl.textContent = "Edge Colour Parts";
             const btnGrp = document.createElement("div");
@@ -1672,7 +1672,7 @@ function openMaskOpsWindow(node, initialStep = null) {
                 const b = document.createElement("button");
                 b.type = "button";
                 b.textContent = txt;
-                b.style.cssText = "height:19px; padding:0 6px; border-radius:4px; border:1px solid #35255c; background:#150f29; color:#d8ccf5; font:600 9.5px/1 system-ui,sans-serif; cursor:pointer;";
+                b.style.cssText = "height:19px; padding:0 6px; border-radius:4px; border:1px solid var(--cu-edge-strong); background:var(--cu-raised); color:var(--cu-ink); font:600 11px/1 system-ui,sans-serif; cursor:pointer;";
                 b.onclick = fn;
                 return b;
             };
@@ -1695,23 +1695,23 @@ function openMaskOpsWindow(node, initialStep = null) {
                 chipsHost.textContent = "";
                 if (!parts || !parts.length) {
                     const empty = document.createElement("div");
-                    empty.style.cssText = "font:10.5px/1.35 system-ui,sans-serif; color:#887bb0;";
+                    empty.style.cssText = "font:11px/1.35 system-ui,sans-serif; color:var(--cu-ink-dim);";
                     empty.textContent = note || "Run once with Colour band ON to detect edge colour clusters (skin, hair, beads…).";
                     chipsHost.appendChild(empty);
                     return;
                 }
                 for (const p of parts) {
                     const item = document.createElement("div");
-                    item.style.cssText = "display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:5px; background:#120d22; border:1px solid #2b2049;";
+                    item.style.cssText = "display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:5px; background:var(--cu-panel); border:1px solid var(--cu-edge);";
                     const [r, g, b] = Array.isArray(p.mean_rgb) ? p.mean_rgb : [0.6, 0.4, 0.9];
                     const rgb = `rgb(${Math.round(Math.max(0, Math.min(1, r)) * 255)},${Math.round(Math.max(0, Math.min(1, g)) * 255)},${Math.round(Math.max(0, Math.min(1, b)) * 255)})`;
                     const tog = document.createElement("button");
                     tog.type = "button";
                     const paintTog = () => {
-                        tog.style.cssText = `display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 7px; border-radius:4px; cursor:pointer; font:600 10px/1 ui-monospace,monospace; `
+                        tog.style.cssText = `display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 7px; border-radius:4px; cursor:pointer; font:600 11px/1 ui-monospace,monospace; `
                             + (p.enabled
-                                ? "border:1px solid #f43f5e; background:rgba(225, 29, 72,.26); color:#f4ecff;"
-                                : "border:1px solid #2c2146; background:#0c0916; color:#776a9c; opacity:.7;");
+                                ? "border:1px solid var(--cu-accent); background:rgba(225, 29, 72,.26); color:var(--cu-ink);"
+                                : "border:1px solid var(--cu-edge); background:var(--cu-ground); color:var(--cu-ink-dim); opacity:.7;");
                     };
                     const sw = document.createElement("span");
                     sw.style.cssText = `width:9px; height:9px; border-radius:50%; background:${rgb}; border:1px solid rgba(255,255,255,.35); flex:none;`;
@@ -1725,9 +1725,9 @@ function openMaskOpsWindow(node, initialStep = null) {
                     const rng = document.createElement("input");
                     rng.type = "range"; rng.min = "0"; rng.max = "1"; rng.step = "0.05";
                     rng.value = String(p.strength ?? 1);
-                    rng.style.cssText = "flex:1 1 60px; accent-color:#9b5cff; cursor:pointer;";
+                    rng.style.cssText = "flex:1 1 60px; accent-color:var(--cu-accent); cursor:pointer;";
                     const valEl = document.createElement("span");
-                    valEl.style.cssText = "min-width:28px; text-align:right; font:600 10px/1 ui-monospace,monospace; color:#c8bce8;";
+                    valEl.style.cssText = "min-width:28px; text-align:right; font:600 11px/1 ui-monospace,monospace; color:var(--cu-ink-soft);";
                     valEl.textContent = Number(p.strength ?? 1).toFixed(2);
                     rng.oninput = () => {
                         p.strength = Number(rng.value);
@@ -1851,11 +1851,11 @@ function openMaskOpsWindow(node, initialStep = null) {
     const sapOpRow = mkSelect("Body-Part Operation", "sapiens_op");
     const sapSelectRow = mkText("Part Select", "part_select", "Click chips below or type e.g. @skin, -@clothes");
     const sapPickerBox = document.createElement("div");
-    sapPickerBox.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:var(--cu-ground,#030206); border:1px solid var(--cu-edge,#211936);";
+    sapPickerBox.style.cssText = "display:flex; flex-direction:column; gap:6px; padding:6px 8px; border-radius:6px; background:var(--cu-ground); border:1px solid var(--cu-edge);";
     const sapGroupsWrap = document.createElement("div");
     sapGroupsWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px;";
     const sapHint = document.createElement("div");
-    sapHint.style.cssText = "font-size:10px; color:var(--cu-ink-soft,#a79ec0);";
+    sapHint.style.cssText = "font-size:11px; color:var(--cu-ink-soft);";
     sapHint.textContent = "Click chip = include (+) · Alt-click / Right-click = exclude (−)";
 
     const parseSelectTokens = () => String(getW("part_select")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -1884,7 +1884,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const b = document.createElement("button");
         b.type = "button";
         b.dataset.tok = token;
-        b.style.cssText = "display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer; border:1px solid rgba(251, 113, 133,0.3); background:rgba(20,16,32,0.9); color:#d8d0ec;";
+        b.style.cssText = "display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; font-size:11px; cursor:pointer; border:1px solid rgba(251, 113, 133,0.3); background:rgba(20,16,32,0.9); color:var(--cu-ink);";
         if (colorHex) {
             const dot = document.createElement("span");
             dot.style.cssText = `width:8px; height:8px; border-radius:50%; background:${colorHex}; flex:0 0 auto;`;
@@ -1911,17 +1911,17 @@ function openMaskOpsWindow(node, initialStep = null) {
         for (const b of chipEls) {
             const st = map.get(String(b.dataset.tok || "").toLowerCase());
             if (st === "pos") {
-                b.style.borderColor = "#f43f5e";
+                b.style.borderColor = "var(--cu-accent)";
                 b.style.background = "rgba(251, 113, 133,0.28)";
-                b.style.color = "#f5ecff";
+                b.style.color = "var(--cu-ink)";
             } else if (st === "neg") {
-                b.style.borderColor = "#ff2a4b";
+                b.style.borderColor = "var(--cu-danger)";
                 b.style.background = "rgba(255,42,75,0.24)";
-                b.style.color = "#ffd6de";
+                b.style.color = "var(--cu-series-4)";
             } else {
                 b.style.borderColor = "rgba(251, 113, 133,0.28)";
                 b.style.background = "rgba(20,16,32,0.9)";
-                b.style.color = "#d8d0ec";
+                b.style.color = "var(--cu-ink)";
             }
         }
     };
@@ -1976,10 +1976,10 @@ function openMaskOpsWindow(node, initialStep = null) {
         },
     });
     const sapPreviewStatus = document.createElement("div");
-    sapPreviewStatus.style.cssText = "font-size:10px; color:var(--cu-ink-soft,#a79ec0);";
+    sapPreviewStatus.style.cssText = "font-size:11px; color:var(--cu-ink-soft);";
     const sapPreviewImg = document.createElement("img");
     sapPreviewImg.hidden = true;
-    sapPreviewImg.style.cssText = "width:100%; max-height:220px; object-fit:contain; border-radius:5px; border:1px solid var(--cu-edge-strong,#2a243a); background:#08060e;";
+    sapPreviewImg.style.cssText = "width:100%; max-height:220px; object-fit:contain; border-radius:5px; border:1px solid var(--cu-edge-strong); background:var(--cu-ground);";
     const sapDetectedWrap = document.createElement("div");
     sapDetectedWrap.style.cssText = "display:flex; flex-wrap:wrap; gap:4px;";
     sapPickerBox.append(sapGroupsWrap, sapHint, sapPreviewBtn, sapPreviewStatus, sapPreviewImg, sapDetectedWrap);
@@ -2020,7 +2020,7 @@ function openMaskOpsWindow(node, initialStep = null) {
     const allFilter = document.createElement("input");
     allFilter.type = "text";
     allFilter.placeholder = "Filter all Mask + Matting settings…";
-    allFilter.style.cssText = "width:100%; padding:5px 8px; border-radius:5px; border:1px solid var(--cu-edge,#211936); background:var(--cu-ground,#030206); color:var(--cu-ink,#ece9f6); font:11.5px var(--cu-font-ui,sans-serif); box-sizing:border-box;";
+    allFilter.style.cssText = "width:100%; padding:5px 8px; border-radius:5px; border:1px solid var(--cu-edge); background:var(--cu-ground); color:var(--cu-ink); font:11.5px var(--cu-font-ui,sans-serif); box-sizing:border-box;";
     const allList = document.createElement("div");
     allList.style.cssText = "display:flex; flex-direction:column; gap:6px;";
     const allRows = [];
@@ -2065,7 +2065,7 @@ function openMaskOpsWindow(node, initialStep = null) {
             const on = k === id;
             b.setAttribute("aria-pressed", String(on));
             b.style.background = on ? "var(--cu-accent)" : "transparent";
-            b.style.color = on ? "var(--cu-on-accent, #0a0b14)" : "var(--cu-ink-soft)";
+            b.style.color = on ? "var(--cu-on-accent)" : "var(--cu-ink-soft)";
         }
         for (const [k, p] of panels) p.hidden = k !== id;
     };
@@ -2075,7 +2075,7 @@ function openMaskOpsWindow(node, initialStep = null) {
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = s.label;
-        b.style.cssText = "border:0; border-radius:4px; padding:4px 3px; cursor:pointer; font:600 10px/1.2 var(--cu-font-ui); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transition:background .12s,color .12s;";
+        b.style.cssText = "border:0; border-radius:4px; padding:4px 3px; cursor:pointer; font:600 11px/1.2 var(--cu-font-ui); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transition:background .12s,color .12s;";
         b.addEventListener("click", () => setStep(s.id));
         tabBar.appendChild(b);
         tabBtns.set(s.id, b);

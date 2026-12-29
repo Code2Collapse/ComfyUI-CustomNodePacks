@@ -40,12 +40,12 @@ const COLOR = {
 // Canvas2D can't parse var() — resolve DOM-facing keys to literals once.
 (() => {
     let cs; try { cs = getComputedStyle(document.documentElement); } catch (_) { return; }
-    const FB = { "--c2c-blueAction": "#5b8def", "--c2c-cyanBright": "#7fd4f2", "--c2c-green": "#a6e3a1",
-        "--c2c-yellow": "#f9e2af", "--c2c-fg": "#cdd6f4", "--c2c-overlay1": "#7f849c", "--c2c-bg2": "#181825" };
+    const FB = { "--c2c-blueAction": "rgb(91, 141, 239)", "--c2c-cyanBright": "rgb(127, 212, 242)", "--c2c-green": "rgb(166, 227, 161)",
+        "--c2c-yellow": "rgb(249, 226, 175)", "--c2c-fg": "rgb(205, 214, 244)", "--c2c-overlay1": "rgb(127, 132, 156)", "--c2c-bg2": "rgb(24, 24, 37)" };
     for (const k in COLOR) {
         const m = String(COLOR[k]).match(/var\(\s*(--[a-z0-9-]+)\s*\)/i);
         if (!m) continue;
-        COLOR[k] = ((cs.getPropertyValue(m[1]) || "").trim()) || FB[m[1]] || "#cdd6f4";
+        COLOR[k] = ((cs.getPropertyValue(m[1]) || "").trim()) || FB[m[1]] || "rgb(205, 214, 244)";
     }
 })();
 
@@ -369,28 +369,28 @@ function buildQuadPanel(node, io) {
     const wReanchor = () => node.widgets?.find((w) => w.name === "reanchor_keyframes_json");
     const wAnchorF = () => node.widgets?.find((w) => w.name === "anchor_frame");
     const driftBar = document.createElement("div");
-    driftBar.style.cssText = "display:flex;flex-direction:column;gap:4px;padding:4px 6px;border-top:1px solid #26203d;background:#08070f;font:500 10px/1.25 ui-monospace,monospace;color:#b8b0d6";
+    driftBar.style.cssText = "display:flex;flex-direction:column;gap:4px;padding:4px 6px;border-top:1px solid var(--cu-edge);background:var(--cu-ground);font:500 11px/1.25 ui-monospace,monospace;color:var(--cu-ink-soft)";
     const kfRow = document.createElement("div");
     kfRow.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap";
     const kfLbl = document.createElement("span");
     kfLbl.textContent = "Re-anchor f:";
-    kfLbl.style.color = "#968eb8";
+    kfLbl.style.color = "var(--cu-ink-dim)";
     const kfInput = document.createElement("input");
     kfInput.type = "number";
     kfInput.min = "0";
     kfInput.step = "1";
     kfInput.value = "10";
-    kfInput.style.cssText = "width:48px;padding:1px 4px;border-radius:3px;border:1px solid #342b54;background:#120f21;color:#ede8ff;font:600 10px ui-monospace,monospace";
+    kfInput.style.cssText = "width:48px;padding:1px 4px;border-radius:3px;border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink);font:600 11px ui-monospace,monospace";
     const kfAddBtn = document.createElement("button");
     kfAddBtn.type = "button";
     kfAddBtn.textContent = "+ Keyframe Quad";
-    kfAddBtn.style.cssText = "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid rgba(225, 29, 72,.55);background:rgba(225, 29, 72,.16);color:#e4d0ff;font:600 9.5px ui-monospace,monospace";
+    kfAddBtn.style.cssText = "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid rgba(225, 29, 72,.55);background:rgba(225, 29, 72,.16);color:var(--cu-ink);font:600 11px ui-monospace,monospace";
     const kfNote = document.createElement("span");
-    kfNote.style.cssText = "font-size:9.5px;color:#ff8ba3";
+    kfNote.style.cssText = "font-size:11px;color:var(--cu-series-4)";
     const kfChips = document.createElement("div");
     kfChips.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap";
     const driftCvs = document.createElement("canvas");
-    driftCvs.style.cssText = "width:100%;height:30px;display:none;border-radius:4px;background:#05040a;border:1px solid #231d3b";
+    driftCvs.style.cssText = "width:100%;height:30px;display:none;border-radius:4px;background:var(--cu-ground);border:1px solid var(--cu-edge)";
     kfRow.append(kfLbl, kfInput, kfAddBtn, kfNote);
     driftBar.append(kfRow, kfChips, driftCvs);
     root.appendChild(driftBar);
@@ -418,7 +418,7 @@ function buildQuadPanel(node, io) {
         kfChips.innerHTML = "";
         for (const item of list) {
             const chip = document.createElement("span");
-            chip.style.cssText = "display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:3px;border:1px solid #3c2f66;background:#151129;color:#d9ccff;cursor:pointer";
+            chip.style.cssText = "display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:3px;border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink);cursor:pointer";
             chip.title = "Click to load this re-anchor quad onto the canvas";
             const t = document.createElement("span");
             t.textContent = `f${item.frame}`;
@@ -432,7 +432,7 @@ function buildQuadPanel(node, io) {
             const x = document.createElement("button");
             x.type = "button";
             x.textContent = "×";
-            x.style.cssText = "border:0;background:transparent;color:#ff8ba3;cursor:pointer;padding:0 2px;font-weight:700";
+            x.style.cssText = "border:0;background:transparent;color:var(--cu-series-4);cursor:pointer;padding:0 2px;font-weight:700";
             x.onclick = (e) => {
                 e.stopPropagation();
                 writeReanchors(list.filter((k) => k.frame !== item.frame));
@@ -463,7 +463,7 @@ function buildQuadPanel(node, io) {
                     const py = H - 3 - (v / peak) * (H - 6);
                     if (i === 0) dctx.moveTo(px, py); else dctx.lineTo(px, py);
                 });
-                dctx.strokeStyle = "#9b5cff"; dctx.lineWidth = 1.4; dctx.stroke();
+                dctx.strokeStyle = "rgb(155, 92, 255)"; dctx.lineWidth = 1.4; dctx.stroke();
                 const samFrames = new Set();
                 for (const sr of dr.sam_reprompts || dr.sam_reprompt || []) {
                     const sf = typeof sr === "object" ? Number(sr.frame) : Number(sr);
@@ -474,23 +474,23 @@ function buildQuadPanel(node, io) {
                     if (!Number.isFinite(f)) continue;
                     if (typeof rf === "object" && rf.sam) samFrames.add(f);
                     const px = (f / Math.max(1, vals.length - 1)) * W;
-                    dctx.fillStyle = "#c084fc"; dctx.fillRect(px - 1, 0, 2, H);
+                    dctx.fillStyle = "rgb(192, 132, 252)"; dctx.fillRect(px - 1, 0, 2, H);
                 }
                 for (const sf of samFrames) {
                     const px = Math.max(4, Math.min(W - 4, (sf / Math.max(1, vals.length - 1)) * W));
-                    dctx.fillStyle = "#f43f5e";
+                    dctx.fillStyle = "rgb(244, 63, 94)";
                     dctx.fillRect(px - 1, 0, 2, H);
                     dctx.beginPath();
                     dctx.moveTo(px, 2); dctx.lineTo(px + 4, 6); dctx.lineTo(px, 10); dctx.lineTo(px - 4, 6);
                     dctx.closePath();
-                    dctx.fillStyle = "#fda4af"; dctx.fill();
-                    dctx.strokeStyle = "#7e22ce"; dctx.lineWidth = 1; dctx.stroke();
+                    dctx.fillStyle = "rgb(253, 164, 175)"; dctx.fill();
+                    dctx.strokeStyle = "rgb(126, 34, 206)"; dctx.lineWidth = 1; dctx.stroke();
                 }
                 for (const ff of dr.reanchor_failed_frames || []) {
                     const f = typeof ff === "object" ? Number(ff.frame) : Number(ff);
                     if (!Number.isFinite(f)) continue;
                     const px = (f / Math.max(1, vals.length - 1)) * W;
-                    dctx.fillStyle = "#ff2a55"; dctx.fillRect(px - 1.5, 0, 3, H);
+                    dctx.fillStyle = "rgb(255, 42, 85)"; dctx.fillRect(px - 1.5, 0, 3, H);
                 }
                 for (const sf of dr.sam_failed || []) {
                     const f = typeof sf === "object" ? Number(sf.frame) : Number(sf);
@@ -499,8 +499,8 @@ function buildQuadPanel(node, io) {
                     dctx.fillStyle = "rgba(255, 42, 85, 0.7)"; dctx.fillRect(px - 1, H - 7, 2, 7);
                 }
                 if (samFrames.size) {
-                    dctx.fillStyle = "#ffe4e9";
-                    dctx.font = "700 8.5px ui-monospace,monospace";
+                    dctx.fillStyle = "rgb(255, 228, 233)";
+                    dctx.font = "700 11px ui-monospace,monospace";
                     dctx.fillText(`SAM×${samFrames.size}`, 4, 9);
                 }
             }

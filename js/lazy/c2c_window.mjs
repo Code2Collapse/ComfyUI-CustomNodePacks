@@ -209,7 +209,7 @@ html.c2c-lite .c2c-win {
     background: var(--c2c-bg2);
     border-top: 1px solid var(--c2c-border);
     color: var(--c2c-dim);
-    font-size: 10px;
+    font-size: 11px;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -296,7 +296,7 @@ html.c2c-lite .c2c-win {
 .c2c-win-shortcut {
     color: var(--c2c-sub);
     font-weight: 400;
-    font-size: 10px;
+    font-size: 11px;
     letter-spacing: 0.02em;
     margin-left: 6px;
     opacity: 0.8;
@@ -308,7 +308,7 @@ html.c2c-lite .c2c-win {
     gap: 3px;
     padding: 1px 7px;
     border-radius: 10px;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
     background: var(--c2c-bg3);
     color: var(--c2c-sub);

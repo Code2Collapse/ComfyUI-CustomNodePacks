@@ -186,5 +186,5 @@ export async function applyPlanned(fix, ops) {
 }
 
 function btnCss(primary = false) {
-    return `background:${primary ? C.blue : C.bg2};color:${C.fg};border:1px solid ${C.border};border-radius:3px;padding:2px 8px;font-size:10px;cursor:pointer`;
+    return `background:${primary ? C.blue : C.bg2};color:${C.fg};border:1px solid ${C.border};border-radius:3px;padding:2px 8px;font-size:11px;cursor:pointer`;
 }

@@ -54,7 +54,7 @@ const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
 const BAR_MARGIN = 4;
-const CHIP_FONT = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+const CHIP_FONT = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
 const CHIP_H = 22;                 // matches .c2c-section-chip (10px/1.3 + padding 2+2 + border 1+1 + slack)
 const GAP = 4;
 const PAD_Y = 5, PAD_X = 6;        // matches .c2c-sections-bar (padding: 4px 6px + border 1px)

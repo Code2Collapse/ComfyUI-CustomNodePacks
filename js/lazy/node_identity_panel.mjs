@@ -9,7 +9,7 @@ const BTN = "background:var(--c2c-bg2);color:var(--c2c-fg);border:1px solid var(
     + "padding:4px 9px;cursor:pointer;font-size:12px";
 const INPUT = "background:var(--c2c-bg2);color:var(--c2c-fg);border:1px solid var(--c2c-border);border-radius:4px;"
     + "padding:3px 6px;font-size:12px;min-width:0";
-const DIM = "color:var(--c2c-fg-dim,#9aa)";
+const DIM = "color:var(--cu-ink-dim)";
 const STATUS_TEXT = {
     rename: "new name", unchanged: "same", "keep-manual": "kept (yours)", "keep-auto": "kept (named)",
     excluded: "skipped (type)", referenced: "skipped (used in %…%)", edit: "your name",
@@ -129,7 +129,7 @@ export function mountIdentityPanel(ctx) {
                 : "Read-only: the admin has not allowed renaming from this client.");
             if (p.locked && server.is_admin) parts.push("Names are locked for other clients.");
             status.textContent = parts.join(" ");
-            status.style.color = server.may?.rename ? "var(--c2c-fg)" : "var(--c2c-amber,#d9a441)";
+            status.style.color = server.may?.rename ? "var(--c2c-fg)" : "var(--cu-warn)";
             hideBtn.textContent = titles.state.hide ? "Show titles" : "Hide titles";
             hideBtn.disabled = p.enabled === false || !server.may?.toggle;
             for (const b of [applyBtn, restoreBtn]) b.disabled = !server.may?.rename;

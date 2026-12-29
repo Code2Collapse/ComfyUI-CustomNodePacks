@@ -94,7 +94,7 @@ export function openModal(node, editorId, onSaved) {
 
     const banner = document.createElement("div");
     banner.hidden = true;
-    banner.style.cssText = `background:${C.warn};color:#000;padding:6px 12px;text-align:center;`;
+    banner.style.cssText = `background:${C.warn};color:var(--cu-ground);padding:6px 12px;text-align:center;`;
     banner.textContent = "Editing at reduced resolution; mask is upscaled on save.";
 
     const toolbar = document.createElement("div");

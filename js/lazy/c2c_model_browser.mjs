@@ -142,7 +142,7 @@ function _renderDownloads(jobs) {
     const btn = (label, action) => {
       const b = document.createElement("button");
       b.textContent = label; b.dataset.action = action;
-      b.style.cssText = "font-size:10px;padding:0 7px;background:rgba(255,255,255,.07);" +
+      b.style.cssText = "font-size:11px;padding:0 7px;background:rgba(255,255,255,.07);" +
         "border:1px solid rgba(255,255,255,.12);border-radius:4px;cursor:pointer;color:inherit;";
       b.addEventListener("click", () => _dlAction(j.id, action));
       acts.appendChild(b);
@@ -155,7 +155,7 @@ function _renderDownloads(jobs) {
     const fill = document.createElement("div");
     const pct = j.progress != null ? Math.round(j.progress * 100) : (j.status === "done" ? 100 : 0);
     const tone = j.status === "error" ? "var(--c2c-dangerSoft)" : j.status === "done" ? "var(--c2c-okSoft2)"
-      : "var(--c2c-accentLink, #89b4fa)";
+      : "var(--c2c-accentLink)";
     fill.style.cssText = `height:100%;width:${pct}%;background:${tone};`;
     bar.appendChild(fill);
     const info = document.createElement("div");
@@ -502,7 +502,7 @@ function _renderVersion(box, model, v, destDirs) {
   if (v.base_model) meta.append(_el("span", "background:rgba(255,255,255,.08);padding:1px 6px;border-radius:3px;", v.base_model));
   if (v.downloads) meta.append(_el("span", "color:var(--c2c-gray450);", `⬇ ${_fmtNum(v.downloads)}`));
   if (v.early_access) {
-    const b = _el("span", "background:var(--c2c-warnBg, rgba(250,179,135,.15));color:var(--c2c-warnSoft, #fab387);" +
+    const b = _el("span", "background:var(--c2c-warnBg, rgba(250,179,135,.15));color:var(--c2c-warnSoft);" +
       "padding:1px 6px;border-radius:3px;font-weight:600;", v.early_access);
     b.title = "Downloads open when early access ends (on civitai.com you can buy access). The browser never works around it.";
     meta.append(b);
@@ -527,7 +527,7 @@ function _renderVersion(box, model, v, destDirs) {
     "font-size:11px;margin:6px 0;");
   for (const h of ["File", "Size", "Format", "Hash", ""]) table.append(_el("span", "color:var(--c2c-gray450);font-weight:600;", h));
   const dest = _el("select", "background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);border-radius:4px;" +
-    "padding:2px 5px;color:inherit;font-size:10px;max-width:160px;");
+    "padding:2px 5px;color:inherit;font-size:11px;max-width:160px;");
   const def = _defaultDest(model.type, destDirs);
   for (const d of destDirs) { const o = _el("option", null, d); if (d === def) o.selected = true; dest.append(o); }
   for (const f of v.files || []) {
@@ -623,7 +623,7 @@ async function _openDetail(modelId) {
   const sub = [model.creator && `by ${model.creator}`, model.stats?.downloadCount && `⬇ ${_fmtNum(model.stats.downloadCount)}`,
                model.stats?.rating && `⭐ ${Number(model.stats.rating).toFixed(1)}`].filter(Boolean).join("  ·  ");
   wrap.append(top, _el("div", "font-size:11px;color:var(--c2c-gray450);margin:4px 0;", sub));
-  if (model.tags?.length) wrap.append(_el("div", "font-size:10px;color:var(--c2c-gray500);margin-bottom:6px;", model.tags.join(" · ")));
+  if (model.tags?.length) wrap.append(_el("div", "font-size:11px;color:var(--c2c-gray500);margin-bottom:6px;", model.tags.join(" · ")));
   const vsel = _el("select", "background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);border-radius:4px;" +
     "padding:2px 6px;color:inherit;font-size:11px;");
   vsel.id = "c2c-mb-version";
@@ -700,7 +700,7 @@ function _buildCard(item, destDirs) {
         ${files.slice(0,3).map((f, i) => {
           const fname = f.name || f.rfilename || `file-${i}`;
           const fsize = f.sizeKB ? `${(f.sizeKB/1024).toFixed(1)}GB` : f.size ? `${(f.size/1e9).toFixed(1)}GB` : "";
-          return `<span style="font-size:10px;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:3px;white-space:nowrap;cursor:default;" title="${_esc(fname)}">
+          return `<span style="font-size:11px;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:3px;white-space:nowrap;cursor:default;" title="${_esc(fname)}">
             ${_esc(fname.slice(0,22))} ${fsize ? `<span style="color:var(--c2c-gray500)">(${fsize})</span>` : ""}
           </span>`;
         }).join("")}
@@ -712,9 +712,9 @@ function _buildCard(item, destDirs) {
                 padding:4px 10px;border-radius:5px;color:var(--c2c-okSoft2);font-weight:600;">✓ On disk</span>
            <button data-add-local style="${_BTN}">Add to workflow</button>
            <button data-identify style="${_BTN}" title="Hash the file and look it up on Civitai (writes a .civitai.json next to it)">Identify on Civitai</button>
-           <div data-ident-out style="font-size:10px;color:var(--c2c-gray450);max-width:220px;text-align:right;"></div>`
+           <div data-ident-out style="font-size:11px;color:var(--c2c-gray450);max-width:220px;text-align:right;"></div>`
         : `<select data-dest style="background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);
-              border-radius:4px;padding:2px 5px;color:inherit;font-size:10px;max-width:140px;">
+              border-radius:4px;padding:2px 5px;color:inherit;font-size:11px;max-width:140px;">
           ${destDirs.map(d => `<option${d === _defaultDest(type, destDirs) ? " selected" : ""}>${_esc(d)}</option>`).join("")}
         </select>
         <button data-dl

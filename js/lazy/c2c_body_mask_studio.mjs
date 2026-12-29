@@ -31,25 +31,25 @@ function ensureStyles() {
     s.textContent = `
 .c2c-bms-stage{display:flex;flex-direction:column;width:100%;height:100%;gap:8px;padding:10px;box-sizing:border-box;min-height:0}
 .c2c-bms-view{flex:1 1 auto;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;
-  border-radius:8px;border:1px solid var(--cu-edge,#2e2c61);background:#05060e;overflow:hidden;cursor:crosshair}
+  border-radius:8px;border:1px solid var(--cu-edge);background:var(--cu-ground);overflow:hidden;cursor:crosshair}
 .c2c-bms-layer{position:absolute;max-width:100%;max-height:100%;object-fit:contain;pointer-events:none;user-select:none}
 .c2c-bms-layer--onion{opacity:0.22;filter:hue-rotate(150deg) saturate(1.4)}
 .c2c-bms-layer--onion-next{opacity:0.20;filter:hue-rotate(60deg) saturate(1.4)}
 .c2c-bms-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.c2c-bms-empty{color:var(--cu-ink-dim,#9c99cc);font:12px/1.45 var(--cu-font-ui,sans-serif);text-align:center;padding:24px;max-width:420px}
+.c2c-bms-empty{color:var(--cu-ink-dim);font:12px/1.45 var(--cu-font-ui,sans-serif);text-align:center;padding:24px;max-width:420px}
 .c2c-bms-scrub{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:7px;
-  border:1px solid var(--cu-edge,#2e2c61);background:var(--cu-sunken,#0a0b20)}
-.c2c-bms-scrub-row{display:flex;align-items:center;gap:8px;font:600 11px var(--cu-font-mono,monospace);color:var(--cu-ink-soft,#bab7db)}
-.c2c-bms-scrub-row input[type="range"]{flex:1;accent-color:var(--cu-accent,#b494ff)}
+  border:1px solid var(--cu-edge);background:var(--cu-sunken)}
+.c2c-bms-scrub-row{display:flex;align-items:center;gap:8px;font:600 11px var(--cu-font-mono,monospace);color:var(--cu-ink-soft)}
+.c2c-bms-scrub-row input[type="range"]{flex:1;accent-color:var(--cu-accent)}
 .c2c-bms-cands{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;max-height:220px;overflow:auto}
 .c2c-bms-cand{display:flex;flex-direction:column;gap:3px;padding:4px;border-radius:6px;cursor:pointer;
-  border:1px solid var(--cu-edge,#2e2c61);background:var(--cu-ground,#07081a);color:var(--cu-ink,#eceaf8);
-  font:500 10.5px/1.2 var(--cu-font-ui,sans-serif);text-align:left}
-.c2c-bms-cand:hover{border-color:color-mix(in srgb,var(--cu-accent,#b494ff) 60%,var(--cu-edge))}
-.c2c-bms-cand.is-sel{border-color:var(--cu-accent,#b494ff);background:color-mix(in srgb,var(--cu-accent,#b494ff) 18%,var(--cu-ground))}
-.c2c-bms-cand img{width:100%;height:62px;object-fit:cover;border-radius:4px;background:#000}
-.c2c-bms-input{width:100%;padding:5px 7px;border-radius:5px;border:1px solid var(--cu-edge,#2e2c61);
-  background:var(--cu-ground,#07081a);color:var(--cu-ink,#eceaf8);font:11.5px var(--cu-font-mono,monospace);box-sizing:border-box}
+  border:1px solid var(--cu-edge);background:var(--cu-ground);color:var(--cu-ink);
+  font:500 11px/1.2 var(--cu-font-ui,sans-serif);text-align:left}
+.c2c-bms-cand:hover{border-color:color-mix(in srgb,var(--cu-accent) 60%,var(--cu-edge))}
+.c2c-bms-cand.is-sel{border-color:var(--cu-accent);background:color-mix(in srgb,var(--cu-accent) 18%,var(--cu-ground))}
+.c2c-bms-cand img{width:100%;height:62px;object-fit:cover;border-radius:4px;background:var(--cu-ground)}
+.c2c-bms-input{width:100%;padding:5px 7px;border-radius:5px;border:1px solid var(--cu-edge);
+  background:var(--cu-ground);color:var(--cu-ink);font:11.5px var(--cu-font-mono,monospace);box-sizing:border-box}
 .c2c-bms-pillrow{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 `;
     document.head.appendChild(s);
@@ -89,7 +89,12 @@ export function openBodyMaskStudio(node) {
     let candidates = [];
     let selectedObj = null;
     let statusPoll = null;
+    let statusPollActive = false;
     let shuttleTimer = null;
+    const stopStatusPoll = () => {
+        statusPollActive = false;
+        if (statusPoll) { clearTimeout(statusPoll); statusPoll = null; }
+    };
 
     const clipRef = () => (st.key ? { key: st.key } : (previewKey ? { preview: previewKey } : {}));
 
@@ -330,19 +335,24 @@ export function openBodyMaskStudio(node) {
         ed?.setBusy?.(true, "Tracking full clip…", 5);
 
         // Poll lightweight status while route job runs (route jobs are not prompts)
-        if (statusPoll) clearInterval(statusPoll);
-        statusPoll = setInterval(async () => {
-            if (!st.key) return;
-            try {
-                const q = `/c2c/body_mask/status?key=${encodeURIComponent(st.key)}${st.masksId ? `&masks=${encodeURIComponent(st.masksId)}` : ""}`;
-                const r = await api.fetchApi(q);
-                const d = await r.json();
-                if (d?.ok && d.total_frames > 0) {
-                    const pct = (Number(d.tracked_frames || 0) / Number(d.total_frames)) * 100;
-                    ed?.setBusy?.(true, `Tracking ${d.tracked_frames}/${d.total_frames} frames…`, pct);
-                }
-            } catch (_e) { /* ignore */ }
-        }, 700);
+        stopStatusPoll();
+        statusPollActive = true;
+        const pollTick = async () => {
+            if (!statusPollActive) return;
+            if (st.key) {
+                try {
+                    const q = `/c2c/body_mask/status?key=${encodeURIComponent(st.key)}${st.masksId ? `&masks=${encodeURIComponent(st.masksId)}` : ""}`;
+                    const r = await api.fetchApi(q);
+                    const d = await r.json();
+                    if (statusPollActive && d?.ok && d.total_frames > 0) {
+                        const pct = (Number(d.tracked_frames || 0) / Number(d.total_frames)) * 100;
+                        ed?.setBusy?.(true, `Tracking ${d.tracked_frames}/${d.total_frames} frames…`, pct);
+                    }
+                } catch (_e) { /* ignore */ }
+            }
+            if (statusPollActive) statusPoll = setTimeout(pollTick, 700);
+        };
+        statusPoll = setTimeout(pollTick, 700);
 
         try {
             const { data } = await postJson("/c2c/body_mask/track", {
@@ -368,7 +378,7 @@ export function openBodyMaskStudio(node) {
         } catch (err) {
             ed?.showError?.(`Track error: ${err?.message || err}`);
         } finally {
-            if (statusPoll) { clearInterval(statusPoll); statusPoll = null; }
+            stopStatusPoll();
             ed?.setBusy?.(false);
         }
     }
@@ -411,7 +421,7 @@ export function openBodyMaskStudio(node) {
         section("2 · Refine & Track", modeRow, onionRow, trackBtn),
     );
 
-    const stopShuttle = () => { if (shuttleTimer) { clearInterval(shuttleTimer); shuttleTimer = null; } };
+    const stopShuttle = () => { if (shuttleTimer) { clearTimeout(shuttleTimer); shuttleTimer = null; } };
 
     ed = openEditor({
         title: `${node.title || "Body-Mask"} — Prompt-Free Studio`,
@@ -423,11 +433,13 @@ export function openBodyMaskStudio(node) {
         onShuttle: (dir) => {
             stopShuttle();
             if (dir === 0) return;
-            shuttleTimer = setInterval(() => {
+            const stepShuttle = () => {
                 const next = st.frame + dir;
                 if (next < 0 || next >= totalFrames) { stopShuttle(); return; }
                 setFrame(next);
-            }, 66);
+                shuttleTimer = setTimeout(stepShuttle, 66);
+            };
+            shuttleTimer = setTimeout(stepShuttle, 66);
         },
         onStepFrame: (d) => { stopShuttle(); setFrame(st.frame + d); },
         onClickMode: (d) => setClickMode(d > 0 ? 1 : 0),
@@ -442,7 +454,7 @@ export function openBodyMaskStudio(node) {
         onSave: () => true,
         onClose: () => {
             stopShuttle();
-            if (statusPoll) { clearInterval(statusPoll); statusPoll = null; }
+            stopStatusPoll();
             try {
                 const isFull = ed?.el?.classList?.contains("c2c-ui-editor--fullscreen");
                 viewState.write({ windowMode: isFull ? "fullscreen" : "floating" });

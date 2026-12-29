@@ -2075,7 +2075,7 @@ export class IMEEditor {
                 ctx.moveTo(cx - arm, cy); ctx.lineTo(cx + arm, cy);
                 ctx.moveTo(cx, cy - arm); ctx.lineTo(cx, cy + arm);
                 ctx.lineWidth = 1.5 / this.zoom;
-                ctx.strokeStyle = fg ? "#6bdc6b" : C.danger;
+                ctx.strokeStyle = fg ? "rgb(107, 220, 107)" : C.danger;
                 ctx.stroke();
             }
             ctx.lineWidth = 1;
@@ -2140,9 +2140,9 @@ export class IMEEditor {
                     if (x >= iw - 1 || mask[row + x + 1] < 128) { white.push(R - 1, T, 1, B - T); black.push(R, T, 1, B - T); }
                 }
             }
-            ctx.fillStyle = "#000000";
+            ctx.fillStyle = "rgb(0, 0, 0)";
             for (let i = 0; i < black.length; i += 4) ctx.fillRect(black[i], black[i + 1], black[i + 2], black[i + 3]);
-            ctx.fillStyle = "#ffffff";
+            ctx.fillStyle = "rgb(255, 255, 255)";
             for (let i = 0; i < white.length; i += 4) ctx.fillRect(white[i], white[i + 1], white[i + 2], white[i + 3]);
         }
         const grid = gridLines(this.zoom, this.panX, this.panY, vw, vh);

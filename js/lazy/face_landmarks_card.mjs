@@ -171,12 +171,12 @@ function drawCurve(canvas, card) {
     const top = Math.max(4, card.mouth_max || 0);           // a closed mouth stays a low line, not amplified noise
     const X = (i) => (n > 1 ? 4 + (i / (n - 1)) * (w - 8) : w / 2);
     const Y = (v) => h - 5 - (v / top) * (h - 10);
-    ctx.fillStyle = col("--cu-danger", "#ff4d6a");
+    ctx.fillStyle = col("--cu-danger", "rgb(255, 77, 106)");
     ctx.globalAlpha = 0.45;
     const bar = Math.max(2, (w - 8) / Math.max(1, n));
     ys.forEach((v, i) => { if (v == null) ctx.fillRect(X(i) - bar / 2, 0, bar, h); });
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = ctx.fillStyle = "#ff4d73";            // the mouth colour of the lines in the picture
+    ctx.strokeStyle = ctx.fillStyle = "rgb(255, 77, 115)";            // the mouth colour of the lines in the picture
     ctx.lineWidth = 1.75;
     ctx.lineJoin = "round";
     ctx.beginPath();

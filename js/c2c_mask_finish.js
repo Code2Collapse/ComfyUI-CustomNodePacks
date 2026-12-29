@@ -43,13 +43,13 @@ function ensureStyles() {
     s.textContent = `
 .c2c-mf-v2{position:absolute;top:-24px;left:8px;transform:none;z-index:24;height:20px;padding:0 8px;border-radius:5px;cursor:pointer;
   display:inline-flex;align-items:center;gap:4px;
-  font:700 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
-  border:1px solid rgba(225,29,72,.45);background:#120d11;color:#f4d5dc;
+  font:700 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;white-space:nowrap;
+  border:1px solid rgba(225,29,72,.45);background:var(--cu-panel);color:var(--cu-ink);
   transition:border-color .12s,background .12s,color .12s}
-.c2c-mf-v2:hover{border-color:#ff2a4b;background:#261018;color:#fff}
-.c2c-mf-v2--hard{border-color:#ff2a4b;background:#290b13;color:#ffc4cf}
-.c2c-mf-v2--soft{border-color:#fb7185;background:#220e15;color:#ffe0e6}
-.c2c-mf-v2--core{border-color:#f43f5e;background:#260d15;color:#ffd0da}
+.c2c-mf-v2:hover{border-color:var(--cu-danger);background:var(--cu-raised);color:var(--cu-on-accent)}
+.c2c-mf-v2--hard{border-color:var(--cu-danger);background:color-mix(in srgb,var(--cu-danger) 16%,var(--cu-ground));color:var(--cu-ink)}
+.c2c-mf-v2--soft{border-color:var(--cu-series-4);background:color-mix(in srgb,var(--cu-series-4) 14%,var(--cu-ground));color:var(--cu-ink)}
+.c2c-mf-v2--core{border-color:var(--cu-accent);background:color-mix(in srgb,var(--cu-accent) 16%,var(--cu-ground));color:var(--cu-ink)}
 `;
     document.head.appendChild(s);
 }
@@ -220,19 +220,19 @@ function drawLiteGraphBadge(node, ctx) {
     const y = -titleH - boxH - 4;
     const isHover = _hoveredNodeId !== null && _hoveredNodeId === node.id;
 
-    let fill = isHover ? "#28151d" : "#151016";
-    let stroke = isHover ? "#ff4d6a" : "#e11d48";
-    let dot = "#e11d48";
-    let ink = isHover ? "#ffffff" : "#f5e6ea";
+    let fill = isHover ? "rgb(40, 21, 29)" : "rgb(21, 16, 22)";
+    let stroke = isHover ? "rgb(255, 77, 106)" : "rgb(225, 29, 72)";
+    let dot = "rgb(225, 29, 72)";
+    let ink = isHover ? "rgb(255, 255, 255)" : "rgb(245, 230, 234)";
     if (spec.tone === "hard") {
-        fill = isHover ? "#3b0c1c" : "#220a12";
-        stroke = "#ff2a4b"; dot = "#ff2a4b"; ink = "#ffc2ce";
+        fill = isHover ? "rgb(59, 12, 28)" : "rgb(34, 10, 18)";
+        stroke = "rgb(255, 42, 75)"; dot = "rgb(255, 42, 75)"; ink = "rgb(255, 194, 206)";
     } else if (spec.tone === "soft") {
-        fill = isHover ? "#2d1422" : "#1a0e16";
-        stroke = "#fb7185"; dot = "#fda4af"; ink = "#ffe4e9";
+        fill = isHover ? "rgb(45, 20, 34)" : "rgb(26, 14, 22)";
+        stroke = "rgb(251, 113, 133)"; dot = "rgb(253, 164, 175)"; ink = "rgb(255, 228, 233)";
     } else if (spec.tone === "core") {
-        fill = isHover ? "#361124" : "#210c17";
-        stroke = "#f43f5e"; dot = "#f43f5e"; ink = "#ffe4e9";
+        fill = isHover ? "rgb(54, 17, 36)" : "rgb(33, 12, 23)";
+        stroke = "rgb(244, 63, 94)"; dot = "rgb(244, 63, 94)"; ink = "rgb(255, 228, 233)";
     }
 
     // PERF: zero ctx.shadowBlur (software blur per node per frame stalls 200-node workflows)

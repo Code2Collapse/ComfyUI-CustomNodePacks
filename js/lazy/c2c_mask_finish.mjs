@@ -38,32 +38,32 @@ function ensurePopStyles() {
     s.id = POP_STYLE_ID;
     s.textContent = `
 .c2c-mf-pop{position:fixed;z-index:99999;width:380px;padding:14px 16px;border-radius:11px;box-sizing:border-box;
-  background:#08070f;border:1.5px solid #553599;box-shadow:0 18px 44px rgba(0,0,0,.85),0 0 26px rgba(225, 29, 72,.28);
-  color:#f2eeff;font:500 12.5px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+  background:var(--cu-ground);border:1.5px solid var(--cu-accent);box-shadow:0 18px 44px rgba(0,0,0,.85),0 0 26px rgba(225, 29, 72,.28);
+  color:var(--cu-ink);font:500 12.5px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
 .c2c-mf-pop__hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px}
-.c2c-mf-pop__title{font:700 12.5px/1.2 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#e2c6ff}
-.c2c-mf-pop__node{font:500 11px/1.25 ui-monospace,monospace;color:#a59cc9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.c2c-mf-pop__x{border:0;background:transparent;color:#a89ec9;cursor:pointer;font-size:16px;padding:2px 6px;border-radius:4px}
-.c2c-mf-pop__x:hover{color:#fff;background:rgba(255,255,255,.08)}
+.c2c-mf-pop__title{font:700 12.5px/1.2 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:var(--cu-ink)}
+.c2c-mf-pop__node{font:500 11px/1.25 ui-monospace,monospace;color:var(--cu-ink-soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c2c-mf-pop__x{border:0;background:transparent;color:var(--cu-ink-soft);cursor:pointer;font-size:16px;padding:2px 6px;border-radius:4px}
+.c2c-mf-pop__x:hover{color:var(--cu-on-accent);background:rgba(255,255,255,.08)}
 .c2c-mf-pop__sec{display:flex;flex-direction:column;gap:6px;margin-bottom:11px}
-.c2c-mf-pop__lbl{font:700 10.5px/1 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.05em;color:#a399cc}
+.c2c-mf-pop__lbl{font:700 11px/1 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.05em;color:var(--cu-ink-soft)}
 .c2c-mf-pop__seg{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
 .c2c-mf-pop__seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
 .c2c-mf-pop__row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .c2c-mf-pop__btn{padding:7px 8px;border-radius:6px;cursor:pointer;font:600 11.5px/1.2 system-ui,sans-serif;
-  border:1px solid #382e60;background:#141026;color:#dbd3f5;text-align:center;transition:all .12s}
-.c2c-mf-pop__btn:hover{border-color:#f43f5e;background:rgba(225, 29, 72,.26);color:#fff}
-.c2c-mf-pop__btn.is-active{border-color:#ff2a55;background:rgba(255,42,85,.28);color:#fff;box-shadow:0 0 10px rgba(255,42,85,.28)}
-.c2c-mf-pop__btn--soft.is-active{border-color:#f43f5e;background:rgba(225, 29, 72,.34);color:#fff;box-shadow:0 0 10px rgba(225, 29, 72,.3)}
+  border:1px solid var(--cu-edge-strong);background:var(--cu-raised);color:var(--cu-ink);text-align:center;transition:all .12s}
+.c2c-mf-pop__btn:hover{border-color:var(--cu-accent);background:rgba(225, 29, 72,.26);color:var(--cu-on-accent)}
+.c2c-mf-pop__btn.is-active{border-color:var(--cu-danger);background:rgba(255,42,85,.28);color:var(--cu-on-accent);box-shadow:0 0 10px rgba(255,42,85,.28)}
+.c2c-mf-pop__btn--soft.is-active{border-color:var(--cu-accent);background:rgba(225, 29, 72,.34);color:var(--cu-on-accent);box-shadow:0 0 10px rgba(225, 29, 72,.3)}
 .c2c-mf-pop__slider{display:grid;grid-template-columns:92px 1fr 48px;align-items:center;gap:8px;margin-bottom:8px}
-.c2c-mf-pop__slider input[type=range]{width:100%;height:6px;accent-color:#f43f5e;cursor:pointer}
-.c2c-mf-pop__val{font:700 12px ui-monospace,monospace;text-align:right;color:#f3eeff}
-.c2c-mf-pop__chk{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:#dfd8f7}
-.c2c-mf-pop__chk input{width:15px;height:15px;accent-color:#ff2a55;cursor:pointer}
+.c2c-mf-pop__slider input[type=range]{width:100%;height:6px;accent-color:var(--cu-accent);cursor:pointer}
+.c2c-mf-pop__val{font:700 12px ui-monospace,monospace;text-align:right;color:var(--cu-ink)}
+.c2c-mf-pop__chk{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:var(--cu-ink)}
+.c2c-mf-pop__chk input{width:15px;height:15px;accent-color:var(--cu-danger);cursor:pointer}
 .c2c-mf-pop__foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;
-  border-top:1px solid #2b224a;font:600 10.5px/1.3 ui-monospace,monospace;color:#a096c7}
-.c2c-mf-pop__ok{color:#7ee0a8}
-.c2c-mf-pop__warn{color:#f5c26b}
+  border-top:1px solid var(--cu-edge);font:600 11px/1.3 ui-monospace,monospace;color:var(--cu-ink-soft)}
+.c2c-mf-pop__ok{color:var(--cu-ok)}
+.c2c-mf-pop__warn{color:var(--cu-warn)}
 `;
     document.head.appendChild(s);
 }
@@ -290,7 +290,7 @@ export function openMaskFinishPopover(node, clientX, clientY, helpers) {
     }
 
     const tipEl = document.createElement("div");
-    tipEl.style.cssText = "font:500 11px/1.4 system-ui,sans-serif;color:#a59cc9;margin-bottom:8px";
+    tipEl.style.cssText = "font:500 11px/1.4 system-ui,sans-serif;color:var(--cu-ink-soft);margin-bottom:8px";
     tipEl.textContent = "Applies to MASK socket data (downstream sees finished mask). Soft with 0 px feather remaps center without blur.";
 
     const foot = document.createElement("div");

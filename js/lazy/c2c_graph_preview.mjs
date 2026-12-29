@@ -230,7 +230,7 @@ export function renderGraphPreview(container, workflow, opts = {}) {
         ctx.restore();
         if (synthetic) {
             ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.fillStyle = C.dim; ctx.font = "10px monospace";
+            ctx.fillStyle = C.dim; ctx.font = "11px monospace";
             ctx.fillText("auto-layout (no saved positions)", 8, height - 8);
             ctx.restore();
         }

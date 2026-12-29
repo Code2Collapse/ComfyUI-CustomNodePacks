@@ -425,18 +425,18 @@ function buildSettingsView(root) {
             tr.innerHTML =
                 `<td style="padding:4px;border-bottom:1px solid var(--c2c-border)">
                    <span style="color:${b.tier==="cloud"?"var(--c2c-blue)":"var(--c2c-green)"}">${b.tier==="cloud"?"☁":"💻"}</span>
-                   ${b.id}<div style="color:var(--c2c-sub);font-size:10px">${b.display_name}</div></td>
+                   ${b.id}<div style="color:var(--c2c-sub);font-size:11px">${b.display_name}</div></td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border)" class="c2c-model-cell" data-id="${b.id}" data-current="${escAttr(b.model || "")}">
                    <span style="color:var(--c2c-sub)">${b.model}</span></td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border);text-align:center;
                      color:${b.health?.ok ? "var(--c2c-green)" : "var(--c2c-red)"}">
                    ${b.health?.ok ? "ok" : "down"}
-                   <div style="color:var(--c2c-sub);font-size:10px">${b.health?.last_rtt_ms ?? "?"}ms</div></td>
+                   <div style="color:var(--c2c-sub);font-size:11px">${b.health?.last_rtt_ms ?? "?"}ms</div></td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border);text-align:center">
                    <input type="checkbox" data-id="${b.id}" class="c2c-en" ${b.enabled?"checked":""}></td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border)">
                    <button data-id="${b.id}" class="c2c-test" style="background:var(--c2c-bg2);color:var(--c2c-fg);
-                     border:1px solid var(--c2c-border);border-radius:3px;padding:2px 8px;cursor:pointer;font-size:10px">test</button>
+                     border:1px solid var(--c2c-border);border-radius:3px;padding:2px 8px;cursor:pointer;font-size:11px">test</button>
                    <button data-id="${b.id}" data-move="-1" class="c2c-move" title="Try this backend earlier"
                      style="background:none;border:none;color:var(--c2c-sub);cursor:pointer;font-size:11px;padding:0 2px">▲</button><button
                      data-id="${b.id}" data-move="1" class="c2c-move" title="Try this backend later"
@@ -452,7 +452,7 @@ function buildSettingsView(root) {
         }
         const tierLine = document.createElement("div");
         tierLine.className = "c2c-tier-health";
-        tierLine.style.cssText = "margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;font-size:10.5px;";
+        tierLine.style.cssText = "margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;font-size:11px;";
         for (const [tier, label] of [["local", "On this computer"], ["cloud", "Online"], ["deterministic", "Offline rules"]]) {
             const t = tiers[tier];
             if (!t) continue;
@@ -642,7 +642,7 @@ function buildSettingsView(root) {
             </select>`;
             tr.innerHTML =
                 `<td style="padding:4px;border-bottom:1px solid var(--c2c-border)">${p.feature}</td>
-                 <td style="padding:4px;border-bottom:1px solid var(--c2c-border);color:var(--c2c-sub);font-size:10px">default: ${p.default}</td>
+                 <td style="padding:4px;border-bottom:1px solid var(--c2c-border);color:var(--c2c-sub);font-size:11px">default: ${p.default}</td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border)">${sel}</td>
                  <td style="padding:4px;border-bottom:1px solid var(--c2c-border);color:var(--c2c-mauve)">→ ${p.effective}</td>`;
             policyTbl.appendChild(tr);
@@ -696,7 +696,7 @@ function buildSettingsView(root) {
                   margin-bottom:6px;">scanning…</div>
              <div id="c2c-te-controls" style="display:flex;gap:6px;flex-wrap:wrap;
                   align-items:center;"></div>
-             <div id="c2c-te-roots" style="color:var(--c2c-sub);font-size:10px;
+             <div id="c2c-te-roots" style="color:var(--c2c-sub);font-size:11px;
                   margin-top:6px;"></div>`;
         sections.appendChild(sec4);
 

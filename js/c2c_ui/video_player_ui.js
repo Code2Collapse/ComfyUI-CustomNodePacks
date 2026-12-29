@@ -33,12 +33,12 @@ export function ensureVloaderStyles() {
   max-height: none; background: var(--cu-sunken); border-radius: 6px; overflow: hidden; flex: none; }
 .c2c-vloader__preview[data-c2c-zoomed="1"] .c2c-ui-stage__viewport { width: 100%; height: 100%; }
 .c2c-vloader__preview--alpha .c2c-ui-stage__viewport {
-  background-color: #16141f;
+  background-color: var(--cu-sunken);
   background-image:
-    linear-gradient(45deg, #272336 25%, transparent 25%),
-    linear-gradient(-45deg, #272336 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #272336 75%),
-    linear-gradient(-45deg, transparent 75%, #272336 75%);
+    linear-gradient(45deg, var(--cu-raised) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--cu-raised) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--cu-raised) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--cu-raised) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
@@ -61,7 +61,7 @@ export function ensureVloaderStyles() {
 .c2c-vloader__info { display: flex; flex-wrap: wrap; gap: 4px; }
 .c2c-vloader__chip { font-size: 10px; line-height: 1.3; padding: 2px 6px; border-radius: 4px;
   background: var(--cu-raised); border: 1px solid var(--cu-edge-strong); color: var(--cu-ink-soft); white-space: nowrap; }
-.c2c-vloader__chip--hdr { border-color: rgba(255, 42, 75, 0.55); background: rgba(255, 42, 75, 0.14); color: #ff6b84; font-weight: 600; }
+.c2c-vloader__chip--hdr { border-color: rgba(255, 42, 75, 0.55); background: rgba(255, 42, 75, 0.14); color: var(--cu-accent-hover); font-weight: 600; }
 .c2c-vloader__summary { display: flex; flex-direction: column; gap: 4px; }
 .c2c-vloader__summary-lines { font-size: 10px; line-height: 13px; color: var(--cu-ink-soft);
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

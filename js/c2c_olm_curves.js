@@ -7,10 +7,10 @@ import { app } from "../../scripts/app.js";
 
 const NODE_TYPE = "OlmCurveEditorC2C";
 const CHANNELS = [
-    { id: "master", label: "Master", color: "#c49bff" },
-    { id: "red",    label: "R",      color: "#ff4b6b" },
-    { id: "green",  label: "G",      color: "#4de382" },
-    { id: "blue",   label: "B",      color: "#5b9bff" },
+    { id: "master", label: "Master", color: "rgb(196, 155, 255)" },
+    { id: "red",    label: "R",      color: "rgb(255, 75, 107)" },
+    { id: "green",  label: "G",      color: "rgb(77, 227, 130)" },
+    { id: "blue",   label: "B",      color: "rgb(91, 155, 255)" },
 ];
 const DEFAULT_DATA = () => ({
     master: [[0, 0], [1, 1]],
@@ -93,7 +93,7 @@ function attachCurveEditor(node) {
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:7px;"
-        + "background:#0b0b13;border:1px solid #2a2a40;box-sizing:border-box;width:100%;user-select:none;";
+        + "background:var(--cu-sunken);border:1px solid var(--cu-edge);box-sizing:border-box;width:100%;user-select:none;";
 
     const bar = document.createElement("div");
     bar.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:nowrap;";
@@ -103,8 +103,8 @@ function attachCurveEditor(node) {
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = c.label;
-        b.style.cssText = "border:1px solid #2f2f48;border-radius:4px;padding:2px 7px;font:600 10.5px ui-monospace,monospace;"
-            + "cursor:pointer;background:#141422;color:#b8bad6;";
+        b.style.cssText = "border:1px solid var(--cu-edge);border-radius:4px;padding:2px 7px;font:600 11px ui-monospace,monospace;"
+            + "cursor:pointer;background:var(--cu-raised);color:var(--cu-ink-soft);";
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("click", (e) => { e.stopPropagation(); activeCh = c.id; syncBar(); draw(); });
         bar.append(b);
@@ -115,8 +115,8 @@ function attachCurveEditor(node) {
     resetBtn.type = "button";
     resetBtn.textContent = "Reset";
     resetBtn.title = "Reset active channel (Shift+Click resets all channels)";
-    resetBtn.style.cssText = "margin-left:auto;border:1px solid #2f2f48;border-radius:4px;padding:2px 7px;"
-        + "font:600 10px ui-monospace,monospace;cursor:pointer;background:#161626;color:#9ea0be;";
+    resetBtn.style.cssText = "margin-left:auto;border:1px solid var(--cu-edge);border-radius:4px;padding:2px 7px;"
+        + "font:600 11px ui-monospace,monospace;cursor:pointer;background:var(--cu-raised);color:var(--cu-ink-soft);";
     resetBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     resetBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -130,12 +130,12 @@ function attachCurveEditor(node) {
     const canvas = document.createElement("canvas");
     canvas.width = 280;
     canvas.height = 180;
-    canvas.style.cssText = "width:100%;height:180px;display:block;border-radius:5px;background:#07070d;"
-        + "border:1px solid #232338;cursor:crosshair;";
+    canvas.style.cssText = "width:100%;height:180px;display:block;border-radius:5px;background:var(--cu-ground);"
+        + "border:1px solid var(--cu-edge);cursor:crosshair;";
 
     const hint = document.createElement("div");
     hint.textContent = "Click: add · Drag: sculpt · Right-click: remove";
-    hint.style.cssText = "font:10px ui-monospace,monospace;color:#787a98;text-align:center;";
+    hint.style.cssText = "font:11px ui-monospace,monospace;color:var(--cu-ink-dim);text-align:center;";
 
     wrap.append(bar, canvas, hint);
 
@@ -143,9 +143,9 @@ function attachCurveEditor(node) {
         for (const c of CHANNELS) {
             const b = chBtns.get(c.id);
             const on = c.id === activeCh;
-            b.style.borderColor = on ? c.color : "#2f2f48";
-            b.style.background = on ? `${c.color}28` : "#141422";
-            b.style.color = on ? "#fff" : "#a8aac8";
+            b.style.borderColor = on ? c.color : "var(--cu-edge)";
+            b.style.background = on ? `color-mix(in srgb, ${c.color} 16%, transparent)` : "var(--cu-raised)";
+            b.style.color = on ? "var(--cu-on-accent)" : "var(--cu-ink-soft)";
         }
     };
 
@@ -160,7 +160,7 @@ function attachCurveEditor(node) {
         const g = canvas.getContext("2d");
         g.save();
         g.scale(dpr, dpr);
-        g.fillStyle = "#07070d";
+        g.fillStyle = "rgb(7, 7, 13)";
         g.fillRect(0, 0, cw, ch);
 
         const pad = 10;
@@ -203,7 +203,7 @@ function attachCurveEditor(node) {
             if (isAct) {
                 for (let i = 0; i < pts.length; i++) {
                     const px = toX(pts[i][0]), py = toY(pts[i][1]);
-                    g.fillStyle = i === dragIdx ? "#ffffff" : "#0b0b13";
+                    g.fillStyle = i === dragIdx ? "rgb(255, 255, 255)" : "rgb(11, 11, 19)";
                     g.strokeStyle = c.color;
                     g.lineWidth = 2;
                     g.beginPath();

@@ -227,7 +227,7 @@ const CSS = `
 
 .c2c-ui .c2c-ui-section__title,
 .c2c-ui-editor .c2c-ui-section__title {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -391,7 +391,7 @@ const CSS = `
   background: var(--cu-raised);
   color: var(--cu-ink-soft);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
   min-height: 48px;
 }
@@ -477,7 +477,7 @@ const CSS = `
 
 .c2c-ui .c2c-ui-empty__brand,
 .c2c-ui-editor .c2c-ui-empty__brand {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--cu-accent);
@@ -536,7 +536,7 @@ const CSS = `
   padding: 4px 8px;
   border-top: 1px solid var(--cu-edge);
   font-family: var(--cu-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--cu-ink-dim);
   text-align: center;
@@ -579,7 +579,7 @@ const CSS = `
   font-weight: 600;
   color: var(--cu-ink-dim);
   padding: 2px 4px;
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -738,7 +738,7 @@ const CSS = `
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   pointer-events: none;
   font-family: var(--cu-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--cu-ink-soft);
 }
@@ -993,7 +993,7 @@ const CSS = `
 }
 
 .c2c-ui-editor .c2c-ui-editor__brand-text {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--cu-accent);
@@ -1126,12 +1126,12 @@ const CSS = `
   font: inherit; font-size: 12px; padding: 0 4px; user-select: text; }
 .c2c-ui-tl__frame:focus { outline: none; border-color: var(--cu-accent); }
 .c2c-ui-tl__frame:disabled { opacity: .55; }
-.c2c-ui-tl__tc { flex: none; font-size: 10.5px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
+.c2c-ui-tl__tc { flex: none; font-size: 11px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
 .c2c-ui-tl__tc[hidden] { display: none; }
 .c2c-ui-tl__ruler { display: block; width: 100%; height: 18px; flex: none; cursor: ew-resize; touch-action: none; }
 /* L9.393 shared status (c2c_ui/status.js) */
 .c2c-ui-pill-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 10px;
-  font-size: 10.5px; font-weight: 500; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere;
+  font-size: 11px; font-weight: 500; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere;
   border: 1px solid transparent; }
 .c2c-ui-pill-status__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: currentColor; }
 .c2c-ui-pill-status--ready { color: var(--cu-ok); background: color-mix(in srgb, var(--cu-ok) 12%, transparent); }
@@ -1157,7 +1157,7 @@ const CSS = `
 .c2c-ui-objlist__swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .c2c-ui-objlist__name { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--cu-ink); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
-.c2c-ui-objlist__cov { flex: none; font-size: 10.5px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
+.c2c-ui-objlist__cov { flex: none; font-size: 11px; color: var(--cu-ink-dim); font-variant-numeric: tabular-nums; }
 .c2c-ui-objlist__eye { flex: none; width: 22px; height: 20px; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--cu-ink-soft); cursor: pointer; }
 .c2c-ui-objlist__eye:hover { color: var(--cu-ink); background: color-mix(in srgb, var(--cu-ink) 8%, transparent); }
@@ -1183,7 +1183,7 @@ const CSS = `
   flex: none; padding: 2px 10px; border-radius: 5px; cursor: pointer;
   border: 1px solid color-mix(in srgb, var(--cu-danger) 75%, transparent);
   background: color-mix(in srgb, var(--cu-danger) 20%, var(--cu-sunken));
-  color: #ffd5dc; font: 600 10.5px/1.3 var(--cu-font-ui);
+  color: #ffd5dc; font: 600 11px/1.3 var(--cu-font-ui);
 }
 .c2c-ui-editor__stop:hover { background: color-mix(in srgb, var(--cu-danger) 35%, var(--cu-sunken)); color: #fff; }
 .c2c-ui-editor__error {

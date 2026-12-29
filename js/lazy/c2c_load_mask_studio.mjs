@@ -418,7 +418,10 @@ function applyBoolean(dst, sel, mode, opacity = 1) {
 }
 
 function hexToRgb(hex) {
-    const s = String(hex || "#e11d48").replace("#", "");
+    const raw = String(hex || "").trim();
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw);
+    if (m) return [+m[1], +m[2], +m[3]];
+    const s = (raw || "e11d48").replace("#", "");
     const n = parseInt(s.length === 3 ? s.split("").map((c) => c + c).join("") : s, 16) || 0xe11d48;
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
@@ -433,81 +436,81 @@ function ensureStudioStyles() {
     st.textContent = `
 .c2c-lms-root{
     position:fixed;inset:0;z-index:10050;display:flex;flex-direction:column;
-    background:#0a080c;color:#f5f0f2;font:12px/1.35 system-ui,-apple-system,sans-serif;
+    background:var(--cu-ground);color:var(--cu-ink);font:12px/1.35 system-ui,-apple-system,sans-serif;
     user-select:none;-webkit-user-select:none;overflow:hidden;
 }
 .c2c-lms-top{
     height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 12px;
-    background:#131016;border-bottom:1px solid rgba(225,29,72,.26);
+    background:var(--cu-panel);border-bottom:1px solid rgba(225,29,72,.26);
 }
 .c2c-lms-brand{
     display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:12.5px;
-    letter-spacing:.02em;color:#ffffff;white-space:nowrap;
+    letter-spacing:.02em;color:var(--cu-on-accent);white-space:nowrap;
 }
 .c2c-lms-brand-dot{
-    width:8px;height:8px;border-radius:50%;background:linear-gradient(135deg,#ff4d6a,#be123c);
+    width:8px;height:8px;border-radius:50%;background:linear-gradient(135deg,var(--cu-accent-hover),var(--cu-series-2));
     box-shadow:0 0 8px rgba(225,29,72,.78);
 }
 .c2c-lms-meta{
-    font:500 11px/1 ui-monospace,SFMono-Regular,monospace;color:#b2a8b6;
-    padding:4px 8px;border-radius:6px;background:#1c171f;white-space:nowrap;
+    font:500 11px/1 ui-monospace,SFMono-Regular,monospace;color:var(--cu-ink-soft);
+    padding:4px 8px;border-radius:6px;background:var(--cu-raised);white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;max-width:260px;
 }
 .c2c-lms-cov{
-    font:600 11px/1 ui-monospace,SFMono-Regular,monospace;color:#fda4af;
+    font:600 11px/1 ui-monospace,SFMono-Regular,monospace;color:var(--cu-series-4);
     padding:4px 8px;border-radius:6px;background:rgba(225,29,72,.18);
     border:1px solid rgba(225,29,72,.38);white-space:nowrap;
 }
 .c2c-lms-sep{width:1px;height:20px;background:rgba(255,255,255,.09);flex:0 0 1px;}
 .c2c-lms-seg{
     display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;
-    background:#1a151d;border:1px solid rgba(255,255,255,.07);
+    background:var(--cu-raised);border:1px solid rgba(255,255,255,.07);
 }
 .c2c-lms-seg button{
     height:26px;padding:0 9px;border:none;border-radius:6px;background:transparent;
-    color:#b2a8b6;font:600 11px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap;
+    color:var(--cu-ink-soft);font:600 11px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap;
     transition:background .12s,color .12s;
 }
-.c2c-lms-seg button:hover{color:#f5f0f2;background:rgba(255,255,255,.06);}
-.c2c-lms-seg button.is-on{background:#e11d48;color:#fff;}
+.c2c-lms-seg button:hover{color:var(--cu-ink);background:rgba(255,255,255,.06);}
+.c2c-lms-seg button.is-on{background:var(--cu-accent);color:var(--cu-on-accent);}
 .c2c-lms-btn{
     height:28px;padding:0 10px;border-radius:7px;border:1px solid rgba(255,255,255,.1);
-    background:#1e1821;color:#efe7eb;font:600 11.5px/1 system-ui,sans-serif;cursor:pointer;
+    background:var(--cu-raised);color:var(--cu-ink);font:600 11.5px/1 system-ui,sans-serif;cursor:pointer;
     display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;
     transition:background .12s,border-color .12s,color .12s;
 }
-.c2c-lms-btn:hover{background:#2b2029;border-color:rgba(225,29,72,.5);color:#fff;}
+.c2c-lms-btn:hover{background:color-mix(in srgb,var(--cu-raised) 76%,var(--cu-edge-strong));border-color:rgba(225,29,72,.5);color:var(--cu-on-accent);}
 .c2c-lms-btn:disabled{opacity:.42;cursor:not-allowed;}
 .c2c-lms-btn--pri{
-    background:linear-gradient(180deg,#e11d48,#be123c);border-color:rgba(253,164,175,.45);
-    color:#fff;padding:0 14px;
+    background:linear-gradient(180deg,var(--cu-accent),var(--cu-series-2));border-color:rgba(253,164,175,.45);
+    color:var(--cu-on-accent);padding:0 14px;
 }
-.c2c-lms-btn--pri:hover{background:linear-gradient(180deg,#ff2a4b,#e11d48);}
-.c2c-lms-btn--danger{border-color:rgba(244,63,94,.38);color:#fda4af;}
-.c2c-lms-btn--danger:hover{background:rgba(225,29,72,.28);border-color:#fb7185;color:#fff;}
+.c2c-lms-btn--pri:hover{background:linear-gradient(180deg,var(--cu-danger),var(--cu-accent));}
+.c2c-lms-btn--danger{border-color:rgba(244,63,94,.38);color:var(--cu-series-4);}
+.c2c-lms-btn--danger:hover{background:rgba(225,29,72,.28);border-color:var(--cu-series-4);color:var(--cu-on-accent);}
 .c2c-lms-spacer{flex:1 1 auto;}
 .c2c-lms-body{flex:1 1 0;min-height:0;display:flex;overflow:hidden;}
 .c2c-lms-dock{
-    width:54px;flex:0 0 54px;background:#120f15;border-right:1px solid rgba(225,29,72,.2);
+    width:54px;flex:0 0 54px;background:var(--cu-panel);border-right:1px solid rgba(225,29,72,.2);
     display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;overflow-y:auto;
 }
 .c2c-lms-tool{
     position:relative;width:40px;height:36px;border-radius:8px;border:1px solid transparent;
-    background:transparent;color:#b2a8b6;cursor:pointer;display:flex;align-items:center;justify-content:center;
+    background:transparent;color:var(--cu-ink-soft);cursor:pointer;display:flex;align-items:center;justify-content:center;
     transition:background .12s,color .12s,border-color .12s;
 }
-.c2c-lms-tool:hover{background:#211a24;color:#ffffff;}
+.c2c-lms-tool:hover{background:var(--cu-raised);color:var(--cu-on-accent);}
 .c2c-lms-tool.is-on{
-    background:rgba(225,29,72,.24);border-color:rgba(255,42,75,.7);color:#ffe4e9;
+    background:rgba(225,29,72,.24);border-color:rgba(255,42,75,.7);color:var(--cu-ink);
 }
 .c2c-lms-tool svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .c2c-lms-tool kbd{
-    position:absolute;right:3px;bottom:2px;font:700 8.5px/1 ui-monospace,monospace;
-    color:#8e8494;pointer-events:none;
+    position:absolute;right:3px;bottom:2px;font:700 11px/1 ui-monospace,monospace;
+    color:var(--cu-ink-dim);pointer-events:none;
 }
-.c2c-lms-tool.is-on kbd{color:#fda4af;}
+.c2c-lms-tool.is-on kbd{color:var(--cu-series-4);}
 .c2c-lms-stage{
-    position:relative;flex:1 1 0;min-width:0;min-height:0;background:#08060a;overflow:hidden;
+    position:relative;flex:1 1 0;min-width:0;min-height:0;background:var(--cu-ground);overflow:hidden;
 }
 .c2c-lms-stage canvas{display:block;width:100%;height:100%;touch-action:none;}
 .c2c-lms-hud{
@@ -518,65 +521,65 @@ function ensureStudioStyles() {
     pointer-events:auto;display:inline-flex;align-items:center;gap:8px;
     padding:5px 10px;border-radius:8px;background:rgba(16,12,18,.9);
     border:1px solid rgba(225,29,72,.28);backdrop-filter:blur(8px);
-    font:500 11px/1 ui-monospace,SFMono-Regular,monospace;color:#e2dade;
+    font:500 11px/1 ui-monospace,SFMono-Regular,monospace;color:var(--cu-ink);
 }
 .c2c-lms-swatch{width:12px;height:12px;border-radius:3px;border:1px solid rgba(255,255,255,.3);}
 .c2c-lms-rail{
-    width:278px;flex:0 0 278px;background:#120f15;border-left:1px solid rgba(225,29,72,.2);
+    width:278px;flex:0 0 278px;background:var(--cu-panel);border-left:1px solid rgba(225,29,72,.2);
     display:flex;flex-direction:column;overflow-y:auto;padding:10px;gap:10px;
 }
 .c2c-lms-card{
-    background:#18141c;border:1px solid rgba(255,255,255,.07);border-radius:9px;
+    background:var(--cu-raised);border:1px solid rgba(255,255,255,.07);border-radius:9px;
     padding:9px 10px;display:flex;flex-direction:column;gap:8px;
 }
 .c2c-lms-card-h{
     display:flex;align-items:center;justify-content:space-between;
-    font:700 10.5px/1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.07em;
-    color:#b2a8b6;
+    font:700 11px/1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.07em;
+    color:var(--cu-ink-soft);
 }
 .c2c-lms-field{display:flex;flex-direction:column;gap:4px;}
-.c2c-lms-field-top{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#d9d0d6;}
-.c2c-lms-field-val{font:600 11px/1 ui-monospace,monospace;color:#fda4af;}
+.c2c-lms-field-top{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--cu-ink);}
+.c2c-lms-field-val{font:600 11px/1 ui-monospace,monospace;color:var(--cu-series-4);}
 .c2c-lms-range{
     -webkit-appearance:none;appearance:none;width:100%;height:5px;border-radius:99px;
-    background:#2a222b;outline:none;cursor:pointer;
+    background:var(--cu-edge);outline:none;cursor:pointer;
 }
 .c2c-lms-range::-webkit-slider-thumb{
-    -webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:#e11d48;
-    border:2px solid #fff0f3;cursor:pointer;
+    -webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--cu-accent);
+    border:2px solid var(--cu-ink);cursor:pointer;
 }
 .c2c-lms-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
 .c2c-lms-grid2{display:grid;grid-template-columns:1fr 1fr;gap:5px;}
 .c2c-lms-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;}
 .c2c-lms-sel{
     width:100%;height:27px;border-radius:6px;border:1px solid rgba(255,255,255,.1);
-    background:#221b25;color:#f5f0f2;font:11.5px system-ui,sans-serif;padding:0 7px;
+    background:var(--cu-raised);color:var(--cu-ink);font:11.5px system-ui,sans-serif;padding:0 7px;
 }
 .c2c-lms-chk{
-    display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#e2dade;cursor:pointer;
+    display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--cu-ink);cursor:pointer;
 }
-.c2c-lms-chk input{accent-color:#e11d48;cursor:pointer;}
+.c2c-lms-chk input{accent-color:var(--cu-accent);cursor:pointer;}
 .c2c-lms-layers{display:flex;flex-direction:column;gap:4px;max-height:170px;overflow-y:auto;}
 .c2c-lms-layer{
     display:flex;align-items:center;gap:5px;padding:5px 6px;border-radius:7px;
-    background:#201923;border:1px solid transparent;cursor:pointer;
+    background:var(--cu-raised);border:1px solid transparent;cursor:pointer;
 }
 .c2c-lms-layer.is-on{background:rgba(225,29,72,.24);border-color:rgba(255,42,75,.6);}
 .c2c-lms-layer-name{flex:1 1 auto;font:600 11.5px/1.2 system-ui;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .c2c-lms-layer-btn{
-    width:20px;height:20px;border:none;border-radius:4px;background:transparent;color:#b2a8b6;
+    width:20px;height:20px;border:none;border-radius:4px;background:transparent;color:var(--cu-ink-soft);
     cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:11px;
 }
-.c2c-lms-layer-btn:hover{background:rgba(255,255,255,.1);color:#fff;}
+.c2c-lms-layer-btn:hover{background:rgba(255,255,255,.1);color:var(--cu-on-accent);}
 .c2c-lms-colors{display:flex;align-items:center;gap:6px;}
 .c2c-lms-col{
     width:20px;height:20px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;
 }
-.c2c-lms-col.is-on{border-color:#fff;transform:scale(1.12);}
+.c2c-lms-col.is-on{border-color:var(--cu-on-accent);transform:scale(1.12);}
 .c2c-lms-toast{
     position:absolute;top:12px;left:50%;transform:translateX(-50%);
     padding:6px 14px;border-radius:99px;background:rgba(22,16,22,.95);
-    border:1px solid rgba(225,29,72,.58);color:#fff0f3;font:600 11.5px/1 system-ui;
+    border:1px solid rgba(225,29,72,.58);color:var(--cu-ink);font:600 11.5px/1 system-ui;
     pointer-events:none;opacity:0;transition:opacity .18s;z-index:20;
 }
 .c2c-lms-toast.is-on{opacity:1;}
@@ -614,11 +617,11 @@ const TOOL_DEFS = [
 ];
 
 const OVERLAY_COLORS = [
-    { hex: "#e11d48", name: "C2C Crimson" },
-    { hex: "#ef4444", name: "Rubylith Red" },
-    { hex: "#22d3ee", name: "VFX Cyan" },
-    { hex: "#10b981", name: "Matte Green" },
-    { hex: "#ffffff", name: "Pure White" },
+    { hex: "rgb(225, 29, 72)", name: "C2C Crimson" },
+    { hex: "rgb(239, 68, 68)", name: "Rubylith Red" },
+    { hex: "rgb(34, 211, 238)", name: "VFX Cyan" },
+    { hex: "rgb(16, 185, 129)", name: "Matte Green" },
+    { hex: "rgb(255, 255, 255)", name: "Pure White" },
 ];
 
 function mkEl(tag, cls = "", text = "") {
@@ -738,8 +741,8 @@ export async function openLoadImageMaskStudio(opts) {
     const chkTile = document.createElement("canvas");
     chkTile.width = 16; chkTile.height = 16;
     const chkCtx = chkTile.getContext("2d");
-    chkCtx.fillStyle = "#1d1a2b"; chkCtx.fillRect(0, 0, 16, 16);
-    chkCtx.fillStyle = "#2b2640"; chkCtx.fillRect(0, 0, 8, 8); chkCtx.fillRect(8, 8, 8, 8);
+    chkCtx.fillStyle = "rgb(29, 26, 43)"; chkCtx.fillRect(0, 0, 16, 16);
+    chkCtx.fillStyle = "rgb(43, 38, 64)"; chkCtx.fillRect(0, 0, 8, 8); chkCtx.fillRect(8, 8, 8, 8);
 
     // Working mask display canvas (updated only when merged mask changes!)
     const maskVisCanvas = document.createElement("canvas");
@@ -768,7 +771,7 @@ export async function openLoadImageMaskStudio(opts) {
         boolMode: "add",
         viewMode: "overlay", // overlay | rubylith | matte | cutout | outline | split
         splitPos: 0.5,
-        overlayHex: "#e11d48",
+        overlayHex: "rgb(225, 29, 72)",
         overlayOpacity: 0.55,
         showGrid: true,
 
@@ -1034,7 +1037,7 @@ export async function openLoadImageMaskStudio(opts) {
     const samSel = mkEl("select", "c2c-lms-sel");
     samSel.onchange = () => { st.samModel = samSel.value; st.samImgSent = false; if (st.samPoints.length || st.samBox) runSam(); };
     const samHint = mkEl("div", "", "Click +keep · Alt/Right-click −exclude · Drag box");
-    samHint.style.cssText = "font-size:11px;color:#9d93ba;";
+    samHint.style.cssText = "font-size:11px;color:var(--cu-ink-dim);";
     const samBtns = mkEl("div", "c2c-lms-grid2");
     const btnSamApply = mkEl("button", "c2c-lms-btn c2c-lms-btn--pri", "Apply SAM");
     btnSamApply.type = "button";
@@ -1074,7 +1077,7 @@ export async function openLoadImageMaskStudio(opts) {
     const penPanel = mkEl("div", "");
     penPanel.style.cssText = "display:flex;flex-direction:column;gap:7px;";
     const penHint = mkEl("div", "", "Click corner · Drag for Bezier handles · Click first node or press Enter to commit · Backspace undo pt");
-    penHint.style.cssText = "font-size:11px;color:#9d93ba;line-height:1.4;";
+    penHint.style.cssText = "font-size:11px;color:var(--cu-ink-dim);line-height:1.4;";
     const penBtns = mkEl("div", "c2c-lms-grid2");
     const btnPenCommit = mkEl("button", "c2c-lms-btn c2c-lms-btn--pri", "Commit Path");
     btnPenCommit.type = "button"; btnPenCommit.onclick = () => { if (st.tool === "pen") commitPen(); else commitPoly(); };
@@ -1087,7 +1090,7 @@ export async function openLoadImageMaskStudio(opts) {
     const refinePanel = mkEl("div", "");
     refinePanel.style.cssText = "display:flex;flex-direction:column;gap:7px;";
     const refHint = mkEl("div", "", "Paint across hair, fur, or semi-transparent boundaries and release to run neural edge matting.");
-    refHint.style.cssText = "font-size:11px;color:#9d93ba;line-height:1.4;";
+    refHint.style.cssText = "font-size:11px;color:var(--cu-ink-dim);line-height:1.4;";
     refinePanel.append(refHint);
 
     // Card 3: Mask Refine & Quick Ops (AusBoss + Pixaroma + Nuke)
@@ -1296,7 +1299,7 @@ export async function openLoadImageMaskStudio(opts) {
             const hint = mkEl("div", "", id === "hand"
                 ? "Drag to pan · Mouse wheel to zoom up to 3200%."
                 : "Drag on canvas to draw selection. Hold Alt to invert Add/Subtract.");
-            hint.style.cssText = "font-size:11px;color:#9d93ba;line-height:1.4;";
+            hint.style.cssText = "font-size:11px;color:var(--cu-ink-dim);line-height:1.4;";
             toolCardBody.appendChild(hint);
         }
         canvas.style.cursor = id === "hand" ? "grab" : (id === "brush" || id === "eraser" || id === "refine") ? "none" : "crosshair";
@@ -1538,7 +1541,7 @@ export async function openLoadImageMaskStudio(opts) {
         const c = document.createElement("canvas");
         c.width = W; c.height = H;
         const cx = c.getContext("2d");
-        cx.fillStyle = "#fff";
+        cx.fillStyle = "rgb(255, 255, 255)";
         drawPathFn(cx);
         cx.fill();
         const id = cx.getImageData(0, 0, W, H).data;
@@ -1725,7 +1728,7 @@ export async function openLoadImageMaskStudio(opts) {
 
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "#07060c";
+        ctx.fillStyle = "rgb(7, 6, 12)";
         ctx.fillRect(0, 0, r.width, r.height);
 
         ctx.save();
@@ -1752,7 +1755,7 @@ export async function openLoadImageMaskStudio(opts) {
             ctx.beginPath(); ctx.rect(sx, 0, W - sx, H); ctx.clip();
             ctx.drawImage(maskVisCanvas, 0, 0);
             ctx.restore();
-            ctx.strokeStyle = "#f5f3ff";
+            ctx.strokeStyle = "rgb(245, 243, 255)";
             ctx.lineWidth = 2 / st.zoom;
             ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
         } else {
@@ -1797,7 +1800,7 @@ export async function openLoadImageMaskStudio(opts) {
         // SAM box & points
         if (st.samBox) {
             const [x0, y0, x1, y1] = st.samBox;
-            ctx.strokeStyle = "#22d3ee";
+            ctx.strokeStyle = "rgb(34, 211, 238)";
             ctx.lineWidth = 2 / st.zoom;
             ctx.setLineDash([6 / st.zoom, 4 / st.zoom]);
             ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
@@ -1806,10 +1809,10 @@ export async function openLoadImageMaskStudio(opts) {
         for (const [px, py, lab] of st.samPoints) {
             ctx.beginPath();
             ctx.arc(px, py, 5.5 / st.zoom, 0, Math.PI * 2);
-            ctx.fillStyle = lab === 1 ? "#22c55e" : "#f43f5e";
+            ctx.fillStyle = lab === 1 ? "rgb(34, 197, 94)" : "rgb(244, 63, 94)";
             ctx.fill();
             ctx.lineWidth = 2 / st.zoom;
-            ctx.strokeStyle = "#ffffff";
+            ctx.strokeStyle = "rgb(255, 255, 255)";
             ctx.stroke();
         }
 
@@ -1817,13 +1820,13 @@ export async function openLoadImageMaskStudio(opts) {
         for (const s of st.wandSamples) {
             ctx.beginPath();
             ctx.arc(s.x, s.y, 5 / st.zoom, 0, Math.PI * 2);
-            ctx.fillStyle = "#22d3ee"; ctx.fill();
-            ctx.lineWidth = 1.5 / st.zoom; ctx.strokeStyle = "#fff"; ctx.stroke();
+            ctx.fillStyle = "rgb(34, 211, 238)"; ctx.fill();
+            ctx.lineWidth = 1.5 / st.zoom; ctx.strokeStyle = "rgb(255, 255, 255)"; ctx.stroke();
         }
 
         // Active Bezier Pen path + handles
         if (st.penPts.length > 0) {
-            ctx.strokeStyle = "#fb7185";
+            ctx.strokeStyle = "rgb(251, 113, 133)";
             ctx.lineWidth = 2 / st.zoom;
             ctx.beginPath();
             ctx.moveTo(st.penPts[0].x, st.penPts[0].y);
@@ -1841,7 +1844,7 @@ export async function openLoadImageMaskStudio(opts) {
                 ctx.strokeStyle = "rgba(253,164,175,.72)";
                 ctx.lineWidth = 1 / st.zoom;
                 ctx.beginPath(); ctx.moveTo(p.inX, p.inY); ctx.lineTo(p.outX, p.outY); ctx.stroke();
-                ctx.fillStyle = i === 0 ? "#22d3ee" : "#fff0f3";
+                ctx.fillStyle = i === 0 ? "rgb(34, 211, 238)" : "rgb(255, 240, 243)";
                 ctx.beginPath(); ctx.arc(p.x, p.y, 4.5 / st.zoom, 0, Math.PI * 2); ctx.fill();
             }
         }
@@ -1849,7 +1852,7 @@ export async function openLoadImageMaskStudio(opts) {
         // Polygon / Lasso path
         const activePoly = st.polyPts.length ? st.polyPts : st.lassoPts;
         if (activePoly.length > 0) {
-            ctx.strokeStyle = "#fda4af";
+            ctx.strokeStyle = "rgb(253, 164, 175)";
             ctx.lineWidth = 2 / st.zoom;
             ctx.beginPath();
             ctx.moveTo(activePoly[0].x, activePoly[0].y);
@@ -1861,7 +1864,7 @@ export async function openLoadImageMaskStudio(opts) {
         // Rect / Ellipse preview
         if (st.shapeDrag) {
             const { x0, y0, x1, y1 } = normShapeBox(st.shapeDrag);
-            ctx.strokeStyle = "#fda4af";
+            ctx.strokeStyle = "rgb(253, 164, 175)";
             ctx.fillStyle = "rgba(225,29,72,.24)";
             ctx.lineWidth = 2 / st.zoom;
             if (st.tool === "rect") {
@@ -1879,7 +1882,7 @@ export async function openLoadImageMaskStudio(opts) {
             const rad = st.brushSize * 0.5;
             ctx.beginPath();
             ctx.arc(st.cursorImg.x, st.cursorImg.y, rad, 0, Math.PI * 2);
-            ctx.strokeStyle = (st.tool === "eraser" || st.altDown) ? "#fb7185" : st.tool === "refine" ? "#fbbf24" : "#f5f3ff";
+            ctx.strokeStyle = (st.tool === "eraser" || st.altDown) ? "rgb(251, 113, 133)" : st.tool === "refine" ? "rgb(251, 191, 36)" : "rgb(245, 243, 255)";
             ctx.lineWidth = 1.5 / st.zoom;
             ctx.stroke();
             if (st.brushHardness < 0.98 && st.tool !== "refine") {

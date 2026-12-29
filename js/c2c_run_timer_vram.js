@@ -60,10 +60,10 @@ function mountFreeVramButton() {
     btn.type = "button";
     btn.textContent = "Free VRAM";
     btn.title = "Unload models and purge GPU VRAM & RAM cache (C2C)";
-    btn.style.cssText = "border:1px solid rgba(225, 29, 72,0.45);background:rgba(18,16,32,0.92);color:#d7c6ff;"
+    btn.style.cssText = "border:1px solid rgba(225, 29, 72,0.45);background:rgba(18,16,32,0.92);color:var(--cu-ink);"
         + "border-radius:6px;padding:4px 9px;font:600 11px ui-monospace,monospace;cursor:pointer;margin:0 4px;"
         + "transition:border-color .12s,background .12s;";
-    btn.addEventListener("pointerenter", () => { btn.style.borderColor = "#9b5cff"; btn.style.background = "rgba(225, 29, 72,0.2)"; });
+    btn.addEventListener("pointerenter", () => { btn.style.borderColor = "var(--cu-accent)"; btn.style.background = "rgba(225, 29, 72,0.2)"; });
     btn.addEventListener("pointerleave", () => { btn.style.borderColor = "rgba(225, 29, 72,0.45)"; btn.style.background = "rgba(18,16,32,0.92)"; });
     btn.addEventListener("click", async () => {
         btn.disabled = true;
@@ -119,18 +119,18 @@ app.registerExtension({
             if (ms == null) return r;
             const text = running ? `⏱ ${fmtMs(ms)}` : fmtMs(ms);
             ctx.save();
-            ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
             const tw = ctx.measureText(text).width + 10;
             const x = Math.max(4, (this.size?.[0] || 180) - tw - 6);
             const y = -(globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30) - 16;
             ctx.fillStyle = running ? "rgba(225, 29, 72, 0.9)" : "rgba(14, 14, 24, 0.86)";
-            ctx.strokeStyle = running ? "#d4b4ff" : "rgba(225, 29, 72, 0.4)";
+            ctx.strokeStyle = running ? "rgb(212, 180, 255)" : "rgba(225, 29, 72, 0.4)";
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.roundRect?.(x, y, tw, 14, 4) ?? ctx.rect(x, y, tw, 14);
             ctx.fill();
             ctx.stroke();
-            ctx.fillStyle = running ? "#ffffff" : "#c8c9e2";
+            ctx.fillStyle = running ? "rgb(255, 255, 255)" : "rgb(200, 201, 226)";
             ctx.fillText(text, x + 5, y + 10.5);
             ctx.restore();
             if (running) this.setDirtyCanvas?.(true, false);

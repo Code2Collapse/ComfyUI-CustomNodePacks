@@ -1,17 +1,17 @@
 /** Resolved theme colours for Canvas2D (never var() in fillStyle). */
 
 const _FALLBACK = {
-    bg: "#1e1e2e",
-    panel: "#313244",
-    border: "#45475a",
-    text: "#cdd6f4",
-    sub: "#9399b2",
-    accent: "#a6e3a1",
-    accent2: "#89b4fa",
-    warn: "#fab387",
-    danger: "#f38ba8",
-    white: "#ffffff",
-    black: "#000000",
+    bg: "rgb(30, 30, 46)",
+    panel: "rgb(49, 50, 68)",
+    border: "rgb(69, 71, 90)",
+    text: "rgb(205, 214, 244)",
+    sub: "rgb(147, 153, 178)",
+    accent: "rgb(166, 227, 161)",
+    accent2: "rgb(137, 180, 250)",
+    warn: "rgb(250, 179, 135)",
+    danger: "rgb(243, 139, 168)",
+    white: "rgb(255, 255, 255)",
+    black: "rgb(0, 0, 0)",
 };
 
 const _TOKEN = {
@@ -42,7 +42,10 @@ export const C = new Proxy(_FALLBACK, {
 });
 
 export function hexToRgb(hex) {
-    const h = String(hex).replace("#", "");
+    const s = String(hex || "").trim();
+    const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (rgb) return { r: +rgb[1], g: +rgb[2], b: +rgb[3] };
+    const h = s.replace("#", "");
     if (h.length < 6) return { r: 255, g: 255, b: 255 };
     return {
         r: parseInt(h.slice(0, 2), 16),

@@ -50,7 +50,7 @@ dialog.c2c-ed::backdrop { background:color-mix(in srgb, var(--cu-ground, black) 
   border-right:1px solid var(--cu-edge); }
 .c2c-ed__side { background:var(--cu-sunken); border-left:1px solid var(--cu-edge); overflow:auto; padding:10px;
   display:flex; flex-direction:column; gap:10px; font-size:12px; }
-.c2c-ed__sect { font-size:10px; text-transform:uppercase; letter-spacing:.08em; color:var(--cu-ink-dim);
+.c2c-ed__sect { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--cu-ink-dim);
   border-bottom:1px solid var(--cu-edge); padding-bottom:3px; }
 .c2c-ed button { font:inherit; color:var(--cu-ink); background:var(--cu-edge); border:1px solid transparent;
   border-radius:6px; height:26px; padding:0 10px; cursor:pointer; }

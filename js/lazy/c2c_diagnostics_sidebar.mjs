@@ -73,7 +73,7 @@ function _injectStyle() {
                     align-items:baseline; }
     .mec-diag-id  { font-weight:600; color: var(--fg-color, var(--c2c-fg)); }
     .mec-diag-meta { color: var(--descriptions-text-color, var(--c2c-sub));
-                     font-size:10px; }
+                     font-size:11px; }
     .mec-diag-msg {
         font-family: ui-monospace, "Cascadia Mono", monospace;
         font-size:11px; word-break: break-word;
@@ -81,7 +81,7 @@ function _injectStyle() {
     }
     .mec-diag-tag {
         display:inline-block; padding:1px 6px; border-radius:10px;
-        font-size:10px; background:var(--c2c-surface0); color:var(--c2c-fg);
+        font-size:11px; background:var(--c2c-surface0); color:var(--c2c-fg);
         margin-right:4px;
     }
     .mec-diag-tag.cat-memory   { background:var(--c2c-red); color:var(--c2c-bg3); }
@@ -146,7 +146,7 @@ function _injectStyle() {
         font-size:13px; font-weight:600; color:var(--c2c-fg); line-height:1.1;
     }
     .c2c-diag-sub {
-        font-size:10px; color:var(--c2c-overlay0); letter-spacing:0.04em;
+        font-size:11px; color:var(--c2c-overlay0); letter-spacing:0.04em;
         text-transform:uppercase;
     }
     .c2c-diag-pills {
@@ -155,7 +155,7 @@ function _injectStyle() {
     .c2c-diag-pill {
         display:inline-flex; align-items:center; gap:4px;
         padding:3px 8px; border-radius:10px;
-        font-size:10px; font-weight:600;
+        font-size:11px; font-weight:600;
         border:1px solid transparent;
         font-family: ui-monospace, monospace;
         cursor:default; user-select:none;
@@ -506,7 +506,7 @@ function _statusPill(state /* 'ready' | 'warn' | 'error' | 'idle' */, text) {
         error: { bg: "var(--c2c-dangerBgDark)", fg: "var(--c2c-dangerSoft3)", dot: "var(--c2c-dangerMid2)" },
         idle:  { bg: "var(--c2c-gray900)", fg: "var(--c2c-gray360)",    dot: "var(--c2c-gray500)"   },
     }[state] || { bg: "var(--c2c-gray900)", fg: "var(--c2c-gray360)", dot: "var(--c2c-gray500)" };
-    return `<span style="display:inline-flex;align-items:center;gap:6px;background:${colors.bg};color:${colors.fg};padding:2px 8px;border-radius:10px;font-size:10.5px;font-weight:500;line-height:1.4;max-width:100%;overflow-wrap:anywhere;white-space:normal;">
+    return `<span style="display:inline-flex;align-items:center;gap:6px;background:${colors.bg};color:${colors.fg};padding:2px 8px;border-radius:10px;font-size:11px;font-weight:500;line-height:1.4;max-width:100%;overflow-wrap:anywhere;white-space:normal;">
         <span style="width:7px;height:7px;border-radius:50%;background:${colors.dot};flex:0 0 auto;"></span><span style="overflow-wrap:anywhere;">${text}</span>
     </span>`;
 }
@@ -610,10 +610,10 @@ async function _renderSettings(body) {
                     <datalist id="mec-ollama-model-list"></datalist>
                     <div class="mec-diag-toolbar" style="margin:6px 0 0 0;padding:0;gap:6px;">
                         <button class="mec-diag-btn" data-action="ollama-refresh" type="button" style="font-size:11px;padding:3px 10px;">Refresh installed</button>
-                        <span data-ollama-info style="font-size:10.5px;opacity:0.7;align-self:center;">—</span>
+                        <span data-ollama-info style="font-size:11px;opacity:0.7;align-self:center;">—</span>
                     </div>
                     <div data-ollama-chips style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;"></div>
-                    <div class="mec-diag-meta" style="font-size:10.5px;opacity:0.6;margin-top:6px;line-height:1.5;">
+                    <div class="mec-diag-meta" style="font-size:11px;opacity:0.6;margin-top:6px;line-height:1.5;">
                         Install Ollama: <a href="https://ollama.com/download" target="_blank" style="color:var(--c2c-accentSoft);">ollama.com/download</a><br/>
                         Browse models: <a href="https://ollama.com/library" target="_blank" style="color:var(--c2c-accentSoft);">ollama.com/library</a> · pull a recommended one: <code>ollama pull qwen3.5:4b</code> or <code>ollama pull qwen3.6:27b</code>
                     </div>
@@ -628,17 +628,17 @@ async function _renderSettings(body) {
                     <div style="margin-top:5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <button class="mec-diag-btn" data-action="llm-scan" type="button" style="font-size:11px;padding:3px 10px;">Scan installed</button>
                         <button class="mec-diag-btn primary" data-action="llm-download" type="button" style="font-size:11px;padding:3px 10px;display:none;">⇩ Download selected</button>
-                        <span data-llm-scan-info style="font-size:10.5px;opacity:0.7;flex:1 1 160px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
+                        <span data-llm-scan-info style="font-size:11px;opacity:0.7;flex:1 1 160px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
                     </div>
-                    <div data-llm-recommend style="display:none;margin-top:5px;font-size:10.5px;opacity:0.85;line-height:1.45;"></div>
-                    <div data-llm-dl-progress style="display:none;margin-top:6px;font-size:10.5px;line-height:1.5;background:var(--c2c-panelDeep5);border:1px solid var(--c2c-panelDeep6);border-radius:3px;padding:5px 8px;">
+                    <div data-llm-recommend style="display:none;margin-top:5px;font-size:11px;opacity:0.85;line-height:1.45;"></div>
+                    <div data-llm-dl-progress style="display:none;margin-top:6px;font-size:11px;line-height:1.5;background:var(--c2c-panelDeep5);border:1px solid var(--c2c-panelDeep6);border-radius:3px;padding:5px 8px;">
                         <div data-llm-dl-label style="opacity:0.85;"></div>
                         <div style="background:var(--c2c-panelDeep7);height:6px;border-radius:3px;overflow:hidden;margin-top:3px;">
                             <div data-llm-dl-bar style="height:100%;width:0%;background:linear-gradient(90deg,var(--c2c-blueDim),var(--c2c-accentSoft));transition:width 200ms ease;"></div>
                         </div>
                         <div data-llm-dl-stats style="opacity:0.6;margin-top:3px;display:flex;justify-content:space-between;"></div>
                     </div>
-                    <div class="mec-diag-meta" style="font-size:10.5px;opacity:0.7;margin-top:6px;line-height:1.6;">
+                    <div class="mec-diag-meta" style="font-size:11px;opacity:0.7;margin-top:6px;line-height:1.6;">
                         <div style="background:var(--c2c-panelDeep8);border-left:2px solid var(--c2c-blueDim);padding:4px 8px;margin-bottom:6px;border-radius:3px;">
                             <b style="color:var(--c2c-accentSoft);">No Ollama needed.</b> Select any catalog entry and click <b>Download</b> — files land in your ComfyUI <code>models/llm/</code> folder. Each entry shows its download size and the memory it needs; ★ marks the largest model that fits the memory free now. Smallest: <code>smollm2-360m</code>, <code>qwen2.5-0.5b</code>.
                         </div>
@@ -652,17 +652,17 @@ async function _renderSettings(body) {
                             <div class="mec-diag-toolbar" style="margin:0 0 6px 0;padding:0;gap:6px;">
                                 <input class="mec-diag-input" data-hf-search-q placeholder="e.g. qwen3, llama-3, gemma, mistral…" style="flex:1;font-family:monospace;font-size:11px;"/>
                                 <button class="mec-diag-btn" data-action="hf-search" type="button" style="font-size:11px;padding:3px 10px;">Search</button>
-                                <span data-hf-search-info style="font-size:10.5px;opacity:0.7;align-self:center;">—</span>
+                                <span data-hf-search-info style="font-size:11px;opacity:0.7;align-self:center;">—</span>
                             </div>
                             <div data-hf-search-results style="max-height:240px;overflow-y:auto;font-size:11px;"></div>
                             <div data-hf-files-block style="display:none;margin-top:6px;border-top:1px dashed var(--c2c-neutral900);padding-top:6px;">
-                                <div data-hf-files-header style="font-size:10.5px;opacity:0.85;margin-bottom:4px;font-family:monospace;"></div>
+                                <div data-hf-files-header style="font-size:11px;opacity:0.85;margin-bottom:4px;font-family:monospace;"></div>
                                 <select class="mec-diag-select" data-hf-files-select style="font-family:monospace;font-size:11px;width:100%;">
                                     <option value="">— pick a .gguf file —</option>
                                 </select>
                                 <div style="margin-top:6px;display:flex;gap:6px;align-items:center;">
                                     <button class="mec-diag-btn primary" data-action="hf-download" type="button" style="font-size:11px;padding:3px 10px;">⇩ Download</button>
-                                    <span data-hf-file-info style="font-size:10.5px;opacity:0.7;flex:1;"></span>
+                                    <span data-hf-file-info style="font-size:11px;opacity:0.7;flex:1;"></span>
                                 </div>
                             </div>
                         </div>
@@ -697,7 +697,7 @@ async function _renderSettings(body) {
                     </span>
                 </div>
                 <datalist id="mec-cloud-model-list"></datalist>
-                <div class="mec-diag-meta" data-cost-hint style="font-size:10.5px;opacity:0.6;margin-top:4px;">
+                <div class="mec-diag-meta" data-cost-hint style="font-size:11px;opacity:0.6;margin-top:4px;">
                     Cost: —
                 </div>`,
         })}
@@ -708,7 +708,7 @@ async function _renderSettings(body) {
                 <span class="k">Max tokens</span>
                 <input class="mec-diag-input" data-k="max_tokens" type="number" min="64" max="4096" step="64"/>
             </div>
-            <div class="mec-diag-meta" style="font-size:10.5px;opacity:0.6;margin-top:4px;">
+            <div class="mec-diag-meta" style="font-size:11px;opacity:0.6;margin-top:4px;">
                 Output cap for Tier 2 / Tier 3. 512 is a good default.
             </div>
         </div>
@@ -858,7 +858,7 @@ async function _renderSettings(body) {
         const primaryDir = dirs.find(d => /llm/i.test(d)) || dirs[0] || "ComfyUI/models/llm/";
         // L4.16: built with text nodes (the dir is a server path, not markup); full text on hover when the row is narrow
         const dirCode = document.createElement("code");
-        dirCode.style.fontSize = "10px";
+        dirCode.style.fontSize = "11px";
         dirCode.textContent = primaryDir;
         llmScanInfo.replaceChildren(`${installed.length} installed · target dir `, dirCode);
         llmScanInfo.title = `${installed.length} installed · target dir ${primaryDir}`;
@@ -979,12 +979,12 @@ async function _renderSettings(body) {
             return;
         }
         hfResults.innerHTML = results.map(row => {
-            const tags = (row.tags || []).slice(0, 5).map(t => `<span style="background:var(--c2c-surface0);color:var(--c2c-sub);padding:1px 5px;border-radius:2px;font-size:9.5px;">${t}</span>`).join(" ");
+            const tags = (row.tags || []).slice(0, 5).map(t => `<span style="background:var(--c2c-surface0);color:var(--c2c-sub);padding:1px 5px;border-radius:2px;font-size:11px;">${t}</span>`).join(" ");
             const safe = row.id.replace(/"/g, "&quot;");
             return `<div data-hf-row="${safe}" style="padding:5px 6px;border-top:1px solid var(--c2c-panelDeep6);cursor:pointer;font-family:monospace;line-height:1.4;">
                 <div style="display:flex;justify-content:space-between;gap:8px;">
                     <span style="color:var(--c2c-accentSoft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;">${row.id}</span>
-                    <span style="opacity:0.55;font-size:10px;white-space:nowrap;">⇩ ${row.downloads.toLocaleString()} · ♥ ${row.likes}</span>
+                    <span style="opacity:0.55;font-size:11px;white-space:nowrap;">⇩ ${row.downloads.toLocaleString()} · ♥ ${row.likes}</span>
                 </div>
                 <div style="margin-top:2px;display:flex;gap:3px;flex-wrap:wrap;">${tags}</div>
             </div>`;
@@ -1105,7 +1105,7 @@ async function _renderSettings(body) {
             const chip = document.createElement("button");
             chip.type = "button";
             chip.className = "mec-diag-btn";
-            chip.style.cssText = "font-size:10.5px;padding:2px 8px;background:var(--c2c-panelDeep9);";
+            chip.style.cssText = "font-size:11px;padding:2px 8px;background:var(--c2c-panelDeep9);";
             chip.textContent = m;
             chip.onclick = () => { ollamaModelInput.value = m; };
             ollamaChips.appendChild(chip);
@@ -1140,9 +1140,9 @@ async function _renderSettings(body) {
             items.map(p => `
                 <div style="display:flex;gap:6px;align-items:center;padding:3px 0;border-top:1px dashed var(--c2c-neutral900);">
                     <code style="flex:0 0 auto;">${p.id}</code>
-                    <span style="flex:1;opacity:0.75;font-size:10px;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.regex}</span>
-                    <span style="opacity:0.6;font-size:10px;">${p.category}</span>
-                    <button class="mec-diag-btn" data-rm="${p.id}" style="font-size:10.5px;padding:1px 6px;">✕</button>
+                    <span style="flex:1;opacity:0.75;font-size:11px;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.regex}</span>
+                    <span style="opacity:0.6;font-size:11px;">${p.category}</span>
+                    <button class="mec-diag-btn" data-rm="${p.id}" style="font-size:11px;padding:1px 6px;">✕</button>
                 </div>`).join("");
         for (const btn of customList.querySelectorAll("[data-rm]")) {
             btn.onclick = async () => {

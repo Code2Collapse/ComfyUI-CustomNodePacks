@@ -35,9 +35,9 @@ const NODE_NAME = "VideoMaskEditorMEC";
 // Canvas2D ignores var(...) colours (it keeps the previous colour, usually black), so every value here resolves to a
 // literal colour at paint time.
 const _C_FALLBACK = {
-    bg: "#14141f", bg2: "#1b1b29", bg3: "#10101a", panel: "#222233", raised: "#2a2a3d",
-    border: "#36364d", text: "#dcdff0", sub: "#9396ad", faint: "#6c6f85",
-    accent: "#a6e3a1", accent2: "#89b4fa", warn: "#f9e2af", danger: "#f38ba8", white: "#ffffff",
+    bg: "rgb(20, 20, 31)", bg2: "rgb(27, 27, 41)", bg3: "rgb(16, 16, 26)", panel: "rgb(34, 34, 51)", raised: "rgb(42, 42, 61)",
+    border: "rgb(54, 54, 77)", text: "rgb(220, 223, 240)", sub: "rgb(147, 150, 173)", faint: "rgb(108, 111, 133)",
+    accent: "rgb(166, 227, 161)", accent2: "rgb(137, 180, 250)", warn: "rgb(249, 226, 175)", danger: "rgb(243, 139, 168)", white: "rgb(255, 255, 255)",
 };
 const _C_TOKEN = {
     bg: "--c2c-bg", bg2: "--c2c-bg2", bg3: "--c2c-bg3", panel: "--c2c-surface0", raised: "--c2c-surface1",
@@ -60,7 +60,7 @@ const C = new Proxy(_C_FALLBACK, {
 });
 
 const OVERLAY_COLOURS = [
-    ["green", "#7ee787"], ["red", "#ff5c7a"], ["blue", "#5aa9ff"], ["yellow", "#ffd75e"], ["white", "#ffffff"],
+    ["green", "rgb(126, 231, 135)"], ["red", "rgb(255, 92, 122)"], ["blue", "rgb(90, 169, 255)"], ["yellow", "rgb(255, 215, 94)"], ["white", "rgb(255, 255, 255)"],
 ];
 const TWEENS = [
     ["distance_transform", "Morph the shape"], ["linear", "Blend"], ["hold", "Hold the previous"],
@@ -87,9 +87,17 @@ function _setting(id, fallback, min, max) {
 }
 
 function _hexRgb(hex) {
-    const h = String(hex || "#ffffff").replace("#", "");
+    const s = String(hex || "").trim();
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (m) return { r: +m[1], g: +m[2], b: +m[3] };
+    const h = (s || "ffffff").replace("#", "");
     const f = h.length === 3 ? h.split("").map(c => c + c).join("") : h;
     return { r: parseInt(f.slice(0, 2), 16) || 0, g: parseInt(f.slice(2, 4), 16) || 0, b: parseInt(f.slice(4, 6), 16) || 0 };
+}
+
+function _withAlpha(col, a) {
+    const { r, g, b } = _hexRgb(col);
+    return `rgba(${r},${g},${b},${a})`;
 }
 
 function _el(tag, css = "", props = {}) {
@@ -681,7 +689,7 @@ class VideoMaskEditor {
         c.width = w; c.height = h;
         const cx = c.getContext("2d", { willReadFrequently: true });
         cx.translate(-x0, -y0);
-        cx.fillStyle = "#ffffff"; cx.strokeStyle = "#ffffff";
+        cx.fillStyle = "rgb(255, 255, 255)"; cx.strokeStyle = "rgb(255, 255, 255)";
         cx.beginPath();
         cx.moveTo(pts[0][0], pts[0][1]);
         for (let i = 1; i < pts.length; i++) cx.lineTo(pts[i][0], pts[i][1]);
@@ -845,7 +853,7 @@ class VideoMaskEditor {
         const frame = this.frames?.get(this.cur);
         const maskSrc = this.alpha ? this.maskCanvas : (this.effective?.frame === this.cur ? this.effective.canvas : null);
         if (this.viewMode === "mask") {
-            ctx.fillStyle = "#000";
+            ctx.fillStyle = "rgb(0, 0, 0)";
             ctx.fillRect(0, 0, this.W, this.H);
             if (maskSrc) {
                 ctx.save();
@@ -932,7 +940,7 @@ class VideoMaskEditor {
             for (let i = 0; i < this.pen.length; i++) {
                 ctx.beginPath();
                 ctx.arc(this.pen[i].x, this.pen[i].y, 4.5 * px, 0, Math.PI * 2);
-                ctx.fillStyle = i === 0 ? C.accent2 : "#fff";
+                ctx.fillStyle = i === 0 ? C.accent2 : "rgb(255, 255, 255)";
                 ctx.fill();
                 ctx.stroke();
             }
@@ -942,7 +950,7 @@ class VideoMaskEditor {
             ctx.strokeStyle = "rgba(0,0,0,.55)";
             ctx.lineWidth = 3;
             ctx.beginPath(); ctx.arc(this.cursor.x, this.cursor.y, Math.max(1, this.size / 2 * this.zoom), 0, Math.PI * 2); ctx.stroke();
-            ctx.strokeStyle = this.tool === "erase" || this.subtract ? C.danger : "#fff";
+            ctx.strokeStyle = this.tool === "erase" || this.subtract ? C.danger : "rgb(255, 255, 255)";
             ctx.lineWidth = 1.2;
             ctx.stroke();
         }
@@ -988,7 +996,7 @@ class VideoMaskEditor {
         // ticks + labels
         const step = Math.max(1, Math.ceil(n / Math.max(1, (w - 2 * pad) / 56)));
         ctx.fillStyle = C.faint;
-        ctx.font = "10px system-ui, sans-serif";
+        ctx.font = "11px system-ui, sans-serif";
         ctx.textAlign = "center";
         for (let i = 0; i < n; i++) {
             const x = fx(i);
@@ -1041,7 +1049,7 @@ class VideoMaskEditor {
         }
         s.stateChip.textContent = label;
         s.stateChip.style.color = col;
-        s.stateChip.style.borderColor = (col.startsWith("#") ? col : C.border) + "66";
+        s.stateChip.style.borderColor = _withAlpha(col || C.border, 0.4);
         s.btnDelKey.disabled = !this.keyframes.has(this.cur);
         s.btnMakeKey.disabled = this.keyframes.has(this.cur);
         s.hint.textContent = this.alpha
@@ -1057,9 +1065,9 @@ class VideoMaskEditor {
         }
         for (const f of keys) {
             const row = _el("div", `display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:center;padding:5px 6px;
-                border-radius:7px;cursor:pointer;border:1px solid ${f === this.cur ? this.colour + "88" : "transparent"};
-                background:${f === this.cur ? this.colour + "14" : "transparent"};`);
-            const th = _el("canvas", `width:52px;height:30px;border-radius:4px;background:#000;display:block;`);
+                border-radius:7px;cursor:pointer;border:1px solid ${f === this.cur ? _withAlpha(this.colour, 0.53) : "transparent"};
+                background:${f === this.cur ? _withAlpha(this.colour, 0.08) : "transparent"};`);
+            const th = _el("canvas", `width:52px;height:30px;border-radius:4px;background:var(--cu-ground);display:block;`);
             th.width = 104; th.height = 60;
             const oc = this._onionCanvas(f);
             if (oc) {
@@ -1211,7 +1219,7 @@ function openEditor(node, given = null) {
     }
     const opacityCtl = range("Opacity", 0.1, 1, 0.05, ed.maskOpacity, v => `${Math.round(v * 100)}%`, v => { ed.maskOpacity = v; ed.requestDraw(); });
     const btnRevert = mkBtn("Revert", { title: "Undo every change made since the editor opened, and close" });
-    const btnDone = mkBtn("Done", { bg: C.accent2, fg: "#0c1020", border: C.accent2, hover: C.accent2, title: "Close (changes are already saved)" });
+    const btnDone = mkBtn("Done", { bg: C.accent2, fg: "rgb(12, 16, 32)", border: C.accent2, hover: C.accent2, title: "Close (changes are already saved)" });
     btnDone.style.fontWeight = "600";
     header.classList.add("c2c-ui-editor__header");
     const winCtrls = attachWindowControls(overlay, header, {
@@ -1277,8 +1285,8 @@ function openEditor(node, given = null) {
     rail.append(btnUndo, btnRedo);
 
     const viewport = _el("div", `flex:1;position:relative;overflow:hidden;cursor:crosshair;
-        background-color:${C.bg3};background-image:linear-gradient(45deg,#ffffff08 25%,transparent 25%,transparent 75%,#ffffff08 75%),
-        linear-gradient(45deg,#ffffff08 25%,transparent 25%,transparent 75%,#ffffff08 75%);background-size:24px 24px;background-position:0 0,12px 12px;`);
+        background-color:${C.bg3};background-image:linear-gradient(45deg,rgba(255,255,255,0.03) 25%,transparent 25%,transparent 75%,rgba(255,255,255,0.03) 75%),
+        linear-gradient(45deg,rgba(255,255,255,0.03) 25%,transparent 25%,transparent 75%,rgba(255,255,255,0.03) 75%);background-size:24px 24px;background-position:0 0,12px 12px;`);
     const canvas = _el("canvas", "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;");
     canvas.tabIndex = 0;
     canvas.dataset.vmeCanvas = "1";

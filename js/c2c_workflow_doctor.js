@@ -124,7 +124,7 @@ function _renderFindings(refs) {
         body.innerHTML =
             `<div style="padding:20px;text-align:center;color:${C.green}">
                ✅ No issues detected.<br/>
-               <span style="color:${C.sub};font-size:10px">Click the AI Review tab for a semantic pass.</span>
+               <span style="color:${C.sub};font-size:11px">Click the AI Review tab for a semantic pass.</span>
              </div>`;
         return;
     }
@@ -140,10 +140,10 @@ function _renderFindings(refs) {
             ? `<a class="nodelink" data-id="${f.node_id}" style="color:${C.blue};cursor:pointer;text-decoration:underline">#${f.node_id} ${esc(f.node_type || "")}</a>`
             : `<span style="color:${C.sub}">graph</span>`;
         const fixBtn = f.fix
-            ? `<button class="c2c-apply-fix" data-idx="${idx}" style="margin-top:4px;background:${C.bg};color:${C.fg};border:1px solid ${C.border};border-radius:3px;padding:2px 6px;font-size:10px;cursor:pointer">Apply fix: ${esc(f.fix.label || "auto")}</button>`
+            ? `<button class="c2c-apply-fix" data-idx="${idx}" style="margin-top:4px;background:${C.bg};color:${C.fg};border:1px solid ${C.border};border-radius:3px;padding:2px 6px;font-size:11px;cursor:pointer">Apply fix: ${esc(f.fix.label || "auto")}</button>`
             : "";
         const providerBadge = f.provider
-            ? `<span style="padding:1px 5px;border-radius:3px;font-size:9px;font-weight:600;background:rgba(255,42,75,0.14);color:${C.fg};border:1px solid rgba(255,42,75,0.35);letter-spacing:.03em">${esc(f.provider)}</span>`
+            ? `<span style="padding:1px 5px;border-radius:3px;font-size:11px;font-weight:600;background:rgba(255,42,75,0.14);color:${C.fg};border:1px solid rgba(255,42,75,0.35);letter-spacing:.03em">${esc(f.provider)}</span>`
             : "";
         row.innerHTML =
             `<div style="display:flex;gap:6px;align-items:center">
@@ -152,9 +152,9 @@ function _renderFindings(refs) {
                <span style="flex:1"></span>
                ${nodeLink}
              </div>
-             ${f.subgraph_name ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
+             ${f.subgraph_name ? `<div style="margin-top:2px;color:${C.sub};font-size:11px">in subgraph ${esc(f.subgraph_name)}</div>` : ""}
              <div style="margin-top:3px;color:${C.fg};font-size:11px">${esc(f.detail || "")}</div>
-             ${f.fix_hint ? `<div style="margin-top:2px;color:${C.sub};font-size:10px">💡 ${esc(f.fix_hint)}</div>` : ""}
+             ${f.fix_hint ? `<div style="margin-top:2px;color:${C.sub};font-size:11px">💡 ${esc(f.fix_hint)}</div>` : ""}
              ${fixBtn}`;
         body.appendChild(row);
     });
