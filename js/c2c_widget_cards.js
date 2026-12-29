@@ -81,6 +81,36 @@ export const CARDS = {
     MaskRefineMEC: (d) => autoRows(d, {
         units: { grow_frames: "f", smooth_frames: "f", feather_sigma: "px", uncertainty_band_px: "px", anchor_grow_px: "px" },
     }).map((r) => (r.widget === "clean_preset" ? { ...r, kind: "hidden" } : r)),
+    FilmGrainMEC: (d) => {
+        const all = autoRows(d, {
+            units: { stock_strength: "×", frame_offset: "f", auto_amount: "×", auto_size: "×", auto_color: "×" },
+            labels: { stock_strength: "Look strength" },
+        }).filter((r) => r.widget !== undefined);
+        const byName = new Map(all.map((r) => [r.widget, { ...r }]));
+        const take = (names, group = null) => {
+            const out = [];
+            for (const n of names) {
+                const r = byName.get(n);
+                if (!r) continue;
+                byName.delete(n);
+                delete r.group;
+                if (group) r.group = group;
+                out.push(r);
+            }
+            return out;
+        };
+        const rows = take(["stock", "stock_strength", "amount", "size", "roughness", "color", "animate", "seed", "preview"]);
+        const addGroup = (group, label, names) => {
+            const items = take(names, group);
+            if (items.length) rows.push({ group, label }, ...items);
+        };
+        addGroup("video", "Video", ["seed_mode", "frame_offset"]);
+        addGroup("hdr", "HDR", ["grain_space"]);
+        addGroup("auto", "Auto", ["auto", "auto_amount", "auto_size", "auto_color"]);
+        const extra = [...byName.values()].map((r) => ({ ...r, group: "more" }));
+        if (extra.length) rows.push({ group: "more", label: "More" }, ...extra);
+        return rows;
+    },
     SAMMaskGeneratorMEC: (d) => {
         const rows = autoRows(d, { labels: { sam_model_name: "SAM model" } });
         const i = rows.findIndex((r) => r.widget === "sam_model_name");
