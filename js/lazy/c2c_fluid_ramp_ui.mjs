@@ -92,6 +92,14 @@ function ensureStyles() {
 .c2c-fr__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
 .c2c-fr__pill--follow{border-color:rgba(155,92,255,.7);background:rgba(155,92,255,.22);color:#e6d9ff}
 .c2c-fr__row.is-following .c2c-fr__btn{opacity:.38;pointer-events:none;cursor:not-allowed}
+.c2c-card__row.is-fluid-follow-muted .c2c-card__label{color:var(--cu-ink-dim,#8e7f87)}
+.c2c-card__row.is-fluid-follow-muted .c2c-card__ctl>*:not(.c2c-fr-ghost){display:none !important}
+.c2c-fr-ghost{flex:1 1 0;min-width:0;height:26px;display:flex;align-items:center;justify-content:center;
+  padding:0 8px;border-radius:6px;user-select:none;cursor:not-allowed;
+  background:var(--cu-sunken,#09070b);
+  border:1px dashed var(--cu-edge-strong,#3d2c36);
+  color:var(--cu-ink-dim,#8e7f87);font:500 11px/1 var(--cu-font-mono,monospace);
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c2c-fr__stage{position:relative;flex:1;min-height:112px;width:100%;border-radius:6px;overflow:hidden;
   background:#06050c;border:1px solid #261f42}
 .c2c-fr__canvas{display:block;width:100%;height:100%;cursor:crosshair}
@@ -156,6 +164,56 @@ const FOLLOW_DISABLED_WIDGETS = [
     "ramp_curve_json",
     "external_curve_text",
 ];
+const FOLLOW_DISABLED_SET = new Set(FOLLOW_DISABLED_WIDGETS);
+
+function findCardCtl(entryEl) {
+    if (!entryEl) return null;
+    if (typeof entryEl.querySelector === "function") {
+        const hit = entryEl.querySelector(".c2c-card__ctl");
+        if (hit) return hit;
+    }
+    return Array.from(entryEl.children || []).find((c) => c?.classList?.contains?.("c2c-card__ctl")) || null;
+}
+
+function findFollowGhost(ctl) {
+    if (!ctl) return null;
+    if (typeof ctl.querySelector === "function") {
+        const hit = ctl.querySelector(".c2c-fr-ghost");
+        if (hit) return hit;
+    }
+    return Array.from(ctl.children || []).find((c) => c?.classList?.contains?.("c2c-fr-ghost")) || null;
+}
+
+function syncCardFollowRows(node, following, source, telemetry) {
+    const card = node?.__c2cCard;
+    if (!card || card.disposed || !Array.isArray(card.entries)) return;
+    for (const entry of card.entries) {
+        if (!entry?.element || !FOLLOW_DISABLED_SET.has(entry.name)) continue;
+        const ctl = findCardCtl(entry.element);
+        if (!ctl) continue;
+        const existing = findFollowGhost(ctl);
+        if (!following) {
+            entry.element.classList?.remove?.("is-fluid-follow-muted");
+            if (existing) existing.remove();
+            continue;
+        }
+        entry.element.classList?.add?.("is-fluid-follow-muted");
+        const ghost = existing || document.createElement("div");
+        ghost.className = "c2c-fr-ghost";
+        ghost.dataset.fluidFollowGhost = entry.name;
+        ghost.setAttribute("aria-disabled", "true");
+        let label = "from leader";
+        if (entry.name === "mode" && telemetry?.mode) label = `leader: ${telemetry.mode}`;
+        else if (entry.name === "frame_grid" && telemetry?.frame_grid) label = `leader: ${telemetry.frame_grid}`;
+        ghost.textContent = label;
+        const ownW = getW(node, entry.name);
+        const ownVal = ownW != null ? ownW.value : "";
+        const src = source || "leader";
+        ghost.title = `Ignored while following another Fluid Shot Encoder (${src}).\n`
+            + `Your saved value (${ownVal}) is untouched — unplug ${src} to edit.`;
+        if (!existing) ctl.appendChild(ghost);
+    }
+}
 
 function setWidgetDisabled(w, disable) {
     if (!w) return;
@@ -658,6 +716,7 @@ function mountEncoderUI(node) {
         for (const name of FOLLOW_DISABLED_WIDGETS) {
             setWidgetDisabled(getW(node, name), fState.following);
         }
+        syncCardFollowRows(node, fState.following, fState.source, st.telemetry);
 
         const mode = String(getW(node, "mode")?.value || "auto_flow");
         const grid = String(getW(node, "frame_grid")?.value || "none");
@@ -733,6 +792,11 @@ function mountEncoderUI(node) {
     const panel = mountPanel(node, "c2c_fluid_ramp_panel", root, { minHeight: 206, fill: true });
     panel.onPanelResize = () => draw();
     if ((node.size?.[0] || 0) < 380) node.size[0] = 380;
+    const prevRelayout = node.__c2cOnRelayout;
+    node.__c2cOnRelayout = () => {
+        try { prevRelayout?.(); } catch (_e) { /* ignore */ }
+        syncCardFollowRows(node, st.following, st.followSource, st.telemetry);
+    };
     syncAll();
     return st;
 }
@@ -873,6 +937,12 @@ export const extensionDef = {
         };
 
         if (name === ENC_NODE) {
+            const origAdded = nodeType.prototype.onAdded;
+            nodeType.prototype.onAdded = function () {
+                const r = origAdded?.apply(this, arguments);
+                queueMicrotask(() => { this.__c2cFluidEncUI?.syncAll?.(); });
+                return r;
+            };
             const origExec = nodeType.prototype.onExecuted;
             nodeType.prototype.onExecuted = function (output) {
                 const r = origExec?.apply(this, arguments);
