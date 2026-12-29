@@ -195,7 +195,7 @@ function _vueChromeHeight(el) {
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
 function _vueLowZoomFallbackFit(node) {
     try {
-        if (!node || !Array.isArray(node.size)) return;
+        if (!node || !(node.size?.length >= 2)) return;
         const cs = node.computeSize?.();
         const targetH = Array.isArray(cs) ? cs[1] : 0;
         if (targetH > 0 && node.size[1] > targetH + 200) {
