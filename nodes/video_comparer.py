@@ -51,8 +51,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from ._compare_align import MODES as _ALIGN_MODES
 from ._is_changed_util import hash_args_and_kwargs
 
+# L9.589 U3 inputs, appended last after A28 (the layout tests read this list)
+APPENDED_AFTER_A28 = ("align_b", "save_name")
 
 _MODES = [
     "wipe",
@@ -539,11 +542,18 @@ class VideoComparerC2C:
                 "metrics": ("BOOLEAN", {"default": True, "tooltip":
                     "Per-frame PSNR, SSIM (luma) and colour difference (CIEDE2000) of A against B, drawn under the "
                     "player's scrubber; click the worst frame to go there. Computed when the node runs."}),
+                "align_b": (list(_ALIGN_MODES), {"default": _ALIGN_MODES[0], "c2c_section": "Align / Save", "tooltip":
+                    "Line B up with A before comparing, frame by frame, when a model drew it slightly moved, zoomed "
+                    "or turned. The measured move is in change_report. Every view and number then uses the lined-up "
+                    "B; the image_b output stays the original."}),
+                "save_name": ("STRING", {"default": "", "c2c_section": "Align / Save", "tooltip":
+                    "File name for pictures saved with the Erase tool. Empty = 'compare'. A folder or file type in "
+                    "the name is ignored; files go into ComfyUI's output folder."}),
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING", "IMAGE", "STRING")
-    RETURN_NAMES = ("preview", "diff_mask", "scope", "info", "annotated", "change_report")
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING", "IMAGE", "STRING", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("preview", "diff_mask", "scope", "info", "annotated", "change_report", "image_a", "image_b")
     OUTPUT_TOOLTIPS = (
         "The comparison picture of the current mode (frame_index).",
         "How different A and B are per pixel (mean over channels, before gain) - threshold it to find changes.",
@@ -556,6 +566,10 @@ class VideoComparerC2C:
         "summary of B, C and D against A (PSNR / SSIM / colour difference / changed share) ranked best first. A "
         "pixel counts as changed above diff_threshold (0 = 0.02, about 5 / 255); a frame is significant when 0.1 % "
         "or more of it changed.",
+        "A, passed on unchanged, so the node can sit in the middle of a graph. With file_a instead of a wire: the one "
+        "frame that was compared.",
+        "B, passed on unchanged (never the lined-up copy of align_b). With file_b instead of a wire: the one frame "
+        "that was compared.",
     )
     FUNCTION = "execute"
     CATEGORY = "C2C/Preview"
@@ -581,6 +595,10 @@ class VideoComparerC2C:
                    diff_threshold, diff_mode, false_color_lut, scope_intensity, frame_index,
                    label_a, label_b, image_a=None, image_b=None, audio_a=None, audio_b=None,
                    file_a="", file_b="", **kwargs):
+        if kwargs.get("align_b", _ALIGN_MODES[0]) in (None, _ALIGN_MODES[0]):   # at the default: the same key as before
+            kwargs.pop("align_b", None)
+        if not kwargs.get("save_name"):
+            kwargs.pop("save_name", None)
         return hash_args_and_kwargs(
             mode, bit_depth, wipe_position, onion_alpha, diff_gain, diff_gamma,
             diff_threshold, diff_mode, false_color_lut, scope_intensity, frame_index,
@@ -592,7 +610,19 @@ class VideoComparerC2C:
                 label_a, label_b,
                 image_a=None, image_b=None, audio_a=None, audio_b=None,
                 file_a="", file_b="", preview_fps=24.0, image_c=None, image_d=None, file_c="", file_d="",
-                label_c="C", label_d="D", b_offset=0, metrics=True):
+                label_c="C", label_d="D", b_offset=0, metrics=True, align_b=_ALIGN_MODES[0], save_name=""):
+        if align_b not in _ALIGN_MODES:
+            raise ValueError(f"Video Comparer: align_b must be one of: {', '.join(_ALIGN_MODES)}. Got {align_b!r}.")
+        passed_a, passed_b, align_report = image_a, image_b, None
+        if align_b != _ALIGN_MODES[0]:
+            fa, fb = _frames_of_all(image_a, file_a), _frames_of_all(image_b, file_b)
+            if fa is None or fb is None:
+                align_report = {"mode": align_b, "reliable": False, "note": "A and B are both needed to line them up"}
+            else:
+                from ._compare_align import align_batch
+                with torch.no_grad():
+                    image_b, align_report = align_batch(fa, fb, int(b_offset), align_b, _ic_check)
+        self._ab_frames = (None, None)
         # audit (c2c_backend_audit: b_offset ignored in _compute): the metrics and the change report paired A[i] with
         # B[i - b_offset], but the comparison images paired A[i] with B[i]. With an offset and both clips wired, the
         # composite now gets the same aligned pairs (offset 0: unchanged).
@@ -617,7 +647,18 @@ class VideoComparerC2C:
                 raise
             annotated = result[0]
             report = {"error": f"change report failed: {type(exc).__name__}: {exc}"}
-        result = tuple(result) + (annotated, json.dumps(report))
+        if align_report is not None:
+            report["align"] = align_report
+        # L9.589 U3: A and B passed through; a file source gives the frame that was compared, never None
+        used, self._ab_frames = self._ab_frames, (None, None)
+        if align_report is not None and passed_b is None and file_b:           # the file's own frame, not the lined-up one
+            fb = _frames_of_all(None, file_b)
+            if fb is not None:
+                used = (used[0], fb[max(0, min(int(frame_index), int(fb.shape[0]) - 1))].float().numpy())
+        ends = tuple(img if isinstance(img, torch.Tensor) else
+                     torch.from_numpy(np.array(fr, dtype=np.float32))[None] if fr is not None else torch.zeros(1, 64, 64, 3)
+                     for img, fr in zip((passed_a, passed_b), used))
+        result = tuple(result) + (annotated, json.dumps(report)) + ends
         # The widget compares LIVE in the browser but could only load files from the input folder, and this node
         # returned no `ui` payload: with image_a / image_b wired (the usual case) it showed nothing, before or
         # after a Queue (A9, L2.26). Hand it previews of the wired tensors and the server-rendered panel.
@@ -630,6 +671,12 @@ class VideoComparerC2C:
                 ui["c2c_ab"] = [{**prev, "label_a": label_a, "label_b": label_b, "label_c": label_c,
                                  "label_d": label_d, "b_offset": int(b_offset), "fps": float(preview_fps),
                                  **_pixel_refs_of(image_a, image_b)}]
+                ab = ui["c2c_ab"][0]
+                if "pixel_a" in ab and "pixel_b" in ab:       # full-precision frames of both: Erase / Align can work
+                    from ._compare_erase import remember_pair, tidy_save_name
+                    name = tidy_save_name(save_name)
+                    ab["pair"] = remember_pair(ab["pixel_a"]["token"], ab["pixel_b"]["token"], int(b_offset), name)
+                    ab["save_name"] = name
             if metrics:
                 m = _metrics(image_a, image_b, file_a, file_b, int(b_offset))
                 if m:
@@ -673,6 +720,7 @@ class VideoComparerC2C:
 
         a_frame, a_audio, a_sr, a_info = _resolve_source(image_a, audio_a, file_a, frame_index)
         b_frame, b_audio, b_sr, b_info = _resolve_source(image_b, audio_b, file_b, frame_index)
+        self._ab_frames = (a_frame, b_frame)
 
         # Audio-only modes
         if mode == "audio_waveform":
@@ -803,6 +851,13 @@ def _frames_of(image, file_name):
         except Exception:  # noqa: BLE001 - metrics are extra; a file that does not decode just has none
             return None
     return None
+
+
+def _frames_of_all(image, file_name):
+    """As _frames_of, with alpha kept."""
+    if isinstance(image, torch.Tensor) and image.ndim == 4 and image.shape[0] > 0:
+        return image
+    return _frames_of(None, file_name)
 
 
 def _metrics(image_a, image_b, file_a, file_b, offset: int) -> dict | None:

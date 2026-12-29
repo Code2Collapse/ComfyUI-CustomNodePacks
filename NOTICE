@@ -330,3 +330,11 @@ NOT shipped; only the ported code listed below is part of this pack):
       License:  MIT, Copyright (c) 2026 ausboss
       Usage:    Film Grain: one seed per frame, midtone response, auto fit and grain match. The noise itself, the
                 looks, the match table and the scene-linear mode are this pack's own.
+
+  * ComfyUI-AusBoss compare helpers (nodes/_compare_erase.py, nodes/_psd_writer.py; L9.589 U3)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (nodes/_compare_helpers.py, _brush_helpers.py,
+                _psd_helpers.py at d16aec5)
+      License:  MIT, Copyright (c) 2026 ausboss
+      Usage:    Video Comparer: the Erase brush, the mix, name rules and the PSD writer. Full-precision frames, 16-bit
+                PNG / EXR saving and the alignment are this pack's own.

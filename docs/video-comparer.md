@@ -1,9 +1,8 @@
 # Video Comparer
 
 One node for comparing clips or images: a synced A/B player, overlay views (wipe, onion, difference, false colour),
-scopes, audio views, per-frame metrics, and a change report that finds and boxes what changed. Image Comparer
-(`ImageComparerMEC`) is no longer registered; this node replaces it and compares images too. Workflows saved with
-the old `VideoComparerMEC` id are converted to `VideoComparerC2C` when they load.
+scopes, audio views, per-frame metrics, and a change report that finds and boxes what changed. Workflows saved
+with the old Image Comparer (`ImageComparerMEC`) or `VideoComparerMEC` ids change over to this node when they load.
 
 Related guides: [Loading and saving video](video-io.md) (Save Video (C2C) has its own A/B view of the written file),
 [Video Frame Player](video-frame-player.md) (scrub, trim and crop one clip).
@@ -58,6 +57,10 @@ a run.
   under the scrubber. Hover to read a frame, click to go there; the worst frame of each is marked.
 - `diff_threshold`: in `diff`, smaller differences count as none. The change report uses it too (0 means 0.02,
   about 5 / 255).
+- `align_b`: lines B up with A first when a model drew it slightly moved (`shift`), also zoomed (`zoom + shift`) or
+  turned (`affine`). Each frame is measured on its own; a frame that cannot be measured safely is left as it is and
+  listed in `change_report` under `align.not_aligned`. About 1.2 s per 4K frame on the CPU.
+- `save_name`: the file name for pictures saved with the Erase tool (empty: `compare`).
 - `frame_index`: the frame the queue-time modes, `preview`, `diff_mask` and `annotated` use.
 - `preview_fps`: playback rate of the browser preview of wired IMAGE batches (tensors carry no frame rate). The
   preview is at most 1280 px and keeps every frame; the comparison outputs use the full frames.
@@ -82,7 +85,10 @@ a run.
   - `sources`: B, C and D against A (PSNR / SSIM / colour difference summaries, changed share, worst frames), and
     `ranking`: their keys by mean PSNR, highest first;
   - `note` when something is missing ("no B frames", "do not overlap at this offset", "B resized to A's size").
+  - `align` when `align_b` is on: the move of every frame (`dx`, `dy`, `scale`, `rot_deg`, `worst_corner_px`).
   If the report itself fails, it holds `error` and the other outputs are still produced.
+
+- `image_a`, `image_b`: A and B passed on unchanged. With a file instead of a wire: the one frame that was compared.
 
 Preview memory (2026-11-19, 6178bc9): the preview writer encodes 8 frames at a time instead of copying the whole
 batch first. Measured in that commit: 60 frames of 720p, 7.61 s / +489 MB before, 2.40 s / +342 MB after.

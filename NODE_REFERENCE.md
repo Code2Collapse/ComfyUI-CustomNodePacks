@@ -4263,6 +4263,8 @@ All comparer presets in one node. Switch between them via the mode combo at any 
 | `label_d` | `STRING` | default `"D"` | Name shown for D. |
 | `b_offset` | `INT` | default `0`, range -100000…100000 | B starts this many frames after A (negative: before). The player and the metrics both use it, so frame i of A is compared with frame i - b_offset of B. |
 | `metrics` | `BOOLEAN` | default `True` | Per-frame PSNR, SSIM (luma) and colour difference (CIEDE2000) of A against B, drawn under the player's scrubber; click the worst frame to go there. Computed when the node runs. |
+| `align_b` | choice: `off (as before)`, `shift`, `zoom + shift`, `affine` | default `"off (as before)"` | Line B up with A before comparing, frame by frame, when a model drew it slightly moved, zoomed or turned. The measured move is in change_report. Every view and number then uses the lined-up B; the image_b output stays the original. |
+| `save_name` | `STRING` | default `""` | File name for pictures saved with the Erase tool. Empty = 'compare'. A folder or file type in the name is ignored; files go into ComfyUI's output folder. |
 
 **Outputs**
 
@@ -4274,6 +4276,8 @@ All comparer presets in one node. Switch between them via the mode combo at any 
 | 3 | `info` | `STRING` | What was compared, as one plain-text line: mode, bit depth, both sources and the metrics (the JSON report is change_report). |
 | 4 | `annotated` | `IMAGE` | A at frame_index (B's partner frame via b_offset) with the A/B difference painted as a heat map and a red box around every changed region, labelled with the changed share. A alone when B is missing. |
 | 5 | `change_report` | `STRING` | Change report as JSON, for a Save Text node or automation: per A-frame changed share and mean difference, the significant frames and frame ranges, boxed regions (full-size A pixels) of the worst frames, and a summary of B, C and D against A (PSNR / SSIM / colour difference / changed share) ranked best first. A pixel counts as changed above diff_threshold (0 = 0.02, about 5 / 255); a frame is significant when 0.1 % or more of it changed. |
+| 6 | `image_a` | `IMAGE` | A, passed on unchanged, so the node can sit in the middle of a graph. With file_a instead of a wire: the one frame that was compared. |
+| 7 | `image_b` | `IMAGE` | B, passed on unchanged (never the lined-up copy of align_b). With file_b instead of a wire: the one frame that was compared. |
 
 
 ---

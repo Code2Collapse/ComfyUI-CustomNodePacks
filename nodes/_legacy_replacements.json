@@ -6703,5 +6703,103 @@
   ],
   "dropped": [],
   "note": "L7.66 (owner D0.48): Mask Tools mode 'box: crop' runs the same code, results are identical."
+ },
+ {
+  "old_node_id": "ImageComparerMEC",
+  "new_node_id": "VideoComparerC2C",
+  "old_widget_ids": [
+   "label_a",
+   "label_b",
+   "diff_mode",
+   "diff_gain",
+   "diff_gamma",
+   "diff_threshold"
+  ],
+  "input_mapping": [
+   {
+    "new_id": "image_a",
+    "old_id": "image_a"
+   },
+   {
+    "new_id": "image_b",
+    "old_id": "image_b"
+   },
+   {
+    "new_id": "label_a",
+    "old_id": "label_a"
+   },
+   {
+    "new_id": "label_b",
+    "old_id": "label_b"
+   },
+   {
+    "new_id": "diff_mode",
+    "old_id": "diff_mode"
+   },
+   {
+    "new_id": "diff_gain",
+    "old_id": "diff_gain"
+   },
+   {
+    "new_id": "diff_gamma",
+    "old_id": "diff_gamma"
+   },
+   {
+    "new_id": "diff_threshold",
+    "old_id": "diff_threshold"
+   },
+   {
+    "new_id": "mode",
+    "set_value": "diff"
+   },
+   {
+    "new_id": "bit_depth",
+    "set_value": "8"
+   },
+   {
+    "new_id": "wipe_position",
+    "set_value": 0.5
+   },
+   {
+    "new_id": "onion_alpha",
+    "set_value": 0.5
+   },
+   {
+    "new_id": "false_color_lut",
+    "set_value": "turbo"
+   },
+   {
+    "new_id": "scope_intensity",
+    "set_value": 0.35
+   },
+   {
+    "new_id": "frame_index",
+    "set_value": 0
+   }
+  ],
+  "output_mapping": [
+   {
+    "old_idx": 0,
+    "new_idx": 0
+   },
+   {
+    "old_idx": 2,
+    "new_idx": 3
+   }
+  ],
+  "dropped": [],
+  "note": "L9.589 U3: Video Comparer in diff mode with the same gain, gamma and threshold. Differences: preview holds the frame at frame_index (the old node gave every frame), and 'absolute' is shown per channel (it was a grey average). The old diff_mask was an IMAGE, the new one is a MASK, so a link from it is not carried over.",
+  "c2c_values": [
+   {
+    "new_id": "diff_mode",
+    "old_id": "diff_mode",
+    "map": {
+     "absolute": "absolute",
+     "signed": "signed",
+     "luminance": "luminance",
+     "per-channel": "absolute"
+    }
+   }
+  ]
  }
 ]

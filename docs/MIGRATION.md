@@ -1,6 +1,6 @@
 # Node migration guide (legacy → unified)
 
-77 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
+78 node ids have a unified successor. ComfyUI core's NodeReplaceManager (and this pack's server registration) maps saved workflows and API prompts from the old id to the new one. Core only rewrites an id that is no longer registered, so rows for deprecated nodes that still load change nothing until those nodes are removed.
 
 When a workflow loads, the pack migrates every node whose id is gone automatically (setting: C2C › Workflows › Migrate old C2C nodes on load; off = ComfyUI offers the replacement instead). Links and values move to the successor; one notice lists what was updated, what changes on the successor, and anything that could not be carried over - nothing is dropped silently. A successor from another pack (core, NukeMax) has to be installed; otherwise the node is left as it was and the notice says so.
 
@@ -93,6 +93,7 @@ When a workflow loads, the pack migrates every node whose id is gone automatical
 | BBoxToMask | MaskToolsMEC | mode='box: to mask' | reference_image→size_as, image_width→rect_image_width, image_height→rect_image_height | — | — | 0→0 | L7.66 (owner D0.48): Mask Tools mode 'box: to mask' runs the same code, results are identical. |
 | BBoxPad | MaskToolsMEC | mode='box: pad' | image_width→pad_image_width, image_height→pad_image_height | — | — | 0→3, 1→2 | L7.66 (owner D0.48): Mask Tools mode 'box: pad' runs the same code, results are identical. |
 | BBoxCrop | MaskToolsMEC | mode='box: crop' | — | — | — | 0→1, 1→0, 2→3 | L7.66 (owner D0.48): Mask Tools mode 'box: crop' runs the same code, results are identical. |
+| ImageComparerMEC | VideoComparerC2C | mode='diff', bit_depth='8', wipe_position=0.5, onion_alpha=0.5, false_color_lut='turbo', scope_intensity=0.35, frame_index=0 | — | diff_mode→diff_mode (absolute→absolute, signed→signed, luminance→luminance, per-channel→absolute) | — | 0→0, 2→3 | L9.589 U3: Video Comparer in diff mode with the same gain, gamma and threshold. Differences: preview holds the frame at frame_index (the old node gave every frame), and 'absolute' is shown per channel (it was a grey average). The old diff_mask was an IMAGE, the new one is a MASK, so a link from it is not carried over. |
 
 ## Removed nodes with no successor (2)
 

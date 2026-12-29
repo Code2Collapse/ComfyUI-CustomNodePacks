@@ -104,6 +104,22 @@ def _pixel_lookup(token, frame, x, y):
                  "value": [float(v) for v in vals]}
 
 
+def _pixel_frame(token, frame):
+    """(200, one frame as an [H,W,C] float32 CPU copy) or (status, {"error"}). For the comparer's full-precision
+    Erase / Align (L9.589 U3); the same token rules as _pixel_lookup."""
+    token = str(token or "")
+    if not _PIXEL_TOKEN_RE.match(token):
+        return 400, {"error": "invalid token"}
+    with _PIXEL_LOCK:
+        ref = _PIXEL_REFS.get(token)
+    t = ref() if ref is not None else None
+    if t is None:
+        return 410, {"error": "frames no longer in memory; re-run the node"}
+    if isinstance(frame, bool) or not isinstance(frame, int) or not 0 <= frame < int(t.shape[0]):
+        return 400, {"error": f"out of range (frames {int(t.shape[0])})"}
+    return 200, t[frame].detach().to("cpu", torch.float32, copy=True)
+
+
 def register_pixel_routes(server) -> None:
     """GET /c2c/vfp/pixel?token=<16 hex>&frame=&x=&y= -> {frame, x, y, channels, dtype, value:[float...]}."""
     from aiohttp import web

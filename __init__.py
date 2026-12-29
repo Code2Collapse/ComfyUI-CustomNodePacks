@@ -1194,6 +1194,15 @@ try:
 except Exception:
     pass  # Server not available
 
+# L9.589 U3: Video Comparer Erase save and Align (POST /c2c/compare/erase_save, /c2c/compare/align)
+try:
+    import server as _comfy_server_cmp
+    _register_compare_routes, = _c2c_try_import(".nodes._compare_erase", "register_routes")
+    if _register_compare_routes is not None:
+        _register_compare_routes(_comfy_server_cmp.PromptServer.instance)
+except Exception:
+    pass  # Server not available
+
 # ── Register server routes for Image Mask Editor (C2C) ───────────────
 try:
     if _register_imemask_routes is not None:

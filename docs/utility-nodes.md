@@ -552,8 +552,8 @@ These ids used to be documented here. Where a node was merged, saved workflows l
 
 - Points Mask Editor (`PointsMaskEditor`) was merged into `ImageMaskEditorC2C` (mode `points + box`); see
   [image-mask-editor.md](image-mask-editor.md).
-- Image Comparer (`ImageComparerMEC`) is no longer registered and has no automatic migration. Replace it by hand
-  with Video Comparer (`VideoComparerC2C`), which compares images, video, EXR and audio.
+- Image Comparer (`ImageComparerMEC`) was merged into Video Comparer (`VideoComparerC2C`, mode `diff`); saved
+  workflows change over on load. The old `diff_mask` output was an image, the new one is a mask: wire it again.
 - Universal Reroute (`UniversalRerouteMEC`) moved to the ComfyUI-NukeMaxNodes pack as "Universal Reroute / Dot
   (NukeMax)". Install that pack to keep using it.
 - Batch Version Manager (`BatchVersionManagerMEC`) was merged into `FolderIncrementer` (layout
