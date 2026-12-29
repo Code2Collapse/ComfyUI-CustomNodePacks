@@ -201,7 +201,7 @@ class MaskByTouchC2C:
                 "images": ("IMAGE", {
                     "tooltip": "The picture or video frames to work on."}),
                 "points_json": ("STRING", {"default": "[]", "multiline": False, "tooltip": "JSON list of {x, y, label: 1|0} (0..1 normalized or pixel coords)."}),
-                "boxes_json": ("STRING", {"default": "[]", "multiline": False, "tooltip": "Optional JSON list of [x1, y1, x2, y2] boxes."}),
+                "boxes_json": ("STRING", {"default": "[]", "multiline": False, "tooltip": "Optional JSON list of [x1, y1, x2, y2] boxes. Every box is masked and joined; the points work with the first box."}),
                 "expand_px": ("INT", {"default": 0, "min": -64, "max": 64, "step": 1,
                     "tooltip": "Grows the mask by this many pixels. A negative value shrinks it."}),
                 "feather_px": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5,
@@ -216,41 +216,39 @@ class MaskByTouchC2C:
             },
         }
 
-    def _parse_prompts(self, points_json: str, boxes_json: str, w: int, h: int) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]], Optional[Tuple[int, int, int, int]]]:
+    def _parse_prompts(self, points_json: str, boxes_json: str, w: int, h: int):
+        """(positive points, negative points, boxes), all in pixels. Unreadable text is an error, not an empty mask."""
+        def read(name: str, text: str) -> list:
+            try:
+                v = json.loads(text) if (text or "").strip() else []
+            except ValueError as e:
+                raise ValueError(f"Mask by Touch: {name} is not valid JSON ({e}). Clear the field or fix the text.") from None
+            if not isinstance(v, list):
+                raise ValueError(f"Mask by Touch: {name} must be a list, for example []. It is a {type(v).__name__}.")
+            return v
+
         pos: List[Tuple[float, float]] = []
         neg: List[Tuple[float, float]] = []
-        try:
-            pts = json.loads(points_json or "[]")
-            if isinstance(pts, list):
-                for p in pts:
-                    if isinstance(p, dict):
-                        x, y = float(p.get("x", 0)), float(p.get("y", 0))
-                        lbl = int(p.get("label", 1))
-                    elif isinstance(p, (list, tuple)) and len(p) >= 2:
-                        x, y = float(p[0]), float(p[1])
-                        lbl = int(p[2]) if len(p) >= 3 else 1
-                    else:
-                        continue
-                    px = x * w if 0.0 <= x <= 1.0 else x
-                    py = y * h if 0.0 <= y <= 1.0 else y
-                    (pos if lbl > 0 else neg).append((px, py))
-        except Exception:
-            pass
-
-        bbox = None
-        try:
-            bxs = json.loads(boxes_json or "[]")
-            if isinstance(bxs, list) and bxs:
-                b0 = bxs[0]
-                if isinstance(b0, (list, tuple)) and len(b0) == 4:
-                    x1, y1, x2, y2 = [float(v) for v in b0]
-                    if max(x1, y1, x2, y2) <= 1.0:
-                        x1, x2 = x1 * w, x2 * w
-                        y1, y2 = y1 * h, y2 * h
-                    bbox = (int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
-        except Exception:
-            pass
-        return pos, neg, bbox
+        for n, p in enumerate(read("points_json", points_json), 1):
+            try:
+                if isinstance(p, dict):
+                    x, y, lbl = float(p["x"]), float(p["y"]), int(p.get("label", 1))
+                else:
+                    x, y, lbl = float(p[0]), float(p[1]), int(p[2]) if len(p) >= 3 else 1
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise ValueError(f"Mask by Touch: point {n} in points_json needs x and y, for example "
+                                 '{"x": 0.5, "y": 0.5, "label": 1}.') from None
+            (pos if lbl > 0 else neg).append((x * w if 0.0 <= x <= 1.0 else x, y * h if 0.0 <= y <= 1.0 else y))
+        boxes: List[Tuple[int, int, int, int]] = []
+        for n, b in enumerate(read("boxes_json", boxes_json), 1):
+            try:
+                x1, y1, x2, y2 = (float(v) for v in b)
+            except (TypeError, ValueError):
+                raise ValueError(f"Mask by Touch: box {n} in boxes_json needs four numbers [x1, y1, x2, y2].") from None
+            if max(x1, y1, x2, y2) <= 1.0:
+                x1, x2, y1, y2 = x1 * w, x2 * w, y1 * h, y2 * h
+            boxes.append((int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))))
+        return pos, neg, boxes
 
     def segment(
         self,
@@ -264,9 +262,9 @@ class MaskByTouchC2C:
         bg_mode: str = "black",
     ):
         b, h, w, _ = images.shape
-        pos, neg, bbox = self._parse_prompts(points_json, boxes_json, w, h)
+        pos, neg, boxes = self._parse_prompts(points_json, boxes_json, w, h)
         src_ref = save_temp_preview(images[0], prefix="c2c_mbt_src", max_edge=1024)
-        if not pos and not neg and bbox is None:
+        if not pos and not neg and not boxes:
             empty = torch.zeros((b, h, w), dtype=torch.float32, device=images.device)
             if invert:
                 empty = 1.0 - empty
@@ -282,14 +280,18 @@ class MaskByTouchC2C:
             check_interrupt()
             frame = images[i].detach().cpu().numpy().astype(np.float32)
             u8 = np.round(np.clip(frame[:, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
-            raw_m, _score = core.segment_union(u8, pos=pos, neg=neg, bbox=bbox, neg_bbox=None, text="")
+            raw_m, _score = core.segment_union(u8, pos=pos, neg=neg, bbox=boxes[0] if boxes else None, neg_bbox=None, text="")
+            for bx in boxes[1:]:          # SAM takes one box per question: ask once per box and join the answers
+                check_interrupt()
+                more, _score = core.segment_union(u8, pos=[], neg=neg, bbox=bx, neg_bbox=None, text="")
+                raw_m = np.maximum(np.asarray(raw_m, dtype=np.float32), np.asarray(more, dtype=np.float32))
             m = _postprocess_mask(np.asarray(raw_m, dtype=np.float32), expand_px=expand_px, feather_px=feather_px, fill_holes=fill_holes, invert=invert)
             masks.append(m)
             cutouts.append(_make_cutout(frame, m, bg_mode=bg_mode))
 
         mask_t = torch.from_numpy(np.stack(masks, axis=0)).to(device=images.device, dtype=torch.float32)
         cut_t = torch.from_numpy(np.stack(cutouts, axis=0)).to(device=images.device, dtype=torch.float32)
-        summary = f"pos:{len(pos)} neg:{len(neg)}" + (" +box" if bbox else "")
+        summary = f"pos:{len(pos)} neg:{len(neg)}" + (" +box" if len(boxes) == 1 else f" +{len(boxes)} boxes" if boxes else "")
         ov_ref = save_mask_overlay_preview(images[0], mask_t[0], prefix="c2c_mbt_ov", max_edge=1024)
         cov = round(float((mask_t[0] >= 0.5).float().mean().item() * 100.0), 2) if mask_t.numel() else 0.0
         return {

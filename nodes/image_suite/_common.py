@@ -393,9 +393,9 @@ def save_image_float32(
                 pnginfo.add_text(str(k), v if isinstance(v, str) else json.dumps(v))
         pil_im.save(out_path, format="PNG", pnginfo=pnginfo, compress_level=4)
     elif fmt == "WebP (lossless)":
-        pil_im.save(out_path, format="WEBP", lossless=True, quality=100)
+        pil_im.save(out_path, format="WEBP", lossless=True, quality=100, exact=True)   # exact: keep the colour under transparent pixels
     elif fmt == "WebP (lossy)":
-        pil_im.save(out_path, format="WEBP", lossless=False, quality=int(quality))
+        pil_im.save(out_path, format="WEBP", lossless=False, quality=int(quality), exact=True)
     elif fmt == "JPEG":
         pil_im.convert("RGB").save(out_path, format="JPEG", quality=int(quality), subsampling=0)
     elif fmt == "JPEG XL (.jxl)":
