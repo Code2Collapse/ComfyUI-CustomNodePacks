@@ -18,6 +18,7 @@
  * License: Apache-2.0
  */
 import { mountPanel } from "../c2c_ui/node_panel.js";
+import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "../_widget_visibility.js";
 
 const STYLE_ID = "c2c-fluid-ramp-ui-v1";
 const ENC_NODE = "FluidShotEncoderMEC";
@@ -127,30 +128,7 @@ function setW(node, name, val) {
 
 function setWidgetHidden(w, hide) {
     if (!w) return;
-    if (hide) {
-        if (!w.__c2cFrSaved) {
-            w.__c2cFrSaved = { computeSize: w.computeSize, computeLayoutSize: w.computeLayoutSize, draw: w.draw };
-        }
-        w.hidden = true;
-        w.options = w.options || {};
-        w.options.hidden = true;
-        w.computeSize = () => [0, -4];
-        w.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
-        w.draw = () => {};
-    } else if (w.__c2cFrSaved) {
-        w.hidden = false;
-        if (w.options) w.options.hidden = false;
-        if (w.__c2cFrSaved.computeSize) w.computeSize = w.__c2cFrSaved.computeSize;
-        else delete w.computeSize;
-        if (w.__c2cFrSaved.computeLayoutSize) w.computeLayoutSize = w.__c2cFrSaved.computeLayoutSize;
-        else delete w.computeLayoutSize;
-        if (w.__c2cFrSaved.draw) w.draw = w.__c2cFrSaved.draw;
-        else delete w.draw;
-        delete w.__c2cFrSaved;
-    } else {
-        w.hidden = false;
-        if (w.options) w.options.hidden = false;
-    }
+    setWidgetVisible(w, !hide);
 }
 
 const FOLLOW_DISABLED_WIDGETS = [
@@ -246,7 +224,9 @@ function detectFollowState(node, telemetry) {
         if (origin && (origin.comfyClass === ENC_NODE || origin.type === ENC_NODE)) {
             return { following: true, source: "video_info" };
         }
-        if (telemetry?.following === true && telemetry?.follow_source === "video_info") {
+        const originKind = String(origin?.comfyClass || origin?.type || "");
+        const isPassthrough = !origin || /reroute|subgraph|getnode|setnode|getset/i.test(originKind);
+        if (isPassthrough && telemetry?.following === true && telemetry?.follow_source === "video_info") {
             return { following: true, source: "video_info" };
         }
     }
@@ -698,6 +678,10 @@ function mountEncoderUI(node) {
         setWidgetHidden(getW(node, "ramp_curve_json"), mode !== "manual_curve");
         setWidgetHidden(getW(node, "external_curve_text"), mode !== "external_curve");
         curveTools.style.display = (!st.following && mode === "manual_curve") ? "flex" : "none";
+        if (vueNodesActive()) {
+            vueSyncNodeWidgets(node);
+            vueFitNodeHeight(node);
+        }
         node.setDirtyCanvas?.(true, true);
     };
 
@@ -873,6 +857,10 @@ function mountDecoderUI(node) {
 
         setWidgetHidden(getW(node, "shutter_angle"), isExact);
         shutterRow.style.display = isExact ? "none" : "flex";
+        if (vueNodesActive()) {
+            vueSyncNodeWidgets(node);
+            vueFitNodeHeight(node);
+        }
 
         for (const b of modeBtns) b.classList.toggle("is-active", b.dataset.val === rm);
         for (const b of shutterBtns) b.classList.toggle("is-active", Math.abs(Number(b.dataset.ang) - ang) < 1);
@@ -956,9 +944,9 @@ export const extensionDef = {
                 const st = mountEncoderUI(this);
                 const fState = detectFollowState(this, st.telemetry);
                 if (!fState.following && st.telemetry?.following) {
-                    st.telemetry = { ...st.telemetry, following: false, follow_source: undefined };
-                    if (this.properties?._c2cFluidTelemetry) {
-                        this.properties._c2cFluidTelemetry = st.telemetry;
+                    st.telemetry = null;
+                    if (this.properties) {
+                        delete this.properties._c2cFluidTelemetry;
                     }
                 }
                 st.syncAll();

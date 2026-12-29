@@ -534,24 +534,28 @@ export function attachQuickClean(node, nodeData) {
     };
 
     // Hook watched widgets (idempotent)
+    const hookedWidgets = [];
     for (const name of spec.watchedKnobs) {
         const w = findWidget(node, name);
         if (!w || w.__c2cRqcHooked) continue;
         w.__c2cRqcHooked = true;
         const prev = w.callback;
-        w.callback = function (...a) {
+        const wrapped = function (...a) {
             const r = prev?.apply(this, a);
             scheduleSync(true);
             return r;
         };
+        w.callback = wrapped;
+        hookedWidgets.push({ w, prev, wrapped });
     }
 
     // Hook _c2c_node_layout relayouts synchronously BEFORE its own fit(node)
     const prevRelayout = node.__c2cOnRelayout;
-    node.__c2cOnRelayout = () => {
+    const relayoutWrapped = () => {
         try { prevRelayout?.(); } catch (_e) { /* ignore */ }
         sync({ fit: false });
     };
+    node.__c2cOnRelayout = relayoutWrapped;
 
     state.sync = sync;
     state.scheduleSync = scheduleSync;
@@ -584,8 +588,27 @@ export function attachQuickClean(node, nodeData) {
         });
     };
     state.dispose = () => {
+        state.pending = false;
         if (state.resizeRaf) { cancelAnimationFrame(state.resizeRaf); state.resizeRaf = 0; }
         clearCardRowGhosts(node);
+        for (const { w, prev, wrapped } of hookedWidgets) {
+            if (w.callback === wrapped) w.callback = prev;
+            delete w.__c2cRqcHooked;
+        }
+        hookedWidgets.length = 0;
+        if (node.__c2cOnRelayout === relayoutWrapped) {
+            node.__c2cOnRelayout = prevRelayout;
+        }
+        try {
+            if (widget && node.widgets?.includes(widget) && typeof node.removeWidget === "function") {
+                node.removeWidget(widget);
+            } else if (widget) {
+                const idx = node.widgets?.indexOf(widget) ?? -1;
+                if (idx >= 0) node.widgets.splice(idx, 1);
+                widget.onRemove?.();
+            }
+        } catch (_e) { /* node mid-removal */ }
+        try { root.remove?.(); } catch (_e) { /* ignore */ }
         node.__c2cRefineQuickClean = undefined;
     };
 
