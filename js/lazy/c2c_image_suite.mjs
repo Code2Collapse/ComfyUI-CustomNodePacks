@@ -119,6 +119,7 @@ function ensureSuiteStyles() {
 .c2c-is__hud-badge{padding:2px 6px;border-radius:5px;background:#221b24;color:#eee7eb}
 .c2c-is__hud-badge--violet{background:rgba(225,29,72,.24);color:#ffd6df}
 .c2c-is__hud-badge--hdr{background:rgba(255,42,75,.26);color:#ff94a8}
+.c2c-is__hud-badge--warn{border:1px solid rgba(245,158,11,.55);background:rgba(245,158,11,.15);color:#fcd34d}
 .c2c-is__rot{display:flex;align-items:center;gap:6px;flex:none}
 .c2c-is__rot input[type=range]{flex:1 1 auto;accent-color:#e11d48;height:16px;cursor:pointer;min-width:48px}
 .c2c-is__term{padding:7px 9px;border-radius:7px;background:#0a080d;border:1px solid rgba(225,29,72,.18);
@@ -2449,6 +2450,7 @@ function attachMaskByTouchStudio(node) {
     let busy = false;
     let lastCov = null;
     let lastMs = null;
+    let standInNote = null;
 
     const readPoints = () => {
         try {
@@ -2523,6 +2525,11 @@ function attachMaskByTouchStudio(node) {
         hud.appendChild(mkEl("span", "c2c-is__hud-badge c2c-is__hud-badge--violet", `+${posN} / −${negN}` + (boxN ? ` · ${boxN} box` : "")));
         if (lastCov !== null) hud.appendChild(mkEl("span", "c2c-is__hud-badge", `${lastCov}% area`));
         if (lastMs !== null) hud.appendChild(mkEl("span", "c2c-is__hud-badge", `${lastMs} ms`));
+        if (standInNote) {
+            const note = mkEl("span", "c2c-is__hud-badge c2c-is__hud-badge--warn", "approximate, no SAM 3");
+            note.title = standInNote;
+            hud.appendChild(note);
+        }
         hud.appendChild(mkEl("span", "c2c-is__gal-meta", "L-Click + · R-Click − · Shift+Drag Box"));
     };
 
@@ -2608,6 +2615,7 @@ function attachMaskByTouchStudio(node) {
         if (!pts.length && !bxs.length) {
             matteImg = null;
             lastCov = 0;
+            standInNote = null;
             draw();
             syncBar();
             return;
@@ -2635,6 +2643,7 @@ function attachMaskByTouchStudio(node) {
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             lastCov = resp.headers.get("X-C2C-Coverage");
             lastMs = resp.headers.get("X-C2C-Render-Ms");
+            standInNote = resp.headers.get("X-C2C-Stand-In") || null;
             const blob = await resp.blob();
             const nextUrl = URL.createObjectURL(blob);
             const im = new Image();
@@ -2760,6 +2769,9 @@ function attachMaskByTouchStudio(node) {
         imgW = info.width || imgW;
         imgH = info.height || imgH;
         if (info.coverage_pct != null) lastCov = String(info.coverage_pct);
+        const sm = String(info.summary || "");
+        const barIdx = sm.indexOf("|");
+        standInNote = barIdx >= 0 ? (sm.slice(barIdx + 1).trim() || null) : null;
         if (srcRef) {
             const im = new Image();
             im.onload = () => { baseImg = im; draw(); };
