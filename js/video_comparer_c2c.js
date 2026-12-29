@@ -306,6 +306,8 @@ app.registerExtension({
                 wipePos: 0.5,
                 onionAlpha: 0.5,
                 rafToken: 0,
+                tools: null,
+                toolsLoading: null,
             };
             node._VC = S;
             S.releaseAll = () => {
@@ -322,11 +324,16 @@ app.registerExtension({
             wrap.setAttribute("role", "group");
             wrap.setAttribute("aria-label", "A/B media comparer canvas");
 
+            const stage = document.createElement("div");
+            stage.className = "c2c-vc-stage";
+            stage.style.cssText = "position:relative;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;";
+            wrap.appendChild(stage);
+
             const cvs = document.createElement("canvas");
             cvs.style.cssText = "display:block;width:100%;cursor:col-resize;outline:none;";
             cvs.tabIndex = 0;
             cvs.setAttribute("role", "img");
-            wrap.appendChild(cvs);
+            stage.appendChild(cvs);
 
             ensureC2CKit();
             const overlay = document.createElement("div");
@@ -340,17 +347,17 @@ app.registerExtension({
             liveBadge.textContent = "● LIVE";
             overlay.appendChild(modeBadge);
             overlay.appendChild(liveBadge);
-            wrap.appendChild(overlay);
+            stage.appendChild(overlay);
 
             const hint = document.createElement("div");
             hint.style.cssText = "position:absolute;bottom:6px;left:8px;right:8px;font:10px system-ui;color:var(--c2c-sub);pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,0.7);";
             hint.textContent = "Upload A/B (or pick from combo). Drag canvas to wipe; click (Alt+click in wipe / onion) reads the float A / B pixel. ←/→ to scrub video frames. Space to play/pause.";
-            wrap.appendChild(hint);
+            stage.appendChild(hint);
 
             // L9.409: float readout of the clicked source pixel in A and B (+ A-B), read from the tensors the node ran on
             const readout = document.createElement("div");
             readout.style.cssText = "position:absolute;left:8px;top:34px;display:none;white-space:pre;font:11px ui-monospace,monospace;color:var(--c2c-text,#eee);background:rgba(0,0,0,0.72);padding:4px 6px;border-radius:4px;pointer-events:none;";
-            wrap.appendChild(readout);
+            stage.appendChild(readout);
             let floatReq = 0;
             const requestFloatPixel = (e) => {
                 const r = cvs.getBoundingClientRect();
@@ -442,6 +449,7 @@ reading…`;
             // ── Frame scrubbing for videos ───────────────────
             const applyFrameToVideos = () => {
                 const fIdx = Math.max(0, getVal(node, "frame_index", 0) | 0);
+                S.tools?.onFrameChange?.(fIdx);
                 const fps = Number(S.srcA?.fps || S.srcB?.fps) || 24;   // a run's preview knows its rate
                 const t = fIdx / fps;
                 for (const s of [S.srcA, S.srcB]) {
@@ -471,12 +479,12 @@ reading…`;
                 const cw = wrap.clientWidth || 400;
                 const mode = getVal(node, "mode", "wipe");
                 const isLive = LIVE_MODES.has(mode);
+                const curFrame = Math.max(0, getVal(node, "frame_index", 0) | 0);
+                S.tools?.onModeChange?.(mode);
 
                 // ── synced_player mode: swap canvas for dual <video> ──
                 if (mode === "synced_player") {
-                    cvs.style.display = "none";
-                    overlay.style.display = "none";
-                    hint.style.display = "none";
+                    stage.style.display = "none";
                     playerHost.style.display = "flex";
                     _sp.active = true;
                     _spLoadSources();
@@ -488,9 +496,7 @@ reading…`;
                     _sp.active = false;
                     cmp.pause();
                     playerHost.style.display = "none";
-                    cvs.style.display = "block";
-                    overlay.style.display = "flex";
-                    hint.style.display = "block";
+                    stage.style.display = "block";
                 }
 
                 if (!S.srcA && !S.srcB && !S.serverPreview) {
@@ -523,7 +529,7 @@ reading…`;
                     return;
                 }
 
-                const a = S.srcA, b = S.srcB;
+                const a = S.srcA, b = S.tools?.activeB?.(S.srcB, curFrame) || S.srcB;
                 const refA = a || b, refB = b || a;
                 if (!refA) return;
                 const baseW = Math.max(refA.w || 1, refB?.w || 1);
@@ -532,13 +538,21 @@ reading…`;
                 const ch = Math.max(180, Math.min(720, Math.round(cw * aspect)));
                 sizeCanvas(cw, ch);
 
-                modeBadge.textContent = mode;
-                liveBadge.textContent = isLive ? "● LIVE" : "○ Queue to render";
-                liveBadge.style.background = isLive ? "rgba(40,180,80,0.85)" : "rgba(200,140,40,0.85)";
+                const rubOn = Boolean(S.tools?.isRubActive?.() && a && b);
+                cvs.style.cursor = rubOn ? "crosshair" : "col-resize";
+
+                modeBadge.textContent = rubOn ? "rub" : mode;
+                liveBadge.textContent = rubOn ? "● RUB" : (isLive ? "● LIVE" : "○ Queue to render");
+                liveBadge.style.background = rubOn ? "rgba(225,29,72,0.85)" : (isLive ? "rgba(40,180,80,0.85)" : "rgba(200,140,40,0.85)");
 
                 ctx.clearRect(0, 0, cw, ch);
                 const chk = checkerPattern(ctx, "#272336", "#16141f");
                 if (chk) { ctx.fillStyle = chk; ctx.fillRect(0, 0, cw, ch); }
+
+                if (rubOn) {
+                    S.tools.drawRub(ctx, a, b, cw, ch, curFrame);
+                    return;
+                }
 
                 if (!isLive) {
                     if (refA) drawSource(refA, 0, 0, cw, ch);
@@ -682,6 +696,7 @@ reading…`;
                 ];
             };
             cvs.addEventListener("pointerdown", (e) => {
+                if (S.tools?.isRubActive?.() && S.tools.handlePointerDown(e, cvs)) return;
                 const mode = getVal(node, "mode", "wipe");
                 // L9.409: click = float readout (Alt+click in wipe / onion, where a plain drag moves the divider)
                 if ((e.altKey || (mode !== "wipe" && mode !== "onion")) && requestFloatPixel(e)) { cvs.focus(); return; }
@@ -696,6 +711,7 @@ reading…`;
                 kick();
             });
             cvs.addEventListener("pointermove", (e) => {
+                if (S.tools?.isRubActive?.()) { S.tools.handlePointerMove(e, cvs); return; }
                 if (!S.drag) return;
                 const mode = getVal(node, "mode", "wipe");
                 const [cx] = xy(e);
@@ -705,6 +721,7 @@ reading…`;
                 render();
             });
             const endDrag = () => {
+                if (S.tools?.handlePointerUp?.()) return;
                 if (!S.drag) return;
                 S.drag = false;
                 const mode = getVal(node, "mode", "wipe");
@@ -714,7 +731,9 @@ reading…`;
             };
             cvs.addEventListener("pointerup", endDrag);
             cvs.addEventListener("pointercancel", endDrag);
+            cvs.addEventListener("pointerleave", () => { S.tools?.handlePointerLeave?.(); });
             cvs.addEventListener("keydown", (e) => {
+                if (S.tools?.handleKeyDown?.(e)) return;
                 if (e.key === "ArrowLeft")  { seekToFrame((getVal(node, "frame_index", 0) | 0) - 1); e.preventDefault(); }
                 else if (e.key === "ArrowRight") { seekToFrame((getVal(node, "frame_index", 0) | 0) + 1); e.preventDefault(); }
                 else if (e.key === " ") {
@@ -772,6 +791,7 @@ reading…`;
                 "diff_gain", "diff_gamma", "diff_threshold", "diff_mode",
                 "false_color_lut", "bit_depth", "frame_index",
                 "file_a", "file_b", "file_c", "file_d", "b_offset", "label_a", "label_b", "label_c", "label_d",
+                "align_b", "save_name",
             ];
             const installCallback = (w) => {
                 if (!w) return;
@@ -785,10 +805,36 @@ reading…`;
                     if (w.name === "wipe_position") S.wipePos = +v;
                     if (w.name === "onion_alpha")   S.onionAlpha = +v;
                     if (w.name === "frame_index")   applyFrameToVideos();
+                    if (w.name === "align_b" || w.name === "save_name") S.tools?.syncFromWidgets?.();
                     render();
                 };
             };
             for (const n of liveHooks) installCallback(getW(node, n));
+
+            S.ensureTools = () => {
+                if (S.tools) return Promise.resolve(S.tools);
+                if (!S.toolsLoading) {
+                    S.toolsLoading = import("./lazy/c2c_compare_tools.mjs").then((mod) => {
+                        S.tools = mod.createCompareTools({
+                            node,
+                            wrap,
+                            getFrame: () => Math.max(0, getVal(node, "frame_index", 0) | 0),
+                            getMode: () => getVal(node, "mode", "wipe"),
+                            getSizes: () => ({ w: S.pixA?.w || S.srcA?.w || 0, h: S.pixA?.h || S.srcA?.h || 0 }),
+                            getSaveName: () => getVal(node, "save_name", ""),
+                            getAlignWidget: () => getVal(node, "align_b", "off (as before)"),
+                            loadServerImage: loadServerMedia,
+                            onRedraw: () => render(),
+                        });
+                        return S.tools;
+                    }).catch((err) => {
+                        S.toolsLoading = null;
+                        __c2cReport("video_comparer_tools", err);
+                        return null;
+                    });
+                }
+                return S.toolsLoading;
+            };
 
             S.wipePos = +getVal(node, "wipe_position", 0.5);
             S.onionAlpha = +getVal(node, "onion_alpha", 0.5);
@@ -831,6 +877,12 @@ reading…`;
                 if (ab?.d) S.srcD = swapSource(S.srcD, await loadServerMedia(ab.d));
                 S.pixA = ab?.pixel_a || null;      // L9.409: float readout tokens + true source sizes
                 S.pixB = ab?.pixel_b || null;
+                if (ab?.pair) {
+                    const tools = await S.ensureTools?.();
+                    tools?.onRun?.(ab);
+                } else if (S.tools) {
+                    S.tools.onRun(null);
+                }
                 S.metrics = msg?.c2c_metrics?.[0] || null;
                 S.cmp?.setMetrics(S.metrics);
                 if (panel) {
@@ -850,6 +902,7 @@ reading…`;
             try { this._VC_pro?.disconnect?.(); } catch {}
             if (this._VC?.rafToken) cancelAnimationFrame(this._VC.rafToken);
             try { this._VC?.releaseAll?.(); } catch {}
+            try { this._VC?.tools?.destroy?.(); } catch {}
             try { this._VC?.cmp?.destroy(); } catch {}
             try { this._VC_zoomOff?.(); } catch {}
         };

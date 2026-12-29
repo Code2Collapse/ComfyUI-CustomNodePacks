@@ -63,7 +63,8 @@ export const CARDS = {
     VideoComparerC2C: (d) => autoRows(d, {
         units: { preview_fps: "fps", frame_index: "f", b_offset: "f" },
         labels: { file_a: "File A", file_b: "File B", file_c: "File C", file_d: "File D", preview_fps: "Preview fps",
-            b_offset: "B offset", label_a: "Label A", label_b: "Label B", label_c: "Label C", label_d: "Label D" },
+            b_offset: "B offset", label_a: "Label A", label_b: "Label B", label_c: "Label C", label_d: "Label D",
+            align_b: "Align B", save_name: "Save name" },
         ...(hasSectionLayout(d) ? {} : {
             more: ["label_a", "label_b", "label_c", "label_d", "file_c", "file_d", "b_offset", "preview_fps", "metrics"],
             moreLabel: "More",
