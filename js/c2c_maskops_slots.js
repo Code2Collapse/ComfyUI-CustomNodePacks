@@ -189,12 +189,19 @@ function openSlotPicker(node, spec, side, anchorEl) {
 function mountButtons(node, spec) {
     const advRow = node.__c2cViewer?.advRow;
     if (!advRow || advRow.querySelector(".c2cv-slots-in")) return;
+    advRow.style.gap = "3px";
+    if (advRow.firstElementChild && !advRow.firstElementChild.textContent?.trim()) {
+        advRow.firstElementChild.style.display = "none";
+    }
     const mk = (cls, txt, tip, fn) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = `c2c-ui-btn ${cls}`;
         b.textContent = txt;
         b.title = tip;
+        b.style.padding = "1px 5px";
+        b.style.fontSize = "10px";
+        b.style.whiteSpace = "nowrap";
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("click", (e) => { e.stopPropagation(); fn(b); });
         return b;
@@ -203,9 +210,14 @@ function mountButtons(node, spec) {
     const outBtn = mk("c2cv-slots-out", "+ Out", "Show / hide optional output sockets", (b) => openSlotPicker(node, spec, "out", b));
     const maxBtn = mk("c2cv-maxq", "Max quality", "Set precision=fp32, band_scale=4, and largest matte_tile (measured 12–16% lower hair error)", () => applyMaxQuality(node));
     const advBtn = advRow.lastElementChild;
-    if (advBtn) advRow.insertBefore(inBtn, advBtn);
-    if (advBtn) advRow.insertBefore(outBtn, advBtn);
-    if (advBtn) advRow.insertBefore(maxBtn, advBtn);
+    if (advBtn) {
+        advBtn.style.padding = "1px 5px";
+        advBtn.style.fontSize = "10px";
+        advBtn.style.whiteSpace = "nowrap";
+        advRow.insertBefore(inBtn, advBtn);
+        advRow.insertBefore(outBtn, advBtn);
+        advRow.insertBefore(maxBtn, advBtn);
+    }
     node.__c2cMaskOpsSlotBtns = { inBtn, outBtn };
 }
 
@@ -240,7 +252,7 @@ app.registerExtension({
                     btns.inBtn.textContent = st.hiddenIn.size ? `+ In (${st.hiddenIn.size})` : "In (all)";
                     btns.outBtn.textContent = st.hiddenOut.size ? `+ Out (${st.hiddenOut.size})` : "Out (all)";
                 }
-                if (vueNodesActive()) vueFitNodeHeight(node);
+                if (vueNodesActive()) vueFitNodeHeight(node, node.__c2cFromWorkflow ? { healBloatedOnly: true } : undefined);
             };
             node.__c2cMaskOpsSlotsRefresh = refresh;
             node.__c2cMaskOpsUnpinAll = () => {
@@ -265,6 +277,7 @@ app.registerExtension({
         const origCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = origCreated?.apply(this, arguments);
+            this.__c2cFromWorkflow = true;
             const refresh = setupNode(this);
             queueMicrotask(refresh);
             return r;
@@ -277,6 +290,7 @@ app.registerExtension({
                 this.properties[PIN_PROP] = { in: [], out: [] };
                 delete this.properties.c2c_outputs_folded;
             }
+            this.__c2cFromWorkflow = true;
             const refresh = setupNode(this);
             queueMicrotask(refresh);
             return r;

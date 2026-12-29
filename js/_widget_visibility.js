@@ -193,23 +193,24 @@ function _vueChromeHeight(el) {
 // temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, subtracting the
 // REAL rendered Vue header + border/padding (not hardcoded NODE_TITLE_HEIGHT=30, which caused +12-16px growth on
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
-function _vueLowZoomFallbackFit(node) {
+function _vueLowZoomFallbackFit(node, healOnly = false) {
     try {
         if (!node || !(node.size?.length >= 2)) return;
         const cs = node.computeSize?.();
         const targetH = Array.isArray(cs) ? cs[1] : 0;
-        if (targetH > 0 && node.size[1] > targetH + 200) {
+        const margin = healOnly ? 1500 : 200;
+        if (targetH > 0 && node.size[1] > targetH + margin) {
             node.setSize([node.size[0], targetH]);
             node.setDirtyCanvas?.(true, true);
         }
     } catch (_) { /* node may be mid-removal */ }
 }
 
-function _scheduleLowZoomFallbackFit(node) {
+function _scheduleLowZoomFallbackFit(node, healOnly = false) {
     if (!node || node.__mecLowZoomFitTimer) return;
     node.__mecLowZoomFitTimer = setTimeout(() => {
         node.__mecLowZoomFitTimer = null;
-        _vueLowZoomFallbackFit(node);
+        _vueLowZoomFallbackFit(node, healOnly);
     }, 600);
 }
 
@@ -223,7 +224,7 @@ export function vueFitNodeHeight(node, opts = {}) {
     }
     if (window.app?.configuringGraph) return;
     if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
-        _scheduleLowZoomFallbackFit(node);
+        _scheduleLowZoomFallbackFit(node, healOnly);
         return;
     }
     node.__mecVueFitPending = true;
@@ -240,7 +241,7 @@ export function vueFitNodeHeight(node, opts = {}) {
     const step = () => {
         if (window.app?.configuringGraph) { done(); return; }
         if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
-            _scheduleLowZoomFallbackFit(node);
+            _scheduleLowZoomFallbackFit(node, healOnly);
             done();
             return;
         }
@@ -266,7 +267,7 @@ export function vueFitNodeHeight(node, opts = {}) {
         try {
             if (!node.graph) return;
             if (healOnly) {
-                if (targetH > 0 && before > targetH + 200) {
+                if (targetH > 0 && before > targetH + 1500) {
                     node.setSize([width, targetH]);
                     node.setDirtyCanvas?.(true, true);
                 }
@@ -279,7 +280,7 @@ export function vueFitNodeHeight(node, opts = {}) {
             }
             const cs = node.computeSize?.();
             const csH = Array.isArray(cs) ? cs[1] : 0;
-            if (csH > 0 && node.size[1] > csH + 200) _scheduleLowZoomFallbackFit(node);
+            if (csH > 0 && node.size[1] > csH + 200) _scheduleLowZoomFallbackFit(node, false);
         } catch (_) { /* node may be mid-removal */ }
     };
     requestAnimationFrame(step);
