@@ -53,6 +53,7 @@ except Exception:
 
 from ._value_range import value_range
 from .face_crop_pro import (
+    _parse_stitch_data,
     _box_from_mask_frame,
     _detect_face_box_np,
     _gaussian_blur_2d,
@@ -1190,6 +1191,9 @@ class VFXElementCompositeProC2C:
         lighting_preserve: float = 0.35,
         feather_mode: str = "inward_zero_bleed (Rust VFX)",
     ):
+        meta = _parse_stitch_data(
+            stitch_data, "VFX Element/Face Seamless Composite Pro (C2C)", "VFX Element/Face Replace Prep Pro (C2C)"
+        )
         if str(feather_mode) == LEGACY_FEATHER_MODE:
             # L9.607 X11: the pre-feather_mode composite, bit-identical (ring, registration, protect order, edge fade)
             return _composite_outward_classic_legacy(
@@ -1197,7 +1201,6 @@ class VFXElementCompositeProC2C:
                 feather_px, color_match, color_match_strength, register_shift, max_shift_px, grain_match,
                 micro_detail_boost, protect_mask, register_mode, lighting_preserve,
             )
-        meta = json.loads(stitch_data)
         rects = meta["rects"]
         b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
         out = original_plate[..., :3].detach().clone().float()

@@ -45,6 +45,22 @@ try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
 except ImportError:  # loaded by file path (no parent package): behave exactly as before
     _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
 
+def _parse_stitch_data(stitch_data: Any, node_name: str, source_node: str) -> Dict[str, Any]:
+    """The crop node's stitch_data as a dict, or one clear sentence saying which wire is wrong."""
+    try:
+        meta = json.loads(stitch_data)
+    except (TypeError, ValueError):
+        meta = None
+    rects = meta.get("rects") if isinstance(meta, dict) else None
+    ok = isinstance(rects, list) and rects and all(isinstance(r, (list, tuple)) and len(r) == 4 for r in rects)
+    if not ok:
+        raise ValueError(
+            f"{node_name}: stitch_data does not hold crop positions. "
+            f"Connect the stitch_data output of {source_node} to it."
+        )
+    return meta
+
+
 def _snap(val: float, grid_snap: str) -> int:
     v = max(2, int(round(float(val))))
     if grid_snap == "multiple_of_32":
@@ -420,7 +436,7 @@ class FaceStitchProC2C:
         blend_mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
     ):
-        meta = json.loads(stitch_data)
+        meta = _parse_stitch_data(stitch_data, "Face Stitch Back Pro (C2C)", "Face Crop Pro (Any Aspect/Res) (C2C)")
         rects = meta["rects"]
         b, h, w = int(original_image.shape[0]), int(original_image.shape[1]), int(original_image.shape[2])
         out = original_image[..., :3].detach().clone().float()
