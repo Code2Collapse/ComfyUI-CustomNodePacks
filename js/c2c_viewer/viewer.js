@@ -31,11 +31,11 @@ import { timeline } from "../c2c_ui/timeline.js";
 import { missingModelHint } from "../c2c_ui/status_core.js";
 import { tintCanvas } from "../c2c_ui/overlay.js";
 import {
-    DEFAULT_PREVIEW_FRAMES, QC_NAMES, addPart, alphaAreaShare, applyPreGradeRGBA, clickSubject, colorKeyMask,
-    colourAgreementInfo, cutPart, decodeMaskRle, emptySelection, encodeMaskRle, fitRect, frameLabel, fromPicks,
-    hitTest, interiorPoint, maskFromRGBA, maskIoU, maskTightBox, matteDiff, measurePlateLuma, nameLabColor,
-    nearestFrame, previewRange, previousSample, qcLevel, qcMarkers, qcSummary, qcTooltip, qcValueText,
-    removeNearest, selectionMask, stepper,
+    DEFAULT_PREVIEW_FRAMES, INSPECT_SOLOS, QC_NAMES, addPart, alphaAreaShare, applyInspectRGBA, applyPreGradeRGBA,
+    clampGainEv, clickSubject, colorKeyMask, colourAgreementInfo, cutPart, decodeMaskRle, emptySelection, encodeMaskRle,
+    fitRect, frameLabel, fromPicks, hitTest, interiorPoint, maskFromRGBA, maskIoU, maskTightBox, matteDiff,
+    measurePlateLuma, nameLabColor, nearestFrame, nextSolo, previewRange, previousSample, qcLevel, qcMarkers,
+    qcSummary, qcTooltip, qcValueText, removeNearest, selectionMask, stepper, zoomOneToOne,
 } from "./core.js";
 import { SnapshotHistory } from "../c2c_ui/history_core.js";
 import { BRUSH_SIZE, brushKey, brushReach, moveAdjust, startAdjust, steppedBrushSize, steppedSoft } from "../c2c_ui/brush_core.js";
@@ -95,6 +95,17 @@ const CSS = `
 .c2cv-tag { position:absolute; left:6px; top:6px; font-size:10px; padding:2px 7px; border-radius:8px;
   background:color-mix(in srgb, var(--cu-ground) 78%, transparent); color:var(--cu-ink-soft); pointer-events:none;
   white-space:nowrap; max-width:calc(100% - 12px); overflow:hidden; text-overflow:ellipsis; }
+/* L9.415: compact view-only inspect HUD (gain EV / channel solo / 1:1 & step zoom / 4x pixel loupe) */
+.c2cv-inspect { position:absolute; right:6px; top:6px; z-index:4; display:flex; align-items:center; gap:2px;
+  padding:2px 4px; border-radius:8px; background:color-mix(in srgb, var(--cu-ground) 82%, transparent);
+  border:1px solid var(--cu-edge-strong); font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace; }
+.c2cv-insp-btn { height:18px; min-width:18px; padding:0 5px; margin:0; border-radius:4px; cursor:pointer;
+  border:1px solid transparent; background:transparent; color:var(--cu-ink-soft); font:inherit;
+  display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
+.c2cv-insp-btn:hover { background:color-mix(in srgb, var(--cu-edge-strong) 55%, transparent); color:var(--cu-ink); }
+.c2cv-insp-btn.is-active { border-color:var(--cu-accent); color:#fff;
+  background:color-mix(in srgb, var(--cu-accent) 28%, transparent); }
+.c2cv-insp-sep { width:1px; height:12px; background:var(--cu-edge-strong); margin:0 1px; flex:none; }
 /* L9.390: the shared c2c_ui timeline, sized to the old scrub + gap + ruler rows so FIXED stays exact */
 .c2cv .c2c-ui-tl { gap:${GAP}px; flex:none; }
 .c2cv .c2c-ui-tl__row { height:${ROWS[1]}px; }
@@ -308,6 +319,8 @@ export function createViewer(node, opts) {
         wrapper: "", selVer: 0, peek: false,
         // L9.428 wave 1: tool, view (pan / zoom), brush, live look, undo
         tool: "pick", vw: fitView(), brush: { size: 40, soft: 50 }, look: { grow: 0, feather: 0, invert: false },
+        // L9.415: view-only inspect controls (display EV gain, channel solo, 4x pixel loupe)
+        inspect: { gainEv: 0, solo: "rgb", loupe: false, cursor: null },
         colorTol: 10, colorContiguous: true, lumaInfo: null, seedIoU: null, frameArea: null,
         keyframeMode: null,
         colorRegions: new Map(),
@@ -338,7 +351,90 @@ export function createViewer(node, opts) {
     const msg = el("div", "c2cv-msg");
     const tag = el("div", "c2cv-tag");
     tag.hidden = true;
-    view.append(canvas, msg, tag);
+    // L9.415: compact floating inspect bar (channel solo, display EV gain, zoom +/-/1:1, 4x pixel loupe)
+    const SOLO_LABEL = { rgb: "RGB", r: "R", g: "G", b: "B", a: "A", luma: "Y" };
+    const inspectBar = el("div", "c2cv-inspect");
+    inspectBar.setAttribute("role", "toolbar");
+    inspectBar.setAttribute("aria-label", "Viewer inspect controls (view only)");
+    keepEvents(inspectBar);
+    const mkInspBtn = (txt, title, onClick) => {
+        const b = el("button", "c2cv-insp-btn", txt);
+        b.type = "button";
+        b.title = title;
+        b.addEventListener("click", (e) => { e.stopPropagation(); onClick(e); });
+        return b;
+    };
+    const setInspect = (patch = {}) => {
+        if ("gainEv" in patch) st.inspect.gainEv = clampGainEv(patch.gainEv);
+        if ("solo" in patch && INSPECT_SOLOS.includes(patch.solo)) st.inspect.solo = patch.solo;
+        if ("loupe" in patch) st.inspect.loupe = Boolean(patch.loupe);
+        syncInspectBar();
+        updateTag();
+        draw();
+    };
+    const toggleOneToOne = () => {
+        if (!st.plate) return;
+        const { cw, ch } = boxSize();
+        const target = zoomOneToOne(cw, ch, st.plate.width, st.plate.height, st.vw);
+        const already = Math.abs((st.vw?.zoom || 1) - target.zoom) / Math.max(1e-4, target.zoom) < 0.04;
+        st.vw = already ? fitView() : target;
+        syncInspectBar();
+        updateTag();
+        draw();
+    };
+    const stepZoomCenter = (factor) => {
+        if (!st.plate) return;
+        const { cw, ch } = boxSize();
+        st.vw = zoomAt(st.vw, factor, cw, ch, st.plate.width, st.plate.height, cw * 0.5, ch * 0.5);
+        syncInspectBar();
+        updateTag();
+        draw();
+    };
+    const soloBtn = mkInspBtn("RGB", "Channel solo (click to cycle RGB/R/G/B/A/Luma, right-click = RGB; Shift+R/G/B/A/Y)", () => {
+        setInspect({ solo: nextSolo(st.inspect.solo) });
+    });
+    soloBtn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); setInspect({ solo: "rgb" }); });
+    const gainDownBtn = mkInspBtn("−", "Decrease viewer exposure by 0.5 EV (view only; Shift+Down)", () => {
+        setInspect({ gainEv: st.inspect.gainEv - 0.5 });
+    });
+    const gainValBtn = mkInspBtn("0 EV", "Viewer exposure gain in stops (click to reset to 0 EV; view only)", () => {
+        setInspect({ gainEv: 0 });
+    });
+    const gainUpBtn = mkInspBtn("+", "Increase viewer exposure by 0.5 EV (view only; Shift+Up)", () => {
+        setInspect({ gainEv: st.inspect.gainEv + 0.5 });
+    });
+    const zoomOutBtn = mkInspBtn("−", "Zoom out (-)", () => stepZoomCenter(1 / 1.5));
+    const zoom11Btn = mkInspBtn("1:1", "Toggle 1:1 native pixel zoom / Fit (1)", () => toggleOneToOne());
+    const zoomInBtn = mkInspBtn("+", "Zoom in (+)", () => stepZoomCenter(1.5));
+    const loupeBtn = mkInspBtn("Loupe", "Toggle 4x nearest-neighbour pixel loupe at cursor (L)", () => {
+        setInspect({ loupe: !st.inspect.loupe });
+    });
+    inspectBar.append(
+        soloBtn, el("span", "c2cv-insp-sep"),
+        gainDownBtn, gainValBtn, gainUpBtn, el("span", "c2cv-insp-sep"),
+        zoomOutBtn, zoom11Btn, zoomInBtn, el("span", "c2cv-insp-sep"),
+        loupeBtn,
+    );
+    function syncInspectBar() {
+        const { gainEv, solo, loupe } = st.inspect;
+        soloBtn.textContent = SOLO_LABEL[solo] || "RGB";
+        soloBtn.classList.toggle("is-active", solo !== "rgb");
+        soloBtn.setAttribute("aria-pressed", String(solo !== "rgb"));
+        const evTxt = gainEv === 0 ? "0 EV" : `${gainEv > 0 ? "+" : ""}${gainEv.toFixed(1).replace(/\.0$/, "")} EV`;
+        gainValBtn.textContent = evTxt;
+        gainValBtn.classList.toggle("is-active", gainEv !== 0);
+        let is11 = false;
+        if (st.plate) {
+            const { cw, ch } = boxSize();
+            const target = zoomOneToOne(cw, ch, st.plate.width, st.plate.height, st.vw);
+            is11 = Math.abs((st.vw?.zoom || 1) - target.zoom) / Math.max(1e-4, target.zoom) < 0.04;
+        }
+        zoom11Btn.classList.toggle("is-active", is11);
+        zoom11Btn.setAttribute("aria-pressed", String(is11));
+        loupeBtn.classList.toggle("is-active", loupe);
+        loupeBtn.setAttribute("aria-pressed", String(loupe));
+    }
+    view.append(canvas, msg, tag, inspectBar);
 
     // L9.390: the shared timeline (step buttons, slider, frame / timecode box, clickable ruler, Home / End keys)
     const tl = timeline({ label: "Plate frames", onSeek: (f) => setFrame(f), paintExtra: paintRulerExtra });
@@ -699,7 +795,7 @@ export function createViewer(node, opts) {
     redoBtn.classList.add("c2cv-icon");
     redoBtn.title = "Redo (Ctrl+Shift+Z or Ctrl+Y)";
     redoBtn.setAttribute("aria-label", "Redo");
-    const fitBtn = button("Fit", { onClick: () => { st.vw = fitView(); draw(); } });
+    const fitBtn = button("Fit", { onClick: () => { st.vw = fitView(); syncInspectBar(); updateTag(); draw(); } });
     fitBtn.title = "Fit the frame (F). Wheel zooms at the cursor; Space-drag or the middle button pans.";
     const pickTools = el("div", "c2cv-row");
     pickTools.style.flex = "1 1 auto";
@@ -2140,11 +2236,12 @@ export function createViewer(node, opts) {
     });
     canvas.addEventListener("pointermove", (e) => {
         hover = boxXY(e);
+        st.inspect.cursor = { bx: hover[0], by: hover[1] };
         if (wiping) { const pt = platePoint(e); if (pt) { st.wipe = pt.x; draw(); } return; }
         if (!drag) {
             hoverTag(e);
             updateNukeHud(e);
-            if (st.tool === "brush" || st.tool === "erase" || st.tool === "pen") draw();
+            if (st.tool === "brush" || st.tool === "erase" || st.tool === "pen" || st.inspect.loupe) draw();
             return;
         }
         const pt = platePoint(e);
@@ -2271,7 +2368,7 @@ export function createViewer(node, opts) {
         if (hoverFocus && !drag && document.activeElement === canvas) canvas.blur();
         hoverFocus = false;
     });
-    canvas.addEventListener("pointerleave", () => { hover = null; if (!wiping && !drag) { updateTag(); draw(); } });
+    canvas.addEventListener("pointerleave", () => { hover = null; st.inspect.cursor = null; if (!wiping && !drag) { updateTag(); draw(); } });
     canvas.addEventListener("dblclick", (e) => { if (st.tab === "result") { st.wipe = 1; draw(); e.stopPropagation(); } });
     canvas.addEventListener("wheel", (e) => {
         if (!st.plate) return;
@@ -2280,6 +2377,8 @@ export function createViewer(node, opts) {
         const [bx, by] = boxXY(e);
         const { cw, ch } = boxSize();
         st.vw = zoomAt(st.vw, Math.exp(-e.deltaY * 0.0015), cw, ch, st.plate.width, st.plate.height, bx, by);
+        syncInspectBar();
+        updateTag();
         draw();
     }, { passive: false });
     // keys only while the frame has focus (never global: memory keybinding-choice-traps)
@@ -2287,7 +2386,26 @@ export function createViewer(node, opts) {
         if (e.key === " " || e.code === "Space") { space = true; e.preventDefault(); e.stopPropagation(); return; }
         const ed = editKey(e);
         if (ed === "undo" || ed === "redo") { e.preventDefault(); e.stopPropagation(); undoRedo(ed); return; }
-        if (ed === "fit") { e.preventDefault(); e.stopPropagation(); st.vw = fitView(); draw(); return; }
+        if (ed === "fit") { e.preventDefault(); e.stopPropagation(); st.vw = fitView(); syncInspectBar(); updateTag(); draw(); return; }
+        // L9.415: canvas-focused inspect shortcuts (loupe, 1:1/step zoom, Shift+channel solo, Shift+Up/Down EV)
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            if (e.key === "l" || e.key === "L") { e.preventDefault(); e.stopPropagation(); setInspect({ loupe: !st.inspect.loupe }); return; }
+            if (e.key === "1" && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); toggleOneToOne(); return; }
+            if (e.key === "=" || e.key === "+") { e.preventDefault(); e.stopPropagation(); stepZoomCenter(1.5); return; }
+            if (e.key === "-" || e.key === "_") { e.preventDefault(); e.stopPropagation(); stepZoomCenter(1 / 1.5); return; }
+            if (e.shiftKey) {
+                const soloMap = { R: "r", G: "g", B: "b", A: "a", Y: "luma" };
+                const kUp = String(e.key || "").toUpperCase();
+                if (soloMap[kUp]) {
+                    e.preventDefault(); e.stopPropagation();
+                    setInspect({ solo: st.inspect.solo === soloMap[kUp] ? "rgb" : soloMap[kUp] });
+                    return;
+                }
+                if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); setInspect({ gainEv: st.inspect.gainEv + 0.5 }); return; }
+                if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); setInspect({ gainEv: st.inspect.gainEv - 0.5 }); return; }
+                if (e.key === ")" || e.key === "0") { e.preventDefault(); e.stopPropagation(); setInspect({ gainEv: 0 }); return; }
+            }
+        }
         if (ed === "delete") {
             e.preventDefault();
             e.stopPropagation();
@@ -2350,7 +2468,90 @@ export function createViewer(node, opts) {
     const resultImgs = imageCache(IMAGE_CACHE * 2, () => draw());
     const tintCache = new Map();
     let checker = null;
+    let loupeCanvas = null;
     let rafId = 0;
+
+    function applyCanvasInspect(g, r, s, override = null) {
+        const cfg = override || st.inspect;
+        const ev = Number(cfg?.gainEv) || 0;
+        const solo = cfg?.solo || "rgb";
+        if (Math.abs(ev) < 1e-4 && solo === "rgb") return;
+        const rx = Math.max(0, Math.floor(r.x * s));
+        const ry = Math.max(0, Math.floor(r.y * s));
+        const x1 = Math.min(canvas.width, Math.ceil((r.x + r.w) * s));
+        const y1 = Math.min(canvas.height, Math.ceil((r.y + r.h) * s));
+        const rw = x1 - rx, rh = y1 - ry;
+        if (rw <= 0 || rh <= 0) return;
+        try {
+            const id = g.getImageData(rx, ry, rw, rh);
+            applyInspectRGBA(id.data, { gainEv: ev, solo });
+            g.putImageData(id, rx, ry);
+        } catch (_e) { /* best effort on mock/tainted canvas */ }
+    }
+
+    function paintLoupe(g, cw, ch, r, s, T) {
+        const cur = st.inspect.cursor;
+        if (!cur) return;
+        const LSIZE = 128;
+        const SAMPLE = 32;
+        const sw = Math.max(2, Math.round(SAMPLE * s));
+        const sx = Math.max(0, Math.min(Math.max(0, canvas.width - sw), Math.round(cur.bx * s - sw * 0.5)));
+        const sy = Math.max(0, Math.min(Math.max(0, canvas.height - sw), Math.round(cur.by * s - sw * 0.5)));
+        if (!loupeCanvas) loupeCanvas = document.createElement("canvas");
+        if (loupeCanvas.width !== sw || loupeCanvas.height !== sw) {
+            loupeCanvas.width = sw;
+            loupeCanvas.height = sw;
+        }
+        const lg = loupeCanvas.getContext("2d", { willReadFrequently: true });
+        if (!lg) return;
+        lg.clearRect(0, 0, sw, sw);
+        lg.drawImage(canvas, sx, sy, sw, sw, 0, 0, sw, sw);
+
+        let rgbTxt = "";
+        try {
+            const px = Math.min(sw - 1, Math.max(0, Math.round(cur.bx * s) - sx));
+            const py = Math.min(sw - 1, Math.max(0, Math.round(cur.by * s) - sy));
+            const d = lg.getImageData(px, py, 1, 1).data;
+            rgbTxt = `RGB ${d[0]},${d[1]},${d[2]}`;
+        } catch (_e) { /* ignore */ }
+
+        const margin = 16;
+        let lx = cur.bx + margin;
+        let ly = cur.by + margin;
+        if (lx + LSIZE + 6 > cw) lx = cur.bx - LSIZE - margin;
+        if (ly + LSIZE + 22 > ch) ly = cur.by - LSIZE - 22 - margin;
+        lx = Math.max(6, Math.min(cw - LSIZE - 6, Math.round(lx)));
+        ly = Math.max(6, Math.min(ch - LSIZE - 22, Math.round(ly)));
+
+        g.save();
+        g.fillStyle = "rgba(6,5,10,0.92)";
+        g.fillRect(lx - 1, ly - 1, LSIZE + 2, LSIZE + 20);
+        g.imageSmoothingEnabled = false;
+        g.drawImage(loupeCanvas, 0, 0, sw, sw, lx, ly, LSIZE, LSIZE);
+        const cx = lx + LSIZE * 0.5, cy = ly + LSIZE * 0.5;
+        g.strokeStyle = "rgba(255,255,255,0.75)";
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(cx - 8, cy); g.lineTo(cx - 2, cy);
+        g.moveTo(cx + 2, cy); g.lineTo(cx + 8, cy);
+        g.moveTo(cx, cy - 8); g.lineTo(cx, cy - 2);
+        g.moveTo(cx, cy + 2); g.lineTo(cx, cy + 8);
+        g.stroke();
+        g.strokeStyle = T.accent;
+        g.strokeRect(lx - 0.5, ly - 0.5, LSIZE + 1, LSIZE + 1);
+        let coordTxt = "";
+        if (st.plate && r.w > 0 && r.h > 0) {
+            const ix = Math.floor(((cur.bx - r.x) / r.w) * st.plate.width);
+            const iy = Math.floor(((cur.by - r.y) / r.h) * st.plate.height);
+            if (ix >= 0 && ix < st.plate.width && iy >= 0 && iy < st.plate.height) coordTxt = `${ix},${iy}`;
+        }
+        g.fillStyle = T.ink;
+        g.font = "600 9.5px ui-monospace,SFMono-Regular,Menlo,monospace";
+        g.textBaseline = "middle";
+        const info = [coordTxt, rgbTxt].filter(Boolean).join(" · ") || "4× loupe";
+        g.fillText(info, lx + 4, ly + LSIZE + 10, LSIZE - 8);
+        g.restore();
+    }
 
     function draw() {
         if (rafId) return;
@@ -2385,9 +2586,10 @@ export function createViewer(node, opts) {
         if (!p) return;
         g.setTransform(s, 0, 0, s, 0, 0);
         const r = viewRect(cw, ch, p.width, p.height, st.vw);    // L9.428: pan / zoom
-        if (st.tab === "result" && st.result && !(qcMode && st.peek)) paintResult(g, r, T);
-        else if (st.tab === "result" && !st.result && !qcMode) paintPlateOnly(g, r);   // no render yet: plate only, the badge explains it
-        else paintPick(g, r, T);
+        if (st.tab === "result" && st.result && !(qcMode && st.peek)) paintResult(g, r, T, s);
+        else if (st.tab === "result" && !st.result && !qcMode) paintPlateOnly(g, r, s);   // no render yet: plate only, the badge explains it
+        else paintPick(g, r, T, s);
+        if (st.inspect.loupe && st.inspect.cursor) paintLoupe(g, cw, ch, r, s, T);
     }
 
     function plateImageAt(index) {
@@ -2409,13 +2611,14 @@ export function createViewer(node, opts) {
     }
 
     /** Result tab before any render: the plate dimmed, never the pick overlay (the message badge sits in a corner). */
-    function paintPlateOnly(g, r) {
+    function paintPlateOnly(g, r, s = 1) {
         const img = plateImageAt(st.frame);
         if (!img) return;
         g.save();
         g.globalAlpha = 0.55;
         g.drawImage(img, r.x, r.y, r.w, r.h);
         g.restore();
+        applyCanvasInspect(g, r, s);
     }
 
     const preGradeCache = new Map();
@@ -2449,7 +2652,7 @@ export function createViewer(node, opts) {
         return c;
     }
 
-    function paintPick(g, r, T) {
+    function paintPick(g, r, T, s = 1) {
         // Nuke / FrameMaskEditor pixel-crisp zoom: disable bilinear blur at >= 2x zoom so individual pixels stay razor-sharp!
         g.imageSmoothingEnabled = (st.vw?.zoom || 1) < 2.0;
         const img = plateImageAt(st.frame);
@@ -2466,6 +2669,7 @@ export function createViewer(node, opts) {
                 g.clip();
                 g.drawImage(pgCanvas, r.x, r.y, r.w, r.h);
                 g.restore();
+                applyCanvasInspect(g, r, s);
                 // Crisp Lone-Wolf divider + labels
                 g.save();
                 g.strokeStyle = T.accent;
@@ -2489,6 +2693,7 @@ export function createViewer(node, opts) {
                 g.restore();
             } else {
                 g.drawImage(img, r.x, r.y, r.w, r.h);
+                applyCanvasInspect(g, r, s);
             }
         }
         const onDet = st.detFrame === st.frame && st.objects.length;
@@ -2769,18 +2974,18 @@ export function createViewer(node, opts) {
         return f;
     }
 
-    function paintResult(g, r, T) {
+    function paintResult(g, r, T, s = 1) {
         const res = st.result;
         const inRange = st.frame >= res.start && st.frame < res.start + res.count;
         const plateImg = plateImageAt(st.frame);
         if (!inRange) {
-            if (plateImg) { g.globalAlpha = 0.35; g.drawImage(plateImg, r.x, r.y, r.w, r.h); g.globalAlpha = 1; }
+            if (plateImg) { g.globalAlpha = 0.35; g.drawImage(plateImg, r.x, r.y, r.w, r.h); g.globalAlpha = 1; applyCanvasInspect(g, r, s); }
             return;
         }
         const f = resultFrame(st.frame);
         const pImg = f ? resultImgs.get(viewUrl(api, f.plate)) : null;
         let aImg = f ? resultImgs.get(viewUrl(api, f.alpha)) : null;
-        if (!pImg || !aImg) { if (plateImg) g.drawImage(plateImg, r.x, r.y, r.w, r.h); return; }
+        if (!pImg || !aImg) { if (plateImg) { g.drawImage(plateImg, r.x, r.y, r.w, r.h); applyCanvasInspect(g, r, s); } return; }
         // Measure & display real frame-area share of the matte on the current frame (cached per frame index)
         if (f) {
             let area = areaCache.get(f.index);
@@ -2797,14 +3002,15 @@ export function createViewer(node, opts) {
                 showAreaShare(area);
             }
         }
-        if (st.view === "diff") { paintDiff(g, r, f, aImg, pImg); return; }   // L9.398 M3
+        if (st.view === "diff") { paintDiff(g, r, f, aImg, pImg); applyCanvasInspect(g, r, s); return; }   // L9.398 M3
         aImg = lookOf(f, aImg);                       // L9.428: the live grow / feather / invert look (view only)
+        const alphaSolo = st.inspect.solo === "a";
         // the cut-out: plate x alpha, at proxy size
         const cut = document.createElement("canvas");
         cut.width = pImg.naturalWidth;
         cut.height = pImg.naturalHeight;
         const cg = cut.getContext("2d");
-        if (st.view === "alpha") {
+        if (st.view === "alpha" || alphaSolo) {
             cg.fillStyle = "#000";
             cg.fillRect(0, 0, cut.width, cut.height);
             cg.drawImage(whiteOf(aImg), 0, 0, cut.width, cut.height);
@@ -2828,7 +3034,7 @@ export function createViewer(node, opts) {
             cg.globalCompositeOperation = "source-over";
         }
         // ground under the cut-out
-        if (st.view === "checker" || st.view === "comp") {
+        if (!alphaSolo && (st.view === "checker" || st.view === "comp")) {
             if (st.view === "checker") {
                 g.fillStyle = checkerPattern(g);
             } else {
@@ -2846,12 +3052,15 @@ export function createViewer(node, opts) {
             g.clip();
             g.drawImage(pImg, r.x, r.y, r.w, r.h);
             g.restore();
+            applyCanvasInspect(g, r, s, alphaSolo ? { gainEv: st.inspect.gainEv, solo: "rgb" } : null);
             g.strokeStyle = T.ink;
             g.lineWidth = 1;
             g.beginPath();
             g.moveTo(wx, r.y);
             g.lineTo(wx, r.y + r.h);
             g.stroke();
+        } else {
+            applyCanvasInspect(g, r, s, alphaSolo ? { gainEv: st.inspect.gainEv, solo: "rgb" } : null);
         }
     }
 
@@ -3009,6 +3218,12 @@ export function createViewer(node, opts) {
             else if (st.keyframeMode === st.frame) t += ` · KF ${st.frame} mode (seed F${st.sel.frame})`;
             else t += ` · pick frame ${st.sel.frame}`;
         }
+        const inspParts = [];
+        if (st.inspect.solo !== "rgb") inspParts.push(SOLO_LABEL[st.inspect.solo] || st.inspect.solo.toUpperCase());
+        if (st.inspect.gainEv !== 0) inspParts.push(`${st.inspect.gainEv > 0 ? "+" : ""}${st.inspect.gainEv.toFixed(1).replace(/\.0$/, "")} EV`);
+        if (st.inspect.loupe) inspParts.push("Loupe");
+        if (st.vw && Math.abs(st.vw.zoom - 1) > 0.02) inspParts.push(`${Math.round(st.vw.zoom * 100)}%`);
+        if (inspParts.length) t += ` · ${inspParts.join(" · ")}`;
         tag.hidden = false;
         tag.textContent = t;
     }
@@ -3266,6 +3481,7 @@ export function createViewer(node, opts) {
         areaCache.clear();
         preGradeCache.clear();
         tintCache.clear();
+        loupeCanvas = null;
     }
 
     // ── L7.73: the live matte while the node runs ───────────────────────────────────────────────────────────────
@@ -3375,6 +3591,7 @@ export function createViewer(node, opts) {
     }
 
     setStatus("");
+    syncInspectBar();
     if (qcMode) update();
     else { loadModels(); syncFromWidget(); }
     return {
@@ -3382,6 +3599,8 @@ export function createViewer(node, opts) {
         setFrame, setAnchorFrame, addKeyframeAnchor, removeKeyframeAnchor, getKeyframes, previewPointsMask,
         setPreGradePreview,
         getPreGradePreview: () => ({ ...st.preGrade }),
+        setInspect,
+        getInspect: () => ({ ...st.inspect }),
         setTool,
         addNegObject: (label = "") => commit(addObject(st.sel, "neg", label), "New exclude (−) object: mark it with Box, Point, Brush or Color K."),
         getExcludeEntries: () => listExcludeEntries(st.sel),

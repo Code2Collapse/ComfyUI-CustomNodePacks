@@ -854,3 +854,62 @@ export function previousSample(frames, f) {
     const i = frames.indexOf(f);
     return i > 0 ? frames[i - 1] : null;
 }
+
+// ── L9.415: viewer-only inspect helpers (EV gain, channel solo, 1:1 pixel zoom) ───────────────────────────────
+export const INSPECT_SOLOS = ["rgb", "r", "g", "b", "a", "luma"];
+
+/** Clamp display gain in EV stops to [-4, 4] snapped to 0.5 EV increments. */
+export function clampGainEv(ev) {
+    const n = Number(ev);
+    if (!Number.isFinite(n)) return 0;
+    const clamped = Math.max(-4, Math.min(4, n));
+    const snapped = Math.round(clamped * 2) / 2;
+    return snapped === 0 ? 0 : snapped;
+}
+
+/** Cycle through channel solo modes (rgb -> r -> g -> b -> a -> luma -> rgb). */
+export function nextSolo(cur, reverse = false) {
+    const idx = INSPECT_SOLOS.indexOf(String(cur || "rgb").toLowerCase());
+    const base = idx < 0 ? 0 : idx;
+    const step = reverse ? -1 : 1;
+    return INSPECT_SOLOS[(base + step + INSPECT_SOLOS.length) % INSPECT_SOLOS.length];
+}
+
+/** Apply view-only EV gain and channel solo in-place to an RGBA Uint8ClampedArray (never touches plate outputs). */
+export function applyInspectRGBA(rgba, { gainEv = 0, solo = "rgb" } = {}) {
+    if (!rgba || !rgba.length) return rgba;
+    const ev = Math.max(-4, Math.min(4, Number(gainEv) || 0));
+    const mode = INSPECT_SOLOS.includes(solo) ? solo : "rgb";
+    if (Math.abs(ev) < 1e-4 && mode === "rgb") return rgba;
+    const gain = Math.pow(2, ev);
+    const clamp255 = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
+    for (let i = 0; i < rgba.length; i += 4) {
+        if (mode === "rgb") {
+            rgba[i] = clamp255(rgba[i] * gain);
+            rgba[i + 1] = clamp255(rgba[i + 1] * gain);
+            rgba[i + 2] = clamp255(rgba[i + 2] * gain);
+        } else {
+            let v;
+            if (mode === "r") v = rgba[i];
+            else if (mode === "g") v = rgba[i + 1];
+            else if (mode === "b") v = rgba[i + 2];
+            else if (mode === "a") v = rgba[i + 3];
+            else v = 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2];
+            const out = clamp255(v * gain);
+            rgba[i] = out;
+            rgba[i + 1] = out;
+            rgba[i + 2] = out;
+            rgba[i + 3] = 255;
+        }
+    }
+    return rgba;
+}
+
+/** View state { zoom, cx, cy } where 1 image pixel equals 1 CSS pixel inside (cw x ch). */
+export function zoomOneToOne(cw, ch, pw, ph, curVw = null) {
+    const base = Math.min(Math.max(1, cw) / Math.max(1, pw), Math.max(1, ch) / Math.max(1, ph));
+    const zoom = Math.max(0.25, Math.min(32, 1 / Math.max(1e-6, base)));
+    const cx = Number.isFinite(Number(curVw?.cx)) ? Math.min(1, Math.max(0, Number(curVw.cx))) : 0.5;
+    const cy = Number.isFinite(Number(curVw?.cy)) ? Math.min(1, Math.max(0, Number(curVw.cy))) : 0.5;
+    return { zoom, cx, cy };
+}
