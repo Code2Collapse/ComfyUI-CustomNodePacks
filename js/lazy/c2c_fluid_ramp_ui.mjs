@@ -90,6 +90,8 @@ function ensureStyles() {
   border:1px solid rgba(225, 29, 72,.5);background:rgba(225, 29, 72,.15);color:#fda4af;white-space:nowrap}
 .c2c-fr__pill--crim{border-color:rgba(255,42,85,.6);background:rgba(255,42,85,.18);color:#ff9ab0}
 .c2c-fr__pill--ok{border-color:rgba(61,214,140,.55);background:rgba(61,214,140,.14);color:#9bf2c0}
+.c2c-fr__pill--follow{border-color:rgba(155,92,255,.7);background:rgba(155,92,255,.22);color:#e6d9ff}
+.c2c-fr__row.is-following .c2c-fr__btn{opacity:.38;pointer-events:none;cursor:not-allowed}
 .c2c-fr__stage{position:relative;flex:1;min-height:112px;width:100%;border-radius:6px;overflow:hidden;
   background:#06050c;border:1px solid #261f42}
 .c2c-fr__canvas{display:block;width:100%;height:100%;cursor:crosshair}
@@ -141,6 +143,59 @@ function setWidgetHidden(w, hide) {
         w.hidden = false;
         if (w.options) w.options.hidden = false;
     }
+}
+
+const FOLLOW_DISABLED_WIDGETS = [
+    "mode",
+    "max_px_per_frame",
+    "slow_factor",
+    "frame_grid",
+    "scene_cut_threshold",
+    "motion_metric",
+    "max_out_factor",
+    "ramp_curve_json",
+    "external_curve_text",
+];
+
+function setWidgetDisabled(w, disable) {
+    if (!w) return;
+    if (disable) {
+        if (!w.__c2cFrDisabledByFollow) {
+            w.__c2cFrPrevDisabled = w.disabled;
+            w.__c2cFrDisabledByFollow = true;
+        }
+        w.disabled = true;
+    } else if (w.__c2cFrDisabledByFollow) {
+        w.disabled = w.__c2cFrPrevDisabled;
+        delete w.__c2cFrPrevDisabled;
+        delete w.__c2cFrDisabledByFollow;
+    }
+}
+
+function detectFollowState(node, telemetry) {
+    const inputs = Array.isArray(node?.inputs) ? node.inputs : [];
+    const ftmInp = inputs.find((i) => i?.name === "follow_time_map");
+    if (ftmInp && ftmInp.link != null) {
+        return { following: true, source: "time_map" };
+    }
+    const viInp = inputs.find((i) => i?.name === "video_info");
+    if (viInp && viInp.link != null) {
+        const links = node?.graph?.links;
+        const link = links
+            ? (typeof links.get === "function" ? links.get(viInp.link) : links[viInp.link])
+            : null;
+        const origin = link ? node?.graph?.getNodeById?.(link.origin_id) : null;
+        if (origin && (origin.comfyClass === ENC_NODE || origin.type === ENC_NODE)) {
+            return { following: true, source: "video_info" };
+        }
+        if (telemetry?.following === true && telemetry?.follow_source === "video_info") {
+            return { following: true, source: "video_info" };
+        }
+    }
+    if (telemetry?.following === true && !ftmInp && !viInp) {
+        return { following: true, source: telemetry.follow_source || "time_map" };
+    }
+    return { following: false, source: null };
 }
 
 function parseKnots(raw, maxFrame = 48) {
@@ -208,6 +263,7 @@ function mountEncoderUI(node) {
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("click", (e) => {
             e.stopPropagation();
+            if (st.following) return;
             for (const [k, v] of Object.entries(p.vals)) setW(node, k, v);
             if (p.id === "manual" && !String(getW(node, "ramp_curve_json")?.value || "").trim()) {
                 const n = Math.max(8, (st.telemetry?.src_count || 49) - 1);
@@ -246,6 +302,9 @@ function mountEncoderUI(node) {
 
     const metaRow = document.createElement("div");
     metaRow.className = "c2c-fr__meta";
+    const followPill = document.createElement("span");
+    followPill.className = "c2c-fr__pill c2c-fr__pill--follow";
+    followPill.hidden = true;
     const framePill = document.createElement("span");
     framePill.className = "c2c-fr__pill";
     const gridPill = document.createElement("span");
@@ -255,7 +314,7 @@ function mountEncoderUI(node) {
     const cutPill = document.createElement("span");
     cutPill.className = "c2c-fr__pill c2c-fr__pill--crim";
     cutPill.hidden = true;
-    metaRow.append(framePill, gridPill, engPill, cutPill);
+    metaRow.append(followPill, framePill, gridPill, engPill, cutPill);
 
     root.append(presetRow, stage, curveTools, metaRow);
 
@@ -271,6 +330,8 @@ function mountEncoderUI(node) {
         dragIdx: -1,
         hoverIdx: -1,
         writing: false,
+        following: false,
+        followSource: null,
     };
     node.__c2cFluidEncUI = st;
 
@@ -373,7 +434,7 @@ function mountEncoderUI(node) {
             ctx.stroke();
 
             // Threshold dashed guide (auto_flow)
-            if (mode === "auto_flow") {
+            if (!st.following && mode === "auto_flow") {
                 const ty = padT + plotH - (thr / peak) * plotH;
                 ctx.save();
                 ctx.setLineDash([4, 3]);
@@ -403,7 +464,11 @@ function mountEncoderUI(node) {
         }
 
         // 2. Active speed curve overlay
-        if (mode === "uniform") {
+        if (st.following) {
+            hint.textContent = tel
+                ? `Following leader (${st.followSource || "lockstep"})`
+                : "Following leader · run to plot";
+        } else if (mode === "uniform") {
             const sf = Math.max(1, Number(getW(node, "slow_factor")?.value || 2.0));
             const spd = 1.0 / sf;
             const [, y] = toXY(0, spd, cssW, cssH, maxF);
@@ -487,6 +552,7 @@ function mountEncoderUI(node) {
 
     canvas.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
+        if (st.following) return;
         if (String(getW(node, "mode")?.value || "auto_flow") !== "manual_curve") return;
         const rect = canvas.getBoundingClientRect();
         if (!st.knots.length) st.knots = defaultDipKnots(maxFrameOf());
@@ -513,6 +579,7 @@ function mountEncoderUI(node) {
     });
 
     canvas.addEventListener("pointermove", (e) => {
+        if (st.following) return;
         if (String(getW(node, "mode")?.value || "auto_flow") !== "manual_curve") return;
         const rect = canvas.getBoundingClientRect();
         if (st.dragIdx >= 0 && st.knots[st.dragIdx]) {
@@ -539,10 +606,11 @@ function mountEncoderUI(node) {
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
     canvas.addEventListener("contextmenu", (e) => {
-        if (String(getW(node, "mode")?.value || "auto_flow") === "manual_curve") e.preventDefault();
+        if (!st.following && String(getW(node, "mode")?.value || "auto_flow") === "manual_curve") e.preventDefault();
     });
     canvas.addEventListener("dblclick", (e) => {
         e.stopPropagation();
+        if (st.following) return;
         if (String(getW(node, "mode")?.value || "auto_flow") !== "manual_curve") return;
         const idx = hitKnot(e.clientX, e.clientY);
         if (idx >= 0 && st.knots.length > 2) {
@@ -571,11 +639,26 @@ function mountEncoderUI(node) {
         setWidgetHidden(getW(node, "slow_factor"), mode !== "uniform");
         setWidgetHidden(getW(node, "ramp_curve_json"), mode !== "manual_curve");
         setWidgetHidden(getW(node, "external_curve_text"), mode !== "external_curve");
-        curveTools.style.display = mode === "manual_curve" ? "flex" : "none";
+        curveTools.style.display = (!st.following && mode === "manual_curve") ? "flex" : "none";
         node.setDirtyCanvas?.(true, true);
     };
 
     const syncAll = () => {
+        const fState = detectFollowState(node, st.telemetry);
+        st.following = fState.following;
+        st.followSource = fState.source;
+
+        followPill.hidden = !fState.following;
+        if (fState.following) {
+            const src = fState.source || "leader";
+            followPill.textContent = `Following · ${src}`;
+            followPill.title = `Timing, scene cuts, grid pad and warp motion follow the leading Fluid Shot Encoder (${src}). Local timing knobs are ignored.`;
+        }
+        presetRow.classList.toggle("is-following", fState.following);
+        for (const name of FOLLOW_DISABLED_WIDGETS) {
+            setWidgetDisabled(getW(node, name), fState.following);
+        }
+
         const mode = String(getW(node, "mode")?.value || "auto_flow");
         const grid = String(getW(node, "frame_grid")?.value || "none");
         const sf = Number(getW(node, "slow_factor")?.value || 2.0);
@@ -595,7 +678,8 @@ function mountEncoderUI(node) {
                 || (pid === "slow4" && mode === "uniform" && Math.abs(sf - 4.0) < 0.01)
                 || (pid === "manual" && mode === "manual_curve")
                 || (pid === "ext" && mode === "external_curve");
-            b.classList.toggle("is-active", active);
+            b.disabled = fState.following;
+            b.classList.toggle("is-active", !fState.following && active);
         }
 
         const tel = st.telemetry;
@@ -611,7 +695,7 @@ function mountEncoderUI(node) {
             cutPill.hidden = cuts === 0;
             cutPill.textContent = `${cuts} cut${cuts === 1 ? "" : "s"}`;
         } else {
-            framePill.textContent = `mode: ${mode}`;
+            framePill.textContent = fState.following ? "lockstep · run to sync" : `mode: ${mode}`;
             framePill.className = "c2c-fr__pill";
             gridPill.textContent = `grid: ${grid}`;
             engPill.textContent = eng.split(" ")[0];
@@ -794,6 +878,20 @@ export const extensionDef = {
                 const r = origExec?.apply(this, arguments);
                 const item = Array.isArray(output?.c2c_fluid_enc) ? output.c2c_fluid_enc[0] : output?.c2c_fluid_enc;
                 if (item) mountEncoderUI(this).onTelemetry(item);
+                return r;
+            };
+            const origConn = nodeType.prototype.onConnectionsChange;
+            nodeType.prototype.onConnectionsChange = function () {
+                const r = origConn?.apply(this, arguments);
+                const st = mountEncoderUI(this);
+                const fState = detectFollowState(this, st.telemetry);
+                if (!fState.following && st.telemetry?.following) {
+                    st.telemetry = { ...st.telemetry, following: false, follow_source: undefined };
+                    if (this.properties?._c2cFluidTelemetry) {
+                        this.properties._c2cFluidTelemetry = st.telemetry;
+                    }
+                }
+                st.syncAll();
                 return r;
             };
         } else {
