@@ -195,7 +195,7 @@ function _vueChromeHeight(el) {
 // every workflow swap), restoring style.height, and writing node.setSize([width, h]) ONCE.
 function _vueLowZoomFallbackFit(node) {
     try {
-        if (!node?.graph || !Array.isArray(node.size)) return;
+        if (!node || !Array.isArray(node.size)) return;
         const cs = node.computeSize?.();
         const targetH = Array.isArray(cs) ? cs[1] : 0;
         if (targetH > 0 && node.size[1] > targetH + 200) {
@@ -203,6 +203,14 @@ function _vueLowZoomFallbackFit(node) {
             node.setDirtyCanvas?.(true, true);
         }
     } catch (_) { /* node may be mid-removal */ }
+}
+
+function _scheduleLowZoomFallbackFit(node) {
+    if (!node || node.__mecLowZoomFitTimer) return;
+    node.__mecLowZoomFitTimer = setTimeout(() => {
+        node.__mecLowZoomFitTimer = null;
+        _vueLowZoomFallbackFit(node);
+    }, 600);
 }
 
 export function vueFitNodeHeight(node, opts = {}) {
@@ -215,7 +223,7 @@ export function vueFitNodeHeight(node, opts = {}) {
     }
     if (window.app?.configuringGraph) return;
     if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
-        _vueLowZoomFallbackFit(node);
+        _scheduleLowZoomFallbackFit(node);
         return;
     }
     node.__mecVueFitPending = true;
@@ -232,7 +240,7 @@ export function vueFitNodeHeight(node, opts = {}) {
     const step = () => {
         if (window.app?.configuringGraph) { done(); return; }
         if ((window.app?.canvas?.ds?.scale ?? 1) < 0.5) {
-            _vueLowZoomFallbackFit(node);
+            _scheduleLowZoomFallbackFit(node);
             done();
             return;
         }
@@ -269,6 +277,9 @@ export function vueFitNodeHeight(node, opts = {}) {
                 node.setSize([width, nextH]);
                 node.setDirtyCanvas?.(true, true);
             }
+            const cs = node.computeSize?.();
+            const csH = Array.isArray(cs) ? cs[1] : 0;
+            if (csH > 0 && node.size[1] > csH + 200) _scheduleLowZoomFallbackFit(node);
         } catch (_) { /* node may be mid-removal */ }
     };
     requestAnimationFrame(step);
