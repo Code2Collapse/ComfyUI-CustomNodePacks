@@ -85,6 +85,8 @@ from . import _anchor_scale                          # L9.429 wave 3: foot-ancho
 #: L9.429 wave 3 inputs (appended last, see APPENDED_AFTER_A28)
 _ANCHOR_KEYS = ("anchor_scale", "anchor_point", "anchor_x", "anchor_y", "anchor_mode", "anchor_grow_px",
                 "occluder_mask")
+from . import _quick_clean as _qc                      # L9.589 U1
+_CLEAN_KEYS = tuple(k for k, _ in _qc.specs())
 
 log = logging.getLogger("MEC.MaskRefineMEC")
 
@@ -761,8 +763,8 @@ class MaskRefineMEC:
     )
     CATEGORY = "C2C/Pipeline"
     FUNCTION = "execute"
-    RETURN_TYPES = ("MASK", "MASK", "IMAGE", "STRING", "IMAGE")
-    RETURN_NAMES = ("mask", "alpha", "preview", "info", "foreground")
+    RETURN_TYPES = ("MASK", "MASK", "IMAGE", "STRING", "IMAGE", "MASK")
+    RETURN_NAMES = ("mask", "alpha", "preview", "info", "foreground", "mask_inverted")
     OUTPUT_TOOLTIPS = (
         "Refined mask, same (B,H,W) as input.",
         "Soft alpha (same as mask before threshold).",
@@ -771,6 +773,7 @@ class MaskRefineMEC:
         # L9.398 M (appended last: saved links keep their slots)
         "With estimate_foreground on: the clean foreground COLOUR of the edge pixels (hair, beads, motion blur), "
         "for compositing over a new background with the alpha - no old-background fringe. Off: the input image.",
+        "The final mask turned round (1 - mask), for a background job.",       # L9.589 U1, appended last
     )
 
     @classmethod
@@ -949,6 +952,8 @@ class MaskRefineMEC:
                     "tooltip": "Optional: what stands in FRONT of the subject (another person, a prop). Subtracted "
                                "last, softly (mask x (1 - occluder)), so the scaled region never paints over it. One "
                                "frame or one per frame."}),
+                # L9.589 U1: quick clean, appended last; all off = nothing runs, outputs byte-identical
+                **dict(_qc.specs()),
             },
         }
 
@@ -1088,6 +1093,10 @@ class MaskRefineMEC:
                    refine_region="everywhere", uncertainty_band_px=6, temporal_qc=False,
                    estimate_foreground=False, protect_thin=False, **kwargs):
         anchor_kw = {k: kwargs.pop(k) for k in _ANCHOR_KEYS if k in kwargs}  # hashed at the end, only when acting
+        clean_kw = {k: kwargs.pop(k) for k in _CLEAN_KEYS if k in kwargs}    # L9.589 U1: hashed only off default
+        clean_kw = {k: v for k, v in clean_kw.items() if v != {"clean_preset": "off", "clean_keep": ""}.get(k, _qc.DEFAULTS.get(k))}
+        if "clean_preset" not in clean_kw:
+            clean_kw.pop("clean_keep", None)                                 # read only with a preset
         return hash_args_and_kwargs(
             image, mask, preset, auto_edge_lock, subject_class,
             enable_hole_fill, morph_op, enable_thin_recover,
@@ -1108,6 +1117,7 @@ class MaskRefineMEC:
             **(anchor_kw if _anchor_scale.is_active(float(anchor_kw.get("anchor_scale", 1.0)),
                                                     int(anchor_kw.get("anchor_grow_px", 0)),
                                                     anchor_kw.get("occluder_mask")) else {}),
+            **clean_kw,
         )
 
     def execute(
@@ -1148,14 +1158,29 @@ class MaskRefineMEC:
         anchor_mode: str = _anchor_scale.ANCHOR_MODES[0],
         anchor_grow_px: int = 0,
         occluder_mask=None,
+        clean_preset: str = "off",
+        speck_size_pct: float = 0.0, keep_largest: int = 0, fill_holes_pct: float = 0.0, close_gaps_px: int = 0,
+        expand_px: int = 0, smooth_px: int = 0, grow_frames: int = 0, smooth_frames: int = 0,
+        black_point: float = 0.0, white_point: float = 1.0, clean_keep: str = "",
     ):
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("MaskRefineMEC expects IMAGE tensor [B,H,W,C]")
         if not isinstance(mask, torch.Tensor) or mask.ndim not in (2, 3):
             raise ValueError("MaskRefineMEC expects MASK tensor [H,W] or [B,H,W]")
+        # L9.589 U1 quick clean: what acts, and with which values (the preset fills knobs still at their default)
+        knobs, feather_sigma, filled, kept, notes = _qc.resolve(str(clean_preset), clean_keep, dict(
+            speck_size_pct=speck_size_pct, keep_largest=keep_largest, fill_holes_pct=fill_holes_pct,
+            close_gaps_px=close_gaps_px, expand_px=expand_px, smooth_px=smooth_px, grow_frames=grow_frames,
+            smooth_frames=smooth_frames, black_point=black_point, white_point=white_point), feather_sigma)
+        applied = {k: v for k, v in knobs.items() if v != _qc.DEFAULTS[k]}
+        clean = {"preset": str(clean_preset), "applied": applied, "from_preset": filled, "kept": kept,
+                 "notes": notes} if applied or filled or kept or notes else None
         with torch.no_grad():
+            work = mask
+            if applied:
+                work = _qc.pre_clean(_to_mask_bhw(mask), knobs, clean, _ic_check)
             res = self._execute_impl(
-                image, mask, preset, auto_edge_lock, subject_class,
+                image, work, preset, auto_edge_lock, subject_class,
                 enable_hole_fill, morph_op, enable_thin_recover,
                 enable_joint_bilateral, enable_guided_filter, enable_dense_crf,
                 enable_edge_snap, cascade_passes, feather_sigma, gamma, threshold,
@@ -1164,18 +1189,25 @@ class MaskRefineMEC:
                 enable_speck_removal, enable_temporal_smooth,
                 advanced_overrides_json, enable_integrity_check,
                 integrity_drop_threshold, integrity_jump_threshold,
-                refine_region, uncertainty_band_px, temporal_qc, protect_thin=bool(protect_thin),
+                refine_region, uncertainty_band_px, temporal_qc, protect_thin=bool(protect_thin), clean=clean,
             )
             if _anchor_scale.is_active(anchor_scale, anchor_grow_px, occluder_mask):
                 res = self._anchor_scaled(res, image, anchor_scale, anchor_point, anchor_x, anchor_y, anchor_mode,
                                           anchor_grow_px, occluder_mask)
             res = tuple(res) + (self._foreground(image, res[1], bool(estimate_foreground)),)
+            res = res + (1.0 - res[0],)
         # L7.124: the Matte viewer in QC mode (plate + refined alpha + QC chips) - ui payload only, outputs unchanged
         try:
             from ..c2c_viewer.result import with_node_viewer
         except Exception:  # noqa: BLE001 - the viewer must never take the refiner down
             return res
-        return with_node_viewer(res, image, res[1], mask, source="refine")
+        out = with_node_viewer(res, image, res[1], mask, source="refine")
+        if clean is not None:                            # a small report for the node's badge (executor only)
+            from ..c2c_viewer._common import in_executor
+            if in_executor():
+                out = out if isinstance(out, dict) else {"result": out}
+                out = {**out, "ui": {**out.get("ui", {}), "c2c_refine_clean": [clean]}}
+        return out
 
     @staticmethod
     def _anchor_scaled(res, image, scale, point, ax, ay, mode, grow_px, occluder):
@@ -1246,6 +1278,7 @@ class MaskRefineMEC:
         uncertainty_band_px: int = 6,
         temporal_qc: bool = False,
         protect_thin: bool = False,
+        clean=None,
     ):
         # Resolve preset → numerics, then layer JSON overrides on top.
         cfg = dict(self._PRESETS.get(preset, self._PRESETS["balanced"]))
@@ -1523,6 +1556,11 @@ class MaskRefineMEC:
 
         out_t = torch.from_numpy(out_np).to(m_t.device, dtype=torch.float32)
 
+        knobs = clean["applied"] if clean else {}
+        if knobs.get("grow_frames"):                      # L9.589 U1
+            out_t = _qc.grow_in_time(out_t, knobs["grow_frames"], _ic_check)
+            ran.append(f"grow_frames_{knobs['grow_frames']}")
+
         # 8g. NEW: temporal EMA across batch (video flicker)
         if enable_temporal_smooth and out_t.shape[0] > 1:
             _flow_on = bool(cfg.get("temporal_flow", False))
@@ -1542,10 +1580,19 @@ class MaskRefineMEC:
             out_t = _feather(out_t, float(feather_sigma))
             ran.append(f"feather_s{float(feather_sigma):.2f}")
 
+        if knobs.get("smooth_frames"):                    # L9.589 U1
+            out_t = _qc.smooth_in_time(out_t, knobs["smooth_frames"], _ic_check)
+            ran.append(f"smooth_frames_{knobs['smooth_frames']}")
+
         # 10. gamma
         if abs(float(gamma) - 1.0) > 1e-6:
             out_t = out_t.clamp(0.0, 1.0).pow(float(gamma))
             ran.append(f"gamma_{float(gamma):.2f}")
+
+        if "black_point" in knobs or "white_point" in knobs:   # L9.589 U1: levels
+            lo, hi = float(knobs.get("black_point", 0.0)), float(knobs.get("white_point", 1.0))
+            out_t = _qc.remap_mask(out_t, lo, hi)
+            ran.append(f"levels_{lo:.2f}_{hi:.2f}")
 
         # 10b. L9.398 M: put back the input's thin structures that a stage erased
         if protect_thin:
@@ -1617,6 +1664,10 @@ class MaskRefineMEC:
         if temporal_qc:                                  # L9.172 (A25 spec 46.2)
             info_payload["temporal_qc"] = temporal_matte_qc(alpha)
 
+        if clean is not None:                            # L9.589 U1: only when the quick clean acted
+            if B < 2 and (knobs.get("grow_frames") or knobs.get("smooth_frames")):
+                clean["notes"].append("one frame: grow_frames / smooth_frames do nothing")
+            info_payload["clean"] = clean
         if overrides_ignored:
             info_payload["overrides_ignored"] = overrides_ignored
         info = _json.dumps(info_payload, indent=2)
@@ -1627,7 +1678,7 @@ class MaskRefineMEC:
 NODE_CLASS_MAPPINGS = {"MaskRefineMEC": MaskRefineMEC}
 # L9.172 (A25): inputs appended after the A28 pin (read by tests/test_a28_cnp_a_layout.py)
 APPENDED_AFTER_A28 = ("refine_region", "uncertainty_band_px", "temporal_qc", "estimate_foreground",
-                      "protect_thin") + _ANCHOR_KEYS          # L9.429 wave 3
+                      "protect_thin") + _ANCHOR_KEYS + _CLEAN_KEYS          # L9.429 wave 3, L9.589 U1
 NODE_DISPLAY_NAME_MAPPINGS = {"MaskRefineMEC": "Mask Refiner"}
 
 
@@ -1650,7 +1701,8 @@ if declare_layout is not None:
                  Foreground=["estimate_foreground"],
                  Thin=["protect_thin"],
                  Anchor_scale=["anchor_scale", "anchor_point", "anchor_x", "anchor_y", "anchor_mode",
-                               "anchor_grow_px"]),
+                               "anchor_grow_px"],
+                 Quick_clean=list(_CLEAN_KEYS)),
         {"subject_class": {"c2c_show_if": {"auto_edge_lock": [True]}},          # read only with the lock (:822-823)
          "integrity_drop_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},
          "integrity_jump_threshold": {"c2c_show_if": {"enable_integrity_check": [True]}},

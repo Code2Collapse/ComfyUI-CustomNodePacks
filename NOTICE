@@ -315,3 +315,10 @@ NOT shipped; only the ported code listed below is part of this pack):
       Usage:    Mask + Matting ONYX: every viewer cut region is tracked as its own object and subtracted from the
                 subject per frame; runaway / colliding frames are rejected and a cut that drifts on 30 % or more
                 of its frames is kept on its own frame only. Logic re-implemented on torch; no FME UI code used.
+
+  * ComfyUI-AusBoss mask clean-up helpers (nodes/mask_matting/_quick_clean.py; L9.589 U1)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (nodes/_mask_helpers.py at d16aec5)
+      License:  MIT, Copyright (c) 2026 ausboss
+      Usage:    Mask Refiner quick clean: close gaps, smooth contours, grow / smooth in time, levels. Presets, the
+                keep list and the order of work are this pack's own.

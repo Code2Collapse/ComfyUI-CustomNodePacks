@@ -3984,7 +3984,7 @@ Production-grade segmentation + matting + AUTO-QUALITY + diagnostics in one node
 Unified, training-free mask refinement. Toggle each stage on or off and chain them in fixed order: hole-fill → morphology → thin-structure recover → joint bilateral → guided filter → DenseCRF → edge-snap → optional CascadePSP-style multi-pass → feather → gamma → threshold. No model weights. Optional deps: opencv-contrib-python (ximgproc joint bilateral), scikit-image (thin recovery), scipy (hole fill / morphology helpers), pydensecrf (DenseCRF). Each missing dep silently disables only its stage; the rest still run.
 
 **Source:** `ComfyUI-CustomNodePacks/nodes/mask_matting/refine_node.py`  
-**Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
+**Provenance:** quick clean-up helpers from ComfyUI-AusBoss (MIT), see NOTICE
 
 **Required inputs**
 
@@ -4034,6 +4034,18 @@ Unified, training-free mask refinement. Toggle each stage on or off and chain th
 | `anchor_mode` | choice: `union (original + scaled)`, `scaled only` | default `"union (original + scaled)"` | union = the original mask plus the scaled one (a regeneration region that covers both the old and the new silhouette); scaled only = just the scaled mask (a shrink really shrinks). |
 | `anchor_grow_px` | `INT` | default `0`, range 0…256, step 1 | Grow the (scaled / union) mask by this many pixels before the occluder is taken out - headroom for the regeneration. 0 = no grow. |
 | `occluder_mask` | `MASK` |  | Optional: what stands in FRONT of the subject (another person, a prop). Subtracted last, softly (mask x (1 - occluder)), so the scaled region never paints over it. One frame or one per frame. |
+| `clean_preset` | choice: `off`, `anti-speck`, `fill holes`, `smooth contours`, `tight edge`, `soft edge`, `clean all`, `video steady` | default `"off"` | One-click clean-up of the incoming mask. Fills the clean-up settings below that are still at their default; a value you set yourself wins. info lists what was filled. |
+| `speck_size_pct` | `FLOAT` | default `0.0`, range 0.0…100.0, step 0.01 | Remove loose mask islands up to this share of the frame, in percent, with their soft edge. 0 = off. |
+| `keep_largest` | `INT` | default `0`, range 0…16, step 1 | Keep only this many of the largest mask islands. 0 = off. |
+| `fill_holes_pct` | `FLOAT` | default `0.0`, range 0.0…100.0, step 0.1 | Fill closed holes up to this share of the frame, in percent. Openings that touch the frame edge stay. 100 = every hole, 0 = off. |
+| `close_gaps_px` | `INT` | default `0`, range 0…256, step 1 | Join parts that nearly touch and close cracks up to about twice this many pixels wide. 0 = off. |
+| `expand_px` | `INT` | default `0`, range -1024…1024, step 1 | Grow (above 0) or shrink (below 0) the mask by this many pixels before the refine stages. 0 = off. |
+| `smooth_px` | `INT` | default `0`, range 0…256, step 1 | Round off staircase edges over about this many pixels. A hard edge stays hard. 0 = off. |
+| `grow_frames` | `INT` | default `0`, range 0…64, step 1 | Video: each frame also covers the mask of this many frames before and after it. 0 = off. |
+| `smooth_frames` | `INT` | default `0`, range 0…64, step 1 | Video: average each frame's edge with this many frames before and after it. Steadier, but fast motion gets softer. 0 = off. |
+| `black_point` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.01 | Mask values at or below this become fully empty. Clears grey haze. 0 = off. |
+| `white_point` | `FLOAT` | default `1.0`, range 0.0…1.0, step 0.01 | Mask values at or above this become fully solid. 1 = off. At or below black_point the mask is cut hard at black_point. |
+| `clean_keep` | `STRING` | default `""` | Names of settings the preset must leave alone, separated by commas, e.g. smooth_px. Use it to keep one of them at its default. |
 
 **Outputs**
 
@@ -4044,6 +4056,7 @@ Unified, training-free mask refinement. Toggle each stage on or off and chain th
 | 2 | `preview` | `IMAGE` | RGB×alpha preview for quick visual diff. |
 | 3 | `info` | `STRING` | JSON describing which stages ran / were skipped. |
 | 4 | `foreground` | `IMAGE` | With estimate_foreground on: the clean foreground COLOUR of the edge pixels (hair, beads, motion blur), for compositing over a new background with the alpha - no old-background fringe. Off: the input image. |
+| 5 | `mask_inverted` | `MASK` | The final mask turned round (1 - mask), for a background job. |
 
 
 ---
