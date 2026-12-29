@@ -68,7 +68,7 @@ const VIEW_MAX = 360;
 const STYLE_ID = "c2c-viewer-v1";
 const CSS = `
 .c2cv { display:flex; flex-direction:column; gap:${GAP}px; padding:${PAD}px; height:100%; box-sizing:border-box;
-  min-width:0; min-height:0; overflow-y:auto; user-select:none; }
+  min-width:0; min-height:0; overflow-y:auto; overflow-x:hidden; user-select:none; }
 .c2cv-host { display:flex; flex-direction:column; height:100%; min-width:0; box-sizing:border-box; }
 .c2cv-host > .c2cv { flex:1 1 auto; min-height:0; }
 .c2cv-head { display:flex; align-items:center; gap:6px; height:${ROWS[0]}px; min-width:0; flex:none; }
@@ -118,7 +118,7 @@ const CSS = `
 .c2cv-status--danger { color:var(--cu-danger); }
 .c2cv-status--ok { color:var(--cu-ok); }
 .c2cv-tools .c2c-ui-pillbar { flex:none; }
-.c2cv-tools .c2c-ui-pill { font-size:11px; padding:2px 8px; }
+.c2cv-tools .c2c-ui-pill { font-size:10.5px; padding:2px 6px; }
 .c2cv-dim { color:var(--cu-ink-dim); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   min-width:0; }
 .c2cv-chip { display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 8px; border-radius:10px;
@@ -139,6 +139,9 @@ const CSS = `
 .c2cv-toolbox .c2c-ui-pill { font-size:10.5px; padding:2px 5px; white-space:nowrap; }
 /* single-line content-sized tool bar: never wraps onto 2 rows */
 .c2cv-toolbox .c2c-ui-pillbar { display:inline-flex !important; flex-wrap:nowrap !important; gap:2px; align-items:center; }
+.c2cv-toolbox .c2cv-row { gap:2px; }
+.c2cv-toolbox .c2c-ui-btn { padding:0 5px; font-size:10.5px; }
+.c2cv-toolbox .c2cv-icon { width:22px; }
 .c2cv-pen-bar { position:absolute; bottom:8px; left:8px; z-index:4; display:flex; align-items:center; gap:4px; padding:3px 6px; border-radius:6px; background:rgba(10,7,18,0.88); border:1px solid var(--cu-edge,#211936); font-size:10.5px; color:var(--cu-ink,#ece9f6); }
 .c2cv-pen-bar[hidden] { display:none; }
 .c2cv-pen-bar button { padding:2px 7px; border-radius:4px; border:1px solid var(--cu-edge,#211936); background:var(--cu-well,#0d0917); color:var(--cu-ink,#ece9f6); font-size:10.5px; cursor:pointer; }
@@ -157,7 +160,7 @@ const CSS = `
 .c2cv-pol--pos { color:var(--cu-ok); } .c2cv-pol--neg { color:var(--cu-danger); }
 .c2cv-x { border:0; background:transparent; color:var(--cu-ink-dim); cursor:pointer; padding:0 2px; font:inherit; }
 .c2cv-chips { overflow:hidden; }
-.c2cv-range { width:64px; flex:0 1 64px; min-width:36px; accent-color:var(--cu-accent); }
+.c2cv-range { width:48px; flex:0 1 48px; min-width:28px; accent-color:var(--cu-accent); }
 `;
 
 function ensureViewerStyles() {
@@ -524,8 +527,8 @@ export function createViewer(node, opts) {
         pen: "Pen (N): Photoshop Bezier spline — click for corner, drag for smooth curve; Alt-click or right-click starts Subtract (−); click first point or Enter to close, Backspace removes last point, Esc cancels",
         color: "Color (K): click any colour (skin, cloth, ornament) to segment by CIELAB ΔE; Alt-click or right-click cuts that colour; [ ] tolerance, Shift+[ ] flood/global",
     };
-    const toolBar = pillBar([["pick", "Pick W"], ["point", "Point P"], ["box", "Box R"], ["brush", "Brush B"],
-        ["erase", "Erase E"], ["lasso", "Lasso L"], ["pen", "Pen N"], ["color", "Color K"]].map(([value, label]) => ({ value, label })),
+    const toolBar = pillBar([["pick", "Pick"], ["point", "Point"], ["box", "Box"], ["brush", "Brush"],
+        ["erase", "Erase"], ["lasso", "Lasso"], ["pen", "Pen"], ["color", "Color"]].map(([value, label]) => ({ value, label })),
     { value: "pick", onChange: (v) => setTool(v) });
     for (const b of toolBar.querySelectorAll(".c2c-ui-pill")) b.title = TOOL_TIPS[b.dataset.value] || "";
     const brushInfo = el("div", "c2cv-tag c2cv-tag--brush");

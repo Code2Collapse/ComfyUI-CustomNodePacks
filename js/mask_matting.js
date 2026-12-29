@@ -302,7 +302,7 @@ function sceneObjectCount(raw) {
     } catch (_e) { return -1; }
 }
 
-function refreshVisibility(node) {
+function refreshVisibility(node, opts = {}) {
     const widgetMap = {};
     for (const w of node.widgets || []) widgetMap[w.name] = w;
     const segWidget   = widgetMap.segmenter;
@@ -403,7 +403,8 @@ function refreshVisibility(node) {
 
     vueSyncNodeWidgets(node);
     if (vueNodesActive()) {
-        vueFitNodeHeight(node);   // Nodes 2.0: the content height (core folds the advanced rows computeSize counts)
+        const heal = opts?.healBloatedOnly || node.__c2cFromWorkflow;
+        vueFitNodeHeight(node, heal ? { healBloatedOnly: true } : undefined);   // Nodes 2.0: the content height (core folds the advanced rows computeSize counts)
     } else {
         const sz = node.computeSize();
         // 30+ visible params: LiteGraph's title-derived default width (~253px)
@@ -417,7 +418,7 @@ function refreshVisibility(node) {
 function fitHeight(node) {
     vueSyncNodeWidgets(node);
     if (vueNodesActive()) {
-        vueFitNodeHeight(node);
+        vueFitNodeHeight(node, node.__c2cFromWorkflow ? { healBloatedOnly: true } : undefined);
     } else {
         const sz = node.computeSize();
         node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);
@@ -651,6 +652,8 @@ app.registerExtension({
                 const orig = w.callback;
                 w.callback = function (...args) {
                     const out = orig?.apply(this, args);
+                    // Explicit user widget change: allow auto-fit again.
+                    node.__c2cFromWorkflow = false;
                     // Deferred, after the server-driven folding in the same chain, so the size fit sees the final
                     // widget set. (L9.443: the re-fold this wrapper ran for band_fusion / sam_box_crop on the first
                     // node after a page load is gone - mask_visibility.js now watches the spec's switches once the
@@ -662,6 +665,7 @@ app.registerExtension({
         }
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (info) {
+            this.__c2cFromWorkflow = true;
             const r = onConfigure?.apply(this, arguments);
             if (!(info?.properties && "c2c_pipeline_v" in info.properties)) {
                 const pipeW = (this.widgets || []).find((w) => w.name === "pipeline");
@@ -670,8 +674,8 @@ app.registerExtension({
             if (!this.properties) this.properties = {};
             this.properties.c2c_pipeline_v = 1;
             this.__c2cViewer?.syncFromWidget();          // the saved selection (markers; masks need a new Find)
-            setTimeout(() => refreshVisibility(this), 0);
-            setTimeout(() => refreshVisibility(this), 400);
+            setTimeout(() => refreshVisibility(this, { healBloatedOnly: true }), 0);
+            setTimeout(() => refreshVisibility(this, { healBloatedOnly: true }), 400);
             return r;
         };
     },

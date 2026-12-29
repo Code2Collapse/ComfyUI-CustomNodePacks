@@ -277,7 +277,6 @@ app.registerExtension({
         const origCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = origCreated?.apply(this, arguments);
-            this.__c2cFromWorkflow = true;
             const refresh = setupNode(this);
             queueMicrotask(refresh);
             return r;

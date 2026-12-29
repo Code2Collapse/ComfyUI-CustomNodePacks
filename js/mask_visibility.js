@@ -170,7 +170,7 @@ function stripBadge(v) {
     return String(v).split("  [")[0].split(" (")[0].trim();
 }
 
-function apply(node) {
+function apply(node, opts = {}) {
     const spec = SPEC;
     if (!spec || !node.widgets) return;
 
@@ -227,7 +227,7 @@ function apply(node) {
     }
 
     node.__c2cHiddenCount = hidden;
-    updateSectionBar(node, shown, () => apply(node));
+    updateSectionBar(node, shown, () => { node.__c2cFromWorkflow = false; apply(node); });
     // Flush mounted widget card synchronously BEFORE fit/computeSize reads card height (prevents 1-row-short clipping).
     if (node.__c2cCard && !node.__c2cCard.disposed) {
         try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
@@ -238,7 +238,8 @@ function apply(node) {
     // Nodes 2.0: the content height - the classic height below counts rows core folds behind "Show advanced
     // inputs" and left dead space there (docs/evidence/L7.81, 2026-10-12)
     if (vueNodesActive()) {
-        vueFitNodeHeight(node);
+        const heal = opts?.healBloatedOnly || node.__c2cFromWorkflow;
+        vueFitNodeHeight(node, heal ? { healBloatedOnly: true } : undefined);
     } else {
         // A28: fit the height to the content (folded rows take no space - growing only left dead rows under the
         // node); the user's width is kept unless the content needs more
@@ -276,6 +277,7 @@ function watchSwitches(node) {
         const prev = w.callback;
         w.callback = function (...a) {
             const out = prev?.apply(this, a);
+            node.__c2cFromWorkflow = false;
             scheduleApply(node);
             return out;
         };
@@ -325,11 +327,12 @@ app.registerExtension({
         // folded.
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (...a) {
+            this.__c2cFromWorkflow = true;
             const r = onConfigure?.apply(this, a);
             const node = this;
             getSpec().then(() => {
                 watchSwitches(node);                       // idempotent; covers a node whose creation hook ran early
-                try { apply(node); } catch (_e) { /* ignore */ }
+                try { apply(node, { healBloatedOnly: true }); } catch (_e) { /* ignore */ }
             });
             return r;
         };
