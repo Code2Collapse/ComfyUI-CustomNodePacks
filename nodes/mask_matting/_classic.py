@@ -111,6 +111,78 @@ def _keep_seeded_components(fg: np.ndarray, seeds: Sequence[Tuple[float, float]]
     return np.isin(lab, list(keep))
 
 
+_CLICK_SIDE = 128          # the size search runs on a small copy; the edge is settled at the normal work size
+_CLICK_TINY = 0.01         # a click result below this share of the frame is treated as "stopped at a texture"
+
+
+def _click_search(small: np.ndarray, x: float, y: float,
+                  negatives: Sequence[Tuple[float, float]] = ()) -> Optional[np.ndarray]:
+    """L7.89: the object under ONE click when colour growing found next to nothing (cloth, fur, skin with texture).
+    A click does not say how big the object is, so GrabCut runs at five sizes and three shapes around it, and the
+    outline that lies best on real image edges, separates two different colour sets and is not cut off by its own
+    search window wins. Returns a bool mask at the size of ``small`` or None."""
+    cv2 = _cv2()
+    H, W = small.shape[:2]
+    s = min(1.0, _CLICK_SIDE / float(max(H, W)))
+    w, h = max(8, int(round(W * s))), max(8, int(round(H * s)))
+    img = np.ascontiguousarray(cv2.resize(small, (w, h), interpolation=cv2.INTER_AREA) if s < 1.0 else small)
+    at = lambda px, py: (min(w - 1, max(0, int(px * s))), min(h - 1, max(0, int(py * s))))  # noqa: E731
+    cx, cy = at(x, y)
+    neg = [at(a, b) for a, b in negatives]
+    short = min(h, w)
+    lab = cv2.cvtColor(cv2.bilateralFilter(img, 7, 40, 5), cv2.COLOR_RGB2LAB).astype(np.float32)
+    gx, gy = cv2.Sobel(lab, cv2.CV_32F, 1, 0), cv2.Sobel(lab, cv2.CV_32F, 0, 1)
+    grad = np.sqrt((gx ** 2 + gy ** 2).sum(2))
+    grad = cv2.dilate(np.minimum(grad / (float(np.percentile(grad, 95)) + 1e-3), 1.0), np.ones((3, 3)))
+    bins = (lab // 24).astype(np.int64)
+    bins = bins[..., 0] * 121 + bins[..., 1] * 11 + bins[..., 2]
+    k = 2 * max(2, int(0.03 * short)) + 1
+    ker, ker3 = np.ones((k, k), np.uint8), np.ones((3, 3), np.uint8)
+
+    def hist(sel):
+        z = np.bincount(bins[sel], minlength=1331).astype(np.float64)
+        return z / max(1.0, z.sum())
+
+    best, best_score = None, -np.inf
+    for size in (0.07, 0.12, 0.2, 0.32, 0.5):
+        for ax, ay in ((1.0, 1.0), (0.6, 1.4), (1.5, 0.7)):
+            _ic_check()
+            rx, ry = max(4.0, size * short * ax), max(4.0, size * short * ay)
+            x0, x1 = int(max(0, cx - rx)), int(min(w, cx + rx + 1))
+            y0, y1 = int(max(0, cy - ry)), int(min(h, cy + ry + 1))
+            gc = np.full((h, w), cv2.GC_BGD, np.uint8)
+            gc[y0:y1, x0:x1] = cv2.GC_PR_BGD
+            cv2.ellipse(gc, (cx, cy), (max(2, int(rx * 0.7)), max(2, int(ry * 0.7))), 0, 0, 360, cv2.GC_PR_FGD, -1)
+            cv2.circle(gc, (cx, cy), max(2, int(min(rx, ry) * 0.25)), cv2.GC_FGD, -1)
+            for a, b in neg:
+                cv2.circle(gc, (a, b), 2, cv2.GC_BGD, -1)
+            try:
+                cv2.grabCut(img, gc, None, np.zeros((1, 65)), np.zeros((1, 65)), 3, cv2.GC_INIT_WITH_MASK)
+            except cv2.error:
+                continue
+            _n, parts = cv2.connectedComponents(((gc == cv2.GC_FGD) | (gc == cv2.GC_PR_FGD)).astype(np.uint8))
+            if parts[cy, cx] == 0:
+                continue
+            m = parts == parts[cy, cx]
+            if m.sum() < 12:
+                continue
+            u8 = m.astype(np.uint8)
+            edge = (u8 - cv2.erode(u8, ker3, borderValue=1)) > 0
+            ring = (cv2.dilate(u8, ker) > 0) & ~m
+            rim = m & (cv2.erode(u8, ker, borderValue=1) == 0)
+            if not (edge.any() and ring.any() and rim.any()):
+                continue
+            window = np.zeros((h, w), bool)
+            window[y0 + 2:y1 - 2, x0 + 2:x1 - 2] = True
+            score = (float(grad[edge].mean()) + 1.0 - float(np.sqrt(hist(ring) * hist(rim)).sum())
+                     - float((edge & ~window).sum()) / float(edge.sum()))
+            if score > best_score:
+                best, best_score = u8, score
+    if best is None:
+        return None
+    return cv2.resize(best, (W, H), interpolation=cv2.INTER_NEAREST) > 0
+
+
 def grabcut_segment(
     rgb_u8: np.ndarray,
     points_pos: Iterable[Tuple[float, float]] = (),
@@ -204,6 +276,13 @@ def grabcut_segment(
             logger.warning("[ModelFree] GrabCut gave up (%s); keeping the seed region.", exc)
         fg = (gc == cv2.GC_FGD) | (gc == cv2.GC_PR_FGD)
     fg = _keep_seeded_components(fg, seeds)
+    if mask is None and box is None and float(fg.mean()) < _CLICK_TINY:
+        found = [f for f in (_click_search(small, x, y, neg) for x, y in pos) if f is not None]
+        if found:
+            guess = np.logical_or.reduce(found).astype(np.float32)
+            better, _agree = grabcut_segment(small, pos, neg, mask=guess, iterations=iterations)
+            if float((better > 0.5).mean()) > float(fg.mean()):
+                fg, seed_region = better > 0.5, (guess > 0.5)
     inter = float(np.logical_and(fg, seed_region).sum())
     union = float(np.logical_or(fg, seed_region).sum())
     score = inter / union if union > 0 else 0.0
@@ -417,6 +496,48 @@ class ClassicSamPredictor:
         low = (cv2.resize(m, (256, 256), interpolation=cv2.INTER_LINEAR) * 20.0 - 10.0)[None].astype(np.float32)
         masks = m[None].astype(np.float32) if return_logits else (m[None] > 0.5)
         return masks, np.array([score], np.float32), low
+
+
+class ClassicDetector:
+    """L7.89: the detector API of Segment (C2C) (``detect`` / ``track``) without SAM weights: one object per box, else
+    one object from the clicks (GrabCut), carried through a clip by DIS optical flow. It cannot find words."""
+
+    MODEL_FREE = True
+
+    def __init__(self) -> None:
+        reset_cv_rng()
+
+    @staticmethod
+    def _u8(frame) -> np.ndarray:
+        a = np.asarray(frame)[..., :3]
+        return np.ascontiguousarray(np.round(np.clip(a, 0.0, 1.0) * 255.0).astype(np.uint8))
+
+    def detect(self, frame, text="", pos=(), neg=(), boxes=()) -> List[dict]:
+        if str(text or "").strip():
+            raise ValueError(TEXT_NEEDS_MODEL)
+        img, out = self._u8(frame), []
+        for box in (list(boxes) or [None]):
+            _ic_check()
+            m, score = grabcut_segment(img, pos, neg, box)
+            if m.any():
+                ys, xs = np.nonzero(m)
+                out.append({"mask": m, "score": score,
+                            "box": [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]})
+        return out
+
+    def track(self, frames_bhwc: torch.Tensor, init_masks: torch.Tensor) -> "_ClassicTrack":
+        tr = ClassicVideoTracker()
+        state = {"frames": [self._u8(f.detach().cpu().numpy()) for f in frames_bhwc], "flow": {},
+                 "keys": {i: {0: (m.detach().cpu().numpy().astype(np.float32), 1.0)} for i, m in enumerate(init_masks)}}
+        return _ClassicTrack([o["out_binary_masks"] for _fi, o in tr.propagate_in_video(state)])
+
+
+class _ClassicTrack:
+    def __init__(self, masks: List[np.ndarray]) -> None:
+        self._masks = masks
+
+    def frame(self, i: int) -> torch.Tensor:
+        return torch.from_numpy(self._masks[int(i)].astype(np.float32))
 
 
 def model_free_sam(wanted: str, exc: BaseException) -> dict:

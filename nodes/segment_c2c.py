@@ -257,7 +257,8 @@ class SegmentC2C:
             "required": {
                 "image": ("IMAGE", {"tooltip": "A still or a clip (B,H,W,C)."}),
                 "model": (models, {"tooltip": "SAM 3 / 3.1 checkpoint (ComfyUI's own SAM 3, the same file the Mask + "
-                                              "Matting viewer uses; it is loaded once and shared)."}),
+                                              "Matting viewer uses; it is loaded once and shared). None installed: "
+                                              "clicks and boxes still give an approximate mask."}),
                 "target": (TARGETS, {"default": "objects",
                                      "tooltip": "What to segment. objects: things named by words, or picked by clicks "
                                                 "and boxes (SAM 3). face parts / clothes: the classes named in the "
@@ -373,7 +374,7 @@ class SegmentC2C:
     def _core(self, image, model, target, prompt, picks, max_objects, video="track whole clip", seed_frame=0,
               refine=False, allow_download=False, recover_lost=False, groups_json="", extra_boxes=(),
               score_threshold=0.0):
-        from .c2c_viewer.detect import get_detector, resolve_model
+        from .c2c_viewer.detect import MISSING_PREFIX, get_detector, resolve_model, sam_checkpoints
         if not isinstance(image, torch.Tensor) or image.ndim != 4:
             raise ValueError("Segment (C2C) expects an IMAGE tensor [B,H,W,C].")
         if target not in TARGETS:
@@ -389,13 +390,23 @@ class SegmentC2C:
         if not text and not pos and not boxes and not fpicks:
             raise ValueError("Segment (C2C): say what to segment - type words in 'prompt' (e.g. 'person') or give "
                              "clicks / boxes in 'picks'.")
-        tag, path = resolve_model(model)
-        det = get_detector(tag, path)
+        stand_in = ""
+        if not text and (not model or str(model).startswith(MISSING_PREFIX)) and not sam_checkpoints():
+            from .mask_matting import _classic                  # L7.89: clicks / boxes work without SAM weights
+            if _classic.fallback_allowed():
+                stand_in = _classic.LABEL_SEGMENT
+        if stand_in:
+            tag, det = stand_in, _classic.ClassicDetector()
+        else:
+            tag, path = resolve_model(model)
+            det = get_detector(tag, path)
         t0 = time.time()
         # float frames in 0..1, as the viewer's Find passes them (a uint8 frame broke the decoder's box / click path)
         frames = image[..., :3].detach().float().clamp(0, 1).cpu().numpy()
         terms = [t.strip() for t in text.split(",") if t.strip()]      # "person:3, dog" -> one detection per term
         notes: List[str] = []
+        if stand_in:
+            notes.append(f"No SAM 3 is installed, so this is {stand_in}. Words need SAM 3.")
         if text and (pos or boxes):
             notes.append("Words were given, so clicks and boxes were not used.")
 

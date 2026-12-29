@@ -47,7 +47,38 @@ def _find_sam3_checkpoint() -> Optional[str]:
                         return os.path.join(d, fn)
     except Exception:
         pass
-    return None
+    try:                                   # L7.89: models/sam3.1 is a folder of this pack, not a ComfyUI folder key
+        from ..c2c_viewer.detect import sam_checkpoints
+        found = sam_checkpoints()
+        return found[0][1] if found else None
+    except Exception:
+        return None
+
+
+class _ModelFreeTouch:
+    """L7.89: Mask by Touch without SAM 3 weights. GrabCut from the same clicks and boxes, one answer per frame."""
+
+    def __init__(self) -> None:
+        from ..mask_matting import _classic
+        self._classic = _classic
+        self.label = _classic.LABEL_SEGMENT
+        _classic.reset_cv_rng()
+
+    def segment_union(self, u8, *, pos, neg, bbox, neg_bbox=None, text=""):
+        return self._classic.grabcut_segment(u8, pos, neg, bbox)
+
+
+def _touch_core(can_seed: bool):
+    """SAM 3 when it is installed; else the model-free way, unless the user switched stand-ins off or there is only a
+    'not this' click, which gives GrabCut nothing to start from."""
+    try:
+        return _get_shared_sam3(), ""
+    except FileNotFoundError:
+        from ..mask_matting._classic import fallback_allowed
+        if not (can_seed and fallback_allowed()):
+            raise
+        core = _ModelFreeTouch()
+        return core, core.label
 
 
 def _get_shared_sam3():
@@ -55,7 +86,7 @@ def _get_shared_sam3():
     path = _find_sam3_checkpoint()
     if not path:
         raise FileNotFoundError(
-            "MaskByNameC2C / MaskByTouchC2C: no SAM 3 / SAM 3.1 checkpoint found in models/checkpoints/ or models/sams/."
+            "MaskByNameC2C / MaskByTouchC2C: no SAM 3 / SAM 3.1 checkpoint found in models/sam3.1/, models/sam3/, models/sams/ or models/checkpoints/."
         )
     return _core_sam3.get("sam3", path)
 
@@ -189,7 +220,8 @@ class MaskByTouchC2C:
     """
 
     CATEGORY = "C2C/Mask"
-    DESCRIPTION = "Click or box an object; SAM 3 returns its mask and a cut-out."
+    DESCRIPTION = ("Click or box an object; SAM 3 returns its mask and a cut-out. Without SAM 3 a "
+                   "model-free method gives an approximate mask.")
     FUNCTION = "segment"
     RETURN_TYPES = ("MASK", "IMAGE", "STRING")
     RETURN_NAMES = ("mask", "cut_out", "names")
@@ -273,7 +305,7 @@ class MaskByTouchC2C:
                 "result": (empty, images, "none"),
             }
 
-        core = _get_shared_sam3()
+        core, stand_in = _touch_core(bool(pos or boxes))
         masks: List[np.ndarray] = []
         cutouts: List[np.ndarray] = []
         for i in range(b):
@@ -292,6 +324,8 @@ class MaskByTouchC2C:
         mask_t = torch.from_numpy(np.stack(masks, axis=0)).to(device=images.device, dtype=torch.float32)
         cut_t = torch.from_numpy(np.stack(cutouts, axis=0)).to(device=images.device, dtype=torch.float32)
         summary = f"pos:{len(pos)} neg:{len(neg)}" + (" +box" if len(boxes) == 1 else f" +{len(boxes)} boxes" if boxes else "")
+        if stand_in:
+            summary += f" | {stand_in}"
         ov_ref = save_mask_overlay_preview(images[0], mask_t[0], prefix="c2c_mbt_ov", max_edge=1024)
         cov = round(float((mask_t[0] >= 0.5).float().mean().item() * 100.0), 2) if mask_t.numel() else 0.0
         return {

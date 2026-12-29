@@ -199,9 +199,10 @@ def _resolve_ref_path(ref: Dict[str, Any]) -> str:
 
 
 def _run_touch_preview_sync(payload: Dict[str, Any]) -> Tuple[bytes, Dict[str, str]]:
-    from .wave4_fast_mask import _get_shared_sam3, _postprocess_mask
+    from .wave4_fast_mask import _postprocess_mask, _touch_core
 
     t0 = time.perf_counter()
+    stand_in = ""
     ref = payload.get("image_ref") or {}
     path = _resolve_ref_path(ref)
     pil = Image.open(path).convert("RGB")
@@ -247,7 +248,7 @@ def _run_touch_preview_sync(payload: Dict[str, Any]) -> Tuple[bytes, Dict[str, s
         if invert:
             m = 1.0 - m
     else:
-        core = _get_shared_sam3()
+        core, stand_in = _touch_core(bool(pos or bbox))
         raw_m, _score = core.segment_union(u8, pos=pos, neg=neg, bbox=bbox, neg_bbox=None, text="")
         m = _postprocess_mask(
             np.asarray(raw_m, dtype=np.float32),
@@ -288,6 +289,8 @@ def _run_touch_preview_sync(payload: Dict[str, Any]) -> Tuple[bytes, Dict[str, s
         "X-C2C-Width": str(w),
         "X-C2C-Height": str(h),
     }
+    if stand_in:                            # L7.89: no SAM 3 here, the mask is the approximate model-free one
+        headers["X-C2C-Stand-In"] = stand_in
     return buf.getvalue(), headers
 
 
