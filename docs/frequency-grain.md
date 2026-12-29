@@ -114,10 +114,19 @@ every frame fresh grain; off, every frame gets the same grain.
 - `seed`: the same seed gives the same grain. It has ComfyUI's "control after generate" setting: set it to `fixed`
   to get the same grain on every run.
 - `mask` (optional): grain only inside the mask, soft where the mask is soft.
+- `stock`: nine ready looks (35mm, 16mm, Super 8, B&W, digital). A look replaces the four settings above;
+  `stock_strength` makes it weaker or stronger. They are looks chosen by eye, not measured film stocks.
+- `seed_mode` = `per frame`: each frame has its own seed, so a clip rendered in parts gets the same grain as in one
+  run. Set `frame_offset` to the number of the part's first frame.
+- `grain_space` = `log`: for scene-linear EXR plates. Grain is added in stops and nothing is clamped.
+- `auto` = `fit to picture` picks amount and size from the picture; `match grain_from` copies the grain of the
+  picture on `grain_from`. `auto_amount`, `auto_size` and `auto_color` multiply what was picked.
+- `preview`: writes a small before / after of the first frame for the node.
 
 ### Reading the outputs
 
-- `image`: the image with grain added (RGB channels; values clamped to 0..1).
+- `image`: the image with grain added (RGB channels; clamped to 0..1 unless the input is HDR or `grain_space` is
+  `log`).
 - `report`: the settings, `animate` and seed, mask coverage (or "no mask"), the grain field sizes, and "out of GPU
   memory on ...: computed on the CPU instead" when that happened.
 

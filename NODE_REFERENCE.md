@@ -1114,6 +1114,17 @@ Lightroom-style film grain with per-frame animation for video batches.
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
 | `mask` | `MASK` |  | Optional — confine the grain to the mask, feathered by its values (soft edges blend in). |
+| `stock` | `COMBO` | default `custom (as before)`; `custom (as before)`, `35mm fine (ISO 50 daylight look)`, `35mm medium (ISO 250 look)`, `35mm fast (ISO 500 tungsten look)`, `16mm (ISO 250 look)`, `16mm pushed (+1 stop look)`, `Super 8 look`, `B&W classic (ISO 400 look)`, `B&W pushed (ISO 1600 look)`, `digital cinema noise (subtle)` | A ready grain look. Any look replaces Amount, Size, Roughness and Color above. These are looks chosen by eye, not measurements of a real film stock. Only grain is added: the B&W looks do not take the colour out of the picture. |
+| `stock_strength` | `FLOAT` | default `1.0`, range 0.0…4.0, step 0.05 | Multiplies the look's amount. 0 = no grain. Only used with a look. |
+| `seed_mode` | `COMBO` | default `batch (as before)`; `batch (as before)`, `per frame (split-safe)` | Per frame: every frame has its own seed, so a clip rendered in parts, or on another device, gets the same grain. HDR is then decided for each frame on its own. Batch: the grain starts again with every run, and one HDR frame changes how the whole batch is treated. |
+| `frame_offset` | `INT` | default `0`, range 0…10000000 | The number of this batch's first frame in the shot. Second part of a clip that starts at frame 81: set 81. Used with 'per frame' and Animate on. |
+| `grain_space` | `COMBO` | default `display (as before)`; `display (as before)`, `log (scene-linear plates)` | Log: for scene-linear plates (EXR). The grain is added in stops, so it is as strong in a bright sky as in the shadows, and nothing is clamped. Display: for normal pictures. |
+| `auto` | `COMBO` | default `off`; `off`, `fit to picture`, `match grain_from` | Fit to picture: Amount and Size are picked from the picture's size and its own noise. Match grain_from: Amount, Size and Color are copied from the picture on grain_from. Worked out once and used for the whole clip. Not used with a look. |
+| `auto_amount` | `FLOAT` | default `1.0`, range 0.0…4.0, step 0.05 | Multiplies the amount that Auto picked. |
+| `auto_size` | `FLOAT` | default `1.0`, range 0.25…4.0, step 0.05 | Multiplies the grain size that Auto picked. |
+| `auto_color` | `FLOAT` | default `1.0`, range 0.0…4.0, step 0.05 | Multiplies the grain colour copied from grain_from. |
+| `grain_from` | `IMAGE` |  | The picture whose grain is copied when Auto is 'match grain_from'. Its first frame is read. With grain_space 'log' it must be scene-linear too. |
+| `preview` | `BOOLEAN` | default `False` | Show the first frame before and after on the node. The output is the same either way. |
 
 **Outputs**
 

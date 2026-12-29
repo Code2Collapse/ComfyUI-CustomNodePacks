@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-29 Film Grain (L9.589):** nine ready looks (`stock`), one seed per frame so a clip rendered in parts keeps the same grain (`seed_mode`, `frame_offset`), grain in stops for scene-linear EXR plates (`grain_space`), and `auto`: fit the grain to the picture or copy the grain of another picture (`grain_from`). Old workflows give exactly the same result.
 - **2026-12-29 Mask Refiner quick clean (L9.589):** new `clean_preset` with seven one-click clean-ups (anti-speck, fill holes, smooth contours, tight edge, soft edge, clean all, video steady), the ten settings behind them, and a `mask_inverted` output. Off by default; old workflows give the same result.
 - **2026-12-29 Mask by Touch and WebP fixes (L9.589):** Mask by Touch now masks every box in the list (it used only the first) and says what is wrong when the point or box text cannot be read (it gave an empty mask). Save Image writes WebP with the colour under transparent pixels kept.
 - **2026-12-29 Lossless frames for video mask tracking (L7.155):** Mask + Matting and Unified Segmentation handed frames to SAM 2 / SeC as JPEG, which changed pixels by up to 16 of 255 steps. They are now stored without loss. Cost: about 0.12 s more per 1080p frame.

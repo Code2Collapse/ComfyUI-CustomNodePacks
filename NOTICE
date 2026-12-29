@@ -322,3 +322,11 @@ NOT shipped; only the ported code listed below is part of this pack):
       License:  MIT, Copyright (c) 2026 ausboss
       Usage:    Mask Refiner quick clean: close gaps, smooth contours, grow / smooth in time, levels. Presets, the
                 keep list and the order of work are this pack's own.
+
+  * ComfyUI-AusBoss film grain helpers (nodes/frequency_grain/_grain_seed.py, _grain_match.py; L9.589 U2)
+      Author:   ausboss
+      Source:   https://github.com/ausboss/ComfyUI-AusBoss (nodes/_grain_helpers.py, _grain_match_helpers.py at
+                d16aec5)
+      License:  MIT, Copyright (c) 2026 ausboss
+      Usage:    Film Grain: one seed per frame, midtone response, auto fit and grain match. The noise itself, the
+                looks, the match table and the scene-linear mode are this pack's own.

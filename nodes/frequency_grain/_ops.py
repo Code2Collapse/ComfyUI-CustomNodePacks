@@ -414,8 +414,17 @@ def film_grain(
     animate: bool = True,
     mask: Optional[torch.Tensor] = None,
     device: Optional[torch.device] = None,
+    *,
+    response: Optional[tuple[str, float]] = None,
+    per_frame_seed: bool = False,
+    frame_offset: int = 0,
+    log_space: bool = False,
 ) -> tuple[torch.Tensor, list[str]]:
     """Lightroom-style film grain. Returns (image clone, notes)."""
+    if response is not None or per_frame_seed or log_space:  # L9.589 U2; the original mode below is unchanged
+        from ._grain_seed import grain_extended
+        return grain_extended(image, amount, size, roughness, color, seed, animate, mask, device,
+                              response, bool(per_frame_seed), int(frame_offset), bool(log_space))
     notes: list[str] = []
     b, h, w, c = image.shape
     src_device = image.device

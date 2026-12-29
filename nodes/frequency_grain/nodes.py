@@ -9,6 +9,8 @@ import torch
 from .._gpu_oom import is_gpu_oom
 
 from .._is_changed_util import hash_args_and_kwargs
+from ._grain_match import AUTO_MODES
+from ._grain_seed import FILM_STOCKS, GRAIN_SPACES, SEED_MODES, STOCK_CUSTOM
 from ._ops import build_report, film_grain, frequency_combine, frequency_separate
 try:                                                       # A28 layout declarations (display only)
     from .._layout_decl import with_layout
@@ -281,10 +283,58 @@ class FrequencyCombineMEC:
             return out.clone(), rep
 
 
+# L9.589 U2: the inputs added to Film Grain and their defaults (= the node as it was).
+_GRAIN_NEW = {
+    "stock": STOCK_CUSTOM, "stock_strength": 1.0, "seed_mode": SEED_MODES[0], "frame_offset": 0,
+    "grain_space": GRAIN_SPACES[0], "auto": AUTO_MODES[0], "auto_amount": 1.0, "auto_size": 1.0, "auto_color": 1.0,
+    "grain_from": None, "preview": False,
+}
+_STOCK_OFF = {"stock": [STOCK_CUSTOM]}
+_GRAIN_LAYOUT = {
+    "stock_strength": {"c2c_show_if": {"stock": list(FILM_STOCKS)}},
+    "frame_offset": {"c2c_show_if": {"seed_mode": [SEED_MODES[1]], "animate": [True]}},
+    "auto": {"c2c_show_if": _STOCK_OFF},
+    "auto_amount": {"c2c_show_if": {**_STOCK_OFF, "auto": list(AUTO_MODES[1:])}},
+    "auto_size": {"c2c_show_if": {**_STOCK_OFF, "auto": list(AUTO_MODES[1:])}},
+    "auto_color": {"c2c_show_if": {**_STOCK_OFF, "auto": [AUTO_MODES[2]]}},
+}
+
+
+def _choice(name, value, allowed):
+    if value not in allowed:
+        raise ValueError(f"Film Grain: {name} must be one of: {', '.join(allowed)}. Got {value!r}.")
+    return value
+
+
+def _grain_preview_ui(before, after, values, auto, stock):
+    """Frame 0 before and after as small temp PNGs for the node's card. A failure here never fails the run."""
+    try:
+        import os
+        import uuid
+
+        import folder_paths  # type: ignore
+        from PIL import Image
+        from .._c2c_preview_encode import preview_frames
+        out_dir = folder_paths.get_temp_directory()
+        os.makedirs(out_dir, exist_ok=True)
+        tag, card = uuid.uuid4().hex[:10], {"frame": 0, "values": values, "auto": auto, "stock": stock}
+        for kind, t in (("before", before[:1]), ("after", after[:1])):
+            rgb = t[..., :3] if t.shape[-1] >= 3 else t[..., :1].expand(-1, -1, -1, 3)
+            frames, why = preview_frames(rgb, long_edge=PREVIEW_MAX_SIDE)
+            if frames is None:
+                raise RuntimeError(why)
+            name = f"c2c_grain_{tag}_{kind}.png"
+            Image.fromarray(frames[0]).save(os.path.join(out_dir, name), compress_level=1)
+            card[kind] = {"filename": name, "subfolder": "", "type": "temp"}
+        return {"c2c_grain": [card]}
+    except Exception:  # noqa: BLE001 - a preview never breaks the node
+        return {}
+
+
 class FilmGrainMEC:
     @classmethod
     def INPUT_TYPES(cls):
-        return {
+        return with_layout({
             "required": {
                 "image": ("IMAGE", {
                     "tooltip": (
@@ -332,8 +382,74 @@ class FilmGrainMEC:
                         "(soft edges blend in)."
                     ),
                 }),
+                "stock": ([STOCK_CUSTOM, *FILM_STOCKS], {
+                    "default": STOCK_CUSTOM,
+                    "c2c_presets": {k: {n: v[n] for n in ("amount", "size", "roughness", "color")}
+                                    for k, v in FILM_STOCKS.items()},
+                    "tooltip": (
+                        "A ready grain look. Any look replaces Amount, Size, Roughness and Color above. These are "
+                        "looks chosen by eye, not measurements of a real film stock. Only grain is added: the B&W looks "
+                        "do not take the colour out of the picture."
+                    ),
+                }),
+                "stock_strength": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05,
+                    "tooltip": "Multiplies the look's amount. 0 = no grain. Only used with a look.",
+                }),
+                "seed_mode": (list(SEED_MODES), {
+                    "default": SEED_MODES[0],
+                    "tooltip": (
+                        "Per frame: every frame has its own seed, so a clip rendered in parts, or on another device, "
+                        "gets the same grain. HDR is then decided for each frame on its own. Batch: the grain "
+                        "starts again with every run, and one HDR frame changes how the whole batch is treated."
+                    ),
+                }),
+                "frame_offset": ("INT", {
+                    "default": 0, "min": 0, "max": 10_000_000,
+                    "tooltip": (
+                        "The number of this batch's first frame in the shot. Second part of a clip that starts at "
+                        "frame 81: set 81. Used with 'per frame' and Animate on."
+                    ),
+                }),
+                "grain_space": (list(GRAIN_SPACES), {
+                    "default": GRAIN_SPACES[0],
+                    "tooltip": (
+                        "Log: for scene-linear plates (EXR). The grain is added in stops, so it is as strong in a "
+                        "bright sky as in the shadows, and nothing is clamped. Display: for normal pictures."
+                    ),
+                }),
+                "auto": (list(AUTO_MODES), {
+                    "default": AUTO_MODES[0],
+                    "tooltip": (
+                        "Fit to picture: Amount and Size are picked from the picture's size and its own noise. "
+                        "Match grain_from: Amount, Size and Color are copied from the picture on grain_from. "
+                        "Worked out once and used for the whole clip. Not used with a look."
+                    ),
+                }),
+                "auto_amount": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05,
+                    "tooltip": "Multiplies the amount that Auto picked.",
+                }),
+                "auto_size": ("FLOAT", {
+                    "default": 1.0, "min": 0.25, "max": 4.0, "step": 0.05,
+                    "tooltip": "Multiplies the grain size that Auto picked.",
+                }),
+                "auto_color": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05,
+                    "tooltip": "Multiplies the grain colour copied from grain_from.",
+                }),
+                "grain_from": ("IMAGE", {
+                    "tooltip": (
+                        "The picture whose grain is copied when Auto is 'match grain_from'. Its first frame is read. "
+                        "With grain_space 'log' it must be scene-linear too."
+                    ),
+                }),
+                "preview": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Show the first frame before and after on the node. The output is the same either way.",
+                }),
             },
-        }
+        }, _GRAIN_LAYOUT)
 
     RETURN_TYPES = ("IMAGE", "STRING")
     RETURN_NAMES = ("image", "report")
@@ -345,6 +461,10 @@ class FilmGrainMEC:
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
+        kwargs.pop("preview", None)                           # never changes the outputs
+        for name, default in _GRAIN_NEW.items():
+            if name in kwargs and (kwargs[name] is None or (name != "grain_from" and kwargs[name] == default)):
+                del kwargs[name]                              # at its default: the same fingerprint as before
         return hash_args_and_kwargs(**kwargs)
 
     def execute(
@@ -357,8 +477,54 @@ class FilmGrainMEC:
         animate,
         seed,
         mask=None,
+        stock=STOCK_CUSTOM,
+        stock_strength=1.0,
+        seed_mode=SEED_MODES[0],
+        frame_offset=0,
+        grain_space=GRAIN_SPACES[0],
+        auto=AUTO_MODES[0],
+        auto_amount=1.0,
+        auto_size=1.0,
+        auto_color=1.0,
+        grain_from=None,
+        preview=False,
     ):
+        _choice("stock", stock, (STOCK_CUSTOM, *FILM_STOCKS))
+        _choice("auto", auto, AUTO_MODES)
+        log_space = _choice("grain_space", grain_space, GRAIN_SPACES) == GRAIN_SPACES[1]
+        per_frame = _choice("seed_mode", seed_mode, SEED_MODES) == SEED_MODES[1]
+        extras, lines, picked = {}, [], None
+        if per_frame:
+            extras.update(per_frame_seed=True, frame_offset=int(frame_offset))
+        if log_space:
+            extras["log_space"] = True
         with torch.no_grad():
+            if stock != STOCK_CUSTOM:
+                look = FILM_STOCKS[stock]
+                amount = look["amount"] * max(0.0, float(stock_strength))
+                size, roughness, color = look["size"], look["roughness"], look["color"]
+                extras["response"] = look["response"]
+                lines.append(f"look '{stock}' x{float(stock_strength):g}: amount {amount:g} size {size:g} "
+                             f"roughness {roughness:g} color {color:g}")
+                if auto != AUTO_MODES[0]:
+                    lines.append("auto is not used with a look")
+            elif auto == AUTO_MODES[1]:
+                from ._grain_match import fit_values, is_linear
+                picked = fit_values(image, auto_amount, auto_size, log_space or is_linear(image))
+                amount, size = picked["amount"], picked["size"]
+                lines.append(f"auto fit: amount {amount:.1f} size {size:.1f} (grain {picked['pixels']:.2f} px, own "
+                             f"noise {picked['noise']:.4f})"
+                             + ("; finest grain, the picture is under 1 megapixel" if picked["pixels"] < 1.0 else ""))
+            elif auto == AUTO_MODES[2]:
+                if grain_from is None:
+                    raise ValueError("Film Grain: connect grain_from, the picture whose grain should be copied, or "
+                                     "set auto to 'off' or 'fit to picture'.")
+                from ._grain_match import match_values
+                picked = match_values(grain_from, image, float(roughness), int(seed), auto_amount, auto_size,
+                                      auto_color, log_space)
+                amount, size, color = picked["amount"], picked["size"], picked["color"]
+                lines.append(f"grain copied: amount {amount:.1f} size {size:.1f} color {color:.1f}" if picked["found"]
+                             else "grain_from has no grain that this picture does not already have: nothing added")
             # L9.196: ComfyUI's own device (honours --cpu / the chosen GPU) instead of a hard-coded "cuda"; only an
             # out-of-memory retries on the CPU - and says so - any other error is raised (it used to be retried
             # silently, hiding real bugs)
@@ -370,18 +536,29 @@ class FilmGrainMEC:
             try:
                 out, notes = film_grain(
                     image, float(amount), float(size), float(roughness), float(color),
-                    int(seed), bool(animate), mask=mask, device=device,
+                    int(seed), bool(animate), mask=mask, device=device, **extras,
                 )
             except RuntimeError as exc:                     # L9.555: torch 2.14 OOM = AcceleratorError
                 if not is_gpu_oom(exc):
                     raise
                 out, notes = film_grain(
                     image, float(amount), float(size), float(roughness), float(color),
-                    int(seed), bool(animate), mask=mask, device=torch.device("cpu"),
+                    int(seed), bool(animate), mask=mask, device=torch.device("cpu"), **extras,
                 )
                 notes = list(notes or []) + [f"out of GPU memory on {device}: computed on the CPU instead"]
-            rep = build_report("Film Grain (MEC)", image.shape[0], notes)
-            return out.clone(), rep
+            rep = build_report("Film Grain (MEC)", image.shape[0], list(notes or []) + lines)
+            result = (out.clone(), rep)
+        if preview:
+            from ..c2c_viewer._common import in_executor
+            if in_executor():
+                response = extras.get("response")
+                ui = _grain_preview_ui(image, result[0], {
+                    "amount": float(amount), "size": float(size), "roughness": float(roughness),
+                    "color": float(color), "response": response[0] if response else "default",
+                    "seed_mode": seed_mode, "grain_space": grain_space}, picked, stock)
+                if ui:
+                    return {"ui": ui, "result": result}
+        return result
 
 
 NODE_CLASS_MAPPINGS = {
