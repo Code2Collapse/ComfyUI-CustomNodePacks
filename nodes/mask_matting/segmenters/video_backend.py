@@ -452,10 +452,11 @@ class SeCSegmenter(BaseSegmenter):
         enc = model.grounding_encoder
         tmp = tempfile.mkdtemp(prefix="c2c_sec_")
         try:
-            for i in range(B):                              # the engine reads a folder of numbered JPEGs
+            for i in range(B):                              # the engine reads numbered .jpg names, any format
                 _ic_check()  # L9.547: Stop within one frame
-                arr = (img[i, ..., :3].clamp(0, 1) * 255).byte().cpu().numpy()
-                Image.fromarray(arr, mode="RGB").save(os.path.join(tmp, f"{i}.jpg"), quality=95)
+                arr = (img[i, ..., :3].clamp(0, 1) * 255).round().byte().cpu().numpy()
+                # lossless PNG data under the .jpg name (PIL reads the content): no compression noise at the edges
+                Image.fromarray(arr, mode="RGB").save(os.path.join(tmp, f"{i}.jpg"), format="PNG", compress_level=1)
             state = enc.init_state(video_path=tmp, offload_video_to_cpu=False,
                                    offload_state_to_cpu=str(self.device) == "cpu")
 

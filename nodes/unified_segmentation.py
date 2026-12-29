@@ -1107,9 +1107,9 @@ class UnifiedSegmentation:
 
             for i in _PB.track(range(B), B, "UnifiedSeg"):
                 _IC.check()
-                arr = (frames[i].cpu().numpy() * 255).astype(np.uint8)
-                PILImage.fromarray(arr).save(
-                    os.path.join(tmp, f"{i:06d}.jpg"), quality=95,
+                arr = np.clip(frames[i].cpu().numpy() * 255 + 0.5, 0, 255).astype(np.uint8)
+                PILImage.fromarray(arr).save(      # lossless PNG data under the name the engine looks for
+                    os.path.join(tmp, f"{i:06d}.jpg"), format="PNG", compress_level=1,
                 )
 
             with _autocast(dtype, device):
