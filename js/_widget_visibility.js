@@ -127,7 +127,7 @@ function _vueNodeEl(node) {
 function _isPromotedSubgraphWidget(node, w) {
     const g = node?.graph;
     if (!g || !w?.name) return false;
-    const slot = node.inputs?.find((i) => i?.widget?.name === w.name);
+    const slot = node.inputs?.find((i) => i?.widget?.name === w.name || i?.__c2cOrigWidget?.name === w.name);
     if (!slot || slot.link == null) return false;
     const L = g.links;
     const link = L ? (typeof L.get === "function" ? L.get(slot.link) : L[slot.link]) : null;

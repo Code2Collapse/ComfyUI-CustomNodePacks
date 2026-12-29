@@ -129,7 +129,7 @@ function socketLinked(node, name) {
 }
 
 function ownSocketLinked(node, w) {
-    const i = node.inputs?.find((s) => s.widget?.name === w.name);
+    const i = node.inputs?.find((s) => s.widget?.name === w.name || s.__c2cOrigWidget?.name === w.name);
     return i != null && i.link != null;
 }
 

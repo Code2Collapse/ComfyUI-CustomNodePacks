@@ -458,6 +458,7 @@ function setNodeLiveStatus(node, mode, text, pct = null) {
     if (!st) return;
     const bar = ensureLiveBar(node, st);
     if (!bar) return;
+    const wasHidden = bar.hidden;
     bar.hidden = false;
     bar.classList.remove("is-run", "is-ok", "is-err");
     if (mode) bar.classList.add(mode);
@@ -473,6 +474,7 @@ function setNodeLiveStatus(node, mode, text, pct = null) {
             fill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
         }
     }
+    if (wasHidden) st.refreshSoon?.();
 }
 
 const NODE_RUN_START = new Map();
@@ -653,6 +655,7 @@ export function unmountCard(node) {
         w.__c2cWanted = undefined;
         setWidgetVisible(w, want);
     }
+    try { node.__c2cOnRelayout?.(); } catch (_e) { /* cosmetic */ }
     try {
         if (vueNodesActive()) fitNode(node);
         else node.setSize([node.size[0], node.computeSize()[1]]);

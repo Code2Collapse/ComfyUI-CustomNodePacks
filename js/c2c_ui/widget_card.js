@@ -60,6 +60,8 @@ const CSS = `
 .c2c-card__ctl{display:flex;align-items:center;gap:6px;min-width:0;height:${ROW_HEIGHT}px}
 .c2c-card__row.is-linked .c2c-card__ctl{opacity:.45;pointer-events:none}
 .c2c-card__row.is-linked .c2c-card__label::after{content:" ← wired";color:var(--cw-accent);font-size:10px}
+.c2c-card__row.is-disabled .c2c-card__ctl{opacity:.45;pointer-events:none}
+.c2c-card__row.is-disabled .c2c-card__label{color:var(--cu-ink-dim,#8e7f87)}
 .c2c-card__section{height:${SECTION_HEIGHT}px;flex:none;display:flex;align-items:flex-end;gap:8px;
   color:color-mix(in srgb,var(--cw-accent,var(--cu-accent)) 78%,#9a8f9a);
   font:600 9.5px/1 var(--cu-font-mono);letter-spacing:.1em;text-transform:uppercase;user-select:none}
@@ -367,6 +369,8 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
     if (accent) root.style.setProperty("--cw-accent", accent);
     const state = { node, element: root, rows: list, entries: [], height: 0, widget: null, disposed: false,
         managed: [], socketed: [], queued: false };
+    const timers = new Set();
+    const closers = new Set();
     node.__c2cCard = state;
 
     const values = () => Object.fromEntries((node.widgets ?? []).map((w) => [w.name, w.value]));
@@ -381,7 +385,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
     };
     const setWidget = (name, value, settle = true) => {
         const w = findWidget(node, name);
-        if (!w || w.value === value) return;
+        if (!w || w.disabled || w.value === value) return;
         commitWidgetValue(node, w, value, globalThis.app?.canvas);
         node.setDirtyCanvas?.(true, true);
         if (settle) markChanged();
@@ -618,6 +622,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             };
 
             const close = (restoreFocus = false) => {
+                closers.delete(close);
                 if (globalThis.__c2cCloseComboPop === close) globalThis.__c2cCloseComboPop = null;
                 hideThumb();
                 pop.remove();
@@ -822,6 +827,7 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
 
             document.body.append(pop);
             btn.setAttribute("aria-expanded", "true");
+            closers.add(close);
             globalThis.__c2cCloseComboPop = close;
             renderList();
             position();
@@ -953,7 +959,13 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
         const line = el("div", "c2c-card__row");
         const label = el("span", "c2c-card__label", (w.label && w.label !== row.widget) ? w.label : (row.label ?? prettyLabel(row.widget)));
         const tip = row.title ?? widgetTooltip(def, row.widget, w);
-        label.addEventListener("dblclick", (e) => { e.stopPropagation(); state.editors.get(row.widget)?.(); });
+        label.addEventListener("dblclick", (e) => {
+            e.stopPropagation();
+            if (w.disabled || isLinked(node, row.widget)
+                || line.classList.contains("is-disabled") || line.classList.contains("is-linked")
+                || line.classList.contains("is-stock-ghost") || line.classList.contains("is-fluid-follow-muted")) return;
+            state.editors.get(row.widget)?.();
+        });
         // Rich instant Parameter Info Preview card on hover (every parameter on every C2C & H3 node!)
         const showParamInfo = () => {
             if (typeof globalThis.__c2cCloseParamInfo === "function") globalThis.__c2cCloseParamInfo();
@@ -1010,29 +1022,41 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
 
             let hideT = 0;
             const closeInfo = () => {
-                clearTimeout(hideT);
+                if (hideT) { clearTimeout(hideT); timers.delete(hideT); hideT = 0; }
+                closers.delete(closeInfo);
                 if (globalThis.__c2cCloseParamInfo === closeInfo) globalThis.__c2cCloseParamInfo = null;
                 card.remove();
             };
-            const scheduleHide = () => { clearTimeout(hideT); hideT = setTimeout(closeInfo, 180); };
-            card.addEventListener("pointerenter", () => clearTimeout(hideT));
+            const scheduleHide = () => {
+                if (hideT) { clearTimeout(hideT); timers.delete(hideT); }
+                hideT = setTimeout(() => { timers.delete(hideT); hideT = 0; closeInfo(); }, 180);
+                timers.add(hideT);
+            };
+            card.addEventListener("pointerenter", () => { if (hideT) { clearTimeout(hideT); timers.delete(hideT); hideT = 0; } });
             card.addEventListener("pointerleave", scheduleHide);
             card.addEventListener("pointerdown", (e) => e.stopPropagation());
+            closers.add(closeInfo);
             globalThis.__c2cCloseParamInfo = closeInfo;
             return scheduleHide;
         };
         let hoverTimer = 0;
         let hideFn = null;
         label.addEventListener("pointerenter", () => {
-            clearTimeout(hoverTimer);
-            hoverTimer = setTimeout(() => { hideFn = showParamInfo(); }, 220);
+            if (hoverTimer) { clearTimeout(hoverTimer); timers.delete(hoverTimer); }
+            hoverTimer = setTimeout(() => {
+                timers.delete(hoverTimer);
+                hoverTimer = 0;
+                if (state.disposed) return;
+                hideFn = showParamInfo();
+            }, 220);
+            timers.add(hoverTimer);
         });
         label.addEventListener("pointerleave", () => {
-            clearTimeout(hoverTimer);
+            if (hoverTimer) { clearTimeout(hoverTimer); timers.delete(hoverTimer); hoverTimer = 0; }
             if (typeof hideFn === "function") hideFn();
         });
         label.addEventListener("pointerdown", () => {
-            clearTimeout(hoverTimer);
+            if (hoverTimer) { clearTimeout(hoverTimer); timers.delete(hoverTimer); hoverTimer = 0; }
             if (typeof globalThis.__c2cCloseParamInfo === "function") globalThis.__c2cCloseParamInfo();
         });
         const ctl = el("div", "c2c-card__ctl");
@@ -1164,7 +1188,9 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 visLabeled.push({ widget: e.name, label: baseLabel, el: e.labelEl });
             }
             const linked = isLinked(node, e.name);
+            const curW = findWidget(node, e.name);
             e.element.classList.toggle("is-linked", linked);
+            e.element.classList.toggle("is-disabled", Boolean(curW?.disabled));
             for (const s of e.syncs) { try { s(vals); } catch (err) { console.error(err); } }
         }
         if (visLabeled.length) {
@@ -1193,8 +1219,11 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
                 }
             }
         }
-        const h = vis.length ? cardHeight(vis) : 0;
-        root.style.display = vis.length ? "" : "none";
+        const liveEl = root.querySelector?.(".c2c-card__live");
+        const liveVisible = Boolean(liveEl && !liveEl.hidden);
+        const liveH = liveVisible ? 26 : 0;
+        const h = (vis.length ? cardHeight(vis) : 0) + liveH;
+        root.style.display = (vis.length || liveVisible) ? "" : "none";
         root.style.height = `${h}px`;
         if (h !== state.height) {
             const first = !state.height;
@@ -1327,6 +1356,10 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
     state.dispose = () => {
         if (state.disposed) return;
         state.disposed = true;
+        for (const t of timers) clearTimeout(t);
+        timers.clear();
+        for (const fn of [...closers]) { try { fn(); } catch (_e) { /* ignore */ } }
+        closers.clear();
         for (const s of state.socketed) s.restore();
         for (const u of undo.reverse()) u();
         if (typeof ownGetWidgetOnPos === "function") node.getWidgetOnPos = ownGetWidgetOnPos;
