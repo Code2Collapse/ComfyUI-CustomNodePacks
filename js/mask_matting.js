@@ -9,7 +9,14 @@
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import {
+    clearSavedNodeHeight,
+    rememberSavedNodeHeight,
+    resolveSavedNodeHeight,
+    vueFitNodeHeight,
+    vueNodesActive,
+    vueSyncNodeWidgets,
+} from "./_widget_visibility.js";
 import { ensureC2CKit } from "./_c2c_ui_kit.js";
 import { afterRender, rebindNode, tagDomWidget } from "./_vue_dom_rebind.js";
 import { createViewer } from "./c2c_viewer/viewer.js";
@@ -409,7 +416,8 @@ function refreshVisibility(node, opts = {}) {
         const sz = node.computeSize();
         // 30+ visible params: LiteGraph's title-derived default width (~253px)
         // truncates almost every label. 340px fits the longest label + value.
-        node.setSize([Math.max(node.size[0], sz[0], 340), sz[1]]);
+        const wantH = resolveSavedNodeHeight(node, sz[1]);
+        node.setSize([Math.max(node.size[0], sz[0], 340), wantH]);
     }
     node.setDirtyCanvas(true, true);
 }
@@ -421,7 +429,8 @@ function fitHeight(node) {
         vueFitNodeHeight(node, node.__c2cFromWorkflow ? { healBloatedOnly: true } : undefined);
     } else {
         const sz = node.computeSize();
-        node.setSize([Math.max(node.size[0], sz[0]), sz[1]]);
+        const wantH = resolveSavedNodeHeight(node, sz[1]);
+        node.setSize([Math.max(node.size[0], sz[0]), wantH]);
     }
     node.setDirtyCanvas(true, true);
 }
@@ -653,7 +662,7 @@ app.registerExtension({
                 w.callback = function (...args) {
                     const out = orig?.apply(this, args);
                     // Explicit user widget change: allow auto-fit again.
-                    node.__c2cFromWorkflow = false;
+                    clearSavedNodeHeight(node);
                     // Deferred, after the server-driven folding in the same chain, so the size fit sees the final
                     // widget set. (L9.443: the re-fold this wrapper ran for band_fusion / sam_box_crop on the first
                     // node after a page load is gone - mask_visibility.js now watches the spec's switches once the
@@ -665,6 +674,7 @@ app.registerExtension({
         }
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (info) {
+            rememberSavedNodeHeight(this, info);
             this.__c2cFromWorkflow = true;
             const r = onConfigure?.apply(this, arguments);
             if (!(info?.properties && "c2c_pipeline_v" in info.properties)) {

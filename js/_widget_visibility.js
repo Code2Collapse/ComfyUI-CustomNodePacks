@@ -189,6 +189,34 @@ function _vueChromeHeight(el) {
     return headerH > 0 ? Math.round(headerH + padBorder) : fallback;
 }
 
+export function rememberSavedNodeHeight(node, info) {
+    const h = Number(info?.size?.[1]);
+    if (!node || !Number.isFinite(h) || h <= 0) return;
+    node.__c2cSavedH = h;
+    node.__c2cFromWorkflow = true;
+    if (node.__c2cSavedHTimer) clearTimeout(node.__c2cSavedHTimer);
+    node.__c2cSavedHTimer = setTimeout(() => {
+        node.__c2cSavedHTimer = null;
+        delete node.__c2cSavedH;
+    }, 1500);
+}
+
+export function clearSavedNodeHeight(node) {
+    if (!node) return;
+    if (node.__c2cSavedHTimer) {
+        clearTimeout(node.__c2cSavedHTimer);
+        node.__c2cSavedHTimer = null;
+    }
+    delete node.__c2cSavedH;
+    node.__c2cFromWorkflow = false;
+}
+
+export function resolveSavedNodeHeight(node, minH, bloatMargin = 1500) {
+    const saved = Number(node?.__c2cSavedH);
+    if (!Number.isFinite(saved) || saved <= 0 || !(minH > 0)) return minH;
+    return saved > minH + bloatMargin ? minH : Math.max(minH, saved);
+}
+
 // Nodes 2.0 keeps a node at least as tall as its content. Measure the natural content height synchronously by
 // temporarily letting the node element shrink-wrap (style.height = "auto"), reading offsetHeight, subtracting the
 // REAL rendered Vue header + border/padding (not hardcoded NODE_TITLE_HEIGHT=30, which caused +12-16px growth on
@@ -198,8 +226,17 @@ function _vueLowZoomFallbackFit(node, healOnly = false) {
         if (!node || !(node.size?.length >= 2)) return;
         const cs = node.computeSize?.();
         const targetH = Array.isArray(cs) ? cs[1] : 0;
+        if (!(targetH > 0)) return;
+        if (Number(node.__c2cSavedH) > 0) {
+            const desired = resolveSavedNodeHeight(node, targetH, 1500);
+            if (Math.abs(node.size[1] - desired) >= 4) {
+                node.setSize([node.size[0], desired]);
+                node.setDirtyCanvas?.(true, true);
+            }
+            return;
+        }
         const margin = healOnly ? 1500 : 200;
-        if (targetH > 0 && node.size[1] > targetH + margin) {
+        if (node.size[1] > targetH + margin) {
             node.setSize([node.size[0], targetH]);
             node.setDirtyCanvas?.(true, true);
         }
@@ -266,6 +303,16 @@ export function vueFitNodeHeight(node, opts = {}) {
         done();
         try {
             if (!node.graph) return;
+            if (Number(node.__c2cSavedH) > 0) {
+                if (targetH > 0) {
+                    const desired = resolveSavedNodeHeight(node, targetH, 1500);
+                    if (Math.abs(before - desired) >= 4) {
+                        node.setSize([width, desired]);
+                        node.setDirtyCanvas?.(true, true);
+                    }
+                }
+                return;
+            }
             if (healOnly) {
                 if (targetH > 0 && before > targetH + 1500) {
                     node.setSize([width, targetH]);

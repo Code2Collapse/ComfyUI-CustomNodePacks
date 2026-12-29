@@ -8,6 +8,8 @@
  * dependencies and mirrors `nodes/mask_matting/_slot_rules.py:holds()`.
  */
 
+import { rememberSavedNodeHeight, resolveSavedNodeHeight } from "./_widget_visibility.js";
+
 export function holds(condition, widgets) {
     if (!Array.isArray(condition) || !condition.length) return false;
     const w = widgets || {};
@@ -354,6 +356,7 @@ export function installSlotHiding(node, computeFn) {
 
     const origConfigure = node.onConfigure;
     node.onConfigure = function (info) {
+        rememberSavedNodeHeight(this, info);
         const r = origConfigure?.apply(this, arguments);
         const cleanZeroPos = (list) => {
             for (const s of list || []) {
@@ -386,6 +389,7 @@ export function installSlotHiding(node, computeFn) {
                     Object.defineProperty(s, "pos", { value: [0, 0], writable: true, configurable: true, enumerable: false });
                     Object.defineProperty(s, "__c2cPos", { value: true, configurable: true, enumerable: false });
                 }
+                s.boundingRect?.fill?.(0);
             } else if (s.__c2cPos) {
                 delete s.pos;
                 delete s.__c2cPos;
@@ -393,12 +397,17 @@ export function installSlotHiding(node, computeFn) {
         });
         mark(node.inputs, state.hiddenIn);
         mark(node.outputs, state.hiddenOut);
+        if (!vue) {
+            for (const idx of state.hiddenIn) node._concreteInputs?.[idx]?.boundingRect?.fill?.(0);
+            for (const idx of state.hiddenOut) node._concreteOutputs?.[idx]?.boundingRect?.fill?.(0);
+        }
         applyDomSlots(node, state);
         node._widgetSlotsDirty = true;
         if (!vue && node.size && typeof node.computeSize === "function") {
             const sz = node.computeSize();
             if (Array.isArray(sz) && sz[1] > 0) {
-                node.setSize?.([Math.max(node.size[0], sz[0]), sz[1]]);
+                const wantH = resolveSavedNodeHeight(node, sz[1]);
+                node.setSize?.([Math.max(node.size[0], sz[0]), wantH]);
             }
         }
         node.setDirtyCanvas?.(true, true);

@@ -7,7 +7,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { computeRuleHidden, installSlotHiding } from "./_c2c_slot_visibility.js";
-import { vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
+import { rememberSavedNodeHeight, vueFitNodeHeight, vueNodesActive } from "./_widget_visibility.js";
 
 const NODE_ID = "MaskOpsMEC";
 const SETTING_ID = "c2c.maskOps.showAllSockets";
@@ -284,6 +284,7 @@ app.registerExtension({
 
         const origCfg = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (...a) {
+            rememberSavedNodeHeight(this, a[0]);
             const r = origCfg?.apply(this, a);
             if (this.properties?.c2c_outputs_folded) {
                 this.properties[PIN_PROP] = { in: [], out: [] };

@@ -21,7 +21,15 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import {
+    clearSavedNodeHeight,
+    rememberSavedNodeHeight,
+    resolveSavedNodeHeight,
+    setWidgetVisible,
+    vueFitNodeHeight,
+    vueNodesActive,
+    vueSyncNodeWidgets,
+} from "./_widget_visibility.js";
 import { sectionOpen, updateSectionBar } from "./_c2c_sections.js";
 
 const NODE_ID = "MaskOpsMEC";
@@ -227,7 +235,7 @@ function apply(node, opts = {}) {
     }
 
     node.__c2cHiddenCount = hidden;
-    updateSectionBar(node, shown, () => { node.__c2cFromWorkflow = false; apply(node); });
+    updateSectionBar(node, shown, () => { clearSavedNodeHeight(node); apply(node); });
     // Flush mounted widget card synchronously BEFORE fit/computeSize reads card height (prevents 1-row-short clipping).
     if (node.__c2cCard && !node.__c2cCard.disposed) {
         try { node.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
@@ -244,7 +252,8 @@ function apply(node, opts = {}) {
         // A28: fit the height to the content (folded rows take no space - growing only left dead rows under the
         // node); the user's width is kept unless the content needs more
         const size = node.computeSize();
-        node.setSize([Math.max(node.size[0], size[0]), size[1]]);
+        const wantH = resolveSavedNodeHeight(node, size[1]);
+        node.setSize([Math.max(node.size[0], size[0]), wantH]);
     }
     node.setDirtyCanvas(true, true);
 }
@@ -277,7 +286,7 @@ function watchSwitches(node) {
         const prev = w.callback;
         w.callback = function (...a) {
             const out = prev?.apply(this, a);
-            node.__c2cFromWorkflow = false;
+            clearSavedNodeHeight(node);
             scheduleApply(node);
             return out;
         };
@@ -327,6 +336,7 @@ app.registerExtension({
         // folded.
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (...a) {
+            rememberSavedNodeHeight(this, a[0]);
             this.__c2cFromWorkflow = true;
             const r = onConfigure?.apply(this, a);
             const node = this;
