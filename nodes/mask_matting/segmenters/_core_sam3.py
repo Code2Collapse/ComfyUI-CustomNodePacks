@@ -213,7 +213,7 @@ class CoreSAM3:
     """One SAM 3 / 3.1 checkpoint loaded through core.
 
     Words: the detector head finds every match above THRESHOLD, or above the caller's own threshold when detect() is
-    given one (L9.616; strongest first, at most MAX_OBJECTS), each mask
+    given one (L9.616; strongest first, at most MAX_OBJECTS per name), each mask
     refined by core's SAM decoder pass on the object's box (core's SAM3_Detect does the same, refine_iterations=2).
     Clicks and boxes: the SAM decoder, one object per box (the clicks go with every box), else one object from the
     clicks; REFINE passes feed the mask back with the same prompts. A decoder mask has no detector score, so its
@@ -234,6 +234,7 @@ class CoreSAM3:
         self._use_lock = threading.RLock()             # one thread on the patcher at a time (L9.630)
         self.model = self.clip = None
         self._words: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
+        self._more_words: Dict[str, List[Tuple[torch.Tensor, Optional[torch.Tensor]]]] = {}    # names 2.. of the text
         self._load()
 
     @property
@@ -355,6 +356,7 @@ class CoreSAM3:
         self._release_pending = False
         self._model = self._clip = None
         self._words.clear()
+        self._more_words.clear()
 
     def _load(self):
         import comfy.sd as comfy_sd
@@ -398,6 +400,9 @@ class CoreSAM3:
         if text not in self._words:
             out = self.clip.encode_from_tokens(self.clip.tokenize(text), return_dict=True)
             self._words[text] = (out["cond"], out.get("attention_mask"))
+            # "horse, person": core's text encoder puts every name after the first only in sam3_multi_cond
+            self._more_words[text] = [(m["cond"], m.get("attention_mask"))
+                                      for m in (out.get("sam3_multi_cond") or [])[1:]]
         return self._words[text]
 
     def _embed_cache_ok(self, model) -> bool:
@@ -438,16 +443,20 @@ class CoreSAM3:
     def detect(self, frame_hwc: np.ndarray, text: str, pos, neg, boxes,
                threshold: Optional[float] = None) -> List[Dict[str, Any]]:
         """Every object on one frame: words through the detector, else clicks / boxes through the SAM decoder.
-        [{"mask": HxW float, "box": [x0, y0, x1, y1] px or None, "score": float}].
+        [{"mask": HxW float, "box": [x0, y0, x1, y1] px or None, "score": float}]; a word match also has "presence".
         threshold (L9.616): the word matches' score cut (sigmoid probability, kept when above it); None = THRESHOLD
         (0.5, core SAM3_Detect's default). Clicks / boxes are not filtered by it."""
         H, W = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
         words = self._encode(text) if text else None                 # the text encoder first: it is a separate model
+        more = list(getattr(self, "_more_words", {}).get(text, ())) if text else []   # before a release can clear it
         net, frame, image_hwc, device, dtype = self._prepare(frame_hwc)
         if words is not None:
-            if threshold is None:   # the old call shape: overrides of _detect_words without the threshold keep working
-                return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype)
-            return self._detect_words(net, frame, image_hwc, words, H, W, device, dtype, threshold=float(threshold))
+            # no threshold = the old call shape: overrides of _detect_words without it keep working
+            kw = {} if threshold is None else {"threshold": float(threshold)}
+            out: List[Dict[str, Any]] = []
+            for one in [words, *more]:      # one detector pass per comma-separated name
+                out += self._detect_words(net, frame, image_hwc, one, H, W, device, dtype, **kw)
+            return out
         return self._segment_prompts(net, frame, pos, neg, boxes, H, W, device, dtype)
 
     def _detect_words(self, net, frame, image_hwc, words, H, W, device, dtype,
@@ -460,6 +469,8 @@ class CoreSAM3:
         res = net(frame, text_embeddings=emb, text_mask=att, boxes=None, threshold=thr, orig_size=(H, W))
         probs = res["scores"][0].float().sigmoid()       # core returns every query's logit; the cut is the caller's
         keep = probs > thr
+        pres = res.get("presence")                       # "is this name in the picture at all", 0..1; reported, not applied
+        presence = float(pres.float().sigmoid().max()) if pres is not None else 1.0
         kept_boxes, kept_scores, kept_masks = res["boxes"][0][keep].float().cpu(), probs[keep].cpu(), res["masks"][0][keep]
         try:
             from comfy_extras.nodes_sam3 import _refine_mask       # core's own refinement (run time, not copied)
@@ -473,7 +484,7 @@ class CoreSAM3:
             else:
                 m = (coarse > 0).float()
             box = kept_boxes[i].tolist()
-            out.append({"mask": m.float().cpu().numpy(), "score": float(kept_scores[i]),
+            out.append({"mask": m.float().cpu().numpy(), "score": float(kept_scores[i]), "presence": presence,
                         "box": [max(0, int(box[0])), max(0, int(box[1])), min(W, int(round(box[2]))),
                                 min(H, int(round(box[3])))]})
         return out

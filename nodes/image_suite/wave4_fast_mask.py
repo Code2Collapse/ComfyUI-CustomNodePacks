@@ -169,6 +169,11 @@ class MaskByNameC2C:
                     "tooltip": "What the cut-out picture shows outside the mask: black, green, white, or a "
                                "transparent RGBA picture."}),
             },
+            "optional": {
+                "min_presence": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Ignores a name SAM 3 thinks is not in the picture at all. 0 = off. 0.1 stops false "
+                               "matches, such as spaceship on a photo of a camel, but can also drop very small objects."}),
+            },
         }
 
     def segment(
@@ -181,6 +186,7 @@ class MaskByNameC2C:
         fill_holes: bool = False,
         invert: bool = False,
         bg_mode: str = "black",
+        min_presence: float = 0.0,
     ):
         core = _get_shared_sam3()
         b, h, w, _ = images.shape
@@ -193,7 +199,8 @@ class MaskByNameC2C:
             frame = images[i].detach().cpu().numpy().astype(np.float32)
             u8 = np.round(np.clip(frame[:, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
             objs = core.detect(u8, text=prompt.strip(), pos=[], neg=[], boxes=[], threshold=float(threshold))  # L9.616
-            kept = [o for o in (objs or []) if float(o.get("score", 1.0)) >= float(threshold)]
+            kept = [o for o in (objs or []) if float(o.get("score", 1.0)) >= float(threshold)
+                    and float(o.get("presence", 1.0)) >= float(min_presence)]
             total_found = max(total_found, len(kept))
             union = np.zeros((h, w), dtype=np.float32)
             for o in kept:

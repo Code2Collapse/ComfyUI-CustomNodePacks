@@ -3173,6 +3173,12 @@ Type what to mask, such as person or necklace; SAM 3 finds it and returns a mask
 | `invert` | `BOOLEAN` | default `False` | Swaps the mask: the found object becomes black and the rest white. |
 | `bg_mode` | choice: `black`, `transparent_rgba`, `green`, `white` | default `"black"` | What the cut-out picture shows outside the mask: black, green, white, or a transparent RGBA picture. |
 
+**Optional inputs**
+
+| Parameter | Type | Constraints | What it does |
+|---|---|---|---|
+| `min_presence` | `FLOAT` | default `0.0`, range 0.0…1.0, step 0.05 | Ignores a name SAM 3 thinks is not in the picture at all. 0 = off. 0.1 stops false matches, such as spaceship on a photo of a camel, but can also drop very small objects. |
+
 **Outputs**
 
 | # | Name | Type | What it is |
