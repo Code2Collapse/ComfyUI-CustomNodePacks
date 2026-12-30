@@ -198,7 +198,7 @@ export function rememberSavedNodeHeight(node, info) {
     node.__c2cSavedHTimer = setTimeout(() => {
         node.__c2cSavedHTimer = null;
         delete node.__c2cSavedH;
-    }, 1500);
+    }, 2500);
 }
 
 export function clearSavedNodeHeight(node) {

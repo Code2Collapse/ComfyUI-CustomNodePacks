@@ -489,7 +489,7 @@ if (!globalThis.__c2cNodeLayoutExt) {
             wrap("onConfigure", function (info) {
                 // the widget card mounts AFTER onConfigure, so its own hook never sees the saved height: keep it on the node
                 const savedH = Number(info?.size?.[1]);
-                if (savedH > 0 && !vueNodesActive()) {
+                if (savedH > 0) {
                     this.__c2cSavedH = savedH;
                     clearTimeout(this.__c2cSavedHTimer);
                     this.__c2cSavedHTimer = setTimeout(() => { delete this.__c2cSavedH; delete this.__c2cSavedHTimer; }, 2500);

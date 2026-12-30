@@ -787,8 +787,7 @@ export function installCardLifecycle(nodeType) {
     P.onConfigure = function (...a) {
         this.__c2cFromWorkflow = true;
         const savedH = Number(a[0]?.size?.[1]);
-        const isVue = Boolean(globalThis.LiteGraph?.vueNodesMode || app?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled"));
-        if (savedH > 0 && !isVue) {
+        if (savedH > 0) {
             this.__c2cSavedH = savedH;
             clearTimeout(this.__c2cSavedHTimer);
             this.__c2cSavedHTimer = setTimeout(() => { delete this.__c2cSavedH; delete this.__c2cSavedHTimer; }, 2500);

@@ -10,7 +10,7 @@ import { ensureEditorId, dedupeOnConfigure } from "./lazy/ime/id.mjs";
 const openModal = (...args) => import("./lazy/ime/modal.mjs").then((m) => m.openModal(...args));
 import { registerWindowEditor } from "./c2c_ui/editor.js";
 import { C, hexToRgb } from "./lazy/ime/palette.mjs";
-import { setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { rememberSavedNodeHeight, resolveSavedNodeHeight, setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
 
 const NODE_NAME = "ImageMaskEditorC2C";
 const EXT_NAME = "C2C.ImageMaskEditor";
@@ -256,13 +256,19 @@ function paintUiActive(node) {
 function applyPaintUi(node) {
     if (!node?._imeUiWidgets) return;
     const show = paintUiActive(node);
-    if (node._imeUiShown === show) return;
+    const wasShown = node._imeUiShown;
+    if (wasShown === show) return;
     node._imeUiShown = show;
     for (const w of node._imeUiWidgets) if (w) setWidgetVisible(w, show);
     if (show) node._imeThumb?.refresh();
     vueSyncNodeWidgets(node);
     const sz = node.computeSize?.();
-    if (sz) node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), sz[1]]);
+    if (sz) {
+        const nextH = Number(node.__c2cSavedH) > 0
+            ? resolveSavedNodeHeight(node, sz[1], 1500)
+            : (wasShown === undefined ? Math.max(node.size?.[1] ?? 0, sz[1]) : sz[1]);
+        node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), nextH]);
+    }
     vueFitNodeHeight(node);
     node.setDirtyCanvas?.(true, true);
 }
@@ -396,6 +402,7 @@ if (!(app.extensions || []).some((e) => e?.name === EXT_NAME)) {
             installPreviewRestore(nodeType, { type: nodeData?.name });   // L9.282 P1.4: preview back after a tab switch
             const origConfigure = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function (info) {
+                rememberSavedNodeHeight(this, info);
                 const r = origConfigure?.apply(this, arguments);
                 dedupeOnConfigure(this).then(() => {
                     this._imeThumb?.refresh();
