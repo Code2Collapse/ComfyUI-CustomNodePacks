@@ -291,7 +291,8 @@ function applyInterface(node) {
     node.computeSize = function (...a) { const r = cs.apply(this, a); if (Array.isArray(r)) r[0] = Math.max(r[0], 340); return r; };
     node.__vaultMinWidth = true;
   }
-  node.setSize?.(node.computeSize?.() ?? node.size);
+  const sz = node.computeSize?.();
+  if (sz) node.setSize?.([Math.max(node.size?.[0] || 0, sz[0]), Math.max(node.size?.[1] || 0, sz[1])]);
   node.setDirtyCanvas?.(true, true);
 }
 

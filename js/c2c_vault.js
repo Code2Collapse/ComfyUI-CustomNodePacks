@@ -838,7 +838,7 @@ function applyVaultInterface(node, iface, isSealed) {
   // the sockets match the boundary now, so the node's own size is right (no hidden-row arithmetic)
   if (node._vaultOrigComputeSize) { node.computeSize = node._vaultOrigComputeSize; delete node._vaultOrigComputeSize; }
   const sz = node.computeSize?.();
-  if (sz) node.setSize([Math.max(node.size?.[0] || 0, sz[0]), sz[1]]);
+  if (sz) node.setSize([Math.max(node.size?.[0] || 0, sz[0]), Math.max(node.size?.[1] || 0, sz[1])]);
   node.setDirtyCanvas?.(true, true);
 }
 
@@ -2192,7 +2192,7 @@ function buildAccessWidget(node, isSealed) {
   let sealStatus = "";
   const fit = () => {           // the error line adds a row: grow the node instead of spilling out of it
     const sz = node.computeSize?.();
-    if (sz) node.setSize([Math.max(node.size?.[0] || 0, sz[0]), sz[1]]);
+    if (sz) node.setSize([Math.max(node.size?.[0] || 0, sz[0]), Math.max(node.size?.[1] || 0, sz[1])]);
     node.setDirtyCanvas?.(true, true);
   };
   const showError = (msg) => { err.textContent = msg; fit(); };

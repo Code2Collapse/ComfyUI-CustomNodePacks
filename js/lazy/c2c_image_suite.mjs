@@ -495,7 +495,7 @@ function pinCompactWidget(node, domW, root, minW = 280, fallbackH = 80) {
             if (Number.isFinite(wh) && wh > 0) visH += wh + 6;
         }
         const wantH = Math.max(Math.ceil(visH), 120);
-        if (Math.abs((node.size[1] || 0) - wantH) > 8) {
+        if ((node.size[1] || 0) < wantH - 1) {
             node.setSize?.([wantW, wantH]);
             node.setDirtyCanvas?.(true, true);
         }

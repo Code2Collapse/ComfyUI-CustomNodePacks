@@ -11,7 +11,7 @@
 // callback to call applyBackend(node).
 
 import { app } from "../../scripts/app.js";
-import { setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { rememberSavedNodeHeight, setWidgetVisible, vueFitNodeHeight, vueNodesActive, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 
 const NODE_NAME = "PromptRelayEncodeC2C";
@@ -83,6 +83,7 @@ function setOutputVisible(node, idx, visible) {
 }
 
 function applyBackend(node) {
+    const beforeMin = node.computeSize?.()?.[1] ?? 0;
     const w = node.widgets?.find((x) => x.name === "backend");
     const backend = w?.value || "native";
     const visIns = BACKEND_INPUTS[backend] || new Set();
@@ -106,7 +107,7 @@ function applyBackend(node) {
             setWidgetVisible(widget, keep);
         }
     }
-    fitNode(node);
+    fitNode(node, beforeMin);
 }
 
 // A28 (ORDERS 29): this file stays the node's one visibility owner (it also hides sockets and outputs, which the
@@ -114,13 +115,22 @@ function applyBackend(node) {
 // and takes the content height; Nodes 2.0 re-syncs the widget rows and fits the height to them (it grows a node by
 // itself but never shrinks it). Before: setSize(computeSize()) threw the user's width away, and Nodes 2.0 kept the
 // old height (measured, docs/evidence/A28/cnp_b_*).
-function fitNode(node) {
+function fitNode(node, beforeMin = 0) {
     if (vueNodesActive()) {
         vueSyncNodeWidgets(node);
         vueFitNodeHeight(node);
     } else {
         const sz = node.computeSize?.();
-        if (sz) node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), sz[1]]);
+        if (sz) {
+            const savedH = Number(node.__c2cSavedH) || 0;
+            const curH = node.size?.[1] ?? sz[1];
+            const wantH = savedH > 0
+                ? Math.max(sz[1], savedH, curH)
+                : (beforeMin > 0 && sz[1] < beforeMin
+                    ? Math.max(sz[1], curH + (sz[1] - beforeMin))
+                    : Math.max(curH, sz[1]));
+            node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), wantH]);
+        }
     }
     node.setDirtyCanvas?.(true, true);
 }
@@ -151,6 +161,7 @@ app.registerExtension({
 
         const origOnConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (data) {
+            rememberSavedNodeHeight(this, data);
             const r = origOnConfigure?.apply(this, arguments);
             queueMicrotask(() => applyBackend(this));
             return r;

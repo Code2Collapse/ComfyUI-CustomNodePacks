@@ -7,7 +7,7 @@
  * into the prompt (the shared _widget_visibility.js helper changes how it draws, not what it holds).
  */
 import { app } from "../../scripts/app.js";
-import { setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
+import { rememberSavedNodeHeight, setWidgetVisible, vueFitNodeHeight, vueSyncNodeWidgets } from "./_widget_visibility.js";
 import { reportFailure as __c2cReport } from "./_c2c_report.js";
 import { sectionOf, sectionOpen, updateSectionBar } from "./_c2c_sections.js";
 
@@ -103,6 +103,7 @@ function apply(node, rule) {
     for (const s of rule.links || []) values[`linked:${s}`] = node.inputs?.find((i) => i.name === s)?.link != null;
     const managed = typeof rule.managed === "function" ? rule.managed : (n) => rule.managed.includes(n);
     const show = new Set(rule.visible(values, widgets.map((w) => w.name).filter(managed)));
+    const beforeMin = node.computeSize?.()?.[1] ?? 0;
     let changed = false;
     let prevWant = null;                                 // a seed's control_after_generate follows its seed
     const shown = [];                                    // in a section and wanted by the rule (for the bar)
@@ -128,7 +129,16 @@ function apply(node, rule) {
     }
     vueSyncNodeWidgets(node);
     const sz = node.computeSize?.();
-    if (sz) node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), sz[1]]);
+    if (sz) {
+        const savedH = Number(node.__c2cSavedH) || 0;
+        const curH = node.size?.[1] ?? sz[1];
+        const wantH = savedH > 0
+            ? Math.max(sz[1], savedH, curH)
+            : (beforeMin > 0 && sz[1] < beforeMin
+                ? Math.max(sz[1], curH + (sz[1] - beforeMin))
+                : Math.max(curH, sz[1]));
+        node.setSize?.([Math.max(node.size?.[0] ?? 0, sz[0]), wantH]);
+    }
     vueFitNodeHeight(node);                              // Nodes 2.0: content height, not the classic one
     node.setDirtyCanvas?.(true, true);
 }
@@ -174,6 +184,11 @@ if (!globalThis.__c2cModeWidgetsExt) {
                     return r;
                 };
             }
+            const configured = nodeType.prototype.onConfigure;
+            nodeType.prototype.onConfigure = function (...a) {
+                rememberSavedNodeHeight(this, a[0]);
+                return configured?.apply(this, a);
+            };
             const after = nodeType.prototype.onAfterGraphConfigured;
             nodeType.prototype.onAfterGraphConfigured = function (...a) {
                 const r = after?.apply(this, a);

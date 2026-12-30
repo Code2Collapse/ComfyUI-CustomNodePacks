@@ -916,7 +916,13 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             const count = el("span", "count", "");
             h.append(glyph, el("span", "", row.label ?? "More"), count);
             h.addEventListener("pointerdown", (e) => e.stopPropagation());
-            h.addEventListener("click", (e) => { e.stopPropagation(); setGroupOpen(row.group, !groupOpen(row.group)); });
+            h.addEventListener("click", (e) => {
+                e.stopPropagation();
+                state.savedH = 0;
+                state.savedUntil = 0;
+                if (node.__c2cSavedH) delete node.__c2cSavedH;
+                setGroupOpen(row.group, !groupOpen(row.group));
+            });
             state.entries.push({ row, element: h, header: true, count, syncs: [] });
             root.append(h);
             continue;
@@ -1239,12 +1245,22 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
             } else if (!state.restoring && node.size) {
                 try {
                     const floor = node.computeSize()[1];
+                    const activeSaved = (state.savedH > 0 && Date.now() < state.savedUntil)
+                        ? state.savedH
+                        : (Number(node.__c2cSavedH) > 0 ? Number(node.__c2cSavedH) : 0);
                     const keepSaved = first && (node.__c2cFromWorkflow || node.__c2cLayoutConfigured);
-                    // Never add +change on top of node.size[1] when growing (layout/fitNode already sized to floor -> prevented additive double-count growth!)
-                    const want = first
-                        ? (keepSaved ? Math.max(floor, node.size[1]) : floor)
-                        : (change > 0 ? Math.max(floor, node.size[1]) : Math.max(floor, node.size[1] + change));
-                    if (!keepSaved || want > node.size[1] || node.size[0] < minWidth) {
+                    // Never add +change on top of node.size[1] when growing; during the workflow-restore window
+                    // keep savedH across BOTH first AND subsequent layout-driven refreshes (e.g. rows folding on 2nd refresh).
+                    const want = activeSaved > 0
+                        ? Math.max(floor, activeSaved)
+                        : first
+                            ? (keepSaved ? Math.max(floor, node.size[1]) : floor)
+                            : (change > 0 ? Math.max(floor, node.size[1]) : Math.max(floor, node.size[1] + change));
+                    if (activeSaved > 0) {
+                        if (Math.abs(want - node.size[1]) > 0.5 || node.size[0] < minWidth) {
+                            node.setSize([Math.max(node.size[0], minWidth), want]);
+                        }
+                    } else if (!keepSaved || want > node.size[1] || node.size[0] < minWidth) {
                         node.setSize([Math.max(node.size[0], minWidth), want]);
                     }
                 } catch (_e) { /* cosmetic */ }
@@ -1285,6 +1301,11 @@ export function mountWidgetCard(node, { rows, minWidth = 280, accent = "", corne
     };
     undo.push(chain(node, "onConfigure", (info) => {
         node.__c2cFromWorkflow = true;
+        const sh = Number(info?.size?.[1] ?? node.size?.[1]);
+        if (Number.isFinite(sh) && sh > 0) {
+            state.savedH = sh;
+            state.savedUntil = Date.now() + 2000;
+        }
         state.restoring = true;
         queueMicrotask(() => {
             syncAllManagedHide();
