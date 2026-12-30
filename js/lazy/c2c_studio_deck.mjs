@@ -160,7 +160,7 @@ function mountDeck(node, id, root, minW, height) {
         if (isVue()) return; // In Nodes 2.0, card/Vue already sizes height cleanly without fighting setSize!
         const need = node.computeSize?.();
         const wantH = Math.max(Number(need?.[1]) || 0, 120);
-        if (Math.abs((node.size[1] || 0) - wantH) > 16) {
+        if ((node.size[1] || 0) < wantH - 1) {
             node.setSize?.([wantW, wantH]);
         }
     };
