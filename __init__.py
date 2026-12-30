@@ -1119,6 +1119,14 @@ except Exception as _c2c_menu_exc:  # noqa: BLE001
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
+# ── Browsers re-check our .mjs modules after an update (L9.687) ───────
+try:
+    import server as _comfy_server_mjs
+    from .nodes._mjs_cache import install as _install_mjs_cache
+    _install_mjs_cache(_comfy_server_mjs.PromptServer.instance)
+except Exception as _exc:  # noqa: BLE001 - a missing header must never stop the pack from loading
+    print(f"[MEC] .mjs cache header not installed: {type(_exc).__name__}")
+
 # ── Register server routes for Parameter Memory ──────────────────────
 try:
     import server as _comfy_server
