@@ -171,7 +171,9 @@ export function installModeGated(node, opts) {
         if (typeof node.computeSize === "function" && typeof node.setSize === "function") {
             try {
                 const sz = node.computeSize();
-                if (Array.isArray(sz) && sz.length >= 2) node.setSize(sz);
+                if (Array.isArray(sz) && sz.length >= 2) {
+                    node.setSize([Math.max(node.size?.[0] ?? 0, sz[0]), Math.max(node.size?.[1] ?? 0, sz[1])]);
+                }
             } catch (e) { __c2cReport("_mode_gate", e); }
         }
         if (typeof node.setDirtyCanvas === "function") {

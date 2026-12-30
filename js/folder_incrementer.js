@@ -800,7 +800,7 @@ app.registerExtension({
                 queueMicrotask(() => {
                     if (vueNodesActive()) { vueSyncNodeWidgets(node); vueFitNodeHeight(node); return; }
                     const cs = node.computeSize?.();
-                    if (cs) node.setSize?.([Math.max(node.size?.[0] ?? 0, cs[0]), cs[1]]);
+                    if (cs) node.setSize?.([Math.max(node.size?.[0] ?? 0, cs[0]), Math.max(node.size?.[1] ?? 0, cs[1])]);
                     node.setDirtyCanvas?.(true, true);
                 });
                 return w;

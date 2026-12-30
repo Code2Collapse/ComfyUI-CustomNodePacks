@@ -40,6 +40,75 @@ const WIDGET_LABELS = {
         "Mask region",
         "Which part of the head the face_mask output covers. H3 Swap Control has its own scope.",
     ],
+    // Concise plain-English labels matching Claude's 6-section cleanup (dd8082d); empty tip keeps Python tooltip
+    appearance_scheme: ["Colour scheme", ""],
+    appearance_line_width: ["Line width", ""],
+    appearance_landmark_colour: ["Dot colour", ""],
+    appearance_background_colour: ["Background", ""],
+    appearance_overlay_colour: ["Overlay tint", ""],
+    appearance_kinds_on_landmark_image: ["Colour-code dots", ""],
+    appearance_colour_lmk: ["Landmarks", ""],
+    appearance_colour_skin: ["Skin", ""],
+    appearance_colour_lid: ["Eyelids", ""],
+    appearance_colour_teeth_u: ["Upper teeth", ""],
+    appearance_colour_teeth_l: ["Lower teeth", ""],
+    appearance_colour_iris: ["Iris", ""],
+    appearance_colour_68: ["68-pt set", ""],
+    appearance_colour_98: ["98-pt set", ""],
+    strength_overlay_opacity: ["Overlay opacity", ""],
+    strength_dot_intensity: ["Dot intensity", ""],
+    strength_low_confidence_opacity: ["Unsure opacity", ""],
+    strength_render_threshold: ["Unsure threshold", ""],
+    strength_pose_confidence_scale: ["Pose conf scale", ""],
+    strength_pose_confidence_mode: ["Pose conf mode", ""],
+    strength_connection_lines: ["Contour lines", ""],
+    expression_control_render: ["Control render", ""],
+    expression_micro_texture_strength: ["Micro-texture", ""],
+    expression_micro_texture_scale: ["Texture scale", ""],
+    expression_include_jaw: ["Include jaw", ""],
+    expression_include_mouth: ["Include mouth", ""],
+    creature_preset: ["Creature", ""],
+    creature_intensity: ["Reach", ""],
+    creature_muzzle_scale: ["Muzzle scale", ""],
+    creature_fang_length: ["Fang length", ""],
+    creature_ear_length: ["Ear length", ""],
+    creature_ear_angle: ["Ear angle", ""],
+    creature_nose_length: ["Nose length", ""],
+    creature_deform_landmarks: ["Morph landmarks", ""],
+    screening_robust_detection: ["Low-light retry", ""],
+    screening_face_confidence_min: ["Min face conf", ""],
+    screening_point_confidence_min: ["Min point conf", ""],
+    screening_low_confidence_points: ["Unsure points", ""],
+    screening_keep_rejected_faces: ["Keep rejected", ""],
+    resolution_processing: ["Detect size", ""],
+    resolution_processing_max: ["Detect max px", ""],
+    resolution_output: ["Output size", ""],
+    resolution_output_width: ["Output width", ""],
+    resolution_output_height: ["Output height", ""],
+    resolution_keep_aspect: ["Keep aspect", ""],
+    temporal_strength: ["Smooth strength", ""],
+    temporal_confidence_aware: ["Conf-weighted", ""],
+    temporal_max_offset: ["Max drift px", ""],
+    temporal_scene_cut: ["Scene cut", ""],
+    temporal_reset_on_loss: ["Reset on loss", ""],
+    temporal_stable_order: ["Lock face order", ""],
+    mask_shrink: ["Mask shrink", ""],
+    mask_feather: ["Mask feather", ""],
+    mask_edge_softness: ["Edge softness", ""],
+    mask_threshold: ["Mask cutoff", ""],
+    mask_hull_smoothing: ["Smooth outline", ""],
+    mask_preview: ["Overlay preview", ""],
+    mask_faces: ["Mask faces", ""],
+    mask_face_index: ["Face index", ""],
+    mask_parts_custom: ["Custom parts", ""],
+    mask_invert: ["Invert mask", ""],
+    mask_head_refine: ["Refine edges", ""],
+    mask_extend_up: ["Extend up", ""],
+    mask_extend_down: ["Extend down", ""],
+    mask_extend_left: ["Extend left", ""],
+    mask_extend_right: ["Extend right", ""],
+    mask_extend_follow_tilt: ["Follow tilt", ""],
+    mask_extend_falloff: ["Extend falloff", ""],
 };
 
 const QUALITY = {
@@ -108,10 +177,13 @@ function labelWidgets(node) {
         const w = widget(node, name);
         if (!w) continue;
         w.label = label;
-        w.tooltip = tip;
-        if (!w.options) w.options = {};
-        w.options.tooltip = tip;
+        if (tip) {
+            w.tooltip = tip;
+            if (!w.options) w.options = {};
+            w.options.tooltip = tip;
+        }
     }
+    node.__c2cCard?.refreshSoon?.();
 }
 
 // ── the model files (one look per page; looked at again after a run or a download) ──────────────────────────────────

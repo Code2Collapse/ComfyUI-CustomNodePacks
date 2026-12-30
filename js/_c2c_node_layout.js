@@ -283,6 +283,10 @@ function drawBar(node, bar) {
 }
 
 export function toggleSection(node, name) {
+    if (node) {
+        delete node.__c2cSavedH;
+        if (node.__c2cSavedHTimer) { clearTimeout(node.__c2cSavedHTimer); delete node.__c2cSavedHTimer; }
+    }
     const now = openSet(node);
     const group = managed(node)?.group;
     if (group && name === group && now.size) now.clear();     // closing the group closes its sections
@@ -482,7 +486,14 @@ if (!globalThis.__c2cNodeLayoutExt) {
                 };
             };
             wrap("onNodeCreated", function () { queueMicrotask(() => attach(this)); });
-            wrap("onConfigure", function () {
+            wrap("onConfigure", function (info) {
+                // the widget card mounts AFTER onConfigure, so its own hook never sees the saved height: keep it on the node
+                const savedH = Number(info?.size?.[1]);
+                if (savedH > 0 && !vueNodesActive()) {
+                    this.__c2cSavedH = savedH;
+                    clearTimeout(this.__c2cSavedHTimer);
+                    this.__c2cSavedHTimer = setTimeout(() => { delete this.__c2cSavedH; delete this.__c2cSavedHTimer; }, 2500);
+                }
                 this.__c2cLayoutConfigured = true;
                 this.__c2cLayoutMinH = undefined;
                 attach(this);

@@ -1003,7 +1003,7 @@ if (!globalThis.__c2cVideoLoadersExt) {
                         try { this.__c2cCard.refresh?.(); } catch (_e) { /* cosmetic */ }
                     }
                     const need = this.computeSize?.();
-                    if (need && this.size?.[1] > Math.max(1200, need[1] + 200)) {
+                    if (need && this.size?.[1] > Math.max(3000, need[1] + 1800)) {
                         this.setSize?.([this.size[0], need[1]]);
                         if (vueNodesActive()) vueFitNodeHeight(this);
                         this.setDirtyCanvas?.(true, true);
