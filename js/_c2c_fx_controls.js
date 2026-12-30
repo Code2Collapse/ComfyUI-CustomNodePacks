@@ -325,7 +325,7 @@ export function mountParts(node, stateKey, parts, extraHeight = 8) {
         const appRef = globalThis.comfyAPI?.app?.app || globalThis.app;   // no import: this module stays headless-safe
         if (!appRef?.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled", false) && node.computeSize) {
           const want = node.computeSize()[1];
-          const savedH = (node.__c2cSavedH && Date.now() < (node.__c2cSavedHUntil || 0)) ? node.__c2cSavedH : 0;
+          const savedH = Number(node.__c2cSavedH) || 0;
           const target = Math.max(want, savedH);
           if (Math.abs(target - node.size[1]) > 4) { node.setSize([node.size[0], target]); node.setDirtyCanvas?.(true, true); }
         }
