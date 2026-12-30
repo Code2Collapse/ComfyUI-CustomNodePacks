@@ -222,6 +222,8 @@ export const CARDS = {
     }),
     MaskByNameC2C: (d) => autoRows(d, {
         units: { expand_px: "px", feather_px: "px" },
+        more: ["min_presence"],
+        moreLabel: "Advanced",
     }),
     MaskByTouchC2C: (d) => autoRows(d, {
         units: { expand_px: "px", feather_px: "px" },
