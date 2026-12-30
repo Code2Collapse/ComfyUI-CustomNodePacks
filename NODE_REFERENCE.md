@@ -975,7 +975,7 @@ Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each w
 
 For MiniMax H3: connect pose_keypoint to H3 Swap Control, which draws the face lines. H3 cannot read points itself, and lines carry shape only: skin folds and texture must come from the filmed picture.
 
-Advanced controls (the node's collapsible sections):appearance_ (colours), strength_ (opacity, intensity, pose confidence), resolution_ (processing and output size; everything stays aligned), screening_ (face / point confidence, how unsure points are drawn, rejected faces in JSON), mask_ (grow, shrink, feather, softness, threshold, hull smoothing, preview), temporal_ (landmark smoothing, scene cuts, stable face order). The defaults give the original output.
+Advanced controls (the node's collapsible sections; a control shows only when it is used): appearance_ (colours), strength_ (opacity, intensity, pose confidence), resolution_ (processing and output size; everything stays aligned), screening_ (face / point confidence, how unsure points are drawn, rejected faces in JSON), mask_ (grow, shrink, feather, softness, threshold, hull smoothing, preview), temporal_ (landmark smoothing, scene cuts, stable face order). The defaults give the original output.
 
 **Source:** `ComfyUI-CustomNodePacks/nodes/facepoints_landmarks.py`  
 **Provenance:** none named (no PORTED FROM header, no CREDITS / NOTICE section names this file)
@@ -1000,7 +1000,7 @@ Advanced controls (the node's collapsible sections):appearance_ (colours), stren
 | `face_mask` | `MASK` |  | A mask over the face (per frame, or one for all): its box is used instead of the face finder. One face. |
 | `finder_confidence` | `FLOAT` | default `0.6`, range 0.05…0.99, step 0.01 | Minimum score for yunet / yolo faces. |
 | `confident_pct` | `FLOAT` | default `2.5`, range 0.1…10.0, step 0.1 | A point counts as sure when its calibrated error estimate is below this % of the face size; its confidence c is 0.5 exactly there. 2.5 is strict: good faces measure about 5, so c is about 0.2 for them. Unsure points are drawn faint in overlay. |
-| `appearance_scheme` | choice: `model card (default)`, `custom` | default `"model card (default)"` | Appearance. model card: the original colours (white dots on black; 620 points coloured by kind). custom: the colours below. Colours change the images only, never the POSE_KEYPOINT numbers. |
+| `appearance_scheme` | choice: `model card (default)`, `custom`, `white overlay`, `cyan overlay` | default `"model card (default)"` | Appearance. model card: the original colours (white dots on black; 620 points coloured by kind). white / cyan overlay: every overlay dot in that one colour. custom: your own colours, shown below. Colours change the images only, never the POSE_KEYPOINT numbers. |
 | `appearance_landmark_colour` | `STRING` | default `"#FFFFFF"` | Appearance (custom): dot colour in landmark_image, #RRGGBB. |
 | `appearance_background_colour` | `STRING` | default `"#000000"` | Appearance (custom): landmark_image background, #RRGGBB. |
 | `appearance_overlay_colour` | `STRING` | default `""` | Appearance (custom): one colour for every dot in overlay, #RRGGBB. Empty = the per-set / per-kind colours below. |

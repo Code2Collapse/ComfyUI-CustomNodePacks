@@ -789,7 +789,8 @@ def class_plan(classes: np.ndarray, kinds: dict) -> Tuple[List[Tuple[str, np.nda
 
 # A27 FACE-001: appended controls. Every default reproduces the earlier output exactly (tests compare bit for bit).
 # Name prefixes are the groups: appearance_ / strength_ / resolution_ / screening_ / mask_ / temporal_.
-SCHEMES = ("model card (default)", "custom")
+SCHEMES = ("model card (default)", "custom", "white overlay", "cyan overlay")     # the last two: 2026-12-30
+OVERLAY_PRESETS = {"white overlay": (255, 255, 255), "cyan overlay": (255, 255, 0)}        # BGR
 LOW_CONF = ("dim (default)", "fade", "hide", "keep")
 MASK_FACES_CHOICES = ("all faces", "largest face", "face index")   # = facepoints_controls.MASK_FACES
 DEFAULT_HEX = {"lmk": "#1E88E5", "skin": "#FF8C00", "lid": "#00C850", "teeth_u": "#E63296", "teeth_l": "#FF4DA6",
@@ -798,10 +799,40 @@ DEFAULT_SET_HEX = "#E63C3C"              # the 68 / 98 overlay colour (BGR 60, 6
 
 
 # A28 (ORDERS 29): the appended controls live in the node's collapsible sections (js/_c2c_node_layout.js), one per
-# name prefix, closed by default. They carry no core "advanced" flag: Nodes 2.0 would fold them a second time.
-CONTROL_SECTIONS = {"appearance": "Appearance", "strength": "Strength", "resolution": "Resolution",
-                    "screening": "Screening", "mask": "Mask", "temporal": "Temporal",
-                    "expression": "Expression & ControlNet", "creature": "Creature / Prosthetic"}
+# topic, closed by default. They carry no core "advanced" flag: Nodes 2.0 would fold them a second time.
+# 2026-12-30 (owner: too complicated, too tall): 11 sections became 6 topics, and a control shows only when it is used.
+CONTROL_SECTIONS = {"appearance": "Appearance", "strength": "Appearance", "resolution": "Output",
+                    "screening": "Finding", "mask": "Mask", "temporal": "Tracking",
+                    "expression": "Appearance", "creature": "Creature"}
+
+
+def _used_when() -> dict:
+    """{control: its c2c_show_if / c2c_show_if_any}: when run() really reads it. Display only, the value is kept."""
+    from .facepoints_expression import CONTROL_RENDER_MODES
+    custom, dense = {"appearance_scheme": ["custom"]}, {"landmark_set": [SETS[2]]}
+    contour = {"landmark_set": [SETS[0], SETS[1]]}
+    smooth = {"temporal_smoothing": {"truthy": True}}
+    show = {k: custom for k in ("appearance_landmark_colour", "appearance_background_colour",
+                                "appearance_overlay_colour", "appearance_kinds_on_landmark_image")}
+    show.update({f"appearance_colour_{k}": {**custom, **dense} for k in DEFAULT_HEX})
+    show["appearance_colour_68"] = {**custom, "landmark_set": [SETS[0]]}
+    show["appearance_colour_98"] = {**custom, "landmark_set": [SETS[1]]}
+    show["strength_connection_lines"] = contour
+    show["screening_low_confidence_points"] = dense
+    show["strength_low_confidence_opacity"] = {**dense, "screening_low_confidence_points": [LOW_CONF[0], "fade"]}
+    show["strength_render_threshold"] = {**dense, "screening_low_confidence_points": {"not": ["keep"]}}
+    show["resolution_processing_max"] = {"resolution_processing": ["custom"]}
+    show["resolution_output_width"] = show["resolution_output_height"] = {"resolution_output": ["custom"]}
+    show["resolution_keep_aspect"] = {"resolution_output": {"not": ["original"]}}
+    show.update({k: smooth for k in ("temporal_strength", "temporal_confidence_aware", "temporal_max_offset",
+                                     "temporal_reset_on_loss")})
+    show["mask_face_index"] = {"mask_faces": [MASK_FACES_CHOICES[2]]}
+    out = {k: {"c2c_show_if": v} for k, v in show.items()}
+    out["temporal_scene_cut"] = {"c2c_show_if_any": [smooth, {"temporal_stable_order": {"truthy": True}}]}
+    out["appearance_line_width"] = {"c2c_show_if_any": [
+        {**contour, "strength_connection_lines": {"gt": 0}},
+        {"expression_control_render": [CONTROL_RENDER_MODES[i] for i in (1, 2, 4)]}]}
+    return out
 
 
 def _controls_spec() -> dict:
@@ -809,8 +840,9 @@ def _controls_spec() -> dict:
     c = {}
     # Appearance
     c["appearance_scheme"] = (list(SCHEMES), ({"default": SCHEMES[0], "tooltip": "Appearance. model card: the "
-                              "original colours (white dots on black; 620 points coloured by kind). custom: the "
-                              "colours below. Colours change the images only, never the POSE_KEYPOINT numbers."}))
+                              "original colours (white dots on black; 620 points coloured by kind). white / cyan "
+                              "overlay: every overlay dot in that one colour. custom: your own "
+                              "colours, shown below. Colours change the images only, never the POSE_KEYPOINT numbers."}))
     c["appearance_landmark_colour"] = ("STRING", ({"default": "#FFFFFF", "tooltip": "Appearance (custom): dot "
                                        "colour in landmark_image, #RRGGBB."}))
     c["appearance_background_colour"] = ("STRING", ({"default": "#000000", "tooltip": "Appearance (custom): "
@@ -1025,8 +1057,12 @@ def _controls_spec() -> dict:
                                       "open lips). The inner lips, eyes, lids and pupils keep the actor's exact "
                                       "positions, so speech, closures, blinks and gaze stay 1:1. landmarks_json "
                                       "keeps the actor's real points."}))
+    for name, rule in _used_when().items():
+        c[name][1].update(rule)
     for name, spec in c.items():
         spec[1]["c2c_section"] = CONTROL_SECTIONS[name.split("_")[0]]
+    c["strength_pose_confidence_scale"][1]["c2c_section"] = "Output"       # the pose numbers, not the look
+    c["strength_pose_confidence_mode"][1]["c2c_section"] = "Output"
     return c
 
 
@@ -1053,7 +1089,7 @@ class FacepointsLandmarksC2C:
         "CC BY-NC 4.0 (non-commercial use only) and are downloaded only with allow_download, into models/facepoints."
         "\n\nFor MiniMax H3: connect pose_keypoint to H3 Swap Control, which draws the face lines. H3 cannot read points "
         "itself, and lines carry shape only: skin folds and texture must come from the filmed picture."
-        "\n\nAdvanced controls (the node's collapsible sections):appearance_ (colours), strength_ (opacity, intensity, pose "
+        "\n\nAdvanced controls (the node's collapsible sections; a control shows only when it is used): appearance_ (colours), strength_ (opacity, intensity, pose "
         "confidence), resolution_ (processing and output size; everything stays aligned), screening_ (face / point "
         "confidence, how unsure points are drawn, rejected faces in JSON), mask_ (grow, shrink, feather, softness, "
         "threshold, hull smoothing, preview), temporal_ (landmark smoothing, scene cuts, stable face order). The "
@@ -1152,8 +1188,8 @@ class FacepointsLandmarksC2C:
     def _palette(c: dict) -> dict:
         """BGR colours for drawing; validated hex in custom mode, the original colours otherwise."""
         from .facepoints_controls import parse_hex, rgb_to_bgr
-        if c["appearance_scheme"] == SCHEMES[0]:
-            return {"lm": (255, 255, 255), "bg": (0, 0, 0), "overlay": None, "kinds": dict(CLASS_BGR),
+        if c["appearance_scheme"] != "custom":
+            return {"lm": (255, 255, 255), "bg": (0, 0, 0), "overlay": OVERLAY_PRESETS.get(c["appearance_scheme"]), "kinds": dict(CLASS_BGR),
                     "set68": (60, 60, 230), "set98": (60, 60, 230), "kinds_on_lm": False}
 
         def col(name):
@@ -1854,14 +1890,14 @@ def _with_layout(spec: dict) -> dict:
     Display only - every input keeps its name, order, type and default, is saved and reaches run() as before."""
     finders = [FINDER_YUNET] + [n for n in spec["required"]["face_finder"][0] if n.startswith(FINDER_YOLO)]
     layout = {
-        "face_finder": {"c2c_section": "Face finder", "c2c_hide_if_linked": ["face_mask"]},
-        "max_faces": {"c2c_section": "Face finder", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
-        "finder_confidence": {"c2c_section": "Confidence", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
+        "face_finder": {"c2c_section": "Finding", "c2c_hide_if_linked": ["face_mask"]},
+        "max_faces": {"c2c_section": "Finding", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
+        "finder_confidence": {"c2c_section": "Finding", "c2c_hide_if_linked": ["face_mask"], "c2c_show_if": {"face_finder": finders}},
         "passes": {"c2c_section": "Tracking"},
         "track_video": {"c2c_section": "Tracking", "c2c_hide_if_linked": ["face_mask"]},
-        "confident_pct": {"c2c_section": "Confidence"},
+        "confident_pct": {"c2c_section": "Finding"},
         "landmark_set": {"c2c_section": "Output"},
-        "point_size": {"c2c_section": "Output"},
+        "point_size": {"c2c_section": "Appearance"},
         # shown only while the weights are missing (GET /c2c/node_status, layout_status below); consent stays the
         # user's tick, and run() still goes through _download_policy.allow_downloads
         "allow_download": {"c2c_section": "Model setup", "c2c_show_if_status": "model_missing"},

@@ -96,20 +96,20 @@ once, untick it.
 - `face_finder`: `yunet (finds faces)` (default), `whole image (already a face crop)`, or `yolo: <file>` for each
   YOLO face model in `models/ultralytics/bbox/`. A wired `face_mask` replaces the finder: its box is used, one face.
   While `face_mask` is wired, `face_finder`, `max_faces`, `finder_confidence` and `track_video` are hidden.
-- `max_faces` (1 by default, **Face finder** section, as is `face_finder`): faces per frame, left to right. `finder_confidence` (0.6, **Confidence** section): the
+- `max_faces` (1 by default, **Finding** section, as is `face_finder`): faces per frame, left to right. `finder_confidence` (0.6, **Finding** section): the
   finder's minimum score.
 - `passes` (3, the released default) and `track_video` (on: each frame's box starts from the face's points in the
   previous frame) sit in the **Tracking** section.
 - `landmark_set` (**Output** section): which points are drawn into `landmark_image` - `68 + iris (OpenPose face)`,
   `98 (WFLW)` or `620 dense (GNM Head)`. `pose_keypoint` is always the 68 points + 2 pupils.
-- `confident_pct` (**Confidence** section, 2.5): a point counts as sure when its calibrated error estimate is below
+- `confident_pct` (**Finding** section, 2.5): a point counts as sure when its calibrated error estimate is below
   this % of the face size; its confidence `c` is exactly 0.5 there. 2.5 is strict: good faces measure about 5 %, so
   their `c` is about 0.2.
 
-58 more controls follow. Three are on the first screen (`mask_grow`, `temporal_smoothing`, `mask_part`); the rest sit in groups under **Advanced**, one per name prefix. With every one at its default, the points, the
+58 more controls follow. Three are on the first screen (`mask_grow`, `temporal_smoothing`, `mask_part`); the rest sit under **Advanced** in six topics (Finding, Tracking, Mask, Creature, Appearance, Output), and a control shows only when it is used (for example the colour codes only with `appearance_scheme` = `custom`). The list below goes by name prefix. With every one at its default, the points, the
 pose and the mask are what the node gave before these controls existed (bit-identical tests reported in 90b1484,
 59d91e6 and 5935c7f); the default `screening_robust_detection` = auto only acts on frames where no face was found:
-- **Appearance** (`appearance_`): colours as `#RRGGBB`. They apply only with `appearance_scheme` = `custom` and never
+- **Appearance** (`appearance_`): `appearance_scheme`: the original colours, `white overlay`, `cyan overlay`, or `custom` (your own `#RRGGBB`). Colours never
   change the pose numbers. `appearance_line_width` sets the contour line width.
 - **Strength** (`strength_`): overlay opacity, dot intensity, how strongly unsure points are drawn, the confidence
   below which a point counts as unsure, a multiplier for the `c` values in `pose_keypoint`,
