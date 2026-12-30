@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-30 Save Video keeps a Rec.709 label (L9.680):** with Load Video's colour off and Save Video on "auto (from Load)", a Rec.709 movie was written with an sRGB label. The pixels were right, but colour-managed players can show the two labels differently. The file now keeps its own Rec.709 label; for a PQ or HLG source the node report says what to set.
 - **2026-12-30 Face Landmarks is simpler:** a setting shows only when it does something (the colour codes only with `appearance_scheme` = custom, size fields only with a custom size, smoothing fields only with smoothing on), 11 groups became 6, and `appearance_scheme` has two one-click looks, white overlay and cyan overlay. Names, order and defaults are unchanged, so saved workflows give the same output.
 - **2026-12-30 Several names in one SAM 3 prompt work (L9.589):** "horse, person" searched only for the first name; every comma-separated name is now found in Mask by Name and in the SAM 3 text prompts of MaskOpsMEC (measured with SAM 3.1 on DAVIS: "dog, person" IoU 0.55 -> 0.97). A prompt with one name gives the same mask as before. Mask by Name has a new last input `min_presence` (0 = off) that ignores a name which is not in the picture.
 - **2026-12-29 Clear message for a wrong stitch wire (L9.485):** Face Stitch Back Pro and VFX Element/Face Seamless Composite Pro now say which output to connect when `stitch_data` is empty or comes from the wrong node, instead of a JSON error.

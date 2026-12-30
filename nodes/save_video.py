@@ -394,7 +394,8 @@ class SaveVideoC2C:
         cm_plan = None
         if CM.FROM_LOAD in (str(colorspace_in or ""), str(colorspace_out or "")):
             rec = video_info.get(CM.INFO_KEY) if isinstance(video_info, dict) else None
-            cm_plan = CM.save_plan(rec, colorspace_in, colorspace_out, default_colorspace_in())
+            cm_plan = CM.save_plan(rec, colorspace_in, colorspace_out, default_colorspace_in(),
+                                   video_info.get(CM.FILE_TAGS_KEY) if isinstance(video_info, dict) else None)
             cs_in, cs_out = cm_plan.cs_in, cm_plan.cs_out
         else:
             cs_in = colorspace_in or default_colorspace_in()

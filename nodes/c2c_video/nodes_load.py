@@ -1000,6 +1000,8 @@ def execute_video_load(
     colour = None if data_layer else CM.plan(raw, colorspace_in, working_space)   # depth / normals are values
     if colour is not None:
         video_info[CM.INFO_KEY] = colour.record          # Save Video (C2C) reverses exactly this (L9.53)
+    elif not data_layer and (tags := CM.file_tags(raw)):
+        video_info[CM.FILE_TAGS_KEY] = tags              # L9.680: colour off - Save still labels the file correctly
     proxy = proxy_record(raw, loaded, resolution)
     if proxy is not None:
         video_info[PROXY_INFO_KEY] = proxy              # L9.171: the full size a proxy load stands for

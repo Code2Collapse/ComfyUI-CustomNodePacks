@@ -33,6 +33,7 @@ CS_AUTO = "auto (detect)"
 WORK_DEFAULT = "sRGB display (keep Rec.709 / sRGB)"
 WORK_PRESERVE = "preserve source"
 INFO_KEY = "c2c_colour"
+FILE_TAGS_KEY = "c2c_file_tags"      # L9.680: what a movie says it is, kept when Load's colour management is off
 SRGB_DISPLAY = "sRGB - Display"
 
 # Rec.709 / sRGB encodings the owner keeps as they are ("if its already rec709 or srgb, leave it be")
@@ -1019,6 +1020,12 @@ def plan(raw, colorspace_in: str | None, working_space: str | None) -> Colour | 
     return Colour(record, t, cfg)
 
 
+def file_tags(raw) -> dict[str, str] | None:
+    """The movie's own primaries / transfer tags (None for image sequences and untagged files)."""
+    t = raw.colour if raw.source.kind == "file" else None
+    return {"primaries": t.primaries, "transfer": t.transfer} if t and t.primaries and t.transfer else None
+
+
 # ---- Save Video: back to the file's space ---------------------------------------------------------------------------
 FROM_LOAD = "auto (from Load)"
 
@@ -1053,7 +1060,7 @@ class SavePlan:
 
 
 def save_plan(record: dict | None, colorspace_in: str | None, colorspace_out: str | None,
-              default_in: str) -> SavePlan:
+              default_in: str, file_tags: dict | None = None) -> SavePlan:
     """Save Video with colorspace_in / colorspace_out on 'auto (from Load)': in = the space Load converted the frames
     to, out = the file's own space (owner: Save reverses Load); exactly Load's transform, inverted, when both are auto."""
     cfg = config()
@@ -1063,6 +1070,17 @@ def save_plan(record: dict | None, colorspace_in: str | None, colorspace_out: st
     if rec is None:
         notes.append("no colour record from a Load Video (C2C) upstream" + (
             ": the frames are taken as " + default_in if auto_in else ""))
+    if rec is None and auto_in and auto_out and file_tags:
+        # L9.680: Load's colour was off, so the frames are the file's own. A Rec.709 movie was still labelled sRGB
+        # here (same pixels, but colour-managed players show the two differently): keep the file's label.
+        pair = (file_tags.get("primaries"), file_tags.get("transfer"))
+        own = _TAG_IDS.get(pair)
+        name = resolve(cfg, own) if cfg is not None and own == "g24_rec709_display" else None
+        if name:
+            return SavePlan(name, name, None, ["Load Video's colour was off: the file's own Rec.709 label is kept"])
+        if own not in (None, "srgb_rec709_display", "g24_rec709_display"):
+            notes.append(f"the loaded file is tagged {pair[0]} / {pair[1]} but Load Video's colour was off: set "
+                         "colorspace_in on Load Video to auto, or color_transfer here, to label this file the same")
     if cfg is None:
         cs_in = default_in if auto_in else str(colorspace_in or default_in)
         notes.append("PyOpenColorIO is not available: written without a colour conversion")
