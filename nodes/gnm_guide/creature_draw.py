@@ -15,9 +15,11 @@ import torch
 import torch.nn.functional as F
 
 from . import creature as CR
-from .draw import _EMPTY, Drawn, _edges, _rasterize
+from .draw import _EMPTY, Drawn, Scene, Style, _edges, _rasterize
 
 FADE = 14.0                 # reference px: soft edge where the mesh itself ends
+OUTLINE, PART, SHAPE = "creature skin, own outline", "creature skin, chosen part", "shape only (part and look)"
+JAW_CLOSED, JAW_MODEL = "closed", "model"           # run(jaw=): rows of teeth always touching / as the head model opens them
 EXPOSURE = (-0.24, -0.12, 0.0, 0.12, 0.24)          # moments of a fast frame, in frames
 
 
@@ -224,6 +226,15 @@ class Result:
     plan: CR.Plan = None
     shut: np.ndarray = field(default=None)
 
+    def peaks(self) -> Dict[str, Optional[int]]:
+        """Three frames worth a look: widest, shut, and the narrowest open mouth."""
+        on = np.flatnonzero(np.isfinite(self.want[:, 0]))
+        o = np.nan_to_num(self.want).max(1)
+        shut = [int(t) for t in on if self.shut[t]]
+        open_ = [t for t in on if not self.shut[t] and o[t] > .25 * o.max()]
+        return {"widest": int(on[o[on].argmax()]) if len(on) and o.max() > 0 else None, "shut": shut[0] if shut else None,
+                "narrowest": int(max(open_, key=lambda t: self.pucker[t])) if open_ else None}
+
     def lines(self) -> List[str]:
         on = np.isfinite(self.want[:, 0])
         if not on.any():
@@ -253,18 +264,57 @@ class Result:
         return out
 
 
+def _whole(b: CR.Bound, inner, v: torch.Tensor, s: CR.Shape, R: np.ndarray) -> torch.Tensor:
+    """The whole head model with the creature's shape: the skin of `s`, the inside of the mouth carried along with the lips."""
+    out = v.clone()
+    lips = np.r_[b.up, b.lo]
+    move = torch.from_numpy((b.offset[lips].mean(0) @ R.T).astype(np.float32)).to(v.device)
+    out[inner] = out[inner] + move
+    out[b.ids_t.to(v.device)] = torch.from_numpy(s.v.astype(np.float32)).to(v.device)
+    return out
+
+
+def _over(d: Drawn, p: Drawn) -> Drawn:
+    """The creature `d` only where the part `p` is (with p's soft edge, opacity and what lies under it)."""
+    h, w = p.alpha.shape
+    rgb, a = p.rgb.new_zeros(h, w, 3), p.alpha.new_zeros(h, w)
+    y0, x0 = max(d.y0, p.y0), max(d.x0, p.x0)
+    y1, x1 = min(d.y0 + d.alpha.shape[0], p.y0 + h), min(d.x0 + d.alpha.shape[1], p.x0 + w)
+    if y1 > y0 and x1 > x0:
+        to, fr = (slice(y0 - p.y0, y1 - p.y0), slice(x0 - p.x0, x1 - p.x0)), (slice(y0 - d.y0, y1 - d.y0), slice(x0 - d.x0, x1 - d.x0))
+        rgb[to], a[to] = d.rgb[fr], d.alpha[fr]
+    a = a * p.alpha
+    return p._replace(rgb=rgb, alpha=a, mask=a if p.fill_alpha is None else 1 - (1 - p.fill_alpha) * (1 - a))
+
+
+def _teeth_gap(head, v: np.ndarray, cam: CR.Camera, s: float) -> float:
+    """Reference px between the rows of teeth of the head model in front, -1 = touching."""
+    up, lo = (np.flatnonzero(head.group(g) & (np.abs(head.template.numpy()[:, 0]) < .012)) for g in
+              ("upper_teeth_and_gums", "lower_teeth_and_gums"))
+    if not len(up) or not len(lo):
+        return -1.0
+    n = CR._down((cam.project(v[CR.UPPER]) + cam.project(v[CR.LOWER])) / 2)
+    gap = float(np.percentile(cam.project(v[lo]) @ n, 1) - np.percentile(cam.project(v[up]) @ n, 99)) / s
+    return gap if gap > 1 else -1.0
+
+
 def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], np.ndarray], *, keys: str = "",
-        strength: float = 1.0, teeth: bool = True, supersample: int = 2, camera: Optional[CR.Camera] = None, size=None,
+        strength: float = 1.0, adjust: Optional[Dict[str, float]] = None, teeth: bool = True, jaw: Optional[str] = None,
+        mode: str = OUTLINE, style: Optional[Style] = None, near: float = 0.0, closed_teeth: bool = False, opacity: float = 1.0,
+        late=None, late_mo=None, supersample: int = 2, camera: Optional[CR.Camera] = None, size=None,
         check=lambda: None) -> Tuple[Result, Callable[..., Iterator[Tuple[int, Optional[Drawn]]]]]:
     """(numbers, drawings). drawings(todo=None) yields (frame number, Drawn or None) one frame at a time, all drawn frames or
     those in `todo` (to go on after a full GPU); blend them with draw.blend. The numbers are filled in while drawing.
 
+    mode: OUTLINE, or with `style` PART (the creature only where that part is) or SHAPE (the part in the look of the style on
+    the creature's shape). late, late_mo: from engine.late_frames / late_mouth, a mouth that comes a little later.
     frame_at(t) -> (H, W, 3) float 0..1. camera / size: only when the pictures are not those the fit was made on (a crop)."""
     from .engine import head_vertices
 
     W, H = size or fit.size
     cam = camera or CR.Camera(fit.focal, fit.focal, W / 2, H / 2)
-    b = CR.Bound(creature, head, fit.identity, strength)
+    b = CR.Bound(creature, head, fit.identity, strength, adjust)
+    b.ids_t = torch.from_numpy(b.ids)
     T, rot = fit.frames, mo.pose.rot.cpu().numpy()
     hand = CR.parse_keys(keys, T)
     is_open = np.nan_to_num(mo.openness, nan=0.0) >= .5
@@ -275,40 +325,89 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
     opening, pucker, px = (np.full(T, np.nan) for _ in range(3))
     inside: List[Optional[CR.Inside]] = [None] * T
     nose = np.flatnonzero(head.group("nose_region"))
+    gap = np.full(T, -1.0)
     for t, v in head_vertices(fit, head, mo, device):
         check()
         s = shape(t, v, hand)
         opening[t], pucker[t], px[t] = s.opening, s.pucker, s.px
+        if jaw == JAW_MODEL and is_open[t]:
+            gap[t] = _teeth_gap(head, v.cpu().numpy(), cam, s.px)
         if fit.seen[t]:
             inside[t] = CR.look_inside(np.asarray(frame_at(t))[..., :3], v.cpu().numpy(), cam, s.px, bool(is_open[t]), nose)
     p = CR.plan(is_open, mo.drawn, opening, np.nan_to_num(pucker), px, inside, hand)
+    if jaw is not None:                         # the clip is not asked; a hand correction still counts
+        by_hand = [t for t, k in p.keys.items() if "jaw" in k]
+        p.jaw[~np.isin(np.arange(T), by_hand)] = -1.0
+        if jaw == JAW_MODEL:
+            p.jaw = np.where(np.isin(np.arange(T), by_hand), p.jaw, gap)
+    if jaw is not None or not teeth or mode == SHAPE:
+        p.unsure = []
     res = Result(np.full((T, 29), np.nan), np.full((T, 29), np.nan), np.full(T, np.nan), np.full((T, 2), np.nan), pucker, p, mo.drawn & ~is_open)
+    mouths: List[Optional[CR.Mouth]] = [None] * T
+    light, rows, blur, first = p.light, p.jaw, p.blur, mo
+    if late is not None:                        # everything read on the clip moves to the frame that shows it
+        plate = [None] * T
+        for t, v in head_vertices(fit, head, mo, device):
+            check()
+            s = b.shape(v.cpu().numpy(), rot[t], cam, bool(is_open[t]), p.keys.get(t), rounds=0)
+            plate[t] = CR.Mouth(s.rel, s.want / s.px, s.pucker)
+        light, rows, blur = (np.array(a) for a in (light, rows, blur))
+        shut = np.zeros(T, bool)
+        for t in np.flatnonzero(mo.drawn):
+            mouths[t] = CR.mix_mouths([(w, plate[s]) for s, w in late[t]])
+            w = {s: max(x, 0) * float(plate[s].want.max()) for s, x in late[t]}
+            total = sum(w.values())
+            if total > 0:
+                light[t], rows[t] = (sum(x * a[s] for s, x in w.items()) / total for a in (p.light, p.jaw))
+            blur[t] = p.blur[max(late[t], key=lambda q: q[1])[0]] and 0 < t < T - 1 and mo.drawn[t - 1:t + 2].all()
+            shut[t] = mouths[t].want.max() <= 0
+        res.shut, first = shut, late_mo
+        res.pucker = np.array([np.nan if m is None else m.pucker for m in mouths])
 
-    def drawings(todo=None):
-        painter = Painter(b, device, supersample, teeth)
+    def drawings(todo=None, device=device):
+        painter = Painter(b, device, supersample, teeth) if mode != SHAPE else None
+        scene = Scene(head, style, device) if mode != OUTLINE else None
+        inner = torch.from_numpy(np.flatnonzero(head.group("mouth_sock", "teeth", "gums", "tongue"))).to(device)
+        whole: Dict[int, torch.Tensor] = {}
         kept: Dict[int, Moment] = {}
         mine = mo.drawn if todo is None else mo.drawn & np.isin(np.arange(T), list(todo))
         need = mine.copy()
-        for t in np.flatnonzero(mine & p.blur):
+        slow = blur & (mode != SHAPE)
+        for t in np.flatnonzero(mine & slow):
             need[t - 1:t + 2] = True
 
         def paint(t):
+            d = creature_at(t) if painter is not None else None
+            if painter is not None and d is None:
+                whole.pop(t, None)
+                return None
+            if scene is not None:
+                q = scene.draw(torch.from_numpy(np.asarray(frame_at(t))), whole.pop(t), cam.fx, (cam.cx, cam.cy),
+                               float(fit.face_px[t]), near, check)
+                return q if d is None or q is None else _over(d, q)
+            if d is None or opacity >= 1:
+                return d
+            return d._replace(alpha=d.alpha * opacity, mask=d.mask * opacity)
+
+        def creature_at(t):
             m = kept[t]
-            if not p.blur[t]:
+            if not slow[t]:
                 return painter.draw([m], cam, (W, H))
             near = [m if w == 0 else m.mix(kept[t - 1 if w < 0 else t + 1], abs(w)) for w in EXPOSURE]
             return painter.draw(near, cam, (W, H))
         wait = None
-        for t, v in head_vertices(fit, head, replace(mo, drawn=need), device):
+        for t, v in head_vertices(fit, head, replace(first, drawn=need), device, closed_teeth=closed_teeth):
             check()
-            s = shape(t, v, p.keys)
+            s = shape(t, v, p.keys) if late is None else b.shape(v.cpu().numpy(), rot[t], cam, True, given=mouths[t])
+            if scene is not None and mine[t]:
+                whole[t] = _whole(b, inner, v, s, b.head_rotation(rot[t]))
             res.want[t], res.got[t], res.miss[t], res.folds[t] = s.want, s.got, s.miss, (s.folds, s.own_folds)
-            kept[t] = moment(s, p.light[t], p.jaw[t])
+            kept[t] = moment(s, light[t], rows[t])
             if wait is not None:
                 yield wait, paint(wait)
                 wait = None
             if mine[t]:
-                if p.blur[t]:
+                if slow[t]:
                     wait = t
                 else:
                     yield t, paint(t)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
@@ -430,6 +430,48 @@ def motion(fit: GNMFit, head: HeadModel, device, *, head_smoothing=0.0, expressi
     return Motion(full, drawn, est, spread(LP.opening(g_plate)), spread(LP.opening(g_points)), spread(k_open), spread(final), spread(raw), spread(err), spread(now))
 
 
+def late_frames(mo: Motion, delay: float, cuts=()) -> List[List[tuple]]:
+    """For every drawn frame the frames (with weights) that make up the mouth of `delay` frames earlier: Catmull-Rom, which
+    keeps the peaks of fast lips. Never across lost frames or a scene cut; before the first frame its mouth is held.
+    A closure too short to be hit by the new times (a P or B of one frame) is kept: the nearest frame shows it closed."""
+    shut = mo.drawn & (np.nan_to_num(mo.openness, nan=1.0) < .5)
+    out: List[List[tuple]] = [[] for _ in range(len(mo.drawn))]
+    for a, b in runs(mo.drawn):
+        edges = [a, *(c for c in sorted(cuts) if a < c < b), b]
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            for t in range(lo, hi):
+                at = min(max(t - float(delay), lo), hi - 1)
+                k = int(np.floor(at))
+                u = at - k
+                w = (-.5 * u + u ** 2 - .5 * u ** 3, 1 - 2.5 * u ** 2 + 1.5 * u ** 3, .5 * u + 2 * u ** 2 - 1.5 * u ** 3,
+                     -.5 * u ** 2 + .5 * u ** 3)
+                sums: Dict[int, float] = {}
+                for d, x in zip((-1, 0, 1, 2), w):
+                    if x:
+                        s = min(max(k + d, lo), hi - 1)
+                        sums[s] = sums.get(s, 0.0) + float(x)
+                out[t] = sorted(sums.items())
+            for c, d in runs(shut[lo:hi]):
+                c, d = c + lo, d + lo
+                if d == hi or any(all(c <= s < d for s, x in out[t] if x > 0) for t in range(c, min(d + 4, hi))):
+                    continue
+                middle = (c + d - 1) / 2
+                out[min(max(int(round(middle + float(delay))), lo), hi - 1)] = [(int(middle), 1.0)]
+    return out
+
+
+def late_mouth(mo: Motion, head: HeadModel, late: List[List[tuple]]) -> Motion:
+    """The motion to draw with the mouth (lips, jaw, tongue) of late_frames; head, eyes and brows stay on their frame. The
+    numbers in it stay those of the clip."""
+    cols = torch.tensor([i for i, n in enumerate(head.expression_names) if n.startswith(("lower_face", "tongue"))],
+                        device=mo.pose.expression.device)
+    pose = mo.pose.clone()
+    for t, parts in enumerate(late):
+        if parts:
+            pose.expression[t, cols] = sum(w * mo.pose.expression[s, cols] for s, w in parts)
+    return replace(mo, pose=pose)
+
+
 def mouth_stats(fit: GNMFit, mo: Motion) -> Dict:
     on = fit.seen
     p, m, r = mo.plate_open[on], mo.mesh_open_unscaled[on], mo.mesh_open_raw[on]
@@ -457,7 +499,8 @@ def ranges(flags: np.ndarray) -> str:
     return ", ".join(r[:30]) + (f" and {len(r) - 30} more" if len(r) > 30 else "") if r else "none"
 
 
-def report(fit: GNMFit, mo: Motion, stats: Dict, lines: List[str], picture: bool = False) -> str:
+def report(fit: GNMFit, mo: Motion, stats: Dict, lines: List[str], picture: bool = False,
+           teeth: str = "Teeth and tongue are not tracked: the head model guesses them from the lips and the jaw.") -> str:
     """Plain text, then one line per frame."""
     i = fit.info
     f = lambda v, n=3: "n/a (the opening never changes)" if v is None else f"{v:.{n}f}"         # noqa: E731
@@ -481,7 +524,7 @@ def report(fit: GNMFit, mo: Motion, stats: Dict, lines: List[str], picture: bool
             "The opening is measured from the face points only. They can read an open mouth 20 to 25 % too small when a beard or "
             "the teeth hide the lip border; if so, raise mouth_open_scale to about 1.25.")
            + " All errors here are against that measurement, not against the true lips; look at a few frames.",
-           "Teeth and tongue are not tracked: the head model guesses them from the lips and the jaw."]
+           teeth]
     shut = np.nan_to_num(mo.openness, nan=1.0) < 1
     if shut.any():
         t = np.flatnonzero(shut)

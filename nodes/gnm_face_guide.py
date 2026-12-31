@@ -9,6 +9,7 @@ Changes: see the header of each file in nodes/gnm_guide/. The node, its parts, l
 """
 from __future__ import annotations
 
+import functools
 import gc
 import itertools
 import logging
@@ -34,6 +35,10 @@ TEETH = ("as the head model opens them", "closed teeth", "none (dark mouth)")
 MEASURE = ("picture + face points", "face points only")
 LOST = ("show the plate", "hold the last good frame", "interpolate")
 
+HUMAN = "human"
+CREATURE_DRAW = ("creature skin, own outline", "creature skin, chosen part", "shape only (part and look)")
+CREATURE_TEETH = ("from the creature", "from the teeth input", "none")
+
 _CUT_OFF = 0.15                             # share of the face box outside the picture that is worth a warning
 _NOT_SAME = 0.5              # likeness of the pictures below which a wired fit is of another clip
 
@@ -53,6 +58,22 @@ def _adv(section: str, **rules) -> dict:
 
 
 _NO_FIT = {"c2c_hide_if_linked": ["fit"]}
+# With a creature some inputs do nothing; these say when the older inputs are still used.
+_PART_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": list(CREATURE_DRAW[1:])}]}
+_LOOK_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": [CREATURE_DRAW[2]]}]}
+_TEETH_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": [CREATURE_DRAW[2]]},
+                                   {"creature_teeth": [CREATURE_TEETH[1]]}]}
+_CREATURE = {"creature": {"not": [HUMAN]}}
+
+
+def creature_names() -> list:
+    """The creature menu: human, then the files on this machine. Never an error: the menu must always open."""
+    try:
+        from .gnm_guide import creature as CR
+        return [HUMAN, *CR.available()]
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Face Guide GNM: the creature folders cannot be read (%s)", exc)
+        return [HUMAN]
 
 
 class GNMFaceGuideC2C:
@@ -65,7 +86,11 @@ class GNMFaceGuideC2C:
         "where the face was lost (those show the untouched plate). A face that does not look like the chosen one is not used.\n\n"
         "Change part or look freely: the fit is remembered. The fit output feeds a second node, for example one for the "
         "mouth and one for the lower face.\n\n"
-        "It is a HUMAN head model: it carries the motion of the mouth, not the anatomy of a creature. Needs the Google "
+        "The tracked head is a HUMAN head model. With creature = human it is drawn as it is. Choose a creature and its shape, "
+        "skin and mouth are drawn instead, its lips opened as far as the actor's. The opening is carried; lips pushed forward "
+        "(oo) are not, and narrow mouths may need corrections (creature_keys). A creature is made from one picture: it is meant "
+        "for about the head angle of that picture. Which creatures you have is in the menu; none comes with the pack yet. Use "
+        "the guide as a driving video; whether a video model follows it must be checked on its result. Needs the Google "
         "GNM / GLR model files (87 MB, Apache-2.0, allow_download) and the package ai-edge-litert."
     )
     CATEGORY = "C2C/Face"
@@ -91,18 +116,18 @@ class GNMFaceGuideC2C:
                 "part": (list(PARTS), {"default": PARTS[0], "tooltip":
                          "What is drawn. mouth: lips, teeth, tongue and the inside of the mouth. lower face: from the nose tip "
                          "to the chin and jaw, with the mouth. custom: the vertex groups you name. Parts hidden behind other "
-                         "parts of the head are not drawn."}),
+                         "parts of the head are not drawn.", **_PART_USED}),
                 "look": (list(LOOKS), {"default": LOOKS[0], "tooltip":
                          "studio: skin, red lips, bright teeth, dark mouth (clearest for a video model). clay / grey: one "
                          "colour. normals / depth: control pictures. region colours: each face area its own colour. wireframe: "
-                         "the mesh lines."}),
+                         "the mesh lines.", **_LOOK_USED}),
                 "opacity": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip":
                             "How solid the mesh is over the clip. 1 = the clip does not show through."}),
                 "edge_softness": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 15.0, "step": 0.1, "tooltip":
-                                  "Width of the soft edge round the part, in % of the face size. 0 = a clean cut."}),
+                                  "Width of the soft edge round the part, in % of the face size. 0 = a clean cut.", **_PART_USED}),
                 "grow": ("FLOAT", {"default": 0.0, "min": -10.0, "max": 20.0, "step": 0.1, "tooltip":
                          "Makes the drawn part larger or smaller, in % of the face size. It shows more of the head round the "
-                         "part; it never stretches the mesh."}),
+                         "part; it never stretches the mesh.", **_PART_USED}),
                 "allow_download": ("BOOLEAN", {"default": False, "c2c_section": "Model setup",
                                                "c2c_show_if_status": "model_missing", "tooltip":
                                    "Allow downloading the Google GNM head (54 MB) and the GLR landmark model (33 MB), both "
@@ -114,16 +139,19 @@ class GNMFaceGuideC2C:
                                                   "decides which face it is, also after a scene cut."}),
                 "fit": ("GNM_FIT", {"tooltip": "The fit output of another Face Guide GNM on the SAME clip: nothing is tracked "
                                                "again. Lip and smoothing controls of this node still work."}),
-                "custom_groups": ("STRING", {"default": "upper_lip, lower_lip", "c2c_show_if": {"part": [PARTS[-1]]}, "tooltip":
+                "custom_groups": ("STRING", {"default": "upper_lip, lower_lip", "c2c_show_if": {"part": [PARTS[-1]]}, **_PART_USED,
+                                             "tooltip":
                                   "Names of GNM vertex groups, separated by commas, for example: upper_lip_region, "
                                   "lower_lip_region, chin_region. A wrong name lists all valid ones."}),
-                "under_part": (list(UNDER), {"default": UNDER[0], **_adv("Under the part"), "tooltip":
+                "under_part": (list(UNDER), {"default": UNDER[0], **_adv("Under the part", **_PART_USED), "tooltip":
                                "What lies under the part. plate: the clip. blurred plate: the filmed mouth is filled in from "
                                "the skin around it first, so it cannot peek out beside the mesh. flat colour: under_colour."}),
-                "under_colour": ("STRING", {"default": "#808080", **_adv("Under the part", c2c_show_if={"under_part": [UNDER[2]]}),
+                "under_colour": ("STRING", {"default": "#808080", **_adv("Under the part", c2c_show_if={"under_part": [UNDER[2]]},
+                                                                                 **_PART_USED),
                                             "tooltip": "The colour under the part, #RRGGBB."}),
                 "lighting": (list(LIGHTS), {"default": LIGHTS[0],
-                                            **_adv("Appearance", c2c_show_if={"look": ["studio", "clay", "grey"]}), "tooltip":
+                                            **_adv("Appearance", c2c_show_if={"look": ["studio", "clay", "grey"]}, **_LOOK_USED),
+                                            "tooltip":
                              "studio light: the same clear light in every clip. match the plate: brightness, tint and direction "
                              "are measured once on the filmed face (dark clips give a dark mesh)."}),
                 "mesh_background": ("STRING", {"default": "#000000", **_adv("Appearance"), "tooltip":
@@ -151,7 +179,8 @@ class GNMFaceGuideC2C:
                                      "Multiplies how far the lips open. 1 = as measured. With face points only, about 1.25 makes up for "
                                      "what they miss on bearded or teeth-showing mouths. Closed lips stay closed."}),
                 "teeth": (list(TEETH), {"default": TEETH[0],
-                                        **_adv("Lips", c2c_show_if={"part": [PARTS[i] for i in (0, 2, 8, 9, 10, 11)]}), "tooltip":
+                                        **_adv("Lips", c2c_show_if={"part": [PARTS[i] for i in (0, 2, 8, 9, 10, 11)]}, **_TEETH_USED),
+                                        "tooltip":
                           "Teeth and tongue are not tracked. as the head model opens them: the lower teeth drop with the guessed "
                           "jaw. closed teeth: the rows stay together while the lips part (a snarl, a smile). none: only the dark "
                           "inside of the mouth. To keep the filmed teeth, choose part = lips only."}),
@@ -176,13 +205,74 @@ class GNMFaceGuideC2C:
                 "fit_width": ("INT", {"default": 1920, "min": 0, "max": 8192, "step": 8, **_adv("Tracking", **_NO_FIT), "tooltip":
                               "Wider clips are measured at this width (drawing is always at full size). 0 = full size. Raise it "
                               "when the face is small in a 4K frame."}),
+                # L9.692, appended: with creature = human and mouth_delay = 0 nothing above changes
+                "creature": (creature_names(), {"default": HUMAN, "c2c_section": "Creature", "tooltip":
+                             "human: the head model as it is. A creature: its shape, skin and mouth are drawn over the actor, and "
+                             "its lips open as far as the actor's. The menu lists the creature files (.npz) in ComfyUI's user "
+                             "folder, default/c2c/creatures. A creature that is not on this machine stops the run; it is never "
+                             "replaced by human."}),
+                "creature_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05, "c2c_section": "Creature",
+                                      "c2c_show_if": _CREATURE, "tooltip":
+                                      "How far the shape goes from the actor (0) to the creature (1). The skin stays the creature's "
+                                      "and the lip opening stays the actor's."}),
+                "creature_draw": (list(CREATURE_DRAW), {"default": CREATURE_DRAW[0], "c2c_section": "Creature",
+                                  "c2c_show_if": _CREATURE, "tooltip":
+                                  "creature skin, own outline: the area the creature file marks (part, look, grow and edge_softness "
+                                  "do nothing). creature skin, chosen part: only where the part is. shape only: the part in the "
+                                  "chosen look, on the creature's shape, without its skin. With a small part the actor's own mouth can "
+                                  "show beside it."}),
+                "creature_teeth": (list(CREATURE_TEETH), {"default": CREATURE_TEETH[0], "c2c_section": "Creature",
+                                   "c2c_show_if": {**_CREATURE, "creature_draw": list(CREATURE_DRAW[:2])}, "tooltip":
+                                   "The inside of the mouth is one picture in the creature file. from the creature: its rows of "
+                                   "teeth part as they do on the clip, where that can be seen (the report lists the frames where it "
+                                   "cannot). from the teeth input: the rows do what teeth says. none: a dark mouth."}),
+                "creature_adjust": ("STRING", {"default": "{}", **_adv("Creature", c2c_show_if=_CREATURE), "tooltip":
+                                    "Changes to the shape, -1 to 1 each, as JSON, for example {\"muzzle_width\": 0.3, \"brow\": -0.5}. "
+                                    "Sliders: muzzle_forward, muzzle_width, mouth_width, upper_lip, lower_lip, brow, nose_length, "
+                                    "nose_width, chin, jaw_width."}),
+                "creature_keys": ("STRING", {"default": "{}", **_adv("Creature", c2c_show_if=_CREATURE), "tooltip":
+                                  "Corrections for single frames, as JSON in pixels of this clip, for example {\"46\": {\"ends\": [496, "
+                                  "658]}}. ends: left and right end of the opening on a narrow mouth. jaw: gap between the rows of "
+                                  "teeth, -1 = touching. pucker: 0 to 1, how far the corners come in. Frames count from 0."}),
+                "mouth_delay": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05, **_adv("Lips"), "tooltip":
+                                "Draws the mouth this many frames later than on the clip; head, eyes and brows stay on time. For "
+                                "video models whose lips run ahead of the guide: MiniMax H3 was measured about 0.35 to 0.45 frame "
+                                "early on one clip. A closed mouth of one frame stays closed. Works with human and creatures. 0 = off."}),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     @classmethod
-    def IS_CHANGED(cls, unique_id=None, **_kw):
-        """mesh_only (1) and part_mask (2) are only made when wired, so which of them are wired is part of the key."""
+    def VALIDATE_INPUTS(cls, creature=HUMAN):
+        """Naming creature here turns off ComfyUI's "value not in list": a missing creature stops the run with its own message,
+        which names it and says what to do."""
+        return True
+
+    @classmethod
+    def IS_CHANGED(cls, unique_id=None, creature=HUMAN, mouth_delay=0.0, **_kw):
+        """mesh_only (1) and part_mask (2) are only made when wired, so which of them are wired is part of the key. A creature
+        adds the hash of its file; human and mouth_delay 0 add nothing."""
+        return cls._links_key(unique_id) + cls._creature_key(creature, mouth_delay)
+
+    @staticmethod
+    def _creature_key(creature, mouth_delay) -> str:
+        out = ""
+        if creature != HUMAN:
+            from .gnm_guide import creature as CR
+            have = CR.available()
+            # a wired creature is not known yet here (None): any changed file counts
+            names = [creature] if isinstance(creature, str) else sorted(have)
+            for n in names:
+                try:
+                    out += f"|creature:{n}:{CR.file_hash(have[n])}"
+                except (KeyError, OSError):
+                    out += f"|creature:{n}:missing"
+        if mouth_delay is None or float(mouth_delay) != 0.0:
+            out += f"|mouth_delay:{mouth_delay}"
+        return out
+
+    @staticmethod
+    def _links_key(unique_id) -> str:
         from ._prompt_links import output_links, running_prompt
         if unique_id is None:
             return "linked:all"
@@ -201,7 +291,8 @@ class GNMFaceGuideC2C:
             mesh_background="#000000", supersample=3, lip_weight=8.0, lip_opening_correction=True, lip_seal=0.45,
             lip_measure=MEASURE[0], teeth=TEETH[0],
             mouth_open_scale=1.0, head_smoothing=0.0, expression_smoothing=0.0, lost_frames=LOST[0], face_index=0, landmark_views=5,
-            fit_width=1920, _prompt=None, _unique_id=None, _card=False):
+            fit_width=1920, creature=HUMAN, creature_strength=1.0, creature_draw=CREATURE_DRAW[0], creature_teeth=CREATURE_TEETH[0],
+            creature_adjust="{}", creature_keys="{}", mouth_delay=0.0, _prompt=None, _unique_id=None, _card=False):
         import comfy.model_management as mm
         import comfy.utils
 
@@ -233,7 +324,10 @@ class GNMFaceGuideC2C:
         style = DR.Style(part=part, custom=custom_groups, look=look, opacity=float(opacity), edge=float(edge_softness),
                          grow=float(grow), under=under_part, under_rgb=under_rgb, supersample=int(supersample),
                          teeth=teeth != TEETH[2])
-        DR.Scene(head, style, "cpu")                            # a wrong part or group name stops here, before the tracking
+        beast = None if creature == HUMAN else self._creature(head, creature, creature_strength, creature_draw, creature_teeth,
+                                                              creature_adjust, creature_keys, teeth, T)
+        if beast is None or creature_draw != CREATURE_DRAW[0]:
+            DR.Scene(head, style, "cpu")                        # a wrong part or group name stops here, before the tracking
         cached, warn = "from the fit input", None
         if fit is not None:
             if not isinstance(fit, EN.GNMFit):
@@ -266,6 +360,12 @@ class GNMFaceGuideC2C:
             self._empty(mm)
             mo = EN.motion(fit, head, "cpu", **kw)
         t2 = time.time()
+        delay, late, shown = float(mouth_delay), None, mo
+        if not 0 <= delay <= 2:
+            raise ValueError(f"Face Guide GNM: mouth_delay is {mouth_delay}; it must be from 0 to 2 frames.")
+        if delay:
+            late = EN.late_frames(mo, delay, fit.info.get("cuts", ()))
+            shown = EN.late_mouth(mo, head, late)
 
         channels = int(img.shape[3])
         frame_bytes = H * W * 4
@@ -278,13 +378,20 @@ class GNMFaceGuideC2C:
             if want_mesh:
                 mesh[t] = bg
             big.rest()
-        drawn = self._draw(EN, DR, mm, is_gpu_oom, img, fit, head, mo, style, lighting, device, guide, mesh if want_mesh else None,
-                           mask if want_mask else None, bg, big, teeth == TEETH[1], check, tick(0.7, 1.0))
+        out = (guide, mesh if want_mesh else None, mask if want_mask else None, bg, big)
+        res = None
+        if beast is None:
+            drawn = self._draw(EN, DR, mm, is_gpu_oom, img, fit, head, shown, style, lighting, device, *out, teeth == TEETH[1], check,
+                               tick(0.7, 1.0))
+        else:
+            drawn, res = self._draw_creature(EN, DR, mm, is_gpu_oom, img, fit, head, mo, late, shown, beast, style, lighting, device,
+                                             *out, teeth == TEETH[1], check, tick(0.7, 1.0))
         t3 = time.time()
         bar.update_absolute(1000, 1000)
 
         stats = EN.mouth_stats(fit, mo)
-        lines = [f"Part: {part}. Look: {look}. Under it: {under_part}. Drawn on {drawn} of {T} frames.",
+        what = f"Part: {part}. Look: {look}. Under it: {under_part}." if beast is None else beast["what"](part, look, under_part)
+        lines = [f"{what} Drawn on {drawn} of {T} frames.",
                  f"Fit {cached}; {t1 - t0:.1f} s. Lips {t2 - t1:.1f} s. Drawing {t3 - t2:.1f} s."]
         if mouth_open_scale != 1.0:
             lines.append(f"mouth_open_scale {mouth_open_scale:g}: the mesh_open_px column includes it, the comparison with the "
@@ -303,14 +410,32 @@ class GNMFaceGuideC2C:
                          f"{stats['biggest_cut_px']:.1f} px less opening than measured (frame {stats['biggest_cut_frame']}).")
         if head_smoothing or expression_smoothing:
             lines.append(f"Smoothing: head {head_smoothing:g}, expression {expression_smoothing:g}.")
-        text = EN.report(fit, mo, stats, lines, picture)
+        if delay:
+            lines.append(f"mouth_delay {delay:g}: frame t shows the mouth of frame t - {delay:g}; head, eyes and brows are on time. All "
+                         "openings, frame numbers and the table below are those of the clip, before the delay"
+                         + (", except the creature's own numbers." if beast else "."))
+        extra = {}
+        if beast:
+            lines += self._creature_lines(beast, head, mo, res)
+            extra["teeth"] = beast["teeth_line"]
+        text = EN.report(fit, mo, stats, lines, picture, **extra)
         LOG.info("Face Guide GNM: %d frames, lost %d, lip error %.2f px, fit %s (%.1f s), drawing %.1f s", T,
                  int((~fit.seen).sum()), stats["lip_error_px"], cached, t1 - t0, t3 - t2)
         result = (torch.from_numpy(guide), torch.from_numpy(mesh), torch.from_numpy(mask), fit, text)
         if not _card:
             return result
         num = lambda a: [None if not np.isfinite(v) else round(float(v), 2) for v in a]                 # noqa: E731
-        return result, {"frames": T, "lost": np.flatnonzero(~fit.seen).tolist(),
+        more = {"mouth_delay": delay} if delay else {}
+        if beast:
+            m = beast["creature"].meta
+            fold = np.nan_to_num(res.folds)
+            more.update(creature={"id": creature, "name": str(m.get("name") or creature), "licence": str(m.get("licence", "")),
+                                  "credit": str(m.get("author", "")), "link": str(m.get("link", "")), "draw": creature_draw},
+                        narrow_frames=res.plan.narrow, unsure_frames=res.plan.unsure, peak_frames=res.peaks(),
+                        folds={"lips_max": int(fold[:, 0].max()), "worst_frame": int(fold[:, 0].argmax()),
+                               "shape_max": int(fold[:, 1].max())},
+                        creature_open_px=num(res.got[:, 8:21].mean(1)))
+        return result, {**more, "frames": T, "lost": np.flatnonzero(~fit.seen).tolist(),
                         "estimated": np.flatnonzero(mo.estimated).tolist(), "plate_open_px": num(mo.plate_open),
                         "mesh_open_px": num(mo.mesh_open), "lip_error_px": num(mo.lip_error),
                         "points_open_px": num(mo.points_open), "closed_by_seal": np.flatnonzero(mo.openness < 1).tolist(),
@@ -370,6 +495,149 @@ class GNMFaceGuideC2C:
         EN.cache_put(key, fit)
         return fit, "new"
 
+    @staticmethod
+    def _creature(head, name, strength, draw, inside, adjust, keys, teeth, frames) -> dict:
+        """The creature file and everything about it that can be wrong, checked before the slow tracking."""
+        from .gnm_guide import creature as CR, creature_draw as CD
+
+        if draw not in CREATURE_DRAW or inside not in CREATURE_TEETH:
+            raise ValueError(f"Face Guide GNM: creature_draw / creature_teeth has an unknown value ({draw!r}, {inside!r}).")
+        path = CR.find(name)
+        sha = WT.FILES["head"].sha256
+        c = CR.load(path, head.num_vertices, sha)
+        CR.parse_keys(keys, frames)
+        own = draw != CREATURE_DRAW[2]
+        with_teeth = (inside != CREATURE_TEETH[2] and not (inside == CREATURE_TEETH[1] and teeth == TEETH[2])) if own else True
+        jaw = None
+        if own and inside == CREATURE_TEETH[1]:
+            jaw = CD.JAW_CLOSED if teeth == TEETH[1] else CD.JAW_MODEL
+        if not own:
+            line = "Teeth and tongue are those of the head model, moved along with the creature's lips; they are not tracked."
+        elif not with_teeth or c.mouth is None:
+            line = "The inside of the mouth is plain dark" + (" (this creature file has no mouth picture)." if with_teeth else ".")
+        else:
+            line = ("The inside of the mouth is the creature's own picture, not the actor's teeth. Its rows of teeth "
+                    + {None: "part as read from the clip where that was possible.", CD.JAW_CLOSED: "always touch.",
+                       CD.JAW_MODEL: "part as the head model opens them (a guess from the lips and the jaw)."}[jaw])
+        name_ = str(c.meta.get("name") or name)
+
+        def what(part, look, under):
+            return f"Creature: {name_} ({name}), {draw}." + {0: "", 1: f" Part: {part}. Under it: {under}.",
+                                                             2: f" Part: {part}. Look: {look}. Under it: {under}."}[CREATURE_DRAW.index(draw)]
+        return {"creature": c, "id": name, "strength": float(strength), "adjust": CR.parse_adjust(adjust), "keys": keys, "mode": draw,
+                "teeth": with_teeth, "jaw": jaw, "teeth_line": line, "what": what}
+
+    @staticmethod
+    def _creature_lines(beast, head, mo, res) -> list:
+        from .gnm_guide import creature as CR
+
+        m, out = beast["creature"].meta, []
+        say = lambda k: str(m.get(k) or "not stated")[:300]                                            # noqa: E731
+        out.append(f"Creature source: {say('source')}. Author: {say('author')}. Licence: {say('licence')}."
+                   + (f" Link: {say('link')}." if m.get("link") else "") + (f" Changes: {say('changes')}." if m.get("changes") else ""))
+        if beast["strength"] != 1.0 or beast["adjust"]:
+            out.append(f"Creature strength {beast['strength']:g}, sliders: "
+                       + (", ".join(f"{k} {v:g}" for k, v in beast["adjust"].items()) or "none") + ".")
+        idle = CR.idle_sliders(beast["creature"], head, beast["adjust"]) if beast["mode"] != CREATURE_DRAW[2] else []
+        if idle:
+            out.append(f"CHECK, nothing to see from: {', '.join(idle)} (a small value, or outside the area this creature draws).")
+        if beast["mode"] != CREATURE_DRAW[2]:
+            out.append("The skin keeps the light and colour of the creature's picture; it is not matched to the clip.")
+        out += res.lines()
+        p = res.peaks()
+        out.append("Frames to look at: " + ", ".join(f"{k} {v}" for k, v in p.items() if v is not None) + ".")
+        rot, on = mo.pose.rot.cpu().numpy(), np.flatnonzero(mo.drawn)
+        chain, j = [], head.joint_names.index("head") if "head" in head.joint_names else head.num_joints - 1
+        while j >= 0:
+            chain.insert(0, j)
+            j = head.parents[j]
+        R = np.stack([functools.reduce(np.matmul, [rot[t][k] for k in chain]) for t in on])
+        U, _s, Vt = np.linalg.svd(R.mean(0))
+        middle = U @ np.diag([1, 1, np.linalg.det(U @ Vt)]) @ Vt
+        turn = np.degrees(np.arccos(np.clip((np.einsum("nij,ij->n", R, middle) - 1) / 2, -1, 1)))
+        good = m.get("turn_ok_deg")
+        good = float(good) if isinstance(good, (int, float)) and np.isfinite(good) else None
+        far = good is not None and turn.max() > good + .5
+        out.append(("CHECK, h" if far else "H") + f"ead turn in this clip: up to {turn.max():.1f} degrees from its middle (frame "
+                   f"{int(on[turn.argmax()])})" + (f"; this creature was tried up to {good:g}" if good is not None else "") + ". "
+                   "Whether the creature's picture was taken from the same side as the clip is not checked.")
+        return out
+
+    def _draw_creature(self, EN, DR, mm, is_gpu_oom, img, fit, head, mo, late, shown, beast, style, lighting, device, guide, mesh,
+                       mask, bg, big, closed_teeth, check, tick):
+        """As _draw, with the creature. On a full GPU the frames that are left are drawn on the CPU."""
+        from .gnm_guide import creature_draw as CD
+
+        dev, shape = torch.device(device), beast["mode"] == CREATURE_DRAW[2]
+        if lighting == LIGHTS[1] and shape and style.look in ("studio", "clay", "grey"):
+            style = self._lit(EN, DR, img, fit, head, mo, style, dev, np.flatnonzero(mo.drawn).tolist())
+        near = self._near(fit, head, mo) if shape and style.look == "depth" else 0.0
+        frame_at = lambda t: img[t, ..., :3].detach().to("cpu", torch.float32).numpy()                 # noqa: E731
+        kw = dict(keys=beast["keys"], strength=beast["strength"], adjust=beast["adjust"], teeth=beast["teeth"], jaw=beast["jaw"],
+                  mode=beast["mode"], style=style, near=near, closed_teeth=closed_teeth and shape, opacity=style.opacity,
+                  late=late, late_mo=shown, supersample=style.supersample, check=check)
+        try:
+            res, drawings = CD.run(fit, head, mo, beast["creature"], dev, frame_at, **kw)
+        except RuntimeError as exc:
+            if not is_gpu_oom(exc) or dev.type == "cpu":
+                raise
+            self._empty(mm)
+            dev = torch.device("cpu")
+            res, drawings = CD.run(fit, head, mo, beast["creature"], dev, frame_at, **kw)
+        todo = {int(t) for t in np.flatnonzero(mo.drawn)}
+        total, count = max(1, len(todo)), 0
+        while todo:
+            try:
+                bg_t = torch.tensor(bg, dtype=torch.float32, device=dev)
+                for t, d in drawings(sorted(todo), dev):
+                    if d is not None:
+                        self._put(DR, img, t, d, dev, guide, mesh, mask, bg_t)
+                        count += 1
+                    todo.discard(t)
+                    big.rest()
+                    tick(1 - len(todo) / total)
+                break
+            except RuntimeError as exc:
+                if not is_gpu_oom(exc) or dev.type == "cpu":
+                    raise
+                d = None                                                                # noqa: F841 - let go of the GPU
+                self._empty(mm)
+                LOG.warning("Face Guide GNM: the GPU is full, drawing the last %d frames on the CPU", len(todo))
+                dev = torch.device("cpu")
+        return count, res
+
+    @staticmethod
+    def _near(fit, head, mo) -> float:
+        """Distance of the nearest face point in the clip, for the depth look."""
+        sub = head.subset(fit.landmark_vertices, "cpu")                 # 729 points: no work for a GPU that may be full
+        b = sub.bind(torch.as_tensor(fit.identity, device=sub.device))
+        ids = np.flatnonzero(mo.drawn)
+        return min(float(sub.pose(b, *(getattr(mo.pose[torch.as_tensor(ids[a:a + 64], device=mo.pose.trans.device)], k).cpu()
+                                       for k in ("expression", "rot", "trans"))).verts[..., 2].min())
+                   for a in range(0, len(ids), 64))
+
+    @staticmethod
+    def _lit(EN, DR, img, fit, head, mo, style, dev, todo):
+        """The style with the light of the clip, measured on a few frames."""
+        from dataclasses import replace
+
+        W, H = fit.size
+        few = replace(mo, drawn=np.isin(np.arange(fit.frames), sorted(todo)[::max(1, len(todo) // 6)][:8]))
+        return replace(style, light=DR.estimate_light(
+            head, dev, ((img[t], v, float(fit.face_px[t])) for t, v in EN.head_vertices(fit, head, few, dev)), fit.focal, (W / 2, H / 2)))
+
+    @staticmethod
+    def _put(DR, img, t, d, dev, guide, mesh, mask, bg_t) -> None:
+        h, w = d.mask.shape
+        ys, xs = slice(d.y0, d.y0 + h), slice(d.x0, d.x0 + w)
+        plate = img[t, ys, xs, :3].to(dev, torch.float32)
+        new, a = DR.blend(plate, d).cpu().numpy(), d.mask.cpu().numpy()
+        guide[t, ys, xs, :3] = new
+        if mask is not None:
+            mask[t, ys, xs] = a
+        if mesh is not None:
+            mesh[t, ys, xs] = (bg_t * (1 - d.alpha[..., None]) + d.rgb * d.alpha[..., None]).cpu().numpy()
+
     def _draw(self, EN, DR, mm, is_gpu_oom, img, fit, head, mo, style, lighting, device, guide, mesh, mask, bg, big, closed_teeth, check, tick):
         """Draws every frame of `mo`; on a full GPU the same frame is tried again in smaller tiles, at last on the CPU."""
         from dataclasses import replace
@@ -378,12 +646,7 @@ class GNMFaceGuideC2C:
         centre, face = (W / 2, H / 2), fit.face_px
         near = 0.0
         if style.look == "depth":
-            sub = head.subset(fit.landmark_vertices, "cpu")                 # 729 points: no work for a GPU that may be full
-            b = sub.bind(torch.as_tensor(fit.identity, device=sub.device))
-            ids = np.flatnonzero(mo.drawn)
-            near = min(float(sub.pose(b, *(getattr(mo.pose[torch.as_tensor(ids[a:a + 64], device=mo.pose.trans.device)], k).cpu()
-                                           for k in ("expression", "rot", "trans"))).verts[..., 2].min())
-                       for a in range(0, len(ids), 64))
+            near = self._near(fit, head, mo)
         todo = {int(t) for t in np.flatnonzero(mo.drawn)}
         total, count = max(1, len(todo)), 0
         dev, samples = torch.device(device), 1 << 22
@@ -391,11 +654,7 @@ class GNMFaceGuideC2C:
         while todo:
             try:
                 if lighting == LIGHTS[1] and style.light is None and style.look in ("studio", "clay", "grey"):
-                    pick = sorted(todo)[::max(1, len(todo) // 6)][:8]
-                    few = replace(mo, drawn=np.isin(np.arange(fit.frames), pick))
-                    style = replace(style, light=DR.estimate_light(
-                        head, dev, ((img[t], v, float(face[t])) for t, v in EN.head_vertices(fit, head, few, dev)), fit.focal,
-                        centre))
+                    style = self._lit(EN, DR, img, fit, head, mo, style, dev, todo)
                 sc = DR.Scene(head, style, dev, samples)
                 bg_t = torch.tensor(bg, dtype=torch.float32, device=dev)
                 rest = replace(mo, drawn=np.isin(np.arange(fit.frames), sorted(todo)))
@@ -403,15 +662,7 @@ class GNMFaceGuideC2C:
                     check()
                     d = sc.draw(img[t], v, fit.focal, centre, float(face[t]), near, check)
                     if d is not None:
-                        h, w = d.mask.shape
-                        ys, xs = slice(d.y0, d.y0 + h), slice(d.x0, d.x0 + w)
-                        plate = img[t, ys, xs, :3].to(dev, torch.float32)
-                        new, a = DR.blend(plate, d).cpu().numpy(), d.mask.cpu().numpy()
-                        guide[t, ys, xs, :3] = new
-                        if mask is not None:
-                            mask[t, ys, xs] = a
-                        if mesh is not None:
-                            mesh[t, ys, xs] = (bg_t * (1 - d.alpha[..., None]) + d.rgb * d.alpha[..., None]).cpu().numpy()
+                        self._put(DR, img, t, d, dev, guide, mesh, mask, bg_t)
                         count += 1
                     todo.discard(t)
                     big.rest()
@@ -427,6 +678,13 @@ class GNMFaceGuideC2C:
                     dev = torch.device("cpu")
                     samples = 1 << 20
         return count
+
+
+try:                                                    # L9.692: the creature list and its pictures for the panel
+    from ._gnm_creature_routes import register_routes as _register_creature_routes
+    _register_creature_routes()
+except Exception as _exc:  # noqa: BLE001 - no PromptServer (tests, tools)
+    LOG.debug("Face Guide GNM: creature routes not registered (%s)", _exc)
 
 
 def layout_status() -> dict:

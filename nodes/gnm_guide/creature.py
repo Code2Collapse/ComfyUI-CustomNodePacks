@@ -218,6 +218,76 @@ def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int 
             os.remove(tmp)
 
 
+def describe(path: str) -> Dict:
+    """What the picker shows: {meta, has_mouth}. Reads the text of the file only, not its shape or pictures."""
+    bad = lambda t: CreatureError("bad_file", f"{os.path.basename(path)}: {t}")                    # noqa: E731
+    try:
+        if os.path.getsize(path) > MAX_FILE:
+            raise bad(f"larger than {MAX_FILE >> 20} MB.")
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if z.getinfo("meta.npy").file_size > 1 << 20:
+                raise bad("its text is too long.")
+            meta = json.loads(np.load(io.BytesIO(z.read("meta.npy")), allow_pickle=False).tobytes().decode("utf-8"))
+    except CreatureError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - zip, header, checksum, text errors
+        raise bad(f"damaged, or not a creature file ({type(exc).__name__}).") from exc
+    if not isinstance(meta, dict) or meta.get("format") != FORMAT:
+        raise bad("not a creature file.")
+    if meta.get("version") != VERSION:
+        raise bad(f"made for version {meta.get('version')!r} of the creature format; this pack reads version {VERSION}.")
+    return {"meta": meta, "has_mouth": "mouth.npy" in names}
+
+
+def thumbnail(path: str, side: int = 256) -> bytes:
+    """PNG (side x side) of the skin inside the creature's outline, on dark grey."""
+    try:
+        if os.path.getsize(path) > MAX_FILE:
+            raise CreatureError("bad_file", f"{os.path.basename(path)}: larger than {MAX_FILE >> 20} MB.")
+        with zipfile.ZipFile(path) as z:
+            if z.getinfo("skin.npy").file_size > MAX_UNPACKED:
+                raise CreatureError("bad_file", f"{os.path.basename(path)}: its picture is too large.")
+            raw = np.load(io.BytesIO(z.read("skin.npy")), allow_pickle=False)
+        if raw.dtype != np.uint8 or raw.ndim != 1:
+            raise CreatureError("bad_file", f"{os.path.basename(path)}: skin has the wrong type.")
+        x = png_decode(raw, "skin")
+    except CreatureError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise CreatureError("bad_file", f"{os.path.basename(path)}: damaged ({type(exc).__name__}).") from exc
+    ys, xs = np.nonzero(x[..., 3] > .02)
+    if len(ys):
+        x = x[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    h, w = x.shape[:2]
+    k = side / max(h, w)
+    size = max(1, round(w * k)), max(1, round(h * k))
+    x = cv2.resize(np.concatenate([x[..., :3] * x[..., 3:], x[..., 3:]], 2), size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    out = np.full((side, side, 3), .13, np.float32)
+    a, b = (side - size[1]) // 2, (side - size[0]) // 2
+    out[a:a + size[1], b:b + size[0]] = x[..., :3] + .13 * (1 - x[..., 3:])
+    ok, buf = cv2.imencode(".png", (np.clip(out[..., ::-1], 0, 1) * 255).round().astype(np.uint8))
+    if not ok:
+        raise CreatureError("bad_file", "the thumbnail could not be written.")
+    return buf.tobytes()
+
+
+_HASHES: Dict[str, Tuple[Tuple[int, int], str]] = {}
+
+
+def file_hash(path: str) -> str:
+    """SHA-256 of the file; read again only after its size or time changed."""
+    st = os.stat(path)
+    sig = st.st_size, st.st_mtime_ns
+    if _HASHES.get(path, (None,))[0] != sig:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for part in iter(lambda: fh.read(1 << 20), b""):
+                h.update(part)
+        _HASHES[path] = sig, h.hexdigest()
+    return _HASHES[path][1]
+
+
 # ── where they are ──────────────────────────────────────────────────────────────────────────────────────────────────
 def user_dir() -> str:
     """The user's own creatures: outside the pack, so an update cannot delete them. Not created here."""
@@ -284,6 +354,74 @@ def parse_keys(text, frames: int) -> Dict[int, Dict]:
     return out
 
 
+# ── sliders ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+# Python owns this list; the panel reads it from GET /c2c/gnm/creatures. Ears and fangs are not in it: this slice cannot
+# draw them, and a slider that does nothing would be a lie.
+SLIDERS = (("muzzle_forward", "Muzzle forward"), ("muzzle_width", "Muzzle width"), ("mouth_width", "Mouth width"),
+           ("upper_lip", "Upper lip"), ("lower_lip", "Lower lip"), ("brow", "Brow"), ("nose_length", "Nose length"),
+           ("nose_width", "Nose width"), ("chin", "Chin"), ("jaw_width", "Jaw width"))
+
+
+def slider_list() -> List[Dict]:
+    return [{"key": k, "label": n, "min": -1.0, "max": 1.0, "step": 0.02, "default": 0.0} for k, n in SLIDERS]
+
+
+def parse_adjust(text) -> Dict[str, float]:
+    """creature_adjust: {"muzzle_width": 0.3}, each value -1..1; zeros are left out."""
+    if not str(text or "").strip():
+        return {}
+    bad = lambda t: CreatureError("bad_adjust", "creature_adjust: " + t)                           # noqa: E731
+    try:
+        d = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise bad(f"not valid JSON ({exc}).") from exc
+    known = [k for k, _ in SLIDERS]
+    if not isinstance(d, dict):
+        raise bad('write {"slider": value}.')
+    for k, v in d.items():
+        if k not in known:
+            raise bad(f"there is no slider {k[:40]!r}. Sliders: {', '.join(known)}.")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not -1 <= v <= 1:
+            raise bad(f"{k} must be a number from -1 to 1.")
+    return {k: float(d[k]) for k in known if d.get(k)}
+
+
+def slider_offset(head: HeadModel, adjust: Dict[str, float]) -> np.ndarray:
+    """(V, 3) in the axes of the head joint, in eye distances: smooth bumps round the places of the head model's own face."""
+    v = head.template.numpy()
+    out = np.zeros_like(v)
+    if not adjust:
+        return out
+    E = float(np.linalg.norm(v[head.group("left_eye")].mean(0) - v[head.group("right_eye")].mean(0)))
+    lips = v[np.r_[UPPER, LOWER]]
+    M = lips.mean(0)
+    p = (v - M) / E                                                     # x to the side, y up, z forward; mouth at 0
+    half = float(np.ptp(lips[:, 0])) / 2 / E
+    nose = p[head.group("nose_region")]
+    tip = nose[nose[:, 2].argmax()] if len(nose) else np.float32([0, .6, .3])
+    x, y = p[:, 0], p[:, 1]
+    front = _step((p[:, 2] + 1.0) / .5)                                 # not the back of the head
+    bump = lambda cx, cy, sx, sy: np.exp(-((x - cx) / sx) ** 2 - ((y - cy) / sy) ** 2) * front      # noqa: E731
+    lobe = lambda d: np.where(d > 0, d * np.exp(1 - np.maximum(d, 0)), 0)       # 0 on the lip line, 1 at d = 1    # noqa: E731
+    brows = p[head.group("left_brow_region", "right_brow_region") if "left_brow_region" in head.groups else head.group("left_eye")]
+    by = float(brows[:, 1].mean())
+    # key: (axis, amount). Amounts are where the lips still carry the opening and no new triangles turn over (measured).
+    f = {"muzzle_forward": [(2, .22 * bump(0, 0, .75, .55))],
+         "muzzle_width": [(0, .30 * x * bump(0, 0, .80, .60))],
+         "mouth_width": [(0, .28 * x * bump(0, 0, 2.2 * half, .30))],
+         "upper_lip": [(1, .045 * lobe(y / .16) * bump(0, 0, 1.6 * half, 9)), (2, .06 * lobe(y / .16) * bump(0, 0, 1.6 * half, 9))],
+         "lower_lip": [(1, -.04 * lobe(-y / .18) * bump(0, 0, 1.6 * half, 9)), (2, .06 * lobe(-y / .18) * bump(0, 0, 1.6 * half, 9))],
+         "brow": [(2, .16 * np.exp(-(np.maximum(np.abs(x) - .35, 0) / .3) ** 2 - ((y - by) / .18) ** 2) * front)],
+         "nose_length": [(2, .20 * bump(tip[0], tip[1], .25, .25)), (1, -.08 * bump(tip[0], tip[1], .25, .25))],
+         "nose_width": [(0, .45 * x * bump(0, tip[1], .38, .24))],
+         "chin": [(1, -.12 * bump(0, -.55, .45, .28)), (2, .06 * bump(0, -.55, .45, .28))],
+         "jaw_width": [(0, .17 * x * (1 - np.exp(-(x / .4) ** 2)) * np.exp(-((y + .45) / .45) ** 2) * front)]}
+    for k, a in adjust.items():
+        for axis, w in f[k]:
+            out[:, axis] += (a * w).astype(out.dtype)
+    return out
+
+
 # ── geometry ────────────────────────────────────────────────────────────────────────────────────────────────────────
 class Camera(NamedTuple):
     fx: float
@@ -310,10 +448,27 @@ class Shape:
     keyed: bool                                 # the ends of the opening come from a hand correction
     folds: int                                  # triangles near the mouth turned over by the lips and the corners
     own_folds: int                              # and by the creature's shape alone (creases of its lips)
+    rel: np.ndarray = None                      # (29,) `along` with the actor's corners at 0 and 1
 
     @property
     def opening(self) -> float:
         return float(self.want.max())
+
+
+class Mouth(NamedTuple):
+    """The opening of one moment without its place in the picture: for a mouth that is drawn on another frame's head."""
+    rel: np.ndarray                             # (29,) Shape.rel
+    want: np.ndarray                            # (29,) reference px
+    pucker: float
+
+
+def mix_mouths(m: List[Tuple[float, Mouth]]) -> Mouth:
+    """Weighted mean of a few moments; weights add up to 1 and may be below 0. The mean of closed mouths is closed."""
+    want = np.maximum(sum(w * x.want for w, x in m), 0)
+    open_ = [(max(w, 0) * float(x.want.max()), x) for w, x in m]        # only an open mouth says where its opening ends
+    total = sum(w for w, _ in open_)
+    rel = sum(w * x.rel for w, x in open_) / total if total > 0 else m[0][1].rel
+    return Mouth(rel, want, float(np.clip(sum(w * x.pucker for w, x in m), 0, 1)))
 
 
 def _step(x):
@@ -328,10 +483,35 @@ def _down(p: np.ndarray) -> np.ndarray:
     return n
 
 
+def idle_sliders(c: Creature, head: HeadModel, adjust: Dict[str, float]) -> List[str]:
+    """The sliders in use that move nothing inside this creature's own outline (less than 1 % of the eye distance)."""
+    h, w = c.skin.shape[:2]
+    xy = np.clip((c.uv * (w, h)).astype(int), 0, (w - 1, h - 1))
+    seen = (c.uv >= 0).all(1) & (c.skin[xy[:, 1], xy[:, 0], 3] > .1)
+    edge = drawn_edge(c, head)
+    return [k for k, v in adjust.items() if not (np.abs(slider_offset(head, {k: v}) * edge)[seen] > .01).any()]
+
+
+def drawn_edge(c: Creature, head: HeadModel) -> np.ndarray:
+    """(V, 1) 1 on the creature, 0 at the rim of its drawn vertices, so a slider never tears the rim from the rest."""
+    drawn = (c.uv >= 0).all(1)
+    tri = head.triangles.numpy()
+    w = drawn.astype(np.float32)
+    for _ in range(6):                          # rings of triangles
+        low = w[tri].min(1)
+        near = np.ones(len(w), np.float32)
+        for k in range(3):
+            np.minimum.at(near, tri[:, k], low)
+        near[np.r_[UPPER, LOWER]] = 1.0         # the lip line is a hole in the mesh, not its rim
+        w = np.minimum(w, .5 * (w + near))
+    return w[:, None]
+
+
 class Bound:
     """A creature put on one actor (one identity)."""
 
-    def __init__(self, c: Creature, head: HeadModel, identity: np.ndarray, strength: float = 1.0):
+    def __init__(self, c: Creature, head: HeadModel, identity: np.ndarray, strength: float = 1.0,
+                 adjust: Optional[Dict[str, float]] = None):
         self.creature = c
         base = head.template.numpy() + np.einsum("i,inc->nc", np.asarray(identity, np.float32), head.id_basis.numpy())
         eyes = [head.group(g) for g in ("left_eye", "right_eye")]
@@ -351,9 +531,13 @@ class Bound:
         self.tri = new[tri]
         self.up, self.lo = new[UPPER], new[LOWER]
         self.offset = c.offset[self.ids] * float(strength) * self.eye
+        if adjust:
+            self.offset = self.offset + (slider_offset(head, adjust) * drawn_edge(c, head))[self.ids] * self.eye
         self.spread = c.spread[self.ids]
         self.uv = c.uv[self.ids]
         self.near = (np.abs(self.spread).sum(1) > 0.05)[self.tri].all(1)            # triangles the lips move
+        if not self.near.any():
+            raise CreatureError("bad_file", f"creature {c.name!r}: its lips move no skin (spread is empty round the mouth).")
         nose = head.group("nose_region")[self.ids]
         self.nose = np.flatnonzero(nose)
         self.chain: List[int] = []
@@ -370,8 +554,9 @@ class Bound:
         return R
 
     def shape(self, v: np.ndarray, rot: np.ndarray, cam: Camera, is_open: bool, key: Optional[Dict] = None,
-              rounds: int = 16) -> Shape:
-        """v (V, 3): the actor's mesh of this frame in camera space, its lips already on the measured opening."""
+              rounds: int = 16, given: Optional[Mouth] = None) -> Shape:
+        """v (V, 3): the actor's mesh of this frame in camera space, its lips already on the measured opening.
+        given: the opening comes from here instead (a mouth of another moment on this head)."""
         L, key = self.creature.meta["lips"], key or {}
         R, f = self.head_rotation(rot), np.array([cam.fx, cam.fy], np.float32)
         z = float(v[self.eye_ids, 2].mean())
@@ -383,6 +568,7 @@ class Bound:
         g = np.maximum(((pl - pu) * n).sum(1), 0) if is_open else np.zeros(COLUMNS, np.float32)
         g[[0, -1]] = 0
         along = mid @ ax
+        corners = along[0], max(along[-1] - along[0], 1e-6)
         rest = max(float(np.linalg.norm((R @ self.rest_width)[:2] * f / z)), 1e-6)
         a, b = L["pucker"]
         pucker = float(_step((a - np.linalg.norm(pu[-1] - pu[0]) / rest) / (a - b)))
@@ -394,6 +580,10 @@ class Bound:
             u = np.linspace(-1, 1, COLUMNS)
             g = (g.max() * np.maximum(1 - np.abs(u) ** 2.2, 0) ** 0.9).astype(np.float32)
             along = (l + r) / 2 + u * (r - l) / 2
+        if given is not None:
+            pucker, ends = given.pucker, None
+            g = (given.want * s).astype(np.float32)
+            along = (along[0] + given.rel * (along[-1] - along[0])).astype(np.float32)
         x = v[self.ids] + self.offset @ R.T
         q = cam.project(x)
         centre = (q[self.up] + q[self.lo]) / 2
@@ -401,7 +591,7 @@ class Bound:
         t = (t - t[0]) / (t[-1] - t[0])
         c0 = L["pivot"]
         come = np.where(t < c0, L["narrow"][0] * (1 - t / c0), -L["narrow"][1] * (t - c0) / (1 - c0)) * pucker * s
-        if ends is None and g.max() > 0:        # a wider mouth: the opening goes part of the way to the creature's corners
+        if ends is None and given is None and g.max() > 0:        # a wider mouth: the opening goes part of the way to the creature's corners
             l, r = (float(centre[i] @ ax + come[i]) for i in (0, -1))
             l, r = along[0] + L["reach"] * (l - along[0]), along[-1] + L["reach"] * (r - along[-1])
             along = l + (along - along[0]) / (along[-1] - along[0]) * (r - l)
@@ -431,7 +621,7 @@ class Bound:
         w[[0, -1]] = 0
         got = np.interp(along, centre @ ax, here)
         return Shape(x, s, ax, n, along, g, got, float(np.abs(here - w).max()), pucker, ends is not None,
-                     self.folds(q, plain, s), self.folds(plain, cam.project(v[self.ids]), s))
+                     self.folds(q, plain, s), self.folds(plain, cam.project(v[self.ids]), s), (along - corners[0]) / corners[1])
 
     def folds(self, q: np.ndarray, before: np.ndarray, s: float) -> int:
         """Triangles near the mouth that face the camera with the points `before` and are turned over with q."""

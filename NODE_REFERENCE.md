@@ -1097,7 +1097,7 @@ The head is fitted to 729 face points on every frame on its own: no smoothing, s
 
 Change part or look freely: the fit is remembered. The fit output feeds a second node, for example one for the mouth and one for the lower face.
 
-It is a HUMAN head model: it carries the motion of the mouth, not the anatomy of a creature. Needs the Google GNM / GLR model files (87 MB, Apache-2.0, allow_download) and the package ai-edge-litert.
+The tracked head is a HUMAN head model. With creature = human it is drawn as it is. Choose a creature and its shape, skin and mouth are drawn instead, its lips opened as far as the actor's. The opening is carried; lips pushed forward (oo) are not, and narrow mouths may need corrections (creature_keys). A creature is made from one picture: it is meant for about the head angle of that picture. Which creatures you have is in the menu; none comes with the pack yet. Use the guide as a driving video; whether a video model follows it must be checked on its result. Needs the Google GNM / GLR model files (87 MB, Apache-2.0, allow_download) and the package ai-edge-litert.
 
 **Source:** `ComfyUI-CustomNodePacks/nodes/gnm_face_guide.py`  
 **Provenance:** ComfyUI-MFM (https://github.com/alisson-anjos/ComfyUI-MFM, commit 342f8514b977938a80e21ffb2bbe223c2c9d0759, Apache-2.0)
@@ -1138,6 +1138,13 @@ It is a HUMAN head model: it carries the motion of the mouth, not the anatomy of
 | `face_index` | `INT` | default `0`, range 0…16, step 1 | Which face, when there are several: 0 = the largest, 1 = the first from the left, 2 = the second ... The report says which one was used. |
 | `landmark_views` | `INT` | default `5`, range 1…8, step 1 | How many slightly different framings of each frame are measured and averaged. More = steadier points without any delay, and slower. 1 = fastest. |
 | `fit_width` | `INT` | default `1920`, range 0…8192, step 8 | Wider clips are measured at this width (drawing is always at full size). 0 = full size. Raise it when the face is small in a 4K frame. |
+| `creature` | choice: `human`, your own files | default `"human"` | human: the head model as it is. A creature: its shape, skin and mouth are drawn over the actor, and its lips open as far as the actor's. The menu lists the creature files (.npz) in ComfyUI's user folder, default/c2c/creatures. A creature that is not on this machine stops the run; it is never replaced by human. |
+| `creature_strength` | `FLOAT` | default `1.0`, range 0.0…1.5, step 0.05 | How far the shape goes from the actor (0) to the creature (1). The skin stays the creature's and the lip opening stays the actor's. |
+| `creature_draw` | choice: `creature skin, own outline`, `creature skin, chosen part`, `shape only (part and look)` | default `"creature skin, own outline"` | creature skin, own outline: the area the creature file marks (part, look, grow and edge_softness do nothing). creature skin, chosen part: only where the part is. shape only: the part in the chosen look, on the creature's shape, without its skin. With a small part the actor's own mouth can show beside it. |
+| `creature_teeth` | choice: `from the creature`, `from the teeth input`, `none` | default `"from the creature"` | The inside of the mouth is one picture in the creature file. from the creature: its rows of teeth part as they do on the clip, where that can be seen (the report lists the frames where it cannot). from the teeth input: the rows do what teeth says. none: a dark mouth. |
+| `creature_adjust` | `STRING` | default `"{}"` | Changes to the shape, -1 to 1 each, as JSON, for example {"muzzle_width": 0.3, "brow": -0.5}. Sliders: muzzle_forward, muzzle_width, mouth_width, upper_lip, lower_lip, brow, nose_length, nose_width, chin, jaw_width. |
+| `creature_keys` | `STRING` | default `"{}"` | Corrections for single frames, as JSON in pixels of this clip, for example {"46": {"ends": [496, 658]}}. ends: left and right end of the opening on a narrow mouth. jaw: gap between the rows of teeth, -1 = touching. pucker: 0 to 1, how far the corners come in. Frames count from 0. |
+| `mouth_delay` | `FLOAT` | default `0.0`, range 0.0…2.0, step 0.05 | Draws the mouth this many frames later than on the clip; head, eyes and brows stay on time. For video models whose lips run ahead of the guide: MiniMax H3 was measured about 0.35 to 0.45 frame early on one clip. A closed mouth of one frame stays closed. Works with human and creatures. 0 = off. |
 
 **Outputs**
 
