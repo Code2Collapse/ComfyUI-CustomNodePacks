@@ -275,6 +275,11 @@ register(
     Setting("c2c.matte.sam31Refine", "boolean", False, "SAM 3.1 refine pass", ("Masks",), env="MEC_SAM31_REFINE",
             tooltip="One extra refinement pass on SAM 3.1's mask logits (slower).",
             consumer="nodes.mask_matting.segmenters.sam31_backend:_sam31_refine_on"),
+    Setting("c2c.matte.samEmbedCacheMB", "number", 256, "SAM 3: keep image results (MB)", ("Masks",),
+            min=0, max=8192, step=64, env="C2C_SAM_EMBED_CACHE_MB",
+            tooltip="RAM used to remember what SAM 3 worked out for recent pictures, so new clicks, words or "
+                    "thresholds on the same picture skip its slowest step. Results do not change. 0 = off.",
+            consumer="nodes.mask_matting._embed_cache:budget_bytes"),
     Setting("c2c.video.sourceProxy", "boolean", True, "Write a source proxy", ("Video", "Save"),
             env="C2C_SAVE_SOURCE_PROXY",
             tooltip="Save Video (C2C) also writes a small H.264 proxy of the clip for the player and review.",
