@@ -1106,7 +1106,7 @@ It is a HUMAN head model: it carries the motion of the mouth, not the anatomy of
 
 | Parameter | Type | Constraints | What it does |
 |---|---|---|---|
-| `image` | `IMAGE` |  | The filmed clip (frames), or one picture. Any size. |
+| `image` | `IMAGE` |  | The filmed clip (frames), or one picture. Any size. Use the wide clip with the whole head in it, and crop after this node: a crop that cuts off the brows or the head is tracked badly. |
 | `part` | choice: `mouth (lips, teeth, tongue)`, `lips only`, `lower face (nose tip to chin)`, `jaw + chin`, `nose`, `eyes`, `brows`, `upper face`, … (+4) | default `"mouth (lips, teeth, tongue)"` | What is drawn. mouth: lips, teeth, tongue and the inside of the mouth. lower face: from the nose tip to the chin and jaw, with the mouth. custom: the vertex groups you name. Parts hidden behind other parts of the head are not drawn. |
 | `look` | choice: `studio`, `clay`, `grey`, `normals`, `depth`, `region colours`, `wireframe` | default `"studio"` | studio: skin, red lips, bright teeth, dark mouth (clearest for a video model). clay / grey: one colour. normals / depth: control pictures. region colours: each face area its own colour. wireframe: the mesh lines. |
 | `opacity` | `FLOAT` | default `1.0`, range 0.0…1.0, step 0.01 | How solid the mesh is over the clip. 1 = the clip does not show through. |

@@ -34,6 +34,7 @@ TEETH = ("as the head model opens them", "closed teeth", "none (dark mouth)")
 MEASURE = ("picture + face points", "face points only")
 LOST = ("show the plate", "hold the last good frame", "interpolate")
 
+_CUT_OFF = 0.15                             # share of the face box outside the picture that is worth a warning
 _NOT_SAME = 0.5              # likeness of the pictures below which a wired fit is of another clip
 
 _RERUN = itertools.count()
@@ -84,7 +85,8 @@ class GNMFaceGuideC2C:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "image": ("IMAGE", {"tooltip": "The filmed clip (frames), or one picture. Any size."}),
+                "image": ("IMAGE", {"tooltip": "The filmed clip (frames), or one picture. Any size. Use the wide clip with the whole head in "
+                                    "it, and crop after this node: a crop that cuts off the brows or the head is tracked badly."}),
                 "part": (list(PARTS), {"default": PARTS[0], "tooltip":
                          "What is drawn. mouth: lips, teeth, tongue and the inside of the mouth. lower face: from the nose tip "
                          "to the chin and jaw, with the mouth. custom: the vertex groups you name. Parts hidden behind other "
@@ -288,6 +290,9 @@ class GNMFaceGuideC2C:
                          "plate below does not.")
         if warn:
             lines.insert(0, warn)
+        if fit.cut_off > _CUT_OFF:
+            lines.insert(1 if warn else 0, f"WARNING: about {100 * fit.cut_off:.0f} % of the face lies outside the picture. The head and the lips "
+                            "are then measured badly. Wire the wide, uncropped clip here and crop after this node.")
         if picture and not np.isfinite(fit.inside).any():
             picture = False
             lines.append("lip_measure: the picture could not be used on this clip (the mouth hardly opens, or lips and mouth "

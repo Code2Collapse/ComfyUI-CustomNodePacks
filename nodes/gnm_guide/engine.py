@@ -57,6 +57,17 @@ class GNMFit:
         s = np.sqrt(np.clip((self.boxes[:, 2] - self.boxes[:, 0]) * (self.boxes[:, 3] - self.boxes[:, 1]), 1, None))
         return np.where(np.isfinite(s), s, np.nanmedian(s)).astype(np.float32)
 
+    @property
+    def cut_off(self) -> float:
+        """Share of the face box outside the picture (clip median), 0 = the whole face is in the picture."""
+        b = self.boxes[np.isfinite(self.boxes).all(1)]
+        if not len(b):
+            return 0.0
+        W, H = self.size
+        size = np.clip(b[:, 2:] - b[:, :2], 1e-6, None)
+        inside = np.clip(np.minimum(b[:, 2:], (W, H)) - np.maximum(b[:, :2], 0), 0, None)
+        return float(np.median(1 - (inside / size).prod(1)))
+
 
 _ARRAYS = ("landmark_vertices", "points", "weight", "boxes", "confidence", "seen", "identity", "expression", "rot", "trans",
            "lip_up", "lip_down", "inside", "thumbs")
