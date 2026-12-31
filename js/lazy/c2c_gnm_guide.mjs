@@ -506,8 +506,8 @@ const CSS = `
 }
 .c2c-gnm__sgrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
 }
 .c2c-gnm__srow {
   display: grid;
@@ -527,6 +527,8 @@ const CSS = `
   width: 100%;
   margin: 0;
   accent-color: var(--cu-accent);
+  background: var(--cu-panel);
+  border-radius: 4px;
   cursor: pointer;
 }
 .c2c-gnm__sval {
