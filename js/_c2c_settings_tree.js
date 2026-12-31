@@ -225,6 +225,7 @@ export const TREE = [
     ["c2c.matte.viewer", "Matte: viewer"],
     ["c2c.matte.livePreview", "Matte: live preview while running"],
     ["c2c.matte.sam31Refine", "Matte: SAM 3.1 refine pass"],
+    ["c2c.matte.samEmbedCacheMB", "Matte: SAM 3 keep image results (MB)"],
     ["c2c.inpaintCrop.livePreview", "Inpaint crop: live preview"],
     ["c2c.seedvr2.preview", "SeedVR2: preview"],
     ["mec.colorspace_badges.enabled", "Colour-space badges on image outputs"],
