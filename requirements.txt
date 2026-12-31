@@ -67,3 +67,8 @@ moderngl>=5.10
 OpenImageIO
 # Not listed on purpose: mediapy, decord - used only by the upstream DepthCrafter / NormalCrafter command-line
 # helpers (nodes/*crafter/utils.py, depthcrafter/inference.py), which no node imports.
+
+# Optional - Face Guide GNM (C2C), L9.688: runs Google's face landmark model on the CPU. Not installed automatically,
+# because it has no wheel for every Python / system and one missing wheel would stop the install of the whole pack.
+# The node names the exact command when it is missing. Uncomment to install it with the pack:
+# ai-edge-litert

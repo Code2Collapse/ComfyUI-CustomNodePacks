@@ -651,6 +651,20 @@ except Exception as _exc:  # pragma: no cover
     )
     _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY = {}, {}
 
+# Face Guide GNM: one part of a tracked 3D head over the plate, for reference / driving video inputs (L9.688)
+try:
+    from .nodes.gnm_face_guide import (
+        NODE_CLASS_MAPPINGS as _GNM_GUIDE_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _GNM_GUIDE_DISPLAY,
+    )
+except Exception as _exc:  # pragma: no cover
+    _c2c_rec_fail(
+        "Face Guide GNM", _exc,
+        hint="Face guide node; needs opencv. Its model files and ai-edge-litert are only asked for when it runs.",
+        group="nodes",
+    )
+    _GNM_GUIDE_MAPPINGS, _GNM_GUIDE_DISPLAY = {}, {}
+
 # C2C Image & Fast-Mask Suite (L9.589)
 try:
     from .nodes.image_suite import (
@@ -1042,6 +1056,7 @@ _C2C_FAMILIES = [
     ("LocateAnything", _LOCATE_MAPPINGS, _LOCATE_DISPLAY),
     ("Segment (C2C)", _SEGMENT_MAPPINGS, _SEGMENT_DISPLAY),
     ("Facepoints", _FACEPOINTS_MAPPINGS, _FACEPOINTS_DISPLAY),
+    ("Face Guide GNM", _GNM_GUIDE_MAPPINGS, _GNM_GUIDE_DISPLAY),
     ("Image Suite", _IMAGE_SUITE_MAPPINGS, _IMAGE_SUITE_DISPLAY),
     ("Latent Mask Ops", _LATENT_MASK_OPS_MAPPINGS, _LATENT_MASK_OPS_DISPLAY),
     ("Olm VFX Color/LUT/Scopes", _OLM_VFX_MAPPINGS, _OLM_VFX_DISPLAY),

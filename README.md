@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-31 New node: Face Guide GNM (C2C) (L9.688):** draws only the part you choose (mouth, lips, lower face, whole head ...) of a tracked 3D head over your clip, as a driving video for `ref_video_0` of a MiniMax H3 reference node. Every other pixel stays the clip's, bit for bit; the lip opening is measured on every frame (face points and the lip borders in the picture) and the mesh is set to it, without smoothing. It needs two Google model files (87 MB, `allow_download`) and the package `ai-edge-litert`. See [Face Guide GNM](#face-guide-gnm-c2c-l9688).
 - **2026-12-30 Updates reach the browser (L9.687):** ComfyUI sends no cache rule for `.mjs` files, so after an update a browser could keep running old copies of this pack's editors and cards. The pack now tells the browser to re-check them on every load. Restart ComfyUI, then clear the browser cache once to drop copies stored earlier.
 - **2026-12-30 Save Video keeps a Rec.709 label (L9.680):** with Load Video's colour off and Save Video on "auto (from Load)", a Rec.709 movie was written with an sRGB label. The pixels were right, but colour-managed players can show the two labels differently. The file now keeps its own Rec.709 label; for a PQ or HLG source the node report says what to set.
 - **2026-12-30 Face Landmarks is simpler:** a setting shows only when it does something (the colour codes only with `appearance_scheme` = custom, size fields only with a custom size, smoothing fields only with smoothing on), 11 groups became 6, and `appearance_scheme` has two one-click looks, white overlay and cyan overlay. Names, order and defaults are unchanged, so saved workflows give the same output.
@@ -195,7 +196,7 @@
 > **Recent changes (2026-11-29).** AI + VFX audit pass merged: masking/matting correctness fixes, route hardening (POST routes local-only), verified model repo IDs, licence/NOTICE updates, shared theme/i18n unified across packs. 100% input + output tooltip coverage. See docs/audit_2026-11-27/.
 
 <!-- C2C:NODE-COUNTS:BEGIN -->
-**ComfyUI-CustomNodePacks** registers **136** nodes across these families:
+**ComfyUI-CustomNodePacks** registers **137** nodes across these families:
 
 | Family | Nodes |
 |--------|------:|
@@ -237,6 +238,7 @@
 | LocateAnything | 2 |
 | Segment (C2C) | 1 |
 | Facepoints | 1 |
+| Face Guide GNM | 1 |
 | Image Suite | 13 |
 | Latent Mask Ops | 1 |
 | Olm VFX Color/LUT/Scopes | 4 |
@@ -252,7 +254,7 @@
 
 Startup log line to verify the pack loaded:
 
-`[C2C] CustomNodePacks: 136 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, Latent Stats Normalizer 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Image Suite 13, Latent Mask Ops 1, Olm VFX Color/LUT/Scopes 4, Pixaroma Pro & DragCrop 4, Face Crop & Stitch Pro 2, VFX Comp & Optics Pro 4, VFX Element Replace Pro 4, VFX 2D Prep Pro (Rust) 2, Flow-DiT Pro Guidance 1, Nano Banana 1, Control AOV 1, Restored VFX 3) - 0 failed`
+`[C2C] CustomNodePacks: 137 nodes loaded (Vault 6, Folder Incrementer 3, Render farm 3, C2C Distributed 4, Fluid Shots/Audio 3, C2C video 3, MaskEditControl 9, Image Mask Editor 1, Model analysis 1, LoRA Inspect 1, Face Fixer 1, Mask + Matting 5, Layer Effects 1, Mask toolkit 1, Frequency / Grain 3, Tiled refinement 4, Magnific 15, AV Handles 1, Save Video 1, SAM Multi-Mask Picker 1, SAM Loader/Generator 2, Mask Placement 1, Foot-Anchored Pose Scale 1, Sharpest Frame Proxy 1, Sectional Split Mask 1, Mask Combine 1, Semantic Segment 1, NukeNodeMax 1, Video Stabilizer 1, C2C helpers 8, Prompt Relay 3, AsymFlow sampler 1, Frequency-Energy CFG 1, Latent Stats Normalizer 1, HDR Color Science 1, LocateAnything 2, Segment (C2C) 1, Facepoints 1, Face Guide GNM 1, Image Suite 13, Latent Mask Ops 1, Olm VFX Color/LUT/Scopes 4, Pixaroma Pro & DragCrop 4, Face Crop & Stitch Pro 2, VFX Comp & Optics Pro 4, VFX Element Replace Pro 4, VFX 2D Prep Pro (Rust) 2, Flow-DiT Pro Guidance 1, Nano Banana 1, Control AOV 1, Restored VFX 3) - 0 failed`
 <!-- C2C:NODE-COUNTS:END -->
 
 With **ComfyUI-OmniScale** installed next to this pack, the 15 Magnific nodes are registered by OmniScale instead,
@@ -361,6 +363,7 @@ saves into it.
 | Mask + Matting, backend `SeC + MatAnyone2` (was SeC + MatAnyone) | `auto_download` | GrabCut + optical-flow tracking and a guided-filter matte, labelled approximate |
 | LocateAnything | `allow_download` | none (reading a text prompt needs the model): the node names the folder |
 | Face Landmarks (Facepoints) | `allow_download` | none (the landmarks need the model): the node names `models/facepoints`; weights CC BY-NC 4.0 (non-commercial) |
+| Face Guide GNM | `allow_download` | none (the head and the face points need the models): the node names `models/gnm`; GNM v4 head + GLR v4 small, Apache-2.0, 87 MB |
 | MaskOps | `auto_download` | its labelled model-free segmenter / matter |
 
 When a model is missing and downloading is off, the message names the model, the **absolute** folder and the file,
@@ -397,7 +400,7 @@ folder, from this machine only) into `models/LLM/<name>`, every file checked; it
 
 ### 5. Restart ComfyUI
 
-Look for `[C2C] CustomNodePacks: 136 nodes loaded (...)` in the console to confirm (the number changes between versions).
+Look for `[C2C] CustomNodePacks: 137 nodes loaded (...)` in the console to confirm (the number changes between versions).
 
 ---
 
@@ -436,7 +439,7 @@ Every node's parameters, modes, and outputs are documented in depth in the `docs
 
 ## Nodes
 
-CustomNodePacks registers **136 nodes** (121 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
+CustomNodePacks registers **137 nodes** (122 when ComfyUI-OmniScale is installed: its nodes replace the 15 Magnific sign-in nodes, which then stand down). Every node's parameters, defaults and tooltips are in [NODE_REFERENCE.md](NODE_REFERENCE.md), generated from the code, so it cannot drift. This list is generated from the same registration (`tools/c2c_readme_nodes.py` in the C2C workspace).
 
 ### 🐺 C2C/🧰 Core/AI Image
 
@@ -498,6 +501,7 @@ CustomNodePacks registers **136 nodes** (121 when ComfyUI-OmniScale is installed
 
 | Node | id | What it does |
 |---|---|---|
+| Face Guide GNM (C2C) | [`GNMFaceGuideC2C`](NODE_REFERENCE.md#gnmfaceguidec2c) | Draws only the part you choose (mouth, lips, lower face, whole head ...) of a tracked 3D head over your clip; every other pixel stays exactly the clip's. |
 | Face Landmarks | [`FacepointsLandmarksC2C`](NODE_REFERENCE.md#facepointslandmarksc2c) | Dense face landmarks for any model: 620 points on Google's GNM Head mesh, each with its own error estimate, plus the standard 68-point (iBUG) and 98-point (WFLW) sets and both pupils, from myned-ai/facepoints. |
 
 ### 🐺 C2C/🧰 Core/Frequency
@@ -2941,6 +2945,39 @@ shown. Saved workflows are unchanged.
   groups at the same time, each group splitting its own call. With one prompt (turbo / CFG 1), an odd GPU count or
   ControlNet, it falls back to the old path. Results match a single GPU (checked on CPU). The speed-up has not been
   measured on real GPUs yet.
+
+## Face Guide GNM (C2C) (L9.688)
+
+A driving video for the lips: your clip with only the chosen part of a 3D head drawn over it.
+
+**Wire it:** clip -> `image`; `guide` -> `ref_video_0` of a MiniMax H3 reference node. Pick `part` (start with *mouth*, then
+*lower face*). Change part and look freely: the tracking is remembered.
+
+| Output | What it is |
+|---|---|
+| `guide` | the clip with the part drawn over it; same size, same frame count |
+| `mesh_only` | the part alone on `mesh_background` |
+| `part_mask` | how strongly each pixel was changed; where it is 0 the guide equals the clip bit for bit |
+| `fit` | the tracked head; wire it into a second Face Guide GNM to draw another part without tracking again |
+| `report` | lip opening of the clip and of the mesh per frame, lip error, lost frames |
+
+- **Parts:** mouth, lips, lower face, jaw + chin, nose, eyes, brows, upper face, whole face, full head, head + neck, or your own list of GNM vertex groups.
+- **Looks:** studio, clay, grey, normals, depth, region colours, wireframe. `opacity`, `edge_softness` and `grow` shape the overlay; `under_part` can remove the filmed mouth first.
+- **Lips:** no smoothing unless you ask for it, so no lag. `lip_opening_correction` gives the mesh the opening measured on the clip. `lip_measure` = *picture + face points* also reads the border between lips and teeth / dark mouth from the picture, because the face points alone read an open bearded or teeth-showing mouth 20 to 25 % too small; with *face points only*, `mouth_open_scale` of about 1.25 makes up for it. `lip_seal` closes the small opening the face points show on closed lips, unless the picture shows the inside of the mouth; the report lists every frame it changed.
+- **Teeth:** teeth and tongue are guessed, not tracked. `teeth` = *closed teeth* keeps the rows together while the lips part (a snarl), *none* draws a dark mouth; `part` = *lips only* keeps the filmed teeth. In the studio look the teeth get darker as the lips close, so a narrow gap does not read as a wide open mouth.
+- **Lost face:** those frames show the clip unless you choose *hold* or *interpolate*, and the report names them, with the scene cuts. Every frame is compared with how the chosen face looks (its upper half), so another person at the same place or after a cut counts as lost; a very different light or a mask over the eyes can make the right face count as lost too. Choose a face with `face_index` or `face_mask` (one mask per frame decides on its own, also after a cut); it must be about 100 px tall or more.
+- **Setup:** tick `allow_download` once (GNM v4 head 54 MB + GLR v4 landmarks 33 MB, Apache-2.0, checked by SHA-256, into `models/gnm`) and install the landmark runtime into ComfyUI's Python: `python -m pip install ai-edge-litert`. Without it the node says so; the rest of the pack is not affected.
+- **Limit:** it is a *human* head model. It carries the motion of the mouth, not the anatomy of a creature (no muzzle, no fangs).
+
+Measured on one 141-frame clip (1536 x 1318, a bearded face about 520 px, laptop GPU): lip opening of
+the mesh against openings read by eye with a pixel ruler, 35 frames in two sets: with the picture 90 % and 98 % of the filmed
+opening (mean error 2.3 and 1.1 px), with the face points only 76 % (5 px). The largest miss was 5 px. About 45 s for the first run, 390 MB of
+GPU memory. ComfyUI-MFM's own fitter, run on the same face points, came within 5 % of their opening without visible lag; it
+has no picture step and no lost-frame rule for another face. Whether a video model follows this guide better than another
+one has not been measured yet.
+
+The head model and the landmark engine come from Google's GNM / GLR; the fitting start, the triangle drawing and the landmark
+code are ported from [ComfyUI-MFM](https://github.com/alisson-anjos/ComfyUI-MFM) by Alisson Anjos (Apache-2.0, see NOTICE).
 
 ## Node alignment: on/off switch and options (2026-12-10)
 
