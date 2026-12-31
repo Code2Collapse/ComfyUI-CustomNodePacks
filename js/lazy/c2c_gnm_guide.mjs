@@ -17,6 +17,7 @@ import { mountPanel } from "../c2c_ui/node_panel.js";
 
 const STYLE_ID = "c2c-gnm-guide-v1";
 const PANEL_MIN_H = 286;
+const PANEL_MAX_H = 420;
 const PANEL_MARGIN = 4;
 const TIMELINE_H = 54;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -70,7 +71,6 @@ const CSS = `
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 6px;
   padding: 6px;
   border-radius: 7px;
   background: var(--cu-sunken);
@@ -80,6 +80,13 @@ const CSS = `
   font-size: 11px;
   line-height: 1.3;
   user-select: none;
+}
+.c2c-gnm__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  flex: 0 0 auto;
 }
 .c2c-gnm__banner {
   flex-shrink: 0;
@@ -517,7 +524,10 @@ function attachPanel(node) {
     foot.append(footText, footFlag);
 
     tbox.append(tbar, cv, foot);
-    root.append(banner, mid, tbox);
+    const inner = document.createElement("div");
+    inner.className = "c2c-gnm__inner";
+    inner.append(banner, mid, tbox);
+    root.append(inner);
 
     // Canvas scrubbing interaction
     let scrubbing = false;
@@ -667,7 +677,7 @@ function attachPanel(node) {
         }
 
         paintCanvas({ card, lostSet, estSet, sealSet, cutSet });
-        syncPanelHeight();
+        syncPanelHeight(card);
     }
 
     function paintCanvas(state) {
@@ -827,30 +837,43 @@ function attachPanel(node) {
     }
 
     let panelReserved = PANEL_MIN_H + 2 * PANEL_MARGIN;
+    let lastSyncedCard = null;
     const panelWidget = mountPanel(node, "c2c_gnm_guide_panel", root, {
         minHeight: PANEL_MIN_H,
         margin: PANEL_MARGIN,
     });
     panelWidget.onPanelResize = () => schedulePaint();
 
-    function syncPanelHeight() {
+    function syncPanelHeight(card) {
         if (window.LiteGraph?.vueNodesMode) return;
-        const contentH = Math.ceil(root.scrollHeight || 0);
-        if (contentH <= 0) return;
-        const needed = Math.max(PANEL_MIN_H, contentH + 2) + 2 * PANEL_MARGIN;
-        if (needed <= panelReserved) return;
-        const delta = needed - panelReserved;
-        panelReserved = needed;
-        panelWidget.computeSize = (w) => [w, panelReserved];
-        if (panelWidget.options) panelWidget.options.getMinHeight = () => panelReserved;
-        if (Array.isArray(node.size) && node.size.length >= 2) {
-            const minNodeH = node.computeSize?.()?.[1] ?? (node.size[1] + delta);
-            const targetH = Math.max(node.size[1], minNodeH);
-            if (targetH > node.size[1]) {
-                node.setSize?.([node.size[0], targetH]);
+        if (!card || card === lastSyncedCard) return;
+        if (!root.isConnected || (root.clientWidth || 0) < 200) return;
+        const innerH = Math.ceil(inner.offsetHeight || 0);
+        if (innerH <= 0) return;
+        lastSyncedCard = card;
+        const needed = Math.min(PANEL_MAX_H, Math.max(PANEL_MIN_H, innerH + 14)) + 2 * PANEL_MARGIN;
+        if (needed !== panelReserved) {
+            panelReserved = needed;
+            panelWidget.computeSize = (w) => [w, panelReserved];
+            if (panelWidget.options) panelWidget.options.getMinHeight = () => panelReserved;
+        }
+        if (node.size && node.size.length >= 2) {
+            const minNodeH = node.computeSize?.()?.[1];
+            if (Number.isFinite(minNodeH) && minNodeH > node.size[1]) {
+                node.setSize?.([node.size[0], minNodeH]);
             }
         }
         node.setDirtyCanvas?.(true, true);
+    }
+
+    function clampBloatedHeight() {
+        if (window.LiteGraph?.vueNodesMode) return;
+        if (!node.size || node.size.length < 2) return;
+        const minNodeH = node.computeSize?.()?.[1];
+        if (Number.isFinite(minNodeH) && node.size[1] > minNodeH + 220) {
+            node.setSize?.([node.size[0], minNodeH]);
+            node.setDirtyCanvas?.(true, true);
+        }
     }
 
     const origRemoved = node.onRemoved;
@@ -865,7 +888,7 @@ function attachPanel(node) {
         return origRemoved?.apply(this, args);
     };
 
-    node.__c2cGnmPanel = { schedulePaint, setFrame };
+    node.__c2cGnmPanel = { schedulePaint, setFrame, syncPanelHeight, clampBloatedHeight };
     schedulePaint();
 }
 
@@ -883,6 +906,7 @@ export const extensionDef = {
         nodeType.prototype.onConfigure = function (...args) {
             const r = origConfigure?.apply(this, args);
             attachPanel(this);
+            this.__c2cGnmPanel?.clampBloatedHeight();
             this.__c2cGnmPanel?.schedulePaint();
             return r;
         };
