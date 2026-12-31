@@ -52,8 +52,9 @@ LOWER = np.array(CONTACT_ROW[:COLUMNS - 1:-1])
 
 # reach: how far the opening goes from the actor's corners towards the creature's (0..1); up: share of a push the upper lip
 # takes; narrow: how far the left / right corner comes in on a full "oo", reference px; pivot: the point between the corners
-# (0..1) that stays; pucker: mouth width / the actor's resting width at which narrowing starts and is complete.
-LIPS = {"reach": 0.65, "up": 0.35, "narrow": [30.0, 30.0], "pivot": 0.5, "pucker": [0.93, 0.87]}
+# (0..1) that stays; pucker: mouth width / the actor's resting width at which narrowing starts and is complete; full: how far
+# a full "oo" pushes the lower edge of the lower lip out, the height of that lip, half the width of the push, reference px.
+LIPS = {"reach": 0.65, "up": 0.35, "narrow": [30.0, 30.0], "pivot": 0.5, "pucker": [0.93, 0.87], "full": [0.0, 52.0, 95.0]}
 # The mouth picture. upper_edge / lower_edge: [x, y] of the lips on it, picture px; scale: picture px per reference px; rows:
 # height of the upper and of the lower teeth, reference px: these parts keep their size and follow their lip, what lies
 # between them is stretched. touch: places along the opening (0..1) between which the rows close up when the plate shows
@@ -143,7 +144,7 @@ def _read_meta(raw: np.ndarray, bad) -> Dict:
     meta["lips"], meta["inside"] = (_numbers(meta.get(k), b, k, bad) for k, b in (("lips", LIPS), ("inside", INSIDE)))
     lips, ins = meta["lips"], meta["inside"]
     if not (0.05 <= ins["scale"] <= 64 and min(ins["rows"]) > 0 and 0 < lips["pivot"] < 1
-            and lips["pucker"][0] > lips["pucker"][1]):
+            and lips["pucker"][0] > lips["pucker"][1] and lips["full"][0] >= 0 and min(lips["full"][1:]) > 0):
         raise bad("a value in lips or inside is out of range.")
     return meta
 
@@ -669,6 +670,15 @@ class Bound:
                 break
             push = np.concatenate([-L["up"] * e, (1 - L["up"]) * e])
             x[:, :2] += (self.spread @ push).astype(np.float32) * x[:, 2:] / f
+        push, high, wide = (k * s for k in L["full"])
+        if push > 0 and pucker > 0:             # an "oo" makes the lower lip tall and round; the opening itself does not move
+            q = cam.project(x)
+            line, m = q[self.lo], _down((q[self.up] + q[self.lo]) / 2)
+            order, at = np.argsort(line @ ax), q @ ax
+            below = q @ m - np.interp(at, (line @ ax)[order], (line @ m)[order])
+            near = np.exp(-((at - (along[0] + along[-1]) / 2) / wide) ** 4)
+            more = push * pucker * near * _step(below / high) * (1 - _step(below / high / 2.1 - 1))
+            x[:, :2] += (more[:, None] * m).astype(np.float32) * x[:, 2:] / f
         if g.max() <= 0:                        # closed is closed: the same points, not nearly the same
             x[self.lo] = x[self.up]
         q = cam.project(x)
