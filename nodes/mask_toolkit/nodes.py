@@ -735,7 +735,7 @@ class MaskToolsMEC:
                 "mask": ("MASK", {"tooltip": "grade, grow / shrink, combine (first matte), grain, motion blur, "
                                              "transform, temporal cleanup, box: from mask, box: crop; edge spread's matte; gradient's size when "
                                              "nothing else gives one."}),
-                "mask_b": ("MASK", {"tooltip": "combine: the second matte."}),
+                "mask_b": ("MASK", {"tooltip": "combine: the second matte. Not connected or bypassed: the first mask passes unchanged."}),
                 "plate": ("IMAGE", {"tooltip": "key: difference - the clean plate (same shot, without the subject)."}),
                 "size_as": ("IMAGE", {"tooltip": "gradient, box: to mask, box: pad: take the size from this image."}),
                 **appended,
@@ -845,7 +845,10 @@ class MaskToolsMEC:
                 mask = torch.zeros(img.shape[:3], dtype=torch.float32, device=img.device)
             return mask, img, rep
         if key == "combine":
-            (m,) = _engine(key)().combine(self._need(mask, "a mask", mode), self._need(mask_b, "mask_b", mode), **a)
+            mask = self._need(mask, "a mask", mode)
+            if mask_b is None:          # e.g. its source is bypassed: every op keeps the mask that is there
+                return mask, None, f"Mask Tools: combine ({a.get('op')}): mask_b is not connected, the mask passes unchanged"
+            (m,) = _engine(key)().combine(mask, mask_b, **a)
             return m, None, f"Mask Tools: combine ({a.get('op')})"
         if key == "shuffle":
             img, alpha = _engine(key)().shuffle(self._need(image, "an image", mode), **a)
