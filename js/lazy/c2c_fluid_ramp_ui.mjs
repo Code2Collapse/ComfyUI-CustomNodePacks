@@ -726,11 +726,13 @@ function mountEncoderUI(node) {
         }
 
         const tel = st.telemetry;
+        const padMult = Number(getW(node, "pad_to_multiple")?.value || 0);
+        const padMultTag = padMult > 0 ? ` · pad ×${padMult}` : "";
         if (tel && tel.src_count != null) {
             const padNote = tel.grid_pad ? ` (+${tel.grid_pad} pad)` : "";
             framePill.textContent = `${tel.src_count}f → ${tel.out_count}f${padNote}`;
             framePill.className = "c2c-fr__pill c2c-fr__pill--ok";
-            gridPill.textContent = `grid: ${tel.frame_grid || grid}`;
+            gridPill.textContent = `grid: ${tel.frame_grid || grid}${padMultTag}`;
             const engUsed = String(tel.engine_used || eng);
             engPill.textContent = engUsed.length > 22 ? engUsed.slice(0, 21) + "…" : engUsed;
             engPill.title = engUsed;
@@ -740,8 +742,8 @@ function mountEncoderUI(node) {
         } else {
             framePill.textContent = fState.following ? "lockstep · run to sync" : `mode: ${mode}`;
             framePill.className = "c2c-fr__pill";
-            gridPill.textContent = `grid: ${grid}`;
-            engPill.textContent = eng.split(" ")[0];
+            gridPill.textContent = `grid: ${grid}${padMultTag}`;
+            engPill.textContent = eng.startsWith("best flow") ? "best flow" : eng.split(" ")[0];
             engPill.title = eng;
             cutPill.hidden = true;
         }
@@ -750,7 +752,7 @@ function mountEncoderUI(node) {
         draw();
     };
 
-    for (const name of ["mode", "slow_factor", "interp_engine", "frame_grid", "max_px_per_frame", "ramp_curve_json", "external_curve_text"]) {
+    for (const name of ["mode", "slow_factor", "interp_engine", "frame_grid", "pad_to_multiple", "max_px_per_frame", "ramp_curve_json", "external_curve_text"]) {
         const w = getW(node, name);
         if (w && !w.__c2cFrHooked) {
             w.__c2cFrHooked = true;
@@ -800,6 +802,7 @@ function mountDecoderUI(node) {
         ["exact_pick", "Exact Pick"],
         ["shutter_blend", "Shutter Blend"],
         ["flow_motion_blur", "Flow Blur"],
+        ["flow_motion_blur (clean)", "Flow Blur (Clean)"],
     ];
     const modeBtns = [];
     for (const [val, lbl] of modes) {
@@ -854,8 +857,10 @@ function mountDecoderUI(node) {
         const rm = String(getW(node, "restore_mode")?.value || "exact_pick");
         const ang = Number(getW(node, "shutter_angle")?.value ?? 180);
         const isExact = rm === "exact_pick";
+        const allowApprox = getW(node, "allow_approximate")?.value !== false;
 
         setWidgetHidden(getW(node, "shutter_angle"), isExact);
+        setWidgetHidden(getW(node, "count_change"), !allowApprox);
         shutterRow.style.display = isExact ? "none" : "flex";
         if (vueNodesActive()) {
             vueSyncNodeWidgets(node);

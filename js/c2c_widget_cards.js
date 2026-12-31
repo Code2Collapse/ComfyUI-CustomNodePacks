@@ -82,6 +82,34 @@ export const CARDS = {
     MaskRefineMEC: (d) => autoRows(d, {
         units: { grow_frames: "f", smooth_frames: "f", feather_sigma: "px", uncertainty_band_px: "px", anchor_grow_px: "px" },
     }).map((r) => (r.widget === "clean_preset" ? { ...r, kind: "hidden" } : r)),
+    FluidShotEncoderMEC: (d) => {
+        const rows = autoRows(d, {
+            units: { pad_to_multiple: "px", max_px_per_frame: "px" },
+            labels: { pad_to_multiple: "Pad to multiple" },
+        });
+        const padIdx = rows.findIndex((r) => r.widget === "pad_to_multiple");
+        const gridIdx = rows.findIndex((r) => r.widget === "frame_grid");
+        if (padIdx >= 0 && gridIdx >= 0 && padIdx !== gridIdx + 1) {
+            const [padRow] = rows.splice(padIdx, 1);
+            const targetIdx = rows.findIndex((r) => r.widget === "frame_grid") + 1;
+            rows.splice(targetIdx, 0, padRow);
+        }
+        return rows;
+    },
+    FluidShotDecoderMEC: (d) => {
+        const rows = autoRows(d, {
+            units: { shutter_angle: "°" },
+            labels: { count_change: "If count changed" },
+        });
+        const ccIdx = rows.findIndex((r) => r.widget === "count_change");
+        if (ccIdx >= 0) {
+            const [ccRow] = rows.splice(ccIdx, 1);
+            ccRow.when = (v) => v.allow_approximate !== false;
+            const aaIdx = rows.findIndex((r) => r.widget === "allow_approximate");
+            rows.splice(aaIdx >= 0 ? aaIdx + 1 : rows.length, 0, ccRow);
+        }
+        return rows;
+    },
     FilmGrainMEC: (d) => {
         const all = autoRows(d, {
             units: { stock_strength: "×", frame_offset: "f", auto_amount: "×", auto_size: "×", auto_color: "×" },
