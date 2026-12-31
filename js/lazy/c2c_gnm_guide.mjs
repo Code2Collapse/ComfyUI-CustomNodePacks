@@ -524,11 +524,43 @@ const CSS = `
   cursor: pointer;
 }
 .c2c-gnm__srange {
+  -webkit-appearance: none;
+  appearance: none;
   width: 100%;
+  height: 5px;
   margin: 0;
-  accent-color: var(--cu-accent);
-  background: var(--cu-panel);
-  border-radius: 4px;
+  border-radius: 99px;
+  background: var(--cu-edge);
+  outline: none;
+  cursor: pointer;
+}
+.c2c-gnm__srange::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--cu-edge);
+}
+.c2c-gnm__srange::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--cu-accent);
+  border: 2px solid var(--cu-ink);
+  cursor: pointer;
+}
+.c2c-gnm__srange::-moz-range-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--cu-edge);
+}
+.c2c-gnm__srange::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--cu-accent);
+  border: 2px solid var(--cu-ink);
   cursor: pointer;
 }
 .c2c-gnm__sval {
