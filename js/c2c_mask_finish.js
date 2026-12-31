@@ -216,8 +216,24 @@ function drawLiteGraphBadge(node, ctx) {
     const titleH = window.LiteGraph?.NODE_TITLE_HEIGHT || 30;
     const boxH = 22;
     const nodeW = Number(node.size?.[0]) || 200;
-    const x = Math.round((nodeW - boxW) / 2);
-    const y = -titleH - boxH - 4;
+    let badgesW = 0;
+    if (Array.isArray(node.badges) && node.badges.length > 0) {
+        ctx.font = "600 11px sans-serif";
+        let measured = 0;
+        for (const item of node.badges) {
+            let b = item;
+            if (typeof item === "function") {
+                try { b = item(); } catch (_) { b = null; }
+            }
+            const t = typeof b?.text === "string" ? b.text : "";
+            if (t) measured += Math.ceil(ctx.measureText(t).width) + 16;
+        }
+        badgesW = measured > 0 ? measured + Math.max(0, node.badges.length - 1) * 4 + 6 : 136;
+        ctx.font = BADGE_FONT;
+    }
+    const x = 6;
+    const collidesRightBadge = badgesW > 0 && (x + boxW + 6 > nodeW - badgesW);
+    const y = collidesRightBadge ? (-titleH - 22 - boxH - 4) : (-titleH - boxH - 4);
     const isHover = _hoveredNodeId !== null && _hoveredNodeId === node.id;
 
     let fill = isHover ? "rgb(40, 21, 29)" : "rgb(21, 16, 22)";
