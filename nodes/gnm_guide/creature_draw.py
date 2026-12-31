@@ -1,0 +1,330 @@
+"""Draw a creature over the plate: its skin picture with its own outline, and the inside of its mouth (L9.692).
+
+New code; the z-buffer and the blend are those of draw.py. The human mouth lining is never drawn: the opening between the
+creature's lips is filled as one area, so nothing can poke through the skin. H3 copies what is drawn there, so it is one
+real looking picture (teeth, tongue, soft shade) and never drawn shapes; without a picture it is plain dark.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
+
+import cv2
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from . import creature as CR
+from .draw import _EMPTY, Drawn, _edges, _rasterize
+
+FADE = 14.0                 # reference px: soft edge where the mesh itself ends
+EXPOSURE = (-0.24, -0.12, 0.0, 0.12, 0.24)          # moments of a fast frame, in frames
+
+
+@dataclass
+class Moment:
+    """What one drawing needs; two of them can be mixed."""
+    v: np.ndarray
+    axis: np.ndarray
+    down: np.ndarray
+    ends: np.ndarray        # (2,) the ends of the opening along `axis`
+    px: float
+    opening: float
+    light: float            # 0 = a dark mouth on the plate, 1 = teeth seen
+    jaw: float              # reference px between the rows of teeth, -1 = touching
+
+    def mix(self, o: "Moment", w: float) -> "Moment":
+        return Moment(**{k: a * (1 - w) + getattr(o, k) * w for k, a in vars(self).items()})
+
+
+def moment(s: CR.Shape, light: float, jaw: float) -> Moment:
+    on = np.flatnonzero(s.want > 0)
+    ends = s.along[[max(on[0] - 1, 0), min(on[-1] + 1, CR.COLUMNS - 1)]] if len(on) else s.along[[0, -1]]
+    return Moment(s.v, s.axis, s.down, ends, s.px, s.opening, float(light), float(jaw))
+
+
+def _fit(picture: np.ndarray, ratio: float) -> np.ndarray:
+    """The picture made smaller when it is finer than the samples that read it (ratio > 1), so it cannot shimmer."""
+    if ratio <= 1.25:
+        return picture
+    h, w = picture.shape[:2]
+    p = picture.copy()
+    p[..., :3] *= p[..., 3:]
+    p = cv2.resize(p, (max(2, round(w / ratio)), max(2, round(h / ratio))), interpolation=cv2.INTER_AREA)
+    p[..., :3] /= np.maximum(p[..., 3:], 1e-4)
+    return p
+
+
+class Painter:
+    def __init__(self, b: CR.Bound, device, supersample: int = 2, teeth: bool = True):
+        self.b, self.device, self.ss = b, torch.device(device), max(1, int(supersample))
+        c = b.creature
+        self.with_teeth = bool(teeth) and c.mouth is not None
+        to = self._to
+        self.tri, self.uv, self.near = to(b.tri), to(b.uv), to(b.near)
+        self.lips = to(np.r_[b.up, b.lo])
+        h, w = c.skin.shape[:2]
+        near = cv2.dilate((c.skin[..., 3] > 0).astype(np.uint8), np.ones((9, 9), np.uint8))
+        xy = np.clip((b.uv * (w, h)).astype(int), 0, (w - 1, h - 1))
+        seen = near[xy[:, 1], xy[:, 0]] > 0
+        self.seen = np.unique(b.tri[seen[b.tri].any(1)])                # vertices that can show
+        if not len(self.seen):
+            raise CR.CreatureError("bad_file", "the outline of this creature is empty.")
+        self._made: Dict[str, Tuple[float, torch.Tensor]] = {}
+        self.budget = 1 << 21
+
+    def _to(self, a, kind=None):
+        t = torch.from_numpy(np.ascontiguousarray(a)).to(self.device)
+        return t if kind is None else t.to(kind)
+
+    def _picture(self, name: str, ratio: float) -> torch.Tensor:
+        """(1, 4, h, w), kept while the scale stays the same within 10 %."""
+        have = self._made.get(name)
+        if have is None or not 0.9 < ratio / have[0] < 1.1:
+            pic = _fit(getattr(self.b.creature, name), ratio)
+            have = self._made[name] = (ratio, self._to(pic).permute(2, 0, 1)[None])
+        return have[1]
+
+    @staticmethod
+    def _sample(pic, xy, mode):
+        """pic (1, C, h, w) at xy (n, 2) 0..1 -> (n, C)."""
+        o = F.grid_sample(pic, (xy * 2 - 1)[None, None], mode=mode, padding_mode="border", align_corners=False)
+        return o[0, :, 0].T.clamp(0, 1)
+
+    def window(self, m: List[Moment], cam: CR.Camera, size) -> Optional[Tuple[int, int, int, int]]:
+        p = np.concatenate([cam.project(x.v[self.seen]) for x in m])
+        lo, hi = np.floor(p.min(0)).astype(int) - 2, np.ceil(p.max(0)).astype(int) + 3
+        x0, y0, x1, y1 = max(0, lo[0]), max(0, lo[1]), min(size[0], hi[0]), min(size[1], hi[1])
+        return (int(x0), int(y0), int(x1), int(y1)) if x1 > x0 and y1 > y0 else None
+
+    def _once(self, m: Moment, cam: CR.Camera, box):
+        """(colour x alpha (h, w, 3), alpha (h, w)) of one moment."""
+        ss, b, dev = self.ss, self.b, self.device
+        x0, y0, x1, y1 = box
+        h, w = (y1 - y0) * ss, (x1 - x0) * ss
+        q = cam.project(m.v)
+        v, xy = self._to(m.v), self._to(q) * ss
+        z, tri = v[:, 2], self.tri
+        d1, d2 = xy[tri[:, 1]] - xy[tri[:, 0]], xy[tri[:, 2]] - xy[tri[:, 0]]
+        area = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+        front = area * torch.sign(area[self.near].sum()) > 0
+        keep = tri[front & (z[tri].amin(1) < z[self.lips].mean() + 1.1 * b.eye)]     # not the far side of the head
+        key = _rasterize(xy, z, keep, x0 * ss, y0 * ss, w, h, self.budget)
+        pix = torch.nonzero(key != _EMPTY).squeeze(1)
+        t = keep[key[pix] & 0xFFFFFFFF]
+        e = _edges(xy[t], pix % w + x0 * ss + .5, torch.div(pix, w, rounding_mode="floor") + y0 * ss + .5)
+        e = e / e.sum(1, keepdim=True)
+        sh, sw = b.creature.skin.shape[:2]
+        ratio = self._texel(q, sw, sh) / ss
+        skin = self._picture("skin", ratio)
+        out = torch.zeros(h * w, 4, device=dev)
+        out[pix] = self._sample(skin, (self.uv[t] * e[..., None]).sum(1), "bicubic")
+        cover = torch.zeros(h * w, dtype=torch.bool, device=dev)
+        cover[pix] = True
+        flat = cover.view(h, w).to(torch.uint8).cpu().numpy()
+        hole = np.zeros((h, w), np.uint8)
+        fixed = lambda p: (((p - (x0, y0)) * ss - .5) * 16).round().astype(np.int32)               # noqa: E731
+        if m.opening > .6 * m.px:
+            cv2.fillPoly(hole, [fixed(np.r_[q[b.up], q[b.lo][::-1]])], 1, shift=4)
+            hole &= 1 - flat
+        # the nostrils: their inside faces away, the picture shows them; it moves there with the nose
+        full = flat | hole
+        lines, _ = cv2.findContours(full, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        solid = cv2.drawContours(np.zeros_like(full), lines, -1, 1, -1)
+        gap = np.flatnonzero((solid > 0) & (full == 0))
+        if len(gap) and len(b.nose) > 3:
+            A = np.linalg.lstsq(np.c_[q[b.nose], np.ones(len(b.nose))], b.uv[b.nose], rcond=None)[0]
+            at = np.c_[(gap % w + .5) / ss + x0, (gap // w + .5) / ss + y0, np.ones(len(gap))] @ A
+            out[self._to(gap)] = self._sample(skin, self._to(at.astype(np.float32)), "bicubic")
+        i = np.flatnonzero(hole)
+        if len(i):
+            out[self._to(i)] = torch.cat([self._mouth(m, q, i, w, box, hole), torch.ones(len(i), 1, device=dev)], 1)
+        out = torch.cat([out[:, :3] * out[:, 3:], out[:, 3:]], 1)
+        small = F.avg_pool2d(out.T.reshape(1, 4, h, w), ss)[0]
+        full[np.unravel_index(gap, full.shape)] = 0 if len(b.nose) <= 3 else 1
+        inner = cv2.resize(full.astype(np.float32), (w // ss, h // ss), interpolation=cv2.INTER_AREA) > .99
+        inner = cv2.erode(inner.astype(np.uint8), np.ones((3, 3), np.uint8))
+        fade = CR._step(cv2.distanceTransform(inner, cv2.DIST_L2, 5) / max(FADE * m.px, 1.0)) if not inner.all() \
+            else np.ones_like(inner, np.float32)
+        small = small * self._to(fade.astype(np.float32))
+        return small[:3].permute(1, 2, 0), small[3]
+
+    def _texel(self, q, sw, sh) -> float:
+        """Skin picture px per clip px, round the mouth."""
+        i = np.r_[self.b.up, self.b.lo, self.b.nose]
+        a, c = self.b.uv[i] * (sw, sh), q[i]
+        return float(np.linalg.norm(a - a.mean(0)) / max(np.linalg.norm(c - c.mean(0)), 1e-6))
+
+    def _mouth(self, m: Moment, q, i, w, box, hole) -> torch.Tensor:
+        """Colour (n, 3) of the samples i of the opening: the mouth picture, its upper part at the same depth below the upper
+        lip as on the picture, its lower part at the same height above the lower lip, so the jaw follows the plate."""
+        b, ss, I = self.b, self.ss, self.b.creature.meta["inside"]
+        dark = np.float32(I["dark"])
+        if not self.with_teeth:
+            return self._to(np.tile(dark, (len(i), 1)))
+        x0, y0 = box[:2]
+        p = np.c_[(i % w + .5) / ss + x0, (i // w + .5) / ss + y0]
+        along, depth = p @ m.axis, p @ m.down
+        up, low = q[b.up], q[b.lo]
+        a = np.maximum(depth - np.interp(along, up @ m.axis, up @ m.down), 0) / m.px        # below the upper lip
+        c = np.maximum(np.interp(along, low @ m.axis, low @ m.down) - depth, 0) / m.px      # above the lower lip
+        g = np.maximum(a + c, 1e-3)
+        place = (along - m.ends[0]) / max(float(m.ends[1] - m.ends[0]), 1e-6)
+        k, eu, el = I["scale"], I["upper_edge"], I["lower_edge"]
+        x = eu[0][0] + np.clip(place, 0, 1) * (eu[0][-1] - eu[0][0])
+        yu = np.interp(x, *eu)
+        G = np.maximum(np.interp(x, *el) - yu, 1e-3) / k                                    # the opening on the picture
+        ru, rl = I["rows"]
+        fit = np.minimum(1, G / (ru + rl))
+        hu, hl = ru * fit, rl * fit
+        t0, t1, t2, t3 = I["touch"]
+        middle = CR._step((place - t0) / (t1 - t0)) * CR._step((t3 - place) / (t3 - t2))
+        touching = 1 - float(CR._step((m.jaw + 1) / 9))
+        grow = 1 + touching * middle * (np.clip(g / np.maximum(hu + hl, 1e-3), 1, 1.4) - 1)
+        tu, tl = hu * grow, hl * grow
+        between = hu + np.maximum(G - hu - hl, 0) * np.clip((a - tu) / np.maximum(g - tu - tl, 1e-3), 0, 1)
+        d = np.where(a <= tu, a / grow, np.where(c <= tl, G - c / grow, between))
+        d = np.minimum(np.maximum(d, 1.5), np.maximum(G - 1.5, .5))                         # not the lip on the picture
+        ph, pw = b.creature.mouth.shape[:2]
+        at = np.c_[x / pw, (yu + d * k) / ph].astype(np.float32)
+        seen = self._sample(self._picture("mouth", k / (m.px * ss)), self._to(at), "bicubic").cpu().numpy()
+        seen = dark + (seen[:, :3] - dark) * seen[:, 3:]
+        seam = np.where(g < tu + tl + 6, 1 - .5 * (1 - np.clip(np.abs(tu - a) / 2.2, 0, 1)) * middle, 1)
+        colour = dark + (seen * seam[:, None] - dark) * (I["dim"] + (1 - I["dim"]) * m.light)
+        # the upper lip keeps the light out
+        y, x = np.unravel_index(i, hole.shape)
+        l, r, t, e = x.min(), x.max() + 1, y.min(), y.max() + 1
+        pic = np.ones((e - t, r - l), np.uint8)
+        cv2.polylines(pic, [(((up - (x0, y0)) * ss - .5 - (l, t)) * 16).round().astype(np.int32)], False, 0, 1, cv2.LINE_8, 4)
+        near = cv2.distanceTransform(pic, cv2.DIST_L2, 3)[y - t, x - l] / ss / m.px
+        return self._to((colour * (.60 + .40 * np.clip(near / 7, 0, 1))[:, None]).astype(np.float32))
+
+    def draw(self, moments: List[Moment], cam: CR.Camera, size) -> Optional[Drawn]:
+        """The mean of the moments (a short exposure). size (W, H). None: outside the picture."""
+        box = self.window(moments, cam, size)
+        if box is None:
+            return None
+        rgb = alpha = 0.0
+        for m in moments:
+            c, a = self._once(m, cam, box)
+            rgb, alpha = rgb + c / len(moments), alpha + a / len(moments)
+        alpha = torch.where(alpha < 1 / 512, torch.zeros_like(alpha), alpha).clamp(0, 1)
+        rgb = (rgb / alpha.clamp_min(1e-4)[..., None]).clamp(0, 1)
+        return Drawn(box[1], box[0], rgb, alpha, None, None, alpha)
+
+
+@dataclass
+class Result:
+    """Per frame numbers of a creature run, for the report and the panel."""
+    want: np.ndarray                            # (T, 29) px, nan = not drawn
+    got: np.ndarray
+    miss: np.ndarray                            # (T,) px, largest error at the creature's own lip columns
+    folds: np.ndarray                           # (T, 2) triangles turned over by the lips, by the creature's shape alone
+    pucker: np.ndarray
+    plan: CR.Plan = None
+    shut: np.ndarray = field(default=None)
+
+    def lines(self) -> List[str]:
+        on = np.isfinite(self.want[:, 0])
+        if not on.any():
+            return ["Creature: not drawn on any frame."]
+        w, g = self.want[on], self.got[on]
+        mid = slice(8, 21)
+        a, b = w[:, mid].mean(1), g[:, mid].mean(1)
+        r = float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and a.std() > 1e-3 and b.std() > 1e-3 else None
+        shut = on & self.shut
+        fold = np.flatnonzero(np.nan_to_num(self.folds[:, 0]) > 0)
+        many = lambda x: ", ".join(map(str, x[:40])) + (f" and {len(x) - 40} more" if len(x) > 40 else "")      # noqa: E731
+        out = [f"Creature lips: largest error at its 29 lip columns {np.nanmax(self.miss):.2f} px; between them, near the "
+               f"corners, up to {np.abs(w - g).max():.1f} px"
+               + (f", correlation {r:.4f}" if r is not None else "") + ". The opening is carried, not how far the lips are "
+               "pushed forward."]
+        if shut.any():
+            out.append(f"Closed frames: {int(shut.sum())}, largest opening drawn there {np.abs(self.got[shut]).max():.2f} px.")
+        if self.plan.narrow:
+            out.append("CHECK, narrow mouth without a hand correction (may be drawn too wide): frames "
+                       + many(self.plan.narrow))
+        if self.plan.unsure:
+            out.append(f"CHECK, teeth are seen but not whether they touch (drawn touching): frames {many(self.plan.unsure)}")
+        if len(fold):
+            out.append(f"Turned-over triangles near the mouth: up to {int(self.folds[fold, 0].max())} by the lip movement (frame "
+                       f"{int(fold[self.folds[fold, 0].argmax()])} is the worst of {len(fold)}), up to "
+                       f"{int(np.nanmax(self.folds[:, 1]))} by the creature's own shape. They are not drawn.")
+        return out
+
+
+def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], np.ndarray], *, keys: str = "",
+        strength: float = 1.0, teeth: bool = True, supersample: int = 2, camera: Optional[CR.Camera] = None, size=None,
+        check=lambda: None) -> Tuple[Result, Callable[..., Iterator[Tuple[int, Optional[Drawn]]]]]:
+    """(numbers, drawings). drawings(todo=None) yields (frame number, Drawn or None) one frame at a time, all drawn frames or
+    those in `todo` (to go on after a full GPU); blend them with draw.blend. The numbers are filled in while drawing.
+
+    frame_at(t) -> (H, W, 3) float 0..1. camera / size: only when the pictures are not those the fit was made on (a crop)."""
+    from .engine import head_vertices
+
+    W, H = size or fit.size
+    cam = camera or CR.Camera(fit.focal, fit.focal, W / 2, H / 2)
+    b = CR.Bound(creature, head, fit.identity, strength)
+    T, rot = fit.frames, mo.pose.rot.cpu().numpy()
+    hand = CR.parse_keys(keys, T)
+    is_open = np.nan_to_num(mo.openness, nan=0.0) >= .5
+    lost = mo.estimated & ~fit.seen
+    if lost.any():                              # a frame drawn from its neighbours: open when its mesh is open
+        is_open = is_open | (lost & (_estimated_open(fit, head, mo, cam, lost) > 0))
+    shape = lambda t, v, k: b.shape(v.cpu().numpy(), rot[t], cam, bool(is_open[t]), k.get(t))      # noqa: E731
+    opening, pucker, px = (np.full(T, np.nan) for _ in range(3))
+    inside: List[Optional[CR.Inside]] = [None] * T
+    nose = np.flatnonzero(head.group("nose_region"))
+    for t, v in head_vertices(fit, head, mo, device):
+        check()
+        s = shape(t, v, hand)
+        opening[t], pucker[t], px[t] = s.opening, s.pucker, s.px
+        if fit.seen[t]:
+            inside[t] = CR.look_inside(np.asarray(frame_at(t))[..., :3], v.cpu().numpy(), cam, s.px, bool(is_open[t]), nose)
+    p = CR.plan(is_open, mo.drawn, opening, np.nan_to_num(pucker), px, inside, hand)
+    res = Result(np.full((T, 29), np.nan), np.full((T, 29), np.nan), np.full(T, np.nan), np.full((T, 2), np.nan), pucker, p, mo.drawn & ~is_open)
+
+    def drawings(todo=None):
+        painter = Painter(b, device, supersample, teeth)
+        kept: Dict[int, Moment] = {}
+        mine = mo.drawn if todo is None else mo.drawn & np.isin(np.arange(T), list(todo))
+        need = mine.copy()
+        for t in np.flatnonzero(mine & p.blur):
+            need[t - 1:t + 2] = True
+
+        def paint(t):
+            m = kept[t]
+            if not p.blur[t]:
+                return painter.draw([m], cam, (W, H))
+            near = [m if w == 0 else m.mix(kept[t - 1 if w < 0 else t + 1], abs(w)) for w in EXPOSURE]
+            return painter.draw(near, cam, (W, H))
+        wait = None
+        for t, v in head_vertices(fit, head, replace(mo, drawn=need), device):
+            check()
+            s = shape(t, v, p.keys)
+            res.want[t], res.got[t], res.miss[t], res.folds[t] = s.want, s.got, s.miss, (s.folds, s.own_folds)
+            kept[t] = moment(s, p.light[t], p.jaw[t])
+            if wait is not None:
+                yield wait, paint(wait)
+                wait = None
+            if mine[t]:
+                if p.blur[t]:
+                    wait = t
+                else:
+                    yield t, paint(t)
+            for old in [k for k in kept if k < t - 1]:
+                del kept[old]
+    return res, drawings
+
+
+def _estimated_open(fit, head, mo, cam, which) -> np.ndarray:
+    """(T,) px opening of the mesh in the middle of the mouth on the frames `which`, less what counts as closed."""
+    from .engine import head_vertices
+    from .lips import SEAL_FLOOR
+
+    out = np.zeros(len(which))
+    for t, v in head_vertices(fit, head, replace(mo, drawn=which), "cpu"):
+        x = v.numpy()
+        a, b = cam.project(x[CR.UPPER]), cam.project(x[CR.LOWER])
+        out[t] = ((b - a) * CR._down((a + b) / 2)).sum(1)[8:21].mean() - fit.face_px[t] * SEAL_FLOOR / 100
+    return out

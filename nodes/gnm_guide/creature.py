@@ -1,0 +1,568 @@
+"""Creature head for Face Guide GNM: the creature file, its shape on the tracked head, and its lips (L9.692).
+
+New code. A creature file is one .npz made on the vertices of the GNM v4 head, so it fits every actor. It holds data only:
+it is read without pickle, and everything in it is checked before use.
+
+    meta         uint8, JSON: format, version, id, name, licence ..., and `lips` / `inside` (numbers, see below)
+    offset       (V, 3) creature minus human, in the axes of the head joint, in units of the actor's eye distance
+    spread       (V, 58) how far each vertex follows a push on each of the 29 upper, then 29 lower lip points
+    uv           (V, 2) place in the skin picture, 0..1; -1 = this vertex is not drawn
+    skin         uint8, a PNG with alpha (8 or 16 bit); alpha = the creature's own outline
+    mouth        optional, uint8, a PNG with alpha: one picture of an open mouth (teeth, tongue, shade). `inside` says where
+                 the lips are on it. Its upper part hangs on the upper lip, its lower part on the lower lip.
+
+Sizes on the picture are written in "reference pixels": the eye distance (on a head seen from the front) is REF of them.
+The lips carry the OPENING measured on the plate, column by column. How far the lips are pushed forward is not measured.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import struct
+from typing import Dict, List, NamedTuple, Optional, Tuple
+import zipfile
+
+import cv2
+import numpy as np
+
+from .head import HeadModel
+from .lips import CONTACT_ROW
+
+FORMAT, VERSION = "c2c_creature", 1
+REF = 412.0
+COLUMNS = 29
+MAX_FILE = 32 << 20
+MAX_UNPACKED = 64 << 20
+MAX_SIDE = 4096
+_REQUIRED = ("meta", "offset", "spread", "uv", "skin")
+_OPTIONAL = ("mouth",)
+
+UPPER = np.array(CONTACT_ROW[:COLUMNS])
+LOWER = np.array(CONTACT_ROW[:COLUMNS - 1:-1])
+
+# reach: how far the opening goes from the actor's corners towards the creature's (0..1); up: share of a push the upper lip
+# takes; narrow: how far the left / right corner comes in on a full "oo", reference px; pivot: the point between the corners
+# (0..1) that stays; pucker: mouth width / the actor's resting width at which narrowing starts and is complete.
+LIPS = {"reach": 0.65, "up": 0.35, "narrow": [30.0, 30.0], "pivot": 0.5, "pucker": [0.93, 0.87]}
+# The mouth picture. upper_edge / lower_edge: [x, y] of the lips on it, picture px; scale: picture px per reference px; rows:
+# height of the upper and of the lower teeth, reference px: these parts keep their size and follow their lip, what lies
+# between them is stretched. touch: places along the opening (0..1) between which the rows close up when the plate shows
+# teeth that touch: from, fully, fully, to. dark: sRGB of the empty mouth, dim: share of the picture left in a dark mouth.
+INSIDE = {"upper_edge": [[0.0, 1.0], [0.0, 0.0]], "lower_edge": [[0.0, 1.0], [0.0, 0.0]], "scale": 1.0, "rows": [30.0, 37.0],
+          "touch": [0.22, 0.34, 0.85, 0.93], "dark": [0.085, 0.055, 0.055], "dim": 0.12}
+
+
+class CreatureError(ValueError):
+    """A creature that is missing or whose file is not usable. `code` is for the panel."""
+
+    def __init__(self, code: str, text: str):
+        super().__init__("Face Guide GNM: " + text)
+        self.code = code
+
+
+# ── file ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@dataclass
+class Creature:
+    meta: Dict
+    offset: np.ndarray                          # (V, 3) float32
+    spread: np.ndarray                          # (V, 58) float32
+    uv: np.ndarray                              # (V, 2) float32
+    skin: np.ndarray                            # (h, w, 4) float32 RGBA 0..1
+    mouth: Optional[np.ndarray] = None          # (h, w, 4) float32 RGBA 0..1
+    hash: str = ""                              # SHA-256 of the file: part of the node's cache key
+
+    @property
+    def name(self) -> str:
+        return str(self.meta.get("name", ""))
+
+
+def _numbers(given, base: Dict, what: str) -> Dict:
+    """`base` with the values of `given`; same keys, same shapes, finite numbers only."""
+    if given is None:
+        return json.loads(json.dumps(base))
+    if not isinstance(given, dict) or set(given) - set(base):
+        raise CreatureError("bad_file", f"the creature file has unknown settings in {what!r}.")
+    out = json.loads(json.dumps(base))
+    for k, v in given.items():
+        try:
+            a, b = np.asarray(v, np.float64), np.asarray(base[k], np.float64)
+        except (TypeError, ValueError):
+            a = np.zeros(0)
+            b = np.asarray(base[k], np.float64)
+        curve = b.ndim == 2                     # [places, values]: any number of points from 2 to 32
+        ok = a.ndim == b.ndim and a.size and np.isfinite(a).all() and np.abs(a).max() <= 1e6
+        ok = ok and ((a.shape[0] == 2 and 2 <= a.shape[1] <= 32 and (np.diff(a[0]) > 0).all()) if curve else a.shape == b.shape)
+        if not ok:
+            raise CreatureError("bad_file", f"the creature file has a wrong value for {what}.{k}.")
+        out[k] = a.tolist()
+    return out
+
+
+def png_encode(rgba: np.ndarray, bits: int = 8) -> np.ndarray:
+    """(h, w, 4) 0..1 -> PNG bytes as a uint8 array."""
+    top, kind = (65535, np.uint16) if bits == 16 else (255, np.uint8)
+    x = (np.clip(rgba, 0, 1) * top).round().astype(kind)
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(x, cv2.COLOR_RGBA2BGRA), [cv2.IMWRITE_PNG_COMPRESSION, 9])
+    if not ok:
+        raise CreatureError("bad_file", "the picture could not be written as PNG.")
+    return np.frombuffer(buf.tobytes(), np.uint8)
+
+
+def png_decode(raw: np.ndarray, what: str) -> np.ndarray:
+    """PNG with alpha -> (h, w, 4) float32 0..1. The size is read from the header first, so a bomb is never unpacked."""
+    b = raw.tobytes()
+    if len(b) < 33 or b[:8] != b"\x89PNG\r\n\x1a\n" or b[12:16] != b"IHDR":
+        raise CreatureError("bad_file", f"{what} in the creature file is not a PNG.")
+    w, h, bits, kind = struct.unpack(">IIBB", b[16:26])
+    if not (8 <= w <= MAX_SIDE and 8 <= h <= MAX_SIDE) or bits not in (8, 16) or kind != 6:
+        raise CreatureError("bad_file", f"{what} in the creature file is {w} x {h}, {bits} bit, type {kind}; it must be an "
+                                        f"RGBA PNG of 8 or 16 bit with sides from 8 to {MAX_SIDE}.")
+    x = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_UNCHANGED)
+    if x is None or x.shape != (h, w, 4):
+        raise CreatureError("bad_file", f"{what} in the creature file is damaged.")
+    return cv2.cvtColor(x, cv2.COLOR_BGRA2RGBA).astype(np.float32) / (65535 if x.dtype == np.uint16 else 255)
+
+
+def load(path: str, vertices: int, head_sha256: str = "") -> Creature:
+    """Reads and checks a creature file. vertices: of the head model in use; head_sha256: of its file, '' = not compared."""
+    bad = lambda t: CreatureError("bad_file", f"{os.path.basename(path)}: {t}")                    # noqa: E731
+    try:
+        if os.path.getsize(path) > MAX_FILE:
+            raise bad(f"larger than {MAX_FILE >> 20} MB.")
+        with open(path, "rb") as fh:
+            raw = fh.read(MAX_FILE + 1)
+    except OSError as exc:
+        raise CreatureError("missing", f"the creature file {os.path.basename(path)} cannot be read ({exc.strerror}).") from exc
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            info = z.infolist()
+            names = [i.filename[:-4] if i.filename.endswith(".npy") else "?" + i.filename for i in info]
+            if len(set(names)) != len(names) or set(names) - {*_REQUIRED, *_OPTIONAL} or set(_REQUIRED) - set(names):
+                raise bad("not a creature file (its parts are " + ", ".join(sorted(n[:40] for n in names)[:12]) + ").")
+            if sum(i.file_size for i in info) > MAX_UNPACKED:
+                raise bad(f"unpacks to more than {MAX_UNPACKED >> 20} MB.")
+            for i in info:                      # the array header must not promise more than the file holds
+                with z.open(i) as fh:
+                    kind = np.lib.format.read_magic(fh)
+                    head = np.lib.format.read_array_header_1_0 if kind == (1, 0) else np.lib.format.read_array_header_2_0
+                    shape, _order, dtype = head(fh)
+                if dtype.hasobject or math.prod(shape) * dtype.itemsize > i.file_size:
+                    raise bad("an array in it is not plain numbers of the size it says.")
+        with np.load(io.BytesIO(raw), allow_pickle=False) as z:
+            d = {n: z[n] for n in names}
+    except CreatureError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - zip, header, checksum and pickle errors all mean the same to the user
+        raise bad(f"damaged, or not a creature file ({type(exc).__name__}).") from exc
+    for n in ("meta", "skin", *_OPTIONAL):
+        if n in d and (d[n].dtype != np.uint8 or d[n].ndim != 1):
+            raise bad(f"{n} has the wrong type.")
+    try:
+        meta = json.loads(d["meta"].tobytes().decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise bad("meta is not readable.") from exc
+    if not isinstance(meta, dict) or meta.get("format") != FORMAT:
+        raise bad("not a creature file.")
+    if meta.get("version") != VERSION:
+        raise bad(f"made for version {meta.get('version')!r} of the creature format; this pack reads version {VERSION}.")
+    if head_sha256 and meta.get("head_sha256") and meta["head_sha256"] != head_sha256:
+        raise bad("made for another head model file.")
+    for n, cols, most in (("offset", 3, 5.0), ("spread", 2 * COLUMNS, 4.0), ("uv", 2, 1.0)):
+        a = d[n]
+        if a.shape != (vertices, cols) or a.dtype.kind != "f":
+            raise bad(f"{n} is {a.dtype} {a.shape}, expected numbers of shape ({vertices}, {cols}).")
+        a = a.astype(np.float32)
+        if not np.isfinite(a).all() or np.abs(a).max() > most:
+            raise bad(f"{n} has values that are not finite or too large.")
+        d[n] = a
+    if (d["uv"][np.r_[UPPER, LOWER]] < 0).any():
+        raise bad("the lips have no place in the skin picture.")
+    meta["lips"], meta["inside"] = (_numbers(meta.get(k), b, k) for k, b in (("lips", LIPS), ("inside", INSIDE)))
+    lips, ins = meta["lips"], meta["inside"]
+    if not (0.05 <= ins["scale"] <= 64 and min(ins["rows"]) > 0 and 0 < lips["pivot"] < 1
+            and lips["pucker"][0] > lips["pucker"][1]):
+        raise bad("a value in lips or inside is out of range.")
+    pics = {n: png_decode(d[n], n) for n in ("skin", *_OPTIONAL) if n in d}
+    if "mouth" in pics:
+        h, w = pics["mouth"].shape[:2]
+        up, low = (np.asarray(ins[k]) for k in ("upper_edge", "lower_edge"))
+        if up[0, 0] != low[0, 0] or up[0, -1] != low[0, -1]:
+            raise bad("the two lip edges of the mouth picture must start and end at the same places.")
+        x = np.unique(np.r_[up[0], low[0]])
+        if min(up.min(), low.min()) < 0 or x[-1] > w or max(up[1].max(), low[1].max()) > h \
+                or (np.interp(x, *low) < np.interp(x, *up)).any():
+            raise bad("the lip edges do not fit the mouth picture.")
+    return Creature(meta, d["offset"], d["spread"], d["uv"], pics["skin"], pics.get("mouth"), hashlib.sha256(raw).hexdigest())
+
+
+def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int = 8) -> None:
+    """Writes a creature file (over a temporary file, so a broken write leaves the old one) and reads it back."""
+    d = {"meta": np.frombuffer(json.dumps({**meta, "format": FORMAT, "version": VERSION}).encode(), np.uint8),
+         "offset": np.asarray(offset, np.float16), "spread": np.asarray(spread, np.float16),
+         "uv": np.asarray(uv, np.float32), "skin": png_encode(skin, bits)}
+    if mouth is not None:
+        d["mouth"] = png_encode(mouth, bits)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            np.savez_compressed(fh, **d)
+        load(tmp, len(d["offset"]))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+# ── where they are ──────────────────────────────────────────────────────────────────────────────────────────────────
+def user_dir() -> str:
+    """The user's own creatures: outside the pack, so an update cannot delete them. Not created here."""
+    d = os.environ.get("C2C_CREATURES_DIR", "").strip()
+    if d:
+        return d
+    try:
+        import folder_paths
+        return os.path.join(folder_paths.get_user_directory(), "default", "c2c", "creatures")
+    except Exception:  # noqa: BLE001 - outside ComfyUI
+        return ""
+
+
+def shipped_dir() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "creatures")
+
+
+def available() -> Dict[str, str]:
+    """id -> path: 'c2c:<file>' for shipped ones, 'user:<file>' for the user's own."""
+    out = {}
+    for kind, d in (("c2c", shipped_dir()), ("user", user_dir())):
+        if d and os.path.isdir(d):
+            for n in sorted(os.listdir(d)):
+                if n.lower().endswith(".npz") and re.fullmatch(r"[\w .\-]{1,80}", n[:-4]):
+                    out[f"{kind}:{n[:-4]}"] = os.path.join(d, n)
+    return out
+
+
+def find(name: str) -> str:
+    """The file of a creature. There is no fallback: a missing creature stops the run."""
+    have = available()
+    if name in have:
+        return have[name]
+    raise CreatureError("missing", f"creature {str(name)[:80]!r} is not on this machine. Available: "
+                        + (", ".join(have) or "none") + f". Put its .npz file into {user_dir() or 'the creatures folder'}, "
+                        "or choose another creature.")
+
+
+# ── corrections made by hand ────────────────────────────────────────────────────────────────────────────────────────
+def parse_keys(text, frames: int) -> Dict[int, Dict]:
+    """creature_keys: {"46": {"ends": [left x, right x], "pucker": 0..1, "jaw": px}}, in pixels of the clip.
+    ends: where the opening ends on the plate; jaw: dark gap between the rows of teeth (-1 = touching)."""
+    if not str(text or "").strip():
+        return {}
+    bad = lambda t: CreatureError("bad_keys", "creature_keys: " + t)                               # noqa: E731
+    try:
+        d = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise bad(f"not valid JSON ({exc}).") from exc
+    if not isinstance(d, dict):
+        raise bad('write {"frame": {...}}.')
+    out = {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v) and abs(v) < 1e5   # noqa: E731
+    for k, v in d.items():
+        if not re.fullmatch(r"\d{1,7}", k) or not isinstance(v, dict) or set(v) - {"ends", "pucker", "jaw"}:
+            raise bad(f"{k[:20]!r} must be a frame number with ends, pucker or jaw.")
+        e = v.get("ends")
+        if "ends" in v and not (isinstance(e, list) and len(e) == 2 and all(map(num, e)) and e[1] - e[0] >= 1):
+            raise bad(f"ends of frame {k} must be [left x, right x].")
+        if not all(num(v[n]) for n in ("pucker", "jaw") if n in v) or not 0 <= v.get("pucker", 0) <= 1:
+            raise bad(f"a number of frame {k} is wrong.")
+        if int(k) < frames:
+            out[int(k)] = v
+    return out
+
+
+# ── geometry ────────────────────────────────────────────────────────────────────────────────────────────────────────
+class Camera(NamedTuple):
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+
+    def project(self, v: np.ndarray) -> np.ndarray:
+        return v[..., :2] / v[..., 2:] * np.float32([self.fx, self.fy]) + np.float32([self.cx, self.cy])
+
+
+@dataclass
+class Shape:
+    """The creature on one frame. Pixels are those of the clip."""
+    v: np.ndarray                               # (n, 3) camera space, the vertices of Bound.ids
+    px: float                                   # clip pixels per reference pixel
+    axis: np.ndarray                            # (2,) along the mouth
+    down: np.ndarray                            # (2,) from the upper to the lower lip
+    along: np.ndarray                           # (29,) where each wanted opening lies, along `axis`
+    want: np.ndarray                            # (29,) px
+    got: np.ndarray                             # (29,) px, read back from the finished shape at the same places
+    miss: float                                 # px, largest error at the creature's own 29 lip columns
+    pucker: float                               # 0 = as wide as at rest, 1 = a full "oo"
+    keyed: bool                                 # the ends of the opening come from a hand correction
+    folds: int                                  # triangles near the mouth turned over by the lips and the corners
+    own_folds: int                              # and by the creature's shape alone (creases of its lips)
+
+    @property
+    def opening(self) -> float:
+        return float(self.want.max())
+
+
+def _step(x):
+    x = np.clip(x, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+def _down(p: np.ndarray) -> np.ndarray:
+    """Unit normal of the mouth-corner axis, pointing down the face. p (29, 2)."""
+    x = p[COLUMNS - 2] - p[1]
+    n = np.array([-x[1], x[0]], np.float32) / max(float(np.linalg.norm(x)), 1e-6)
+    return n
+
+
+class Bound:
+    """A creature put on one actor (one identity)."""
+
+    def __init__(self, c: Creature, head: HeadModel, identity: np.ndarray, strength: float = 1.0):
+        self.creature = c
+        base = head.template.numpy() + np.einsum("i,inc->nc", np.asarray(identity, np.float32), head.id_basis.numpy())
+        eyes = [head.group(g) for g in ("left_eye", "right_eye")]
+        if not all(e.any() for e in eyes):
+            raise CreatureError("bad_head", "the head model has no eyes; a creature cannot be sized.")
+        self.eye = float(np.linalg.norm(base[eyes[0]].mean(0) - base[eyes[1]].mean(0)))
+        self.eye_ids = np.flatnonzero(eyes[0] | eyes[1])
+        self.rest_width = base[UPPER[-1]] - base[UPPER[0]]
+        drawn = (c.uv >= 0).all(1)
+        ring = np.zeros(len(drawn), bool)
+        ring[np.r_[UPPER, LOWER]] = True
+        tri = head.triangles.numpy()
+        tri = tri[drawn[tri].all(1) & ~ring[tri].all(1)]
+        self.ids = np.flatnonzero(drawn)
+        new = np.full(len(drawn), -1)
+        new[self.ids] = np.arange(len(self.ids))
+        self.tri = new[tri]
+        self.up, self.lo = new[UPPER], new[LOWER]
+        self.offset = c.offset[self.ids] * float(strength) * self.eye
+        self.spread = c.spread[self.ids]
+        self.uv = c.uv[self.ids]
+        self.near = (np.abs(self.spread).sum(1) > 0.05)[self.tri].all(1)            # triangles the lips move
+        nose = head.group("nose_region")[self.ids]
+        self.nose = np.flatnonzero(nose)
+        self.chain: List[int] = []
+        j = head.joint_names.index("head") if "head" in head.joint_names else head.num_joints - 1
+        while j >= 0:
+            self.chain.insert(0, j)
+            j = head.parents[j]
+
+    def head_rotation(self, rot: np.ndarray) -> np.ndarray:
+        """World rotation of the head joint from the local ones (J, 3, 3)."""
+        R = np.eye(3, dtype=np.float32)
+        for j in self.chain:
+            R = R @ rot[j]
+        return R
+
+    def shape(self, v: np.ndarray, rot: np.ndarray, cam: Camera, is_open: bool, key: Optional[Dict] = None,
+              rounds: int = 16) -> Shape:
+        """v (V, 3): the actor's mesh of this frame in camera space, its lips already on the measured opening."""
+        L, key = self.creature.meta["lips"], key or {}
+        R, f = self.head_rotation(rot), np.array([cam.fx, cam.fy], np.float32)
+        z = float(v[self.eye_ids, 2].mean())
+        s = self.eye * cam.fx / z / REF
+        pu, pl = cam.project(v[UPPER]), cam.project(v[LOWER])
+        mid = (pu + pl) / 2
+        n = _down(mid)
+        ax = np.array([n[1], -n[0]], np.float32)
+        g = np.maximum(((pl - pu) * n).sum(1), 0) if is_open else np.zeros(COLUMNS, np.float32)
+        g[[0, -1]] = 0
+        along = mid @ ax
+        rest = max(float(np.linalg.norm((R @ self.rest_width)[:2] * f / z)), 1e-6)
+        a, b = L["pucker"]
+        pucker = float(_step((a - np.linalg.norm(pu[-1] - pu[0]) / rest) / (a - b)))
+        pucker = float(key.get("pucker", pucker))
+        ends = key.get("ends") if g.max() > 0 else None
+        if ends is not None:                    # the opening of a narrow mouth, as wide as it is on the plate
+            order = np.argsort(mid[:, 0])
+            l, r = (float(np.interp(e, mid[order, 0], along[order])) for e in ends)
+            u = np.linspace(-1, 1, COLUMNS)
+            g = (g.max() * np.maximum(1 - np.abs(u) ** 2.2, 0) ** 0.9).astype(np.float32)
+            along = (l + r) / 2 + u * (r - l) / 2
+        x = v[self.ids] + self.offset @ R.T
+        q = cam.project(x)
+        centre = (q[self.up] + q[self.lo]) / 2
+        t = centre @ ax
+        t = (t - t[0]) / (t[-1] - t[0])
+        c0 = L["pivot"]
+        come = np.where(t < c0, L["narrow"][0] * (1 - t / c0), -L["narrow"][1] * (t - c0) / (1 - c0)) * pucker * s
+        if ends is None and g.max() > 0:        # a wider mouth: the opening goes part of the way to the creature's corners
+            l, r = (float(centre[i] @ ax + come[i]) for i in (0, -1))
+            l, r = along[0] + L["reach"] * (l - along[0]), along[-1] + L["reach"] * (r - along[-1])
+            along = l + (along - along[0]) / (along[-1] - along[0]) * (r - l)
+        plain = q
+        push = come[:, None] * ax
+        x[:, :2] += (self.spread @ np.concatenate([push, push])).astype(np.float32) * x[:, 2:] / f
+        for _ in range(rounds):
+            q = cam.project(x)
+            centre = (q[self.up] + q[self.lo]) / 2
+            m = _down(centre)
+            w = np.interp(centre @ ax, along, g, left=0, right=0)
+            w[[0, -1]] = 0
+            e = w[:, None] * m - (q[self.lo] - q[self.up])
+            if g.max() > 0:                     # an open lip may slide along the mouth, a closed one may not
+                straight = (e * m).sum(1, keepdims=True) * m
+                e = straight + (e - straight) * np.maximum(0, 1 - w[:, None] / (12 * s))
+            if np.abs(e).max() < .02:           # px; usually after 5 rounds, longer where the opening ends steeply
+                break
+            push = np.concatenate([-L["up"] * e, (1 - L["up"]) * e])
+            x[:, :2] += (self.spread @ push).astype(np.float32) * x[:, 2:] / f
+        if g.max() <= 0:                        # closed is closed: the same points, not nearly the same
+            x[self.lo] = x[self.up]
+        q = cam.project(x)
+        centre = (q[self.up] + q[self.lo]) / 2
+        here = ((q[self.lo] - q[self.up]) * _down(centre)).sum(1)
+        w = np.interp(centre @ ax, along, g, left=0, right=0)
+        w[[0, -1]] = 0
+        got = np.interp(along, centre @ ax, here)
+        return Shape(x, s, ax, n, along, g, got, float(np.abs(here - w).max()), pucker, ends is not None,
+                     self.folds(q, plain, s), self.folds(plain, cam.project(v[self.ids]), s))
+
+    def folds(self, q: np.ndarray, before: np.ndarray, s: float) -> int:
+        """Triangles near the mouth that face the camera with the points `before` and are turned over with q."""
+        def area(p):
+            a, b, c = (p[self.tri[self.near, i]] for i in range(3))
+            return (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        h, c = area(before), area(q)
+        sign = np.sign(h.sum())
+        return int(((h * sign > 0.5 * s * s) & (c * sign < -0.5 * s * s)).sum())
+
+
+# ── what the plate shows inside the mouth ───────────────────────────────────────────────────────────────────────────
+LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
+SKIN = 0.26                                     # nose brightness of the one clip the numbers below were set on
+BRIGHT = (0.18, 0.225)                          # inside of the mouth: no teeth seen at the first, teeth at the second
+
+
+class Inside(NamedTuple):
+    bright: float                               # brightness of the open mouth, nan = closed
+    skin: float                                 # brightness of the nose
+    profile: Optional[Tuple[np.ndarray, np.ndarray]]    # (depth, columns) brightness below the upper lip, (columns,) height
+
+
+def look_inside(frame: np.ndarray, v: np.ndarray, cam: Camera, s: float, is_open: bool, nose: np.ndarray) -> Inside:
+    """frame (H, W, 3) 0..1; v: the ACTOR's mesh. Only the mouth is read."""
+    H, W = frame.shape[:2]
+    p = cam.project(v[nose]).round().astype(int)
+    p = p[(p[:, 0] >= 0) & (p[:, 0] < W) & (p[:, 1] >= 0) & (p[:, 1] < H)]
+    skin = float(np.median(frame[p[:, 1], p[:, 0]] @ LUMA)) if len(p) else float("nan")
+    pu, pl = cam.project(v[UPPER]), cam.project(v[LOWER])
+    n = _down((pu + pl) / 2)
+    ax = np.array([n[1], -n[0]], np.float32)
+    if not is_open or ((pl - pu) * n).sum(1).max() < 4 * s:
+        return Inside(float("nan"), skin, None)
+    both = np.r_[pu, pl]
+    x0, y0 = np.maximum(np.floor(both.min(0)).astype(int) - 2, 0)
+    x1, y1 = np.minimum(np.ceil(both.max(0)).astype(int) + 3, (W, H))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return Inside(float("nan"), skin, None)
+    y = (frame[y0:y1, x0:x1] @ LUMA).astype(np.float32)
+    m = np.zeros(y.shape, np.uint8)
+    cv2.fillPoly(m, [(np.r_[pu[4:25], pl[4:25][::-1]] - (x0, y0)).round().astype(np.int32)], 1)
+    bright = float(np.percentile(y[m > 0], 85)) if m.any() else float("nan")
+    place = np.linspace(0, 1, 121)[52:87]
+    tu, tl = (pu - pu[0]) @ ax, (pl - pu[0]) @ ax
+    q = place * tu[-1]
+    u, low = np.interp(q, tu, (pu - pu[0]) @ n), np.interp(q, tl, (pl - pu[0]) @ n)
+    d = np.arange(0, 141) * s
+    at = pu[0] + q[None, :, None] * ax + (u[None] + d[:, None])[..., None] * n - (x0, y0)
+    y = cv2.remap(y, at[..., 0].astype(np.float32), at[..., 1].astype(np.float32), cv2.INTER_LINEAR,
+                  borderMode=cv2.BORDER_REPLICATE)
+    return Inside(bright, skin, (y, (low - u) / s))
+
+
+def read_teeth(p: Tuple[np.ndarray, np.ndarray], k: float) -> Tuple[float, float, float]:
+    """(upper cutting edge, top of the lower teeth, contrast of the dark gap), the first two in reference px below the
+    upper lip, nan = not seen. k: brightness factor to the clip the limits were set on."""
+    y, height = p
+    out = []
+    for c in range(2, y.shape[1] - 2, 2):
+        h = height[c]
+        if h < 14:
+            continue
+        a = np.convolve(np.pad(y[:, c - 2:c + 3].mean(1) * k, 2, "edge"), [.1, .2, .4, .2, .1], "valid")[:int(h) + 1]
+        n = len(a)
+        top = 2 + int(a[2:min(n - 2, 34)].argmax())
+        best = None
+        for m in range(top + 3, n - 6):         # the deepest valley between the upper teeth and something bright below
+            lo = float(a[m + 1:].max())
+            d = min(a[top], lo) - a[m]
+            if best is None or d > best[0]:
+                best = (d, m, lo)
+        if best is None or a[top] < 0.14:
+            out.append((np.nan, np.nan, 0.0))
+            continue
+        d, m, lo = best
+        i = j = m
+        while i > top and a[i] < (a[top] + a[m]) / 2:
+            i -= 1
+        while j < n - 1 and a[j] < (lo + a[m]) / 2:
+            j += 1
+        out.append((i + .5, j - .5, d))
+    if not out or np.isnan([o[0] for o in out]).all():
+        return float("nan"), float("nan"), 0.0
+    return tuple(float(np.nanmedian([o[i] for o in out])) for i in range(3))
+
+
+@dataclass
+class Plan:
+    """Everything about the clip that is decided before drawing. One entry per frame."""
+    open: np.ndarray                            # bool
+    keys: Dict[int, Dict] = field(default_factory=dict)
+    light: np.ndarray = None                    # 0 = a dark mouth on the plate, 1 = teeth seen
+    jaw: np.ndarray = None                      # reference px, gap between the rows (-1 = touching)
+    blur: np.ndarray = None                     # bool: lips so fast that the frame is drawn as a short exposure
+    unsure: List[int] = field(default_factory=list)     # open, teeth seen, but whether they touch could not be read
+    narrow: List[int] = field(default_factory=list)     # narrow "oo" without a hand correction: may be drawn too wide
+
+
+def plan(is_open: np.ndarray, drawn: np.ndarray, opening: np.ndarray, pucker: np.ndarray, px: np.ndarray,
+         inside: List[Optional[Inside]], keys: Dict[int, Dict]) -> Plan:
+    """opening (T,) px of the clip, pucker (T,), px (T,) clip px per reference px (nan where not drawn)."""
+    T = len(is_open)
+    keys = {t: dict(k) for t, k in keys.items()}
+    want = is_open & drawn & (pucker > 0.5)
+    ends = sorted(t for t in keys if "ends" in keys[t])
+    for a, b in zip(ends[:-1], ends[1:]):       # between two corrected frames of the same narrow mouth
+        if b - a > 1 and want[a + 1:b].all():
+            for t in range(a + 1, b):
+                w = (t - a) / (b - a)
+                keys.setdefault(t, {})["ends"] = [(1 - w) * x + w * y for x, y in zip(keys[a]["ends"], keys[b]["ends"])]
+    skin = [i.skin for i in inside if i is not None and np.isfinite(i.skin)]
+    k = SKIN / max(float(np.median(skin)), 1e-3) if skin else 1.0
+    bright = np.array([np.nan if i is None else i.bright for i in inside], np.float64) * k
+    light = _step((np.nan_to_num(bright) - BRIGHT[0]) / (BRIGHT[1] - BRIGHT[0]))
+    jaw, unsure = np.full(T, -1.0), []
+    for t, i in enumerate(inside):
+        if i is None or i.profile is None:
+            continue
+        up, low, con = read_teeth(i.profile, k)
+        if np.isfinite(up):
+            jaw[t] = -1 + 1.5 * max(0.0, low - up - 8) * _step((con - .05) / .09)
+        if light[t] > .5 and (not np.isfinite(up) or con < .012) and "jaw" not in keys.get(t, ()):
+            unsure.append(t)
+    for t, c in keys.items():
+        if "jaw" in c and np.isfinite(px[t]):
+            jaw[t] = c["jaw"] / px[t]
+    blur = np.zeros(T, bool)
+    for t in range(1, T - 1):
+        if drawn[t - 1:t + 2].all():
+            o = opening[t - 1:t + 2] / px[t]
+            blur[t] = abs(o[2] - o[0]) / 2 > 16 and o[1] > 8 and np.abs(np.diff(pucker[t - 1:t + 2])).max() < .2
+    return Plan(is_open, keys, light, jaw, blur, unsure,
+                [int(t) for t in np.flatnonzero(want) if "ends" not in keys.get(t, ())])
