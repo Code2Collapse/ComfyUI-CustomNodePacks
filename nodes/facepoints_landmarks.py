@@ -1037,8 +1037,10 @@ def _controls_spec() -> dict:
     # L9.559 (owner via Neon 2026-12-15): creature / prosthetic zones + an optional landmark morph. Appended last; the
     # defaults (preset off, morph off) give today's outputs exactly.
     from .facepoints_controls import CREATURE_PRESETS, CREATURE_DEFAULTS as CD
-    c["creature_preset"] = (list(CREATURE_PRESETS), ({"default": "off", "tooltip": "Creature: a set of creature "
-                            "zones for face_mask (and for the morph below). Used when mask_part is the whole-face "
+    c["creature_preset"] = (list(CREATURE_PRESETS), ({"default": "off", "tooltip": "Creature mask zones: a set of 2D "
+                            "areas for face_mask (and for the morph below). landmark_image changes only with "
+                            "creature_deform_landmarks on. For a creature mouth that follows the lips use Face Guide "
+                            "GNM (C2C). Used when mask_part is the whole-face "
                             "default; a chosen mask_part or custom list wins. custom = only the creature parts picked "
                             "in mask_part / mask_parts_custom."}))
     _on = {"creature_preset": [k for k in CREATURE_PRESETS if k != "off"]}
@@ -1048,7 +1050,8 @@ def _controls_spec() -> dict:
             ("ear_angle", -45.0, 60.0, 1.0, "pointy ear angle in degrees, raised from the head's sideways axis"),
             ("nose_length", 0.0, 1.5, 0.05, "nose / snout extension along the nose bridge, x the face height"),
             ("muzzle_scale", 0.5, 2.0, 0.05, "simian muzzle size around the mouth (1 = the actor's)"),
-            ("fang_length", 0.0, 1.5, 0.05, "canine fang length, x a quarter of the face height")):
+            ("fang_length", 0.0, 1.5, 0.05, "canine fang length. In face_mask: x about half (0.48) of the upper face height. "
+                                               "In the morph: x a quarter of the face height, never past the other lip")):
         c[f"creature_{key}"] = ("FLOAT", ({"default": CD[key], "min": lo, "max": hi, "step": step,
                                 "c2c_show_if": _on, "tooltip": f"Creature: {tip}."}))
     c["creature_deform_landmarks"] = ("BOOLEAN", ({"default": False, "c2c_show_if": _on, "tooltip": "Creature: also "
@@ -1547,7 +1550,8 @@ class FacepointsLandmarksC2C:
                     off68 = FC.creature_offsets(g["300w"], morph_parts, creature_cp)
                     g = {**g, "points": FC.morph_dense(g["points"], classes, g["300w"], off68, morph_parts,
                                                        creature_cp),
-                         "300w": np.asarray(g["300w"], np.float64) + off68}
+                         "300w": np.asarray(g["300w"], np.float64) + off68,
+                         "wflw": FC.morph_set98(g["wflw"], g["300w"], off68)}
                 drawn.append(g)
                 c_face, c_iris = f["conf_face"], f["conf620"][classes == "iris"]
                 if c["strength_pose_confidence_mode"] == POSE_CONF_MODES[1]:

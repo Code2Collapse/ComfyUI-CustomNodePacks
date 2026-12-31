@@ -824,6 +824,28 @@ def creature_offsets(p68: np.ndarray, parts: Sequence[str], cp: dict) -> np.ndar
     return off
 
 
+_SET98_FIXED = np.r_[60:76, 88:98]          # WFLW: eyes, inner lips, pupils
+
+
+def _spread(pts: np.ndarray, p68: np.ndarray, off68: np.ndarray, fr) -> np.ndarray:
+    """The 68 offsets carried to other points of the same face (Gaussian-weighted, sigma = 0.08 face height)."""
+    moving = np.abs(off68).sum(1) > 0
+    if not moving.any():
+        return np.zeros_like(pts)
+    sig = 0.08 * fr.H
+    dist2 = ((pts[:, None, :] - p68[moving][None]) ** 2).sum(-1)
+    w = np.exp(-dist2 / (2.0 * sig * sig))
+    return (w[..., None] * off68[moving][None]).sum(1) / np.maximum(w.sum(1), 1.0)[:, None]
+
+
+def morph_set98(pts98: np.ndarray, p68: np.ndarray, off68: np.ndarray) -> np.ndarray:
+    """The 98-point set moved like the 620 points. Eyes, pupils and the inner lips stay exactly."""
+    pts, p = np.asarray(pts98, np.float64).copy(), np.asarray(p68, np.float64)
+    disp = _spread(pts, p, off68, face_frame(p))
+    disp[_SET98_FIXED] = 0.0
+    return pts + disp
+
+
 def morph_dense(pts620: np.ndarray, classes: np.ndarray, p68: np.ndarray, off68: np.ndarray, parts: Sequence[str],
                 cp: dict) -> np.ndarray:
     """The 620 points moved by the 68 offsets (Gaussian-weighted, sigma = 0.08 face height; far points stay). Lids,
@@ -835,11 +857,7 @@ def morph_dense(pts620: np.ndarray, classes: np.ndarray, p68: np.ndarray, off68:
     fr = face_frame(p)
     moving = np.abs(off68).sum(1) > 0
     if moving.any():
-        src, d = p[moving], off68[moving]
-        sig = 0.08 * fr.H
-        dist2 = ((pts[:, None, :] - src[None]) ** 2).sum(-1)
-        w = np.exp(-dist2 / (2.0 * sig * sig))
-        disp = (w[..., None] * d[None]).sum(1) / np.maximum(w.sum(1), 1.0)[:, None]
+        disp = _spread(pts, p, off68, fr)
         keep = np.isin(cls, ("lid", "iris", "teeth_u", "teeth_l"))
         mouth_in = p[60:68]
         near_mouth = np.linalg.norm(pts[:, None, :] - mouth_in[None], axis=-1).min(1) < 0.02 * fr.H
