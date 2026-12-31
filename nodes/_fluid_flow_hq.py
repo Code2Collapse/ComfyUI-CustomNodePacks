@@ -277,7 +277,7 @@ def estimate(a, b):
     names, fc, bc = [], [], []
     if min(a3.shape[:2]) >= 16:
         name, f1, b1 = _learned(a3, b3)
-        if name:
+        if name and bool(torch.isfinite(f1).all() and torch.isfinite(b1).all()):
             names.append(name)
             fc.append(f1)
             bc.append(b1)

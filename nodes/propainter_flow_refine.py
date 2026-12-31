@@ -71,10 +71,18 @@ def _raft_pair(raft, a_b3hw: torch.Tensor, b_b3hw: torch.Tensor,
     from .propainter_bridge import InputPadder  # vendored
     if InputPadder is None:
         raise RuntimeError("InputPadder unavailable — vendored ProPainter missing at third_party/ProPainter/")
+    # RAFT's coarsest correlation level is one pixel for a side of 120 px or less and its lookup then divides by zero:
+    # the whole flow came back NaN. Such a side is padded to 128 first; larger pictures are untouched.
+    h, w = int(a_b3hw.shape[-2]), int(a_b3hw.shape[-1])
+    ph, pw = (128 - h if h <= 120 else 0), (128 - w if w <= 120 else 0)
+    if ph or pw:
+        pad = (pw // 2, pw - pw // 2, ph // 2, ph - ph // 2)
+        a_b3hw, b_b3hw = (F.pad(x, pad, mode="replicate") for x in (a_b3hw, b_b3hw))
     padder = InputPadder(a_b3hw.shape)
     ap, bp = padder.pad(a_b3hw, b_b3hw)
     _, flow = raft(ap, bp, iters=iters, test_mode=True)
-    return padder.unpad(flow)
+    flow = padder.unpad(flow)
+    return flow[..., ph // 2:ph // 2 + h, pw // 2:pw // 2 + w] if ph or pw else flow
 
 
 # =====================================================================
