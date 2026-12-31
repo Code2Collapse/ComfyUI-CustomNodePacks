@@ -870,7 +870,12 @@ function attachPanel(node) {
         if (window.LiteGraph?.vueNodesMode) return;
         if (!node.size || node.size.length < 2) return;
         const minNodeH = node.computeSize?.()?.[1];
-        if (Number.isFinite(minNodeH) && node.size[1] > minNodeH + 220) {
+        if (Number.isFinite(minNodeH) && node.size[1] > minNodeH + 800) {
+            delete node.__c2cSavedH;
+            if (node.__c2cSavedHTimer) {
+                clearTimeout(node.__c2cSavedHTimer);
+                delete node.__c2cSavedHTimer;
+            }
             node.setSize?.([node.size[0], minNodeH]);
             node.setDirtyCanvas?.(true, true);
         }
@@ -906,7 +911,16 @@ export const extensionDef = {
         nodeType.prototype.onConfigure = function (...args) {
             const r = origConfigure?.apply(this, args);
             attachPanel(this);
+            const tok = (this.__c2cGnmCfgTok = (this.__c2cGnmCfgTok || 0) + 1);
             this.__c2cGnmPanel?.clampBloatedHeight();
+            queueMicrotask(() => {
+                if (this.__c2cGnmCfgTok === tok) this.__c2cGnmPanel?.clampBloatedHeight();
+            });
+            if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(() => {
+                    if (this.__c2cGnmCfgTok === tok) this.__c2cGnmPanel?.clampBloatedHeight();
+                });
+            }
             this.__c2cGnmPanel?.schedulePaint();
             return r;
         };
