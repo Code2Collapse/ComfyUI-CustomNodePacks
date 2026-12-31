@@ -13,14 +13,21 @@
  * License: Apache-2.0
  */
 import { app } from "../../../scripts/app.js";
+import { api } from "../../../scripts/api.js";
 import { mountPanel } from "../c2c_ui/node_panel.js";
+import { vueFitNodeHeight, vueNodesActive } from "../_widget_visibility.js";
+import { relayoutNode } from "../_c2c_node_layout.js";
 
 const STYLE_ID = "c2c-gnm-guide-v1";
 const PANEL_MIN_H = 286;
-const PANEL_MAX_H = 420;
+const PANEL_MAX_H = 640;
 const PANEL_MARGIN = 4;
 const TIMELINE_H = 54;
 const SVG_NS = "http://www.w3.org/2000/svg";
+const OWN_OUTLINE_MODES = new Set([
+    "creature skin, own outline",
+    "creature skin, own outline with the full chin",
+]);
 
 const PARTS = {
     MOUTH: "mouth (lips, teeth, tongue)",
@@ -64,6 +71,8 @@ const ACTIVE_ZONES = {
 
 const WATCHED_WIDGETS = [
     "part", "look", "opacity", "edge_softness", "grow", "teeth", "under_part",
+    "creature", "creature_strength", "creature_draw", "creature_teeth",
+    "creature_adjust", "creature_keys", "mouth_delay",
 ];
 
 const CSS = `
@@ -309,6 +318,264 @@ const CSS = `
 }
 .c2c-gnm__flag[data-tone="warn"] { color: var(--cu-warn); }
 .c2c-gnm__flag[data-tone="danger"] { color: var(--cu-danger); }
+.c2c-gnm__crow {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__cleft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.c2c-gnm__clabel {
+  font-weight: 700;
+  color: var(--cu-ink-soft);
+  flex-shrink: 0;
+}
+.c2c-gnm__cbtns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.c2c-gnm__warnbox {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--cu-danger);
+  background: color-mix(in srgb, var(--cu-danger) 14%, var(--cu-ground));
+  color: var(--cu-danger);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.c2c-gnm__warnbox[data-tone="warn"] {
+  border-color: var(--cu-warn);
+  background: color-mix(in srgb, var(--cu-warn) 12%, var(--cu-ground));
+  color: var(--cu-warn);
+}
+.c2c-gnm__warntxt {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+.c2c-gnm__picker {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: 5px;
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 5px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__pcard {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px;
+  border-radius: 5px;
+  background: var(--cu-raised);
+  border: 1px solid var(--cu-edge);
+  color: var(--cu-ink);
+  min-width: 0;
+}
+.c2c-gnm__pcard:hover:not(:disabled) {
+  border-color: var(--cu-accent-hover);
+}
+.c2c-gnm__pcard[aria-pressed="true"] {
+  border-color: var(--cu-accent);
+  background: color-mix(in srgb, var(--cu-accent) 18%, var(--cu-panel));
+}
+.c2c-gnm__pcard[data-usable="false"], .c2c-gnm__pcard:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.c2c-gnm__pthumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--cu-panel);
+  border: 1px solid var(--cu-edge);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--cu-ink-soft);
+}
+.c2c-gnm__pinfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.c2c-gnm__pname {
+  font-weight: 700;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.c2c-gnm__psub {
+  font-family: var(--cu-font-mono);
+  font-size: 11px;
+  color: var(--cu-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.c2c-gnm__cinfo {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__cthumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 5px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--cu-panel);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__cbody {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.c2c-gnm__cstrip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+  font-size: 11px;
+  color: var(--cu-ink-soft);
+}
+.c2c-gnm__clink {
+  color: var(--cu-accent);
+  text-decoration: underline;
+  font-size: 11px;
+}
+.c2c-gnm__sliders {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__shdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.c2c-gnm__sgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+.c2c-gnm__srow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 74px 36px;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+.c2c-gnm__slabel {
+  color: var(--cu-ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.c2c-gnm__srange {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--cu-accent);
+  cursor: pointer;
+}
+.c2c-gnm__sval {
+  font-family: var(--cu-font-mono);
+  font-size: 11px;
+  text-align: right;
+  color: var(--cu-ink-soft);
+  cursor: pointer;
+}
+.c2c-gnm__keys {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--cu-ground);
+  border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__krow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.c2c-gnm__kgrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.c2c-gnm__kfield {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--cu-ink-dim);
+}
+.c2c-gnm__kinput {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--cu-edge-strong);
+  background: var(--cu-panel);
+  color: var(--cu-ink);
+  font-family: var(--cu-font-mono);
+  font-size: 11px;
+}
 `;
 
 function ensureCss() {
@@ -342,7 +609,97 @@ function setWidgetValue(node, name, value) {
     if (!w || w.value === value) return;
     w.value = value;
     try { w.callback?.(value, app.canvas, node); } catch (_e) { /* ignore */ }
+    if (name === "creature" || name === "creature_draw" || name === "creature_teeth") {
+        try { relayoutNode(node); } catch (_e) { /* ignore */ }
+    }
     node.setDirtyCanvas?.(true, true);
+}
+
+const catalogState = {
+    state: "idle", // "idle" | "loading" | "ok" | "error"
+    creatures: [],
+    sliders: [],
+    folder: "",
+    error: "",
+    code: "",
+    fix: null,
+    promise: null,
+};
+
+function loadCreatureCatalog(force = false) {
+    if (!force && catalogState.state === "ok") return Promise.resolve(catalogState);
+    if (!force && catalogState.promise) return catalogState.promise;
+    catalogState.state = "loading";
+    catalogState.error = "";
+    catalogState.code = "";
+    const p = (async () => {
+        try {
+            const resp = await api.fetchApi("/c2c/gnm/creatures", { cache: "no-store" });
+            const data = await resp.json().catch(() => null);
+            if (!resp.ok || !data || data.ok === false) {
+                catalogState.state = "error";
+                catalogState.error = String(data?.error || `HTTP ${resp.status}`);
+                catalogState.code = String(data?.code || "");
+                catalogState.fix = data?.fix || null;
+            } else {
+                catalogState.state = "ok";
+                catalogState.creatures = Array.isArray(data.creatures) ? data.creatures : [];
+                catalogState.sliders = Array.isArray(data.sliders) ? data.sliders : [];
+                catalogState.folder = String(data.folder || "");
+                catalogState.error = "";
+                catalogState.code = "";
+                catalogState.fix = null;
+            }
+        } catch (err) {
+            catalogState.state = "error";
+            catalogState.error = String(err?.message || err || "Failed to load creatures");
+        } finally {
+            catalogState.promise = null;
+        }
+        return catalogState;
+    })();
+    catalogState.promise = p;
+    return p;
+}
+
+function syncComboValues(node, creatures) {
+    const w = widgetByName(node, "creature");
+    if (!w || !w.options || !Array.isArray(w.options.values)) return;
+    const seen = new Set(w.options.values);
+    let added = false;
+    for (const c of creatures) {
+        if (c && c.usable !== false && c.id && !seen.has(c.id)) {
+            w.options.values.push(c.id);
+            seen.add(c.id);
+            added = true;
+        }
+    }
+    if (added) node.setDirtyCanvas?.(true, true);
+}
+
+function parseJsonObject(raw) {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return { ok: true, obj: { ...raw } };
+    const s = String(raw ?? "").trim();
+    if (!s || s === "{}") return { ok: true, obj: {} };
+    try {
+        const parsed = JSON.parse(s);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { ok: true, obj: parsed };
+    } catch (_e) { /* invalid JSON */ }
+    return { ok: false, obj: {} };
+}
+
+function roundStep(val, step) {
+    const s = Number(step);
+    const v = Number(val);
+    if (!Number.isFinite(v)) return 0;
+    const snapped = Number.isFinite(s) && s > 0 ? Math.round(v / s) * s : v;
+    return Number(snapped.toFixed(4));
+}
+
+function safeHttpsLink(url) {
+    if (typeof url !== "string") return "";
+    const trimmed = url.trim();
+    return trimmed.startsWith("https://") ? trimmed : "";
 }
 
 function fmtPx(v) {
@@ -408,6 +765,92 @@ function attachPanel(node) {
     const banner = document.createElement("div");
     banner.className = "c2c-gnm__banner";
     banner.textContent = "Wide plate in, crop after this node";
+
+    // Row 1b: creature strip + missing/damaged warning + collapsible picker tray
+    let pickerOpen = false;
+    let moreSlidersOpen = false;
+    let keyEditOpen = false;
+
+    const crow = document.createElement("div");
+    crow.className = "c2c-gnm__crow";
+    const cleft = document.createElement("div");
+    cleft.className = "c2c-gnm__cleft";
+    const clabel = document.createElement("span");
+    clabel.className = "c2c-gnm__clabel";
+    clabel.textContent = "Creature";
+    const cbadge = document.createElement("span");
+    cbadge.className = "c2c-gnm__stat";
+    cbadge.textContent = "Human";
+    cleft.append(clabel, cbadge);
+
+    const cbtns = document.createElement("div");
+    cbtns.className = "c2c-gnm__cbtns";
+    const btnPick = document.createElement("button");
+    btnPick.type = "button";
+    btnPick.className = "c2c-gnm__btn";
+    btnPick.textContent = "Pick ▸";
+    btnPick.title = "Choose a creature";
+    btnPick.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btnPick.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pickerOpen = !pickerOpen;
+        if (pickerOpen && catalogState.state === "idle") {
+            loadCreatureCatalog(false).then(() => {
+                if (catalogState.state === "ok") syncComboValues(node, catalogState.creatures);
+                schedulePaint();
+            });
+        }
+        schedulePaint();
+    });
+    const btnRefresh = document.createElement("button");
+    btnRefresh.type = "button";
+    btnRefresh.className = "c2c-gnm__btn";
+    btnRefresh.textContent = "↻";
+    btnRefresh.title = "Refresh creature list";
+    btnRefresh.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btnRefresh.addEventListener("click", (e) => {
+        e.stopPropagation();
+        loadCreatureCatalog(true).then(() => {
+            if (catalogState.state === "ok") syncComboValues(node, catalogState.creatures);
+            schedulePaint();
+        });
+        schedulePaint();
+    });
+    cbtns.append(btnPick, btnRefresh);
+    crow.append(cleft, cbtns);
+
+    const warnBox = document.createElement("div");
+    warnBox.className = "c2c-gnm__warnbox";
+    warnBox.style.display = "none";
+    const warnTxt = document.createElement("span");
+    warnTxt.className = "c2c-gnm__warntxt";
+    const warnBtn = document.createElement("button");
+    warnBtn.type = "button";
+    warnBtn.className = "c2c-gnm__btn";
+    warnBtn.textContent = "Choose another creature";
+    warnBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    warnBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pickerOpen = true;
+        schedulePaint();
+    });
+    warnBox.append(warnTxt, warnBtn);
+
+    const pickerTray = document.createElement("div");
+    pickerTray.className = "c2c-gnm__picker";
+    pickerTray.style.display = "none";
+
+    const cinfoCard = document.createElement("div");
+    cinfoCard.className = "c2c-gnm__cinfo";
+    cinfoCard.style.display = "none";
+
+    const cstrip = document.createElement("div");
+    cstrip.className = "c2c-gnm__cstrip";
+    cstrip.style.display = "none";
+
+    const slidersBox = document.createElement("div");
+    slidersBox.className = "c2c-gnm__sliders";
+    slidersBox.style.display = "none";
 
     // Row 2: face map + quick chips + live parameter readout
     const mid = document.createElement("div");
@@ -509,7 +952,29 @@ function attachPanel(node) {
         const next = lost.find((f) => f > curFrame);
         setFrame(next !== undefined ? next : lost[0]);
     });
-    nav.append(btnPrev, btnNext, btnWorst, btnLost);
+    const btnNarrow = mkBtn("Narrow", "Jump to next narrow frame", () => {
+        const narrow = getCard()?.narrow_frames;
+        if (!Array.isArray(narrow) || !narrow.length) return;
+        const next = narrow.find((f) => f > curFrame);
+        setFrame(next !== undefined ? next : narrow[0]);
+    });
+    btnNarrow.style.display = "none";
+    const btnWide = mkBtn("Wide", "Jump to widest frame", () => {
+        const f = getCard()?.peak_frames?.widest;
+        if (f !== null && f !== undefined) setFrame(f);
+    });
+    btnWide.style.display = "none";
+    const btnShut = mkBtn("Shut", "Jump to shut frame", () => {
+        const f = getCard()?.peak_frames?.shut;
+        if (f !== null && f !== undefined) setFrame(f);
+    });
+    btnShut.style.display = "none";
+    const btnTight = mkBtn("Tight", "Jump to narrowest frame", () => {
+        const f = getCard()?.peak_frames?.narrowest;
+        if (f !== null && f !== undefined) setFrame(f);
+    });
+    btnTight.style.display = "none";
+    nav.append(btnPrev, btnNext, btnWorst, btnLost, btnNarrow, btnWide, btnShut, btnTight);
     tbar.append(statsEl, nav);
 
     const cv = document.createElement("canvas");
@@ -524,9 +989,14 @@ function attachPanel(node) {
     foot.append(footText, footFlag);
 
     tbox.append(tbar, cv, foot);
+
+    const keysBox = document.createElement("div");
+    keysBox.className = "c2c-gnm__keys";
+    keysBox.style.display = "none";
+
     const inner = document.createElement("div");
     inner.className = "c2c-gnm__inner";
-    inner.append(banner, mid, tbox);
+    inner.append(banner, crow, warnBox, pickerTray, cinfoCard, mid, cstrip, slidersBox, tbox, keysBox);
     root.append(inner);
 
     // Canvas scrubbing interaction
@@ -567,6 +1037,393 @@ function attachPanel(node) {
         container.appendChild(sp);
     }
 
+    function renderPickerTray(activeId) {
+        pickerTray.textContent = "";
+        if (!pickerOpen) {
+            pickerTray.style.display = "none";
+            return;
+        }
+        pickerTray.style.display = "grid";
+
+        const mkCard = (id, name, sub, thumbUrl, usable, warnText) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "c2c-gnm__pcard";
+            btn.setAttribute("aria-pressed", String(id === activeId));
+            if (!usable) {
+                btn.dataset.usable = "false";
+                btn.disabled = true;
+                btn.title = warnText || "Damaged creature file";
+            }
+            if (thumbUrl) {
+                const img = document.createElement("img");
+                img.className = "c2c-gnm__pthumb";
+                img.loading = "lazy";
+                img.alt = "";
+                img.src = api.apiURL ? api.apiURL(thumbUrl) : thumbUrl;
+                btn.appendChild(img);
+            } else {
+                const ph = document.createElement("div");
+                ph.className = "c2c-gnm__pthumb";
+                ph.textContent = id === "human" ? "H" : "?";
+                btn.appendChild(ph);
+            }
+            const info = document.createElement("div");
+            info.className = "c2c-gnm__pinfo";
+            const nm = document.createElement("div");
+            nm.className = "c2c-gnm__pname";
+            nm.textContent = name;
+            const sb = document.createElement("div");
+            sb.className = "c2c-gnm__psub";
+            sb.textContent = usable ? sub : (warnText || "Damaged file");
+            info.append(nm, sb);
+            btn.appendChild(info);
+            btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (!usable) return;
+                setWidgetValue(node, "creature", id);
+                pickerOpen = false;
+                schedulePaint();
+            });
+            return btn;
+        };
+
+        pickerTray.appendChild(mkCard("human", "Human", "default", "", true, ""));
+
+        if (catalogState.state === "loading") {
+            const msg = document.createElement("div");
+            msg.className = "c2c-gnm__psub";
+            msg.textContent = "Loading creatures...";
+            pickerTray.appendChild(msg);
+            return;
+        }
+        if (catalogState.state === "ok" && catalogState.creatures.length === 0) {
+            const msg = document.createElement("div");
+            msg.className = "c2c-gnm__psub";
+            msg.textContent = `No creature files found. Put .npz files into: ${catalogState.folder || "user/default/c2c/creatures"}`;
+            pickerTray.appendChild(msg);
+            return;
+        }
+        for (const c of catalogState.creatures) {
+            const usable = c.usable !== false;
+            const turn = c.turn_ok_deg != null ? ` · ≤${c.turn_ok_deg}°` : "";
+            const sub = `${c.group || "creature"} · ${c.lip_quality || "high"}${turn}`;
+            pickerTray.appendChild(mkCard(c.id, c.name || c.id, sub, c.thumb || "", usable, c.warning || ""));
+        }
+    }
+
+    function renderCreatureInfo(creatureVal, creatureObj, drawVal, teethVal, strengthVal, delayVal) {
+        const isCreature = creatureVal !== "human";
+        const ownOutline = isCreature && OWN_OUTLINE_MODES.has(drawVal);
+        mid.style.display = ownOutline ? "none" : "flex";
+        cinfoCard.textContent = "";
+        cstrip.textContent = "";
+
+        if (!isCreature) {
+            cinfoCard.style.display = "none";
+            cstrip.style.display = "none";
+            return;
+        }
+
+        const cName = creatureObj?.name || creatureVal;
+        const linkHref = safeHttpsLink(creatureObj?.link);
+        const creditTxt = [creatureObj?.credit, creatureObj?.licence].filter(Boolean).join(" · ");
+
+        if (ownOutline) {
+            cinfoCard.style.display = "flex";
+            cstrip.style.display = "none";
+            if (creatureObj?.thumb) {
+                const img = document.createElement("img");
+                img.className = "c2c-gnm__cthumb";
+                img.alt = "";
+                img.src = api.apiURL ? api.apiURL(creatureObj.thumb) : creatureObj.thumb;
+                cinfoCard.appendChild(img);
+            }
+            const body = document.createElement("div");
+            body.className = "c2c-gnm__cbody";
+            const top = document.createElement("div");
+            top.className = "c2c-gnm__stats";
+            addPill(top, cName);
+            addPill(top, `str ${Number(strengthVal).toFixed(2)}`);
+            if (Number(delayVal) > 0) addPill(top, `delay +${Number(delayVal).toFixed(2)}f`);
+            addPill(top, drawVal.includes("full chin") ? "full chin" : "own outline");
+            addPill(top, `teeth: ${teethVal}`);
+            body.appendChild(top);
+            if (creditTxt || linkHref) {
+                const cr = document.createElement("div");
+                cr.className = "c2c-gnm__psub";
+                if (creditTxt) cr.appendChild(document.createTextNode(creditTxt));
+                if (linkHref) {
+                    if (creditTxt) cr.appendChild(document.createTextNode(" · "));
+                    const a = document.createElement("a");
+                    a.className = "c2c-gnm__clink";
+                    a.href = linkHref;
+                    a.target = "_blank";
+                    a.rel = "noopener noreferrer";
+                    a.textContent = "source";
+                    a.addEventListener("pointerdown", (e) => e.stopPropagation());
+                    cr.appendChild(a);
+                }
+                body.appendChild(cr);
+            }
+            if (creatureObj?.warning) {
+                const wn = document.createElement("div");
+                wn.className = "c2c-gnm__psub";
+                wn.textContent = creatureObj.warning;
+                body.appendChild(wn);
+            }
+            cinfoCard.appendChild(body);
+        } else {
+            cinfoCard.style.display = "none";
+            cstrip.style.display = "flex";
+            const leftTxt = document.createElement("span");
+            leftTxt.className = "c2c-gnm__warntxt";
+            leftTxt.textContent = [cName, creditTxt, creatureObj?.warning].filter(Boolean).join(" · ");
+            cstrip.appendChild(leftTxt);
+            if (linkHref) {
+                const a = document.createElement("a");
+                a.className = "c2c-gnm__clink";
+                a.href = linkHref;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                a.textContent = "source";
+                a.addEventListener("pointerdown", (e) => e.stopPropagation());
+                cstrip.appendChild(a);
+            }
+        }
+    }
+
+    function renderSliders(creatureVal) {
+        slidersBox.textContent = "";
+        const sliders = Array.isArray(catalogState.sliders) ? catalogState.sliders : [];
+        if (creatureVal === "human" || sliders.length === 0) {
+            slidersBox.style.display = "none";
+            return;
+        }
+        slidersBox.style.display = "flex";
+
+        const rawAdjust = widgetByName(node, "creature_adjust")?.value ?? "{}";
+        const parsed = parseJsonObject(rawAdjust);
+        const adj = parsed.obj;
+
+        const shdr = document.createElement("div");
+        shdr.className = "c2c-gnm__shdr";
+        const stitle = document.createElement("span");
+        stitle.className = "c2c-gnm__clabel";
+        stitle.textContent = parsed.ok ? "Creature Sliders" : "Creature Sliders (invalid JSON)";
+        const sbtns = document.createElement("div");
+        sbtns.className = "c2c-gnm__cbtns";
+
+        const inlineCount = Math.min(4, sliders.length);
+        const extraSliders = sliders.slice(inlineCount);
+        let extraSetCount = 0;
+        let anySet = false;
+        for (let i = 0; i < sliders.length; i++) {
+            const s = sliders[i];
+            const def = Number(s.default ?? 0);
+            const cur = Number(adj[s.key] ?? def);
+            if (Math.abs(cur - def) >= 1e-6) {
+                anySet = true;
+                if (i >= inlineCount) extraSetCount++;
+            }
+        }
+
+        if (extraSliders.length > 0) {
+            const btnMore = document.createElement("button");
+            btnMore.type = "button";
+            btnMore.className = "c2c-gnm__btn";
+            const setNote = extraSetCount > 0 ? `, ${extraSetCount} set` : "";
+            btnMore.textContent = moreSlidersOpen
+                ? `Less sliders ▾`
+                : `More sliders (+${extraSliders.length}${setNote}) ▸`;
+            btnMore.addEventListener("pointerdown", (e) => e.stopPropagation());
+            btnMore.addEventListener("click", (e) => {
+                e.stopPropagation();
+                moreSlidersOpen = !moreSlidersOpen;
+                schedulePaint();
+            });
+            sbtns.appendChild(btnMore);
+        }
+
+        const btnReset = document.createElement("button");
+        btnReset.type = "button";
+        btnReset.className = "c2c-gnm__btn";
+        btnReset.textContent = "Reset";
+        btnReset.disabled = !anySet;
+        btnReset.addEventListener("pointerdown", (e) => e.stopPropagation());
+        btnReset.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setWidgetValue(node, "creature_adjust", "{}");
+            schedulePaint();
+        });
+        sbtns.appendChild(btnReset);
+        shdr.append(stitle, sbtns);
+        slidersBox.appendChild(shdr);
+
+        const visibleSliders = moreSlidersOpen ? sliders : sliders.slice(0, inlineCount);
+        const grid = document.createElement("div");
+        grid.className = "c2c-gnm__sgrid";
+
+        const writeSlider = (s, val) => {
+            const next = { ...parseJsonObject(widgetByName(node, "creature_adjust")?.value ?? "{}").obj };
+            const def = Number(s.default ?? 0);
+            const min = Number(s.min ?? -1);
+            const max = Number(s.max ?? 1);
+            const clamped = Math.max(min, Math.min(max, roundStep(val, s.step ?? 0.02)));
+            if (Math.abs(clamped - def) < 1e-6) delete next[s.key];
+            else next[s.key] = clamped;
+            setWidgetValue(node, "creature_adjust", Object.keys(next).length ? JSON.stringify(next) : "{}");
+        };
+
+        for (const s of visibleSliders) {
+            const row = document.createElement("div");
+            row.className = "c2c-gnm__srow";
+            const def = Number(s.default ?? 0);
+            const cur = Number(adj[s.key] ?? def);
+
+            const lbl = document.createElement("span");
+            lbl.className = "c2c-gnm__slabel";
+            lbl.textContent = s.label || s.key;
+            lbl.title = `${s.label || s.key} (double-click to reset)`;
+
+            const rng = document.createElement("input");
+            rng.type = "range";
+            rng.className = "c2c-gnm__srange";
+            rng.min = String(s.min ?? -1);
+            rng.max = String(s.max ?? 1);
+            rng.step = String(s.step ?? 0.02);
+            rng.value = String(cur);
+
+            const valEl = document.createElement("span");
+            valEl.className = "c2c-gnm__sval";
+            valEl.textContent = cur.toFixed(2);
+            valEl.title = "Double-click to reset";
+
+            const stop = (e) => e.stopPropagation();
+            rng.addEventListener("pointerdown", stop);
+            rng.addEventListener("mousedown", stop);
+            rng.addEventListener("input", (e) => {
+                e.stopPropagation();
+                const v = Number(rng.value);
+                valEl.textContent = v.toFixed(2);
+                writeSlider(s, v);
+            });
+            const resetOne = (e) => {
+                e.stopPropagation();
+                writeSlider(s, def);
+                schedulePaint();
+            };
+            lbl.addEventListener("dblclick", resetOne);
+            valEl.addEventListener("dblclick", resetOne);
+
+            row.append(lbl, rng, valEl);
+            grid.appendChild(row);
+        }
+        slidersBox.appendChild(grid);
+    }
+
+    function renderKeysEditor(creatureVal, narrowSet) {
+        keysBox.textContent = "";
+        if (creatureVal === "human") {
+            keysBox.style.display = "none";
+            return;
+        }
+        keysBox.style.display = "flex";
+        const parsed = parseJsonObject(widgetByName(node, "creature_keys")?.value ?? "{}");
+        const keysObj = parsed.obj;
+        const fKey = String(curFrame);
+        const curEntry = (keysObj[fKey] && typeof keysObj[fKey] === "object") ? keysObj[fKey] : {};
+        const keyCount = Object.keys(keysObj).length;
+        const isNarrowOrKeyed = narrowSet.has(curFrame) || Boolean(keysObj[fKey]);
+
+        const krow = document.createElement("div");
+        krow.className = "c2c-gnm__krow";
+        const kstat = document.createElement("span");
+        kstat.className = "c2c-gnm__psub";
+        kstat.textContent = parsed.ok ? `Keys: ${keyCount} frame(s)` : "Keys: invalid JSON";
+        const kbtns = document.createElement("div");
+        kbtns.className = "c2c-gnm__cbtns";
+
+        const btnToggle = document.createElement("button");
+        btnToggle.type = "button";
+        btnToggle.className = "c2c-gnm__btn";
+        btnToggle.textContent = keyEditOpen ? `Hide f${curFrame} ▾` : `Key f${curFrame} ▸`;
+        if (isNarrowOrKeyed) btnToggle.style.borderColor = "var(--cu-warn)";
+        btnToggle.addEventListener("pointerdown", (e) => e.stopPropagation());
+        btnToggle.addEventListener("click", (e) => {
+            e.stopPropagation();
+            keyEditOpen = !keyEditOpen;
+            schedulePaint();
+        });
+        kbtns.appendChild(btnToggle);
+        krow.append(kstat, kbtns);
+        keysBox.appendChild(krow);
+
+        if (!keyEditOpen) return;
+
+        const grid = document.createElement("div");
+        grid.className = "c2c-gnm__kgrid";
+        const mkField = (label, initVal, step, onCommit) => {
+            const wrap = document.createElement("label");
+            wrap.className = "c2c-gnm__kfield";
+            wrap.textContent = label;
+            const inp = document.createElement("input");
+            inp.type = "number";
+            inp.step = step;
+            inp.className = "c2c-gnm__kinput";
+            inp.value = (initVal !== undefined && initVal !== null && Number.isFinite(Number(initVal))) ? String(initVal) : "";
+            inp.addEventListener("pointerdown", (e) => e.stopPropagation());
+            inp.addEventListener("mousedown", (e) => e.stopPropagation());
+            inp.addEventListener("change", (e) => {
+                e.stopPropagation();
+                onCommit();
+            });
+            wrap.appendChild(inp);
+            grid.appendChild(wrap);
+            return inp;
+        };
+
+        let inL, inR, inJaw, inPucker;
+        const commitFrame = () => {
+            const next = { ...parseJsonObject(widgetByName(node, "creature_keys")?.value ?? "{}").obj };
+            const entry = {};
+            const l = inL.value.trim() === "" ? NaN : Number(inL.value);
+            const r = inR.value.trim() === "" ? NaN : Number(inR.value);
+            const j = inJaw.value.trim() === "" ? NaN : Number(inJaw.value);
+            const p = inPucker.value.trim() === "" ? NaN : Number(inPucker.value);
+            if (Number.isFinite(l) && Number.isFinite(r)) entry.ends = [Number(l.toFixed(1)), Number(r.toFixed(1))];
+            if (Number.isFinite(j)) entry.jaw = Number(j.toFixed(1));
+            if (Number.isFinite(p)) entry.pucker = Number(Math.max(0, Math.min(1, p)).toFixed(2));
+            if (Object.keys(entry).length) next[fKey] = entry;
+            else delete next[fKey];
+            setWidgetValue(node, "creature_keys", Object.keys(next).length ? JSON.stringify(next) : "{}");
+            schedulePaint();
+        };
+
+        inL = mkField("L px", curEntry.ends?.[0], "0.5", commitFrame);
+        inR = mkField("R px", curEntry.ends?.[1], "0.5", commitFrame);
+        inJaw = mkField("Jaw px", curEntry.jaw, "0.5", commitFrame);
+        inPucker = mkField("Pucker", curEntry.pucker, "0.05", commitFrame);
+        keysBox.appendChild(grid);
+
+        if (keysObj[fKey]) {
+            const btnClr = document.createElement("button");
+            btnClr.type = "button";
+            btnClr.className = "c2c-gnm__btn";
+            btnClr.textContent = `Clear f${curFrame}`;
+            btnClr.addEventListener("pointerdown", (e) => e.stopPropagation());
+            btnClr.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const next = { ...parseJsonObject(widgetByName(node, "creature_keys")?.value ?? "{}").obj };
+                delete next[fKey];
+                setWidgetValue(node, "creature_keys", Object.keys(next).length ? JSON.stringify(next) : "{}");
+                schedulePaint();
+            });
+            kbtns.appendChild(btnClr);
+        }
+    }
+
     function paint() {
         raf = 0;
         const part = String(widgetByName(node, "part")?.value ?? PARTS.MOUTH);
@@ -575,6 +1432,65 @@ function attachPanel(node) {
         const edge = Number(widgetByName(node, "edge_softness")?.value ?? 1.0);
         const grow = Number(widgetByName(node, "grow")?.value ?? 0.0);
         const teeth = String(widgetByName(node, "teeth")?.value ?? "");
+        const creatureVal = String(widgetByName(node, "creature")?.value ?? "human");
+        const strengthVal = Number(widgetByName(node, "creature_strength")?.value ?? 1.0);
+        const drawVal = String(widgetByName(node, "creature_draw")?.value ?? "creature skin, own outline");
+        const cTeethVal = String(widgetByName(node, "creature_teeth")?.value ?? "from the creature");
+        const delayVal = Number(widgetByName(node, "mouth_delay")?.value ?? 0.0);
+
+        if (creatureVal !== "human" && catalogState.state === "idle") {
+            loadCreatureCatalog(false).then(() => {
+                if (catalogState.state === "ok") syncComboValues(node, catalogState.creatures);
+                schedulePaint();
+            });
+        }
+
+        const creatureObj = creatureVal === "human"
+            ? null
+            : catalogState.creatures.find((c) => c.id === creatureVal) || null;
+        const isMissing = creatureVal !== "human" && catalogState.state === "ok" && !creatureObj;
+        const isDamaged = Boolean(creatureObj && creatureObj.usable === false);
+
+        btnPick.textContent = pickerOpen ? "Pick ▾" : "Pick ▸";
+        if (creatureVal === "human") {
+            cbadge.textContent = "Human";
+            cbadge.dataset.tone = "";
+        } else if (isMissing) {
+            cbadge.textContent = `${creatureVal} · not on this machine`;
+            cbadge.dataset.tone = "danger";
+        } else if (isDamaged) {
+            cbadge.textContent = `${creatureObj.name || creatureVal} · damaged file`;
+            cbadge.dataset.tone = "danger";
+        } else if (creatureObj) {
+            cbadge.textContent = `${creatureObj.name || creatureVal} · ${creatureObj.lip_quality || "high"}`;
+            cbadge.dataset.tone = "ok";
+        } else {
+            cbadge.textContent = creatureVal;
+            cbadge.dataset.tone = "";
+        }
+
+        if (isMissing) {
+            warnBox.style.display = "flex";
+            warnBox.dataset.tone = "";
+            warnBtn.style.display = "";
+            warnTxt.textContent = `Creature '${creatureVal}' is not on this machine. Put its .npz file into ${catalogState.folder || "user/default/c2c/creatures"}, or choose another creature.`;
+        } else if (isDamaged) {
+            warnBox.style.display = "flex";
+            warnBox.dataset.tone = "";
+            warnBtn.style.display = "";
+            warnTxt.textContent = creatureObj.warning || `Creature '${creatureVal}' is damaged.`;
+        } else if (catalogState.state === "error" && (pickerOpen || creatureVal !== "human")) {
+            warnBox.style.display = "flex";
+            warnBox.dataset.tone = "warn";
+            warnBtn.style.display = "none";
+            warnTxt.textContent = catalogState.error || "Could not load creature list.";
+        } else {
+            warnBox.style.display = "none";
+        }
+
+        renderPickerTray(creatureVal);
+        renderCreatureInfo(creatureVal, creatureObj, drawVal, cTeethVal, strengthVal, delayVal);
+        renderSliders(creatureVal);
 
         // 1. Update SVG face map highlights & live visual feedback for opacity / edge / grow
         const activeList = ACTIVE_ZONES[part] || ACTIVE_ZONES[PARTS.MOUTH];
@@ -617,6 +1533,24 @@ function attachPanel(node) {
         btnWorst.disabled = !hasCard || !Array.isArray(card?.lip_error_px) || !card.lip_error_px.length;
         btnLost.disabled = !hasCard || !Array.isArray(card?.lost) || !card.lost.length;
 
+        const narrowList = Array.isArray(card?.narrow_frames) ? card.narrow_frames : [];
+        const narrowSet = new Set(narrowList);
+        const unsureSet = new Set(Array.isArray(card?.unsure_frames) ? card.unsure_frames : []);
+        const peaks = card?.peak_frames || null;
+        btnNarrow.style.display = hasCard && narrowList.length > 0 ? "" : "none";
+        btnWide.style.display = hasCard && peaks && peaks.widest !== null && peaks.widest !== undefined ? "" : "none";
+        btnShut.style.display = hasCard && peaks && peaks.shut !== null && peaks.shut !== undefined ? "" : "none";
+        btnTight.style.display = hasCard && peaks && peaks.narrowest !== null && peaks.narrowest !== undefined ? "" : "none";
+
+        renderKeysEditor(creatureVal, narrowSet);
+
+        const layoutKey = [
+            creatureVal, drawVal, pickerOpen ? 1 : 0, moreSlidersOpen ? 1 : 0,
+            keyEditOpen ? 1 : 0, isMissing ? 1 : 0, isDamaged ? 1 : 0,
+            catalogState.state, catalogState.creatures.length, catalogState.sliders.length,
+            hasCard ? 1 : 0, peaks ? 1 : 0,
+        ].join("|");
+
         if (!hasCard) {
             banner.dataset.tone = "";
             banner.textContent = "Wide plate in, crop after this node";
@@ -625,6 +1559,7 @@ function attachPanel(node) {
             footFlag.textContent = "";
             footFlag.dataset.tone = "";
             paintCanvas(null);
+            syncPanelHeight(layoutKey);
             return;
         }
 
@@ -655,16 +1590,35 @@ function attachPanel(node) {
         if (lostSet.size > 0) addPill(statsEl, `lost ${lostSet.size}`, "danger");
         if (sealSet.size > 0) addPill(statsEl, `seal ${sealSet.size}`, "warn");
         if (cutSet.size > 0) addPill(statsEl, `cuts ${cutSet.size}`);
+        if (Number(card.mouth_delay) > 0) addPill(statsEl, `delay +${Number(card.mouth_delay).toFixed(2)}f`);
+        if (narrowSet.size > 0) addPill(statsEl, `narrow ${narrowSet.size}`, "warn");
+        if (unsureSet.size > 0) addPill(statsEl, `unsure ${unsureSet.size}`, "warn");
+        if (card.folds && Number(card.folds.lips_max) > 0) {
+            const fPill = document.createElement("span");
+            fPill.className = "c2c-gnm__stat";
+            fPill.dataset.tone = "warn";
+            fPill.textContent = `folds ${card.folds.lips_max}`;
+            fPill.title = `worst f${card.folds.worst_frame}, shape ${card.folds.shape_max}`;
+            statsEl.appendChild(fPill);
+        }
 
         curFrame = Math.max(0, Math.min(nFrames - 1, curFrame));
         const pVal = card.plate_open_px?.[curFrame];
         const mVal = card.mesh_open_px?.[curFrame];
         const eVal = card.lip_error_px?.[curFrame];
-        footText.textContent = `f${curFrame}/${nFrames - 1} · p ${fmtPx(pVal)} · m ${fmtPx(mVal)} · err ${fmtPx(eVal)}px`;
+        const crVal = Array.isArray(card.creature_open_px) ? card.creature_open_px[curFrame] : undefined;
+        const crPart = Array.isArray(card.creature_open_px) ? ` · cr ${fmtPx(crVal)}` : "";
+        footText.textContent = `f${curFrame}/${nFrames - 1} · p ${fmtPx(pVal)} · m ${fmtPx(mVal)}${crPart} · err ${fmtPx(eVal)}px`;
 
         if (lostSet.has(curFrame)) {
             footFlag.textContent = "LOST (plate)";
             footFlag.dataset.tone = "danger";
+        } else if (narrowSet.has(curFrame)) {
+            footFlag.textContent = "NARROW";
+            footFlag.dataset.tone = "warn";
+        } else if (unsureSet.has(curFrame)) {
+            footFlag.textContent = "UNSURE TEETH";
+            footFlag.dataset.tone = "warn";
         } else if (estSet.has(curFrame)) {
             footFlag.textContent = "ESTIMATED";
             footFlag.dataset.tone = "warn";
@@ -676,8 +1630,8 @@ function attachPanel(node) {
             footFlag.dataset.tone = "";
         }
 
-        paintCanvas({ card, lostSet, estSet, sealSet, cutSet });
-        syncPanelHeight(card);
+        paintCanvas({ card, lostSet, estSet, sealSet, cutSet, narrowSet });
+        syncPanelHeight(layoutKey);
     }
 
     function paintCanvas(state) {
@@ -708,17 +1662,20 @@ function attachPanel(node) {
             return;
         }
 
-        const { card, lostSet, estSet, sealSet, cutSet } = state;
+        const { card, lostSet, estSet, sealSet, cutSet, narrowSet } = state;
         const n = Number(card.frames) || 1;
         const plate = Array.isArray(card.plate_open_px) ? card.plate_open_px : [];
         const mesh = Array.isArray(card.mesh_open_px) ? card.mesh_open_px : [];
+        const crOpen = Array.isArray(card.creature_open_px) ? card.creature_open_px : [];
 
         let vmax = 1.0;
         for (let i = 0; i < n; i++) {
             const a = Number(plate[i]);
             const b = Number(mesh[i]);
+            const c = Number(crOpen[i]);
             if (Number.isFinite(a) && a > vmax) vmax = a;
             if (Number.isFinite(b) && b > vmax) vmax = b;
+            if (Number.isFinite(c) && c > vmax) vmax = c;
         }
         const padX = 6;
         const padTop = 6;
@@ -794,6 +1751,26 @@ function attachPanel(node) {
 
         drawCurve(plate, colAccent, false);
         drawCurve(mesh, colOk, true);
+        if (crOpen.length > 0) {
+            const colSeries2 = resolveColor(root, "--cu-series-2", "rgb(110, 180, 255)");
+            drawCurve(crOpen, colSeries2, false);
+        }
+
+        // Narrow / hand-keyed frame ticks along top
+        if (narrowSet && narrowSet.size > 0) {
+            g.fillStyle = colWarn;
+            for (const nf of narrowSet) {
+                g.fillRect(xOf(nf) - 1, 1, 2, 4);
+            }
+        }
+        const keysObj = parseJsonObject(widgetByName(node, "creature_keys")?.value ?? "{}").obj;
+        const keyFrames = Object.keys(keysObj).map((k) => Number(k)).filter((k) => Number.isFinite(k));
+        if (keyFrames.length > 0) {
+            g.fillStyle = colInk;
+            for (const kf of keyFrames) {
+                g.fillRect(xOf(kf) - 1.5, 1, 3, 4);
+            }
+        }
 
         // Sealed / estimated frame ticks along bottom
         if (sealSet.size > 0 || estSet.size > 0) {
@@ -837,30 +1814,38 @@ function attachPanel(node) {
     }
 
     let panelReserved = PANEL_MIN_H + 2 * PANEL_MARGIN;
-    let lastSyncedCard = null;
+    let lastLayoutKey = null;
+    let prevMinNodeH = null;
     const panelWidget = mountPanel(node, "c2c_gnm_guide_panel", root, {
         minHeight: PANEL_MIN_H,
         margin: PANEL_MARGIN,
     });
     panelWidget.onPanelResize = () => schedulePaint();
 
-    function syncPanelHeight(card) {
-        if (window.LiteGraph?.vueNodesMode) return;
-        if (!card || card === lastSyncedCard) return;
+    function syncPanelHeight(layoutKey) {
+        if (!layoutKey || layoutKey === lastLayoutKey) return;
         if (!root.isConnected || (root.clientWidth || 0) < 200) return;
         const innerH = Math.ceil(inner.offsetHeight || 0);
         if (innerH <= 0) return;
-        lastSyncedCard = card;
+        lastLayoutKey = layoutKey;
         const needed = Math.min(PANEL_MAX_H, Math.max(PANEL_MIN_H, innerH + 14)) + 2 * PANEL_MARGIN;
         if (needed !== panelReserved) {
             panelReserved = needed;
             panelWidget.computeSize = (w) => [w, panelReserved];
             if (panelWidget.options) panelWidget.options.getMinHeight = () => panelReserved;
         }
+        if (vueNodesActive()) {
+            try { vueFitNodeHeight(node); } catch (_e) { /* ignore */ }
+            return;
+        }
         if (node.size && node.size.length >= 2) {
             const minNodeH = node.computeSize?.()?.[1];
-            if (Number.isFinite(minNodeH) && minNodeH > node.size[1]) {
-                node.setSize?.([node.size[0], minNodeH]);
+            if (Number.isFinite(minNodeH)) {
+                const userResized = prevMinNodeH !== null && node.size[1] > prevMinNodeH + 24;
+                if (minNodeH > node.size[1] || (!userResized && minNodeH < node.size[1])) {
+                    node.setSize?.([node.size[0], minNodeH]);
+                }
+                prevMinNodeH = minNodeH;
             }
         }
         node.setDirtyCanvas?.(true, true);

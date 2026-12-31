@@ -206,7 +206,7 @@ export const CARDS = {
         units: { fps: "fps", gop: "f", bitrate_kbps: "kbps", trim_frames: "f", review_slate_frames: "f", tile_size: "px" },
     }),
     GNMFaceGuideC2C: (d) => autoRows(d, {
-        units: { grow: "%", edge_softness: "%", lip_seal: "%", fit_width: "px" },
+        units: { grow: "%", edge_softness: "%", lip_seal: "%", fit_width: "px", mouth_delay: "f" },
     }),
     // L9.589 C2C Image & Fast-Mask Suite — unified AusBoss-beating studio DOM (zero duplicate widgets!)
     LoadImageC2C: (d) => autoRows(d, {
