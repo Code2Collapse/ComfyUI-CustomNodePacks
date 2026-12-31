@@ -122,7 +122,9 @@ app.registerExtension({
             ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
             const tw = ctx.measureText(text).width + 10;
             const x = Math.max(4, (this.size?.[0] || 180) - tw - 6);
-            const y = -(globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30) - 16;
+            const titleH = globalThis.LiteGraph?.NODE_TITLE_HEIGHT ?? 30;
+            const hasBadges = Array.isArray(this.badges) && this.badges.length > 0;
+            const y = hasBadges ? (-titleH - 22 - 16) : (-titleH - 16);
             ctx.fillStyle = running ? "rgba(225, 29, 72, 0.9)" : "rgba(14, 14, 24, 0.86)";
             ctx.strokeStyle = running ? "rgb(212, 180, 255)" : "rgba(225, 29, 72, 0.4)";
             ctx.lineWidth = 1;

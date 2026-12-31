@@ -16,7 +16,8 @@ import { app } from "../../../scripts/app.js";
 import { mountPanel } from "../c2c_ui/node_panel.js";
 
 const STYLE_ID = "c2c-gnm-guide-v1";
-const PANEL_MIN_H = 238;
+const PANEL_MIN_H = 286;
+const PANEL_MARGIN = 4;
 const TIMELINE_H = 54;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -66,6 +67,7 @@ const WATCHED_WIDGETS = [
 
 const CSS = `
 .c2c-gnm {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -80,6 +82,8 @@ const CSS = `
   user-select: none;
 }
 .c2c-gnm__banner {
+  flex-shrink: 0;
+  min-height: 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -111,6 +115,7 @@ const CSS = `
   color: var(--cu-ok);
 }
 .c2c-gnm__mid {
+  flex-shrink: 0;
   display: flex;
   align-items: stretch;
   gap: 8px;
@@ -204,11 +209,13 @@ const CSS = `
   color: var(--cu-ink-soft);
 }
 .c2c-gnm__timeline-box {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 .c2c-gnm__tbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -267,6 +274,7 @@ const CSS = `
   cursor: default;
 }
 .c2c-gnm__cv {
+  flex-shrink: 0;
   display: block;
   width: 100%;
   height: 54px;
@@ -276,16 +284,17 @@ const CSS = `
   cursor: ew-resize;
 }
 .c2c-gnm__foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   font-family: var(--cu-font-mono);
   font-size: 11px;
   color: var(--cu-ink-soft);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
 }
 .c2c-gnm__flag {
   font-weight: 700;
@@ -641,7 +650,7 @@ function attachPanel(node) {
         const pVal = card.plate_open_px?.[curFrame];
         const mVal = card.mesh_open_px?.[curFrame];
         const eVal = card.lip_error_px?.[curFrame];
-        footText.textContent = `f${curFrame}/${nFrames - 1} · plate ${fmtPx(pVal)}px · mesh ${fmtPx(mVal)}px · err ${fmtPx(eVal)}px`;
+        footText.textContent = `f${curFrame}/${nFrames - 1} · p ${fmtPx(pVal)} · m ${fmtPx(mVal)} · err ${fmtPx(eVal)}px`;
 
         if (lostSet.has(curFrame)) {
             footFlag.textContent = "LOST (plate)";
@@ -658,6 +667,7 @@ function attachPanel(node) {
         }
 
         paintCanvas({ card, lostSet, estSet, sealSet, cutSet });
+        syncPanelHeight();
     }
 
     function paintCanvas(state) {
@@ -816,11 +826,32 @@ function attachPanel(node) {
         };
     }
 
+    let panelReserved = PANEL_MIN_H + 2 * PANEL_MARGIN;
     const panelWidget = mountPanel(node, "c2c_gnm_guide_panel", root, {
         minHeight: PANEL_MIN_H,
-        margin: 4,
+        margin: PANEL_MARGIN,
     });
     panelWidget.onPanelResize = () => schedulePaint();
+
+    function syncPanelHeight() {
+        if (window.LiteGraph?.vueNodesMode) return;
+        const contentH = Math.ceil(root.scrollHeight || 0);
+        if (contentH <= 0) return;
+        const needed = Math.max(PANEL_MIN_H, contentH + 2) + 2 * PANEL_MARGIN;
+        if (needed <= panelReserved) return;
+        const delta = needed - panelReserved;
+        panelReserved = needed;
+        panelWidget.computeSize = (w) => [w, panelReserved];
+        if (panelWidget.options) panelWidget.options.getMinHeight = () => panelReserved;
+        if (Array.isArray(node.size) && node.size.length >= 2) {
+            const minNodeH = node.computeSize?.()?.[1] ?? (node.size[1] + delta);
+            const targetH = Math.max(node.size[1], minNodeH);
+            if (targetH > node.size[1]) {
+                node.setSize?.([node.size[0], targetH]);
+            }
+        }
+        node.setDirtyCanvas?.(true, true);
+    }
 
     const origRemoved = node.onRemoved;
     node.onRemoved = function (...args) {
