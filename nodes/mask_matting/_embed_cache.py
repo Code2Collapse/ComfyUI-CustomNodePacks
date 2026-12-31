@@ -23,11 +23,11 @@ How it works (no core code is copied; core is GPL-3.0, this pack Apache-2.0):
   replaces the slot. Inference tensors (ComfyUI runs every prompt under torch.inference_mode) have no version counter:
   for them the memo is identity-only (nothing in core or CNP writes the trunk input or output in place, design
   Review 2; see L9.576 S1 evidence, deviation D1).
-- Budget 0 (env C2C_SAM_EMBED_CACHE_MB=0) = scope.cache False: the hook is a plain passthrough and the trunk runs
-  exactly as without this module. A model that is not CoreSAM3's own unpatched patcher (check_model) is a passthrough
+- env C2C_SAM_EMBED_CACHE_MB=0 = scope.cache False: the hook is a plain passthrough and the trunk runs exactly as
+  without this module. The setting at 0 (the default) turns off only S2 below: the in-call memo stays on. A model that is not CoreSAM3's own unpatched patcher (check_model) is a passthrough
   too. Any error inside the cache bookkeeping is a passthrough, never a node failure.
 
-S2, across calls: on a slot miss inside a scope, the key is (schema, model fingerprint, dtype, device type, device
+S2, across calls (off by default, owner 2026-12-31; it needs a budget above 0): on a slot miss inside a scope, the key is (schema, model fingerprint, dtype, device type, device
 name, shape, SHA-256 of the exact bytes the trunk receives), so all preprocessing is in the key and nothing can go
 stale. A hit is a fresh copy of a CPU tensor (never the stored object); a miss stores a CPU copy. Entries carry the int
 tag of the scope that last touched them: a put never evicts what the running call itself used, it is refused instead
@@ -55,7 +55,7 @@ logger = logging.getLogger("C2C.SAMEmbedCache")
 ENV = "C2C_SAM_EMBED_CACHE_MB"
 SETTING = "c2c.matte.samEmbedCacheMB"
 SCHEMA_VER = 1                           # bump only when the meaning of a stored value changes
-DEFAULT_MB = 256
+DEFAULT_MB = 0                           # S2 is opt-in
 MAX_MB = 8192
 
 _SCOPE: "contextvars.ContextVar[Optional[Scope]]" = contextvars.ContextVar("c2c_sam_embed_scope", default=None)
@@ -70,8 +70,8 @@ def _info_once(key: str, msg: str, *args) -> None:
 
 
 def budget_bytes() -> int:
-    """The embedding-cache budget in bytes: env C2C_SAM_EMBED_CACHE_MB, else the saved setting, else 256 MB.
-    0 = off (the in-call memo too, design R2-8); at most 8192."""
+    """The RAM budget of the cache across calls (S2) in bytes: env C2C_SAM_EMBED_CACHE_MB, else the saved setting,
+    else 0 = nothing is kept between calls; at most 8192 MB. The in-call memo: memo_on()."""
     raw = os.environ.get(ENV, "").strip()
     if not raw:
         try:
@@ -89,6 +89,14 @@ def budget_bytes() -> int:
     if mb != mb:                          # NaN
         return DEFAULT_MB * 1024 * 1024
     return int(max(0.0, min(float(MAX_MB), mb)) * 1024 * 1024)
+
+
+def memo_on() -> bool:
+    """The in-call memo (S1): on, unless env C2C_SAM_EMBED_CACHE_MB is set to 0 or less (then nothing is cached)."""
+    try:
+        return not float(os.environ.get(ENV, "").strip() or "nan") <= 0
+    except ValueError:
+        return True
 
 
 def _ram() -> Optional[tuple]:
@@ -230,8 +238,8 @@ class Scope:
     __slots__ = ("tag", "cache", "checked", "slot", "_frame", "trunk_calls", "s1_hits", "s2_hits", "budget",
                  "__weakref__")
 
-    def __init__(self, tag: int, budget: int):
-        self.tag, self.cache, self.checked = tag, budget > 0, False
+    def __init__(self, tag: int, budget: int, memo: bool = True):
+        self.tag, self.cache, self.checked = tag, bool(memo), False
         self.budget = int(budget)
         self.slot = None                  # (x, x version, out, out version) or None
         self._frame = None                # weakref to _prepare's full-frame tensor (stats only; never keeps it alive)
@@ -256,7 +264,7 @@ def scope() -> Iterator[Scope]:
     if outer is not None:
         yield outer
         return
-    s = Scope(next(_SCOPE_IDS), budget_bytes())
+    s = Scope(next(_SCOPE_IDS), budget_bytes(), memo_on())
     _LRU.trim(s.budget)
     token = _SCOPE.set(s)
     try:
@@ -328,7 +336,7 @@ class CachingForward:
                 return slot[2]
         s.slot = None                     # drop the old pair before the pass: peak stays at one pair
         key = None
-        if self.fp is not None:
+        if self.fp is not None and s.budget > 0:      # S2 off: no hash, no copy
             try:
                 key = content_key(x, self.fp)
                 kept = _LRU.get(key, s.tag)

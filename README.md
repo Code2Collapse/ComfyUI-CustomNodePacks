@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-31 SAM 3 can remember pictures between runs, off by default (L9.576):** new setting "SAM 3: keep image results (MB)" in the Masks group. With a value above 0 (try 256), new clicks, words or thresholds on the same picture skip SAM's slowest step; the masks are identical. It helps slower graphics cards most: on a laptop GPU that step took about 3 % of its normal time on a repeat. On a 96 GB workstation card a repeat click was only 26-51 ms faster, and a new picture costs about 6 ms more. With the default 0 nothing changes.
 - **2026-12-31 Face Guide GNM: the mouth is one piece (L9.680):** in wide or twisted expressions the dark inside of the mouth could come through the skin beside the lips and was drawn as part of the mouth (one frame in 141 on a real shot, two with `mouth_open_scale` 1.25). The `mouth` part is now always one piece. Other parts and all inputs are unchanged.
 - **2026-12-31 Face Guide GNM keeps its panel on a cached run (L9.688):** after reloading a workflow whose result ComfyUI reuses, the panel now shows the lip curve again instead of "No run yet".
 - **2026-12-31 Mask Tools `combine` works with one mask (L9.688):** when the second mask is not connected or its node is bypassed, the first mask now passes unchanged and the report says so. Before, the run stopped with an error.
