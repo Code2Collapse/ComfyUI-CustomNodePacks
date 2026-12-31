@@ -40,9 +40,13 @@ _RAFT_CHUNK = 8  # frame pairs per RAFT forward pass
 
 
 def _to_raft(images: torch.Tensor, device: torch.device) -> torch.Tensor:
-    """Comfy IMAGE (B,H,W,C) [0,1] -> RAFT input (B,C,H,W) [0,255]."""
-    x = images[..., :3].to(device).permute(0, 3, 1, 2).contiguous() * 255.0
-    return x.clamp(0.0, 255.0)
+    """Comfy IMAGE (B,H,W,C) [0,1] -> RAFT input (B,C,H,W) [-1,1].
+
+    ProPainter's RAFT does not normalise its input: the `2 * (image / 255) - 1` lines of the original RAFT are
+    commented out in its forward(), and ProPainter itself feeds `frames * 2 - 1`. Fed 0..255 (before 2026-12-31) the
+    network ran far outside its range: about 2 px of flow error on a plain 3.7 px pan, instead of about 0.05 px."""
+    x = images[..., :3].to(device).permute(0, 3, 1, 2).contiguous()
+    return x.clamp(0.0, 1.0) * 2.0 - 1.0
 
 
 def _grid_from_flow(flow_bchw: torch.Tensor) -> torch.Tensor:

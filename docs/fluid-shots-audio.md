@@ -176,6 +176,28 @@ Decoder (inputs after `audio`): `restore_mode` (`exact_pick` = as before; `shutt
 that long is trimmed to it first (audio too), so the timing stays exact after a grid-padded model run. New outputs:
 `mask`, `video_info` (the original), `time_map_json`.
 
+## Occlusion-safe flow and zero pixel offset (2026-12-31)
+
+All of this is opt-in. With the new inputs at their defaults both nodes give the same bits as before.
+
+| Input | Default | What it does |
+|---|---|---|
+| Encoder `interp_engine` = `best flow (occlusion-safe)` | `farneback` | RAFT (only when its weights are already on disk) and DIS together. Each pixel keeps the motion that matches best. Background that only one frame shows comes from that frame, so there is no ghost. Sharp cubic sampling, HDR kept, still background unchanged. Uses the GPU when ComfyUI does |
+| Encoder `pad_to_multiple` | 0 (off) | Repeats the right and bottom edge until width and height fit (32 is safe for MiniMax H3, Wan and LTX), so the model has nothing to crop. The Decoder removes the edge again |
+| Decoder `count_change` | `stretched over the clip` | `cut or added at the end`: when a model cut the clip to its frame grid, every frame that is still there is picked at its exact position |
+| Decoder `restore_mode` = `flow_motion_blur (clean)` | `exact_pick` | The `flow_motion_blur` exposure rendered from pictures along the motion, about one per pixel of travel: no separate copies, no shift, nothing mixed across a scene cut |
+
+For no pixel offset: set `pad_to_multiple` to 32 and `frame_grid` to your model on the Encoder, and leave
+`restore_mode` on `exact_pick`. Source frames then pass through both nodes unchanged. What the model itself does to the
+picture in between is not corrected. If a model returns another size and no padding was set, the Decoder's `info`
+says so.
+
+Very fast or non-rigid motion (a waving hand that crosses more than its own width between two frames) cannot be found
+by any of the engines; look at those in-betweens before you use them.
+
+Fixed: `raft_bidirectional`, and `auto` when it ran RAFT, gave RAFT pictures in the wrong value range, so its motion was
+about 2 pixels off. Workflows that used RAFT now give different, correct in-betweens.
+
 ## Audio Reverser (`AudioReverserMEC`)
 
 **Menu:** 🐺 C2C/🧰 Core/Audio, shown as "Audio Reverser" ·

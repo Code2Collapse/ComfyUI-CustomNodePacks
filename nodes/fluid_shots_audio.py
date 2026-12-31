@@ -189,13 +189,14 @@ def _warp_mid(a_u8, b_u8, flow, t):
 
 ENC_MODES = ("auto_flow", "uniform", "manual_curve", "external_curve")
 INTERP_ENGINES = ("farneback", "auto (RIFE -> RAFT -> DIS -> Farneback)", "rife", "raft_bidirectional", "opencv_dis",
-                  "duplicate (analysis only)")
+                  "duplicate (analysis only)", "best flow (occlusion-safe)")   # the last one appended 2026-12-31
 _ENGINE_KEY = {INTERP_ENGINES[0]: "farneback", INTERP_ENGINES[1]: "auto", INTERP_ENGINES[2]: "rife",
                INTERP_ENGINES[3]: "raft_bidirectional", INTERP_ENGINES[4]: "opencv_dis",
-               INTERP_ENGINES[5]: "duplicate"}
+               INTERP_ENGINES[5]: "duplicate", INTERP_ENGINES[6]: "flow_hq"}
 FRAME_GRIDS = ("none", "MiniMax H3", "Wan", "LTX")
 _GRID_KEY = {"MiniMax H3": "MiniMax H3 (17n+5)", "Wan": "Wan 2.x (4n+1)", "LTX": "LTX / LTX-2 (8n+1)"}
-RESTORE_MODES = ("exact_pick", "shutter_blend", "flow_motion_blur")
+RESTORE_MODES = ("exact_pick", "shutter_blend", "flow_motion_blur", "flow_motion_blur (clean)")
+COUNT_CHANGES = ("stretched over the clip", "cut or added at the end")   # the first one = the old behaviour
 _MAX_PAIR_FACTOR = float(_MAX_INSERTS_PER_PAIR + 1)   # one pair can become at most 17 output steps
 _FLOW_HQ_LONG_SIDE = 1024    # RAFT / DIS flow is estimated at most at this size, then scaled to the plate
 _CONSISTENCY_PX = 1.5        # fwd/bwd flow disagreement (plate pixels) above which a pixel counts as occluded
@@ -211,6 +212,14 @@ def _frame_grid_mod():
     except ImportError:  # loaded by file path (tests / tools)
         import _frame_grid as fg  # type: ignore
     return fg
+
+
+def _flow_hq_mod():
+    try:
+        from . import _fluid_flow_hq as hq
+    except ImportError:  # loaded by file path (tests / tools)
+        import _fluid_flow_hq as hq  # type: ignore
+    return hq
 
 
 def _finite(x, what):
@@ -811,6 +820,39 @@ def _mask_batch(mask, B, H, W, who):
     return m
 
 
+def _pad_edges(x, multiple):
+    """[B,H,W,...] with the right and bottom edge repeated up to a multiple of `multiple`. The picture itself stays at
+    the top left, pixel for pixel, so cropping to the old size undoes it exactly."""
+    ph, pw = (-int(x.shape[1])) % multiple, (-int(x.shape[2])) % multiple
+    if ph:
+        x = torch.cat([x, x[:, -1:].expand(-1, ph, *x.shape[2:])], dim=1)
+    if pw:
+        x = torch.cat([x, x[:, :, -1:].expand(-1, -1, pw, *x.shape[3:])], dim=2)
+    return x
+
+
+def _unpad_box(time_map, H, W):
+    """((h, w) to crop the processed frames to, a note) from the encoder's edge padding. A whole-picture scale (an
+    upscaler) is followed when it lands on whole pixels; any other size is left alone and said."""
+    info = time_map.get("edge_pad")
+    src = info.get("src") if isinstance(info, dict) else getattr(time_map, "size", None)
+    if not src:
+        return None, ""
+    sh, sw = int(src[0]), int(src[1])
+    if not isinstance(info, dict):
+        if (H, W) != (sh, sw):
+            return None, (f" Size changed: the encoder got {sw}x{sh}, these frames are {W}x{H}. If the model cropped "
+                          f"them, the picture is shifted; set pad_to_multiple on the encoder so nothing is cropped.")
+        return None, ""
+    ph, pw = int(info["padded"][0]), int(info["padded"][1])
+    k = H / float(ph)
+    ch, cw = sh * k, sw * k
+    if abs(pw * k - W) > 1e-6 or abs(ch - round(ch)) > 1e-6 or abs(cw - round(cw)) > 1e-6:
+        return None, (f" Edge padding NOT removed: the encoder made {pw}x{ph}, these frames are {W}x{H}, which is not "
+                      f"a whole-pixel scale of it.")
+    return (int(round(ch)), int(round(cw))), f" Edge padding removed: {W}x{H} -> {int(round(cw))}x{int(round(ch))}."
+
+
 def _roi_small(roi, i, shape_hw):
     """ROI of pair i (union of both frames) at the flow's size, as a boolean array."""
     import cv2
@@ -884,6 +926,9 @@ class FluidShotEncoderMEC:
                     "How the in-betweens are made. farneback: as before. auto: RIFE if its weights are in "
                     "models/frame_interpolation, else RAFT (ProPainter weights), else OpenCV DIS, else Farneback. "
                     "raft_bidirectional / opencv_dis: forward + backward flow with an occlusion (consistency) mask. "
+                    "best flow (occlusion-safe): RAFT (when its weights are on disk) and DIS together, checked pixel "
+                    "by pixel; uncovered background comes only from the frame that shows it, so there is no ghost; "
+                    "sharp cubic sampling. The best choice for slow motion. "
                     "duplicate: the nearest source frame repeated, no synthetic pixels (analysis only). All warp the "
                     "raw float plate: HDR values above 1 and below 0 are kept. A missing engine falls back along the "
                     "chain; motion_report_json says which ran."}),
@@ -919,6 +964,12 @@ class FluidShotEncoderMEC:
                     "video) then gets the same in-betweens on the same frames, made with the plate's motion, and the "
                     "same end padding; the timing settings of this node are not used. Both clips need the same number "
                     "of frames. Wins over video_info."}),
+                # 2026-12-31 - appended last; 0 = as before
+                "pad_to_multiple": ("INT", {"default": 0, "min": 0, "max": 128, "step": 8, "tooltip":
+                    "0 = off. Above 0: the right and bottom edges are repeated until width and height are a multiple "
+                    "of this (32 is safe for MiniMax H3, Wan and LTX), so the model has nothing to crop. A cropped "
+                    "or resized picture comes back shifted. Fluid Shot Decoder removes the added edge again, so "
+                    "every pixel returns to its place."}),
             },
         }
 
@@ -945,7 +996,7 @@ class FluidShotEncoderMEC:
     def encode(self, images, max_px_per_frame, scene_cut_threshold=0.0, motion_metric="global p95",
                mode="auto_flow", slow_factor=2.0, interp_engine=INTERP_ENGINES[0], frame_grid="none",
                max_out_factor=4.0, ramp_curve_json="", external_curve_text="", mask=None, roi_mask=None, audio=None,
-               video_info=None, follow_time_map=None):
+               video_info=None, follow_time_map=None, pad_to_multiple=0):
         if motion_metric not in MOTION_METRICS:
             raise ValueError(f"FluidShotEncoder: unknown motion_metric {motion_metric!r}; use one of "
                              f"{', '.join(MOTION_METRICS)}.")
@@ -1125,6 +1176,12 @@ class FluidShotEncoderMEC:
                     out_masks.extend([out_masks[-1]] * grid_pad)
                 src_of_output.extend([src_of_output[-1]] * grid_pad)
         norm_mask = torch.stack(out_masks, dim=0) if out_masks else (mask_b if mask_b is not None else None)
+        multiple = int(pad_to_multiple or 0)
+        if leader is not None:
+            multiple = int((leader.get("edge_pad") or {}).get("multiple") or 0)
+        if multiple > 1 and B >= 1:
+            normalized = _pad_edges(normalized, multiple)
+            norm_mask = _pad_edges(norm_mask, multiple) if norm_mask is not None else None
 
         tm = _TimeMap({"kind": "fluid_shot", "src_count": int(B),
                        "out_count": int(normalized.shape[0]),
@@ -1145,6 +1202,9 @@ class FluidShotEncoderMEC:
             tm.update(mode=mode, pair_inserts=list(inserts))
             if mode == "uniform" and leader is None:
                 tm["slow_factor"] = float(slow_factor)
+        if multiple > 1:
+            tm["edge_pad"] = {"multiple": multiple, "src": [H, W],
+                              "padded": [int(normalized.shape[1]), int(normalized.shape[2])]}
         used_name = "+".join(sorted(engines_ran)) if engines_ran else engine_used
         if engine_key != "farneback":
             tm.update(interp_engine=engine_key, engine_used=used_name)
@@ -1163,6 +1223,9 @@ class FluidShotEncoderMEC:
             if audio is not None else None
         out_vi = _retimed_video_info(video_info, int(normalized.shape[0])) if video_info is not None else None
         if isinstance(out_vi, dict):
+            if multiple > 1:
+                out_vi.update({k: v for k, v in (("loaded_width", int(normalized.shape[2])),
+                                                 ("loaded_height", int(normalized.shape[1]))) if k in out_vi})
             out_vi[_LEADER_KEY] = tm
         report = {"mode": mode, "interp_engine": engine_key, "engine_used": used_name,
                   "src_count": int(B), "out_count": int(normalized.shape[0]), "unpadded_out_count": unpadded,
@@ -1190,15 +1253,31 @@ class FluidShotEncoderMEC:
             engine = {"flow": "farneback", "duplicate": "duplicate"}.get(given[0]) or given[1]
             if given[0] == "flow":
                 flow = np.asarray(given[1], dtype=np.float32)
-        if engine in ("raft_bidirectional", "opencv_dis", "rife", "duplicate"):
+        if engine in ("raft_bidirectional", "opencv_dis", "rife", "duplicate", "flow_hq"):
             try:
-                mids, mmids = [], []
+                mids, mmids, pair = [], [], None
                 if engine == "duplicate":
                     for t in ts:
                         src = i if t < 0.5 else i + 1
                         mids.append(images[src].clone())
                         if mask_b is not None:
                             mmids.append(mask_b[src].clone())
+                elif engine == "flow_hq":
+                    hq = _flow_hq_mod()
+                    if given is not None:
+                        pair = hq.PairMotion.from_kept(given, int(a_t.shape[0]), int(a_t.shape[1]), _torch_device())
+                    else:
+                        pair = hq.PairMotion.measure(a_t, b_t, _torch_device())
+                        said = f"best flow: motion from {pair.source}."
+                        if said not in notes and len(notes) < 40:
+                            notes.append(said)
+                    packed = given if given is not None else pair.pack() if keep is not None else None
+                    for t in ts:
+                        _ic_check()
+                        mids.append(pair.apply(a_t, b_t, t).to(images.dtype))
+                        if mask_b is not None:
+                            mmids.append(pair.apply(mask_b[i][..., None], mask_b[i + 1][..., None], t)[..., 0]
+                                         .to(mask_b.dtype))
                 elif engine == "rife":
                     if int(a_t.shape[-1]) != 3:
                         raise ValueError(f"RIFE needs 3 channels, the images have {int(a_t.shape[-1])}")
@@ -1228,7 +1307,7 @@ class FluidShotEncoderMEC:
                 if out_masks is not None:
                     out_masks.extend(m.to(mask_b.device) for m in mmids)
                 if keep is not None and engine != "rife":     # RIFE gives no flow: followers get the Farneback one
-                    keep.append(("duplicate",) if engine == "duplicate" else given if given is not None else
+                    keep.append(("duplicate",) if engine == "duplicate" else packed if engine == "flow_hq" else given if given is not None else
                                 ("bidir", engine, _small_flow(fwd), _small_flow(bwd)))
                 return engine
             except Exception as exc:  # noqa: BLE001 - this pair falls back to the farneback warp
@@ -1371,7 +1450,9 @@ class FluidShotDecoderMEC:
                     "processed frames inside a shutter_angle exposure around each original frame are averaged in "
                     "float32 (motion blur where the clip was slowed; unslowed frames stay exact). flow_motion_blur: "
                     "each picked frame smeared along its optical flow to the neighbouring picks, scaled by how much "
-                    "that part was slowed and by shutter_angle."}),
+                    "that part was slowed and by shutter_angle. flow_motion_blur (clean): the same exposure rendered "
+                    "from pictures along the motion, about one per pixel of travel, with hidden background kept out: "
+                    "no separate copies, sharp still background, no shift. Slower."}),
                 "shutter_angle": ("FLOAT", {"default": 180.0, "min": 0.0, "max": 360.0, "step": 15.0, "tooltip":
                     "shutter_blend / flow_motion_blur: exposure as a film shutter angle (180 = half the frame "
                     "interval, 360 = all of it, 0 = no blur)."}),
@@ -1383,6 +1464,13 @@ class FluidShotDecoderMEC:
                     "A TIMEMAP as JSON (or the encoder's motion_report_json), or a .json file path inside ComfyUI's "
                     "input / output / temp folder, so encoder and decoder can live in separate workflows. A wired "
                     "time_map wins."}),
+                # 2026-12-31 - appended last; the default is the old proportional map
+                "count_change": (list(COUNT_CHANGES), {"default": COUNT_CHANGES[0], "tooltip":
+                    "When the processed batch has another frame count than the encoder made. stretched over the clip: "
+                    "the original frames are mapped proportionally (as before; right when the model re-timed the "
+                    "clip). cut or added at the end: every frame that is still there is picked at its exact "
+                    "position (right when a model cut the clip to its frame grid: Wan, LTX, MiniMax H3); original "
+                    "frames that were cut away show the last frame and are listed as missing."}),
             },
         }
 
@@ -1405,7 +1493,7 @@ class FluidShotDecoderMEC:
                    "count and slow-to-fast pacing.")
 
     def execute(self, images, time_map=None, allow_approximate=True, audio=None, restore_mode="exact_pick",
-                shutter_angle=180.0, mask=None, video_info=None, time_map_json=""):
+                shutter_angle=180.0, mask=None, video_info=None, time_map_json="", count_change=COUNT_CHANGES[0]):
         if images.ndim == 3:
             images = images.unsqueeze(0)
         if restore_mode not in RESTORE_MODES:
@@ -1419,10 +1507,17 @@ class FluidShotDecoderMEC:
         if not (isinstance(time_map, dict) and time_map.get("kind") == "fluid_shot"):
             raise ValueError("FluidShotDecoder: time_map is not a Fluid Shot TIMEMAP "
                              "(wire it from Fluid Shot Encoder).")
+        if count_change not in COUNT_CHANGES:
+            raise ValueError(f"FluidShotDecoder: unknown count_change {count_change!r}; use one of "
+                             f"{', '.join(COUNT_CHANGES)}.")
         tm_json = json.dumps(time_map, default=lambda o: None)
         B = int(images.shape[0])
         mask_b = _mask_batch(mask, B, int(images.shape[1]), int(images.shape[2]), "FluidShotDecoder") \
             if mask is not None else None
+        box, size_note = _unpad_box(time_map, int(images.shape[1]), int(images.shape[2]))
+        if box is not None:
+            images = images[:, :box[0], :box[1]]
+            mask_b = mask_b[:, :box[0], :box[1]] if mask_b is not None else None
         positions = [int(p) for p in time_map.get("original_positions", [])]
         if not positions:
             empty = json.dumps({"src_count": 0, "batch": B, "expected": int(time_map.get("out_count", 0) or 0),
@@ -1459,6 +1554,13 @@ class FluidShotDecoderMEC:
                     f"FluidShotDecoder: the batch has {B} frames but the encoder made {expected}. The model changed "
                     f"the frame count, so the original timing cannot be restored exactly. Turn on allow_approximate "
                     f"to map it proportionally, or keep the frame count unchanged between encoder and decoder.")
+        if expected and B != expected and count_change == COUNT_CHANGES[1]:
+            lost = sum(1 for p in positions if p > B - 1)
+            info = (f"exact timing: batch has {B} frames, the encoder made {expected}; the end was "
+                    + ("cut" if B < expected else "extended") + f", {len(positions) - lost} of {len(positions)} "
+                    f"original frames are at their exact position"
+                    + (f", {lost} at the end were cut away and show the last frame." if lost else "."))
+        elif expected and B != expected:
             # AI models may trim/pad the batch (e.g. Wan's 4n+1): scale the map proportionally, then clamp
             ratio = (B - 1) / float(max(1, expected - 1))
             scaled = [p * ratio for p in positions]
@@ -1468,6 +1570,7 @@ class FluidShotDecoderMEC:
             info = (f"APPROXIMATE: batch has {B} frames, the encoder made {expected}; original frames mapped "
                     f"proportionally (rounding error up to {worst:.2f} frame).")
             logger.warning("FluidShotDecoder: %s", info)
+        info += size_note
         selected = [min(max(p, 0), B - 1) for p in positions]
         idx = torch.tensor(selected, dtype=torch.long, device=images.device)
         # L9.171 (A25 spec item 89): explicit source -> output correspondence, integrity check, retimed audio
@@ -1488,7 +1591,8 @@ class FluidShotDecoderMEC:
             out = images.index_select(0, idx)
         else:
             out, out_mask, note = self._restore_blur(restore_mode, images, mask_b, selected, positions_f,
-                                                     float(shutter_angle), out_mask)
+                                                     float(shutter_angle), out_mask,
+                                                     [int(c) for c in time_map.get("scene_cuts") or []])
             info += f" {note}"
         out_vi = self._video_info(time_map, video_info, len(positions))
         return (out, info, out_audio, frame_map, integrity, out_mask, out_vi, tm_json)
@@ -1503,10 +1607,12 @@ class FluidShotDecoderMEC:
         return _retimed_video_info(video_info, n_src)
 
     @staticmethod
-    def _restore_blur(restore_mode, images, mask_b, selected, positions_f, angle, out_mask):
+    def _restore_blur(restore_mode, images, mask_b, selected, positions_f, angle, out_mask, cuts=()):
         B = int(images.shape[0])
         frac = max(0.0, min(360.0, angle)) / 360.0
         n = len(selected)
+        if restore_mode == RESTORE_MODES[3]:
+            return FluidShotDecoderMEC._clean_blur(images, mask_b, selected, positions_f, frac, set(cuts))
         if restore_mode == "flow_motion_blur":
             try:
                 return FluidShotDecoderMEC._flow_blur(images, mask_b, selected, positions_f, frac)
@@ -1535,6 +1641,45 @@ class FluidShotDecoderMEC:
                     macc += mask_b[j].float() * float(w)
                 masks.append(macc.to(mask_b.dtype))
         return torch.stack(frames, 0), (torch.stack(masks, 0) if mask_b is not None else out_mask), note
+
+    @staticmethod
+    def _clean_blur(images, mask_b, selected, positions_f, frac, cuts):
+        """The exposure of _flow_blur (frac * (1 - 1/slowdown) of the motion between the picks) rendered from pictures
+        along the motion (see _fluid_flow_hq.exposure). Nothing is mixed across a scene cut."""
+        hq, dev = _flow_hq_mod(), _torch_device()
+        n = len(selected)
+        width = []
+        for k in range(n):
+            d = _local_interval(positions_f, k)
+            width.append(frac * (1.0 - 1.0 / d) if d > 1.0 else 0.0)
+        pairs = {}
+
+        def pair(k):                             # motion from pick k to pick k + 1 (at most two are kept)
+            if k < 0 or k + 1 >= n or k in cuts or selected[k] == selected[k + 1]:
+                return None
+            if k not in pairs:
+                pairs[k] = hq.PairMotion.measure(images[selected[k]], images[selected[k + 1]], dev)
+            return pairs[k]
+        frames, masks = [], []
+        for k in range(n):
+            _ic_check()
+            for old in [q for q in pairs if q < k - 1]:
+                del pairs[old]
+            c = images[selected[k]]
+            before, after = (pair(k - 1), pair(k)) if width[k] > 1e-6 else (None, None)
+            if before is None and after is None:
+                frames.append(c)
+                if mask_b is not None:
+                    masks.append(mask_b[selected[k]])
+                continue
+            p, q = selected[max(k - 1, 0)], selected[min(k + 1, n - 1)]
+            extra = tuple(mask_b[j][..., None] for j in (p, selected[k], q)) if mask_b is not None else None
+            got = hq.exposure(images[p], c, images[q], before, after, width[k], extra=extra, check=_ic_check)
+            frames.append(got[0].to(images.dtype).to(images.device))
+            if mask_b is not None:
+                masks.append(got[1][..., 0].to(mask_b.dtype).to(mask_b.device))
+        note = f"clean flow motion blur at {frac * 360.0:g} degrees."
+        return torch.stack(frames, 0), (torch.stack(masks, 0) if mask_b is not None else None), note
 
     @staticmethod
     def _flow_blur(images, mask_b, selected, positions_f, frac):
