@@ -70,6 +70,7 @@ class GNMFaceGuideC2C:
     )
     CATEGORY = "C2C/Face"
     FUNCTION = "run_with_card"
+    HAS_INTERMEDIATE_OUTPUT = True                        # core resends the panel data when the node is served from its cache
     RETURN_TYPES = ("IMAGE", "IMAGE", "MASK", "GNM_FIT", "STRING")
     RETURN_NAMES = ("guide", "mesh_only", "part_mask", "fit", "report")
     OUTPUT_TOOLTIPS = (
