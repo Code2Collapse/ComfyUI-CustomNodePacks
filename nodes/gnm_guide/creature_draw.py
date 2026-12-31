@@ -343,7 +343,7 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
             gap[t] = _teeth_gap(head, v.cpu().numpy(), cam, s.px)
         if fit.seen[t]:
             inside[t] = CR.look_inside(np.asarray(frame_at(t))[..., :3], v.cpu().numpy(), cam, s.px, bool(is_open[t]), nose)
-    p = CR.plan(is_open, mo.drawn, opening, np.nan_to_num(pucker), px, inside, hand)
+    p = CR.plan(is_open, mo.drawn, opening, np.nan_to_num(pucker), px, inside, hand, fit.info.get("cuts", ()))
     p.off = off
     if jaw is not None:                         # the clip is not asked; a hand correction still counts
         by_hand = [t for t, k in p.keys.items() if "jaw" in k]
@@ -362,14 +362,15 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
             s = b.shape(v.cpu().numpy(), rot[t], cam, bool(is_open[t]), p.keys.get(t), rounds=0)
             plate[t] = CR.Mouth(s.rel, s.want / s.px, s.pucker)
         light, rows, blur = (np.array(a) for a in (light, rows, blur))
-        shut = np.zeros(T, bool)
+        shut, shot = np.zeros(T, bool), CR.shots(T, fit.info.get("cuts", ()))
         for t in np.flatnonzero(mo.drawn):
             mouths[t] = CR.mix_mouths([(w, plate[s]) for s, w in late[t]])
             w = {s: max(x, 0) * float(plate[s].want.max()) for s, x in late[t]}
             total = sum(w.values())
             if total > 0:
                 light[t], rows[t] = (sum(x * a[s] for s, x in w.items()) / total for a in (p.light, p.jaw))
-            blur[t] = p.blur[max(late[t], key=lambda q: q[1])[0]] and 0 < t < T - 1 and mo.drawn[t - 1:t + 2].all()
+            blur[t] = p.blur[max(late[t], key=lambda q: q[1])[0]] and 0 < t < T - 1 and mo.drawn[t - 1:t + 2].all() \
+                and shot[t - 1] == shot[t + 1]
             shut[t] = mouths[t].want.max() <= 0
         res.shut, first = shut, late_mo
         res.pucker = np.array([np.nan if m is None else m.pucker for m in mouths])

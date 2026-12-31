@@ -307,6 +307,9 @@ class GNMFaceGuideC2C:
 
         img = image if image.ndim == 4 else image[None]
         T, H, W = (int(s) for s in img.shape[:3])
+        delay = float(mouth_delay)
+        if not 0 <= delay <= 2:                                 # nan too; before the tracking
+            raise ValueError(f"Face Guide GNM: mouth_delay is {mouth_delay}; it must be from 0 to 2 frames.")
         bg = parse_colour(mesh_background, "mesh_background")
         under_rgb = parse_colour(under_colour, "under_colour") if under_part == UNDER[2] else (0.5, 0.5, 0.5)
         check = mm.throw_exception_if_processing_interrupted
@@ -363,9 +366,7 @@ class GNMFaceGuideC2C:
             self._empty(mm)
             mo = EN.motion(fit, head, "cpu", **kw)
         t2 = time.time()
-        delay, late, shown = float(mouth_delay), None, mo
-        if not 0 <= delay <= 2:
-            raise ValueError(f"Face Guide GNM: mouth_delay is {mouth_delay}; it must be from 0 to 2 frames.")
+        late, shown = None, mo
         if delay:
             late = EN.late_frames(mo, delay, fit.info.get("cuts", ()))
             shown = EN.late_mouth(mo, head, late)
@@ -505,6 +506,8 @@ class GNMFaceGuideC2C:
 
         if draw not in CREATURE_DRAW or inside not in CREATURE_TEETH:
             raise ValueError(f"Face Guide GNM: creature_draw / creature_teeth has an unknown value ({draw!r}, {inside!r}).")
+        if not 0 <= float(strength) <= 1.5:                     # nan too
+            raise CR.CreatureError("bad_strength", f"creature_strength is {strength}; it must be from 0 to 1.5.")
         path = CR.find(name)
         sha = WT.FILES["head"].sha256
         c = CR.load(path, head.num_vertices, sha)

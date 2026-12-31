@@ -26,7 +26,7 @@ import math
 import os
 import re
 import struct
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 import zipfile
 
 import cv2
@@ -38,6 +38,7 @@ from .lips import CONTACT_ROW
 FORMAT, VERSION = "c2c_creature", 1
 REF = 412.0
 COLUMNS = 29
+VERTICES = 17821                            # of the GNM v4 head (weights.py pins that file by its hash)
 MAX_FILE = 32 << 20
 MAX_UNPACKED = 64 << 20
 MAX_SIDE = 4096
@@ -121,7 +122,7 @@ def _clean(v) -> str:
 
 
 def _read_meta(raw: np.ndarray, bad) -> Dict:
-    """The text of a creature file, checked: the same for the menu and for a run, so the menu never offers what a run refuses."""
+    """The text of a creature file, checked."""
     if raw.dtype != np.uint8 or raw.ndim != 1:
         raise bad("meta has the wrong type.")
     if raw.size > MAX_META:
@@ -258,22 +259,31 @@ def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int 
             os.remove(tmp)
 
 
-def describe(path: str) -> Dict:
-    """What the picker shows: {meta, has_mouth}. Reads the text of the file only, not its shape or pictures."""
-    bad = lambda t: CreatureError("bad_file", f"{os.path.basename(path)}: {t}")                    # noqa: E731
+_SEEN: Dict[Tuple, object] = {}                 # (path, head) -> (size, time, vertices), {meta, has_mouth} or CreatureError
+
+
+def describe(path: str, head_sha256: str = "") -> Dict:
+    """What the picker shows: {meta, has_mouth}. The file is checked by load(), as in a run, so a file that a run refuses is
+    not offered. The answer is kept until the size or time of the file changes. The run alone can find a shape or an outline
+    that draws nothing: that needs the head model."""
     try:
-        if os.path.getsize(path) > MAX_FILE:
-            raise bad(f"larger than {MAX_FILE >> 20} MB.")
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            if z.getinfo("meta.npy").file_size > MAX_META + 256:
-                raise bad("its text is too long.")
-            meta = _read_meta(np.load(io.BytesIO(z.read("meta.npy")), allow_pickle=False), bad)
-    except CreatureError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - zip, header, checksum, text errors
-        raise bad(f"damaged, or not a creature file ({type(exc).__name__}).") from exc
-    return {"meta": meta, "has_mouth": "mouth.npy" in names}
+        st = os.stat(path)
+    except OSError as exc:
+        raise CreatureError("missing", f"the creature file {os.path.basename(path)} cannot be read ({exc.strerror}).") from exc
+    key, sig = (path, head_sha256), (st.st_size, st.st_mtime_ns, VERTICES)
+    if _SEEN.get(key, (None,))[0] != sig:
+        try:
+            c = load(path, VERTICES, head_sha256)
+            found = {"meta": c.meta, "has_mouth": c.mouth is not None}
+        except CreatureError as exc:
+            if exc.code != "bad_file":          # not readable now, perhaps in a moment
+                raise
+            found = CreatureError(exc.code, str(exc).removeprefix("Face Guide GNM: "))      # without the pictures in its trace
+        _SEEN[key] = sig, found
+    found = _SEEN[key][1]
+    if isinstance(found, CreatureError):
+        raise CreatureError(found.code, str(found).removeprefix("Face Guide GNM: "))
+    return found
 
 
 def thumbnail(path: str, side: int = 256) -> bytes:
@@ -770,15 +780,22 @@ class Plan:
     off: List[int] = field(default_factory=list)        # hand-made ends beside the mouth, not used
 
 
+def shots(frames: int, cuts: Sequence[int]) -> np.ndarray:
+    """(T,) number of the shot of every frame. cuts: first frames of new shots."""
+    return np.searchsorted(np.sort(np.asarray(cuts, int)), np.arange(frames), side="right")
+
+
 def plan(is_open: np.ndarray, drawn: np.ndarray, opening: np.ndarray, pucker: np.ndarray, px: np.ndarray,
-         inside: List[Optional[Inside]], keys: Dict[int, Dict]) -> Plan:
-    """opening (T,) px of the clip, pucker (T,), px (T,) clip px per reference px (nan where not drawn)."""
+         inside: List[Optional[Inside]], keys: Dict[int, Dict], cuts: Sequence[int] = ()) -> Plan:
+    """opening (T,) px of the clip, pucker (T,), px (T,) clip px per reference px (nan where not drawn). cuts: first frames
+    of new shots; nothing is mixed across them."""
     T = len(is_open)
+    shot = shots(T, cuts)
     keys = {t: dict(k) for t, k in keys.items()}
     want = is_open & drawn & (pucker > 0.5)
     ends = sorted(t for t in keys if "ends" in keys[t])
     for a, b in zip(ends[:-1], ends[1:]):       # between two corrected frames of the same narrow mouth
-        if b - a > 1 and want[a + 1:b].all():
+        if b - a > 1 and shot[a] == shot[b] and want[a + 1:b].all():
             for t in range(a + 1, b):
                 w = (t - a) / (b - a)
                 keys.setdefault(t, {})["ends"] = [(1 - w) * x + w * y for x, y in zip(keys[a]["ends"], keys[b]["ends"])]
@@ -800,7 +817,7 @@ def plan(is_open: np.ndarray, drawn: np.ndarray, opening: np.ndarray, pucker: np
             jaw[t] = c["jaw"] / px[t]
     blur = np.zeros(T, bool)
     for t in range(1, T - 1):
-        if drawn[t - 1:t + 2].all():
+        if drawn[t - 1:t + 2].all() and shot[t - 1] == shot[t + 1]:
             o = opening[t - 1:t + 2] / px[t]
             blur[t] = abs(o[2] - o[0]) / 2 > 16 and o[1] > 8 and np.abs(np.diff(pucker[t - 1:t + 2])).max() < .2
     free = np.array([t not in keys or "ends" not in keys[t] for t in range(T)])

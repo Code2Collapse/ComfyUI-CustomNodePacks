@@ -35,14 +35,14 @@ class RouteError(ValueError):
 
 
 def _entry(cid: str, path: str) -> dict:
-    from .gnm_guide import creature as CR
+    from .gnm_guide import creature as CR, weights as WT
 
     mine = cid.startswith("user:")
     out = {"id": cid, "name": cid.split(":", 1)[1], "group": "mine" if mine else "fantasy", "lip_quality": "low", "has_skin": False,
            "has_teeth": False, "turn_ok_deg": None, "licence": "", "credit": "", "link": "", "warning": "", "usable": False,
            "thumb": "/c2c/gnm/creatures/thumb?id=" + quote(cid, safe="")}
     try:
-        d = CR.describe(path)
+        d = CR.describe(path, WT.FILES["head"].sha256)
     except CR.CreatureError as exc:
         return {**out, "warning": str(exc)}
     except Exception as exc:  # noqa: BLE001 - one file never empties the whole list
