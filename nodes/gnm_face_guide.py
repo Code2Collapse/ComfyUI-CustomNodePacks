@@ -36,7 +36,8 @@ MEASURE = ("picture + face points", "face points only")
 LOST = ("show the plate", "hold the last good frame", "interpolate")
 
 HUMAN = "human"
-CREATURE_DRAW = ("creature skin, own outline", "creature skin, chosen part", "shape only (part and look)")
+CREATURE_DRAW = ("creature skin, own outline", "creature skin, chosen part", "shape only (part and look)",
+                 "creature skin, own outline with the full chin")
 CREATURE_TEETH = ("from the creature", "from the teeth input", "none")
 
 _CUT_OFF = 0.15                             # share of the face box outside the picture that is worth a warning
@@ -59,7 +60,7 @@ def _adv(section: str, **rules) -> dict:
 
 _NO_FIT = {"c2c_hide_if_linked": ["fit"]}
 # With a creature some inputs do nothing; these say when the older inputs are still used.
-_PART_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": list(CREATURE_DRAW[1:])}]}
+_PART_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": list(CREATURE_DRAW[1:3])}]}
 _LOOK_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": [CREATURE_DRAW[2]]}]}
 _TEETH_USED = {"c2c_show_if_any": [{"creature": [HUMAN]}, {"creature_draw": [CREATURE_DRAW[2]]},
                                    {"creature_teeth": [CREATURE_TEETH[1]]}]}
@@ -218,11 +219,13 @@ class GNMFaceGuideC2C:
                 "creature_draw": (list(CREATURE_DRAW), {"default": CREATURE_DRAW[0], "c2c_section": "Creature",
                                   "c2c_show_if": _CREATURE, "tooltip":
                                   "creature skin, own outline: the area the creature file marks (part, look, grow and edge_softness "
-                                  "do nothing). creature skin, chosen part: only where the part is. shape only: the part in the "
+                                  "do nothing). It should end just under the lower lip: a video model copies chin skin over the beard "
+                                  "of your reference picture. own outline with the full chin: the second, larger outline, when the "
+                                  "file has one. creature skin, chosen part: only where the part is. shape only: the part in the "
                                   "chosen look, on the creature's shape, without its skin. With a small part the actor's own mouth can "
                                   "show beside it."}),
                 "creature_teeth": (list(CREATURE_TEETH), {"default": CREATURE_TEETH[0], "c2c_section": "Creature",
-                                   "c2c_show_if": {**_CREATURE, "creature_draw": list(CREATURE_DRAW[:2])}, "tooltip":
+                                   "c2c_show_if": {**_CREATURE, "creature_draw": [CREATURE_DRAW[i] for i in (0, 1, 3)]}, "tooltip":
                                    "The inside of the mouth is one picture in the creature file. from the creature: its rows of "
                                    "teeth part as they do on the clip, where that can be seen (the report lists the frames where it "
                                    "cannot). from the teeth input: the rows do what teeth says. none: a dark mouth."}),
@@ -325,8 +328,8 @@ class GNMFaceGuideC2C:
                          grow=float(grow), under=under_part, under_rgb=under_rgb, supersample=int(supersample),
                          teeth=teeth != TEETH[2])
         beast = None if creature == HUMAN else self._creature(head, creature, creature_strength, creature_draw, creature_teeth,
-                                                              creature_adjust, creature_keys, teeth, T)
-        if beast is None or creature_draw != CREATURE_DRAW[0]:
+                                                              creature_adjust, creature_keys, teeth, T, W)
+        if beast is None or beast["mode"] != CREATURE_DRAW[0]:
             DR.Scene(head, style, "cpu")                        # a wrong part or group name stops here, before the tracking
         cached, warn = "from the fit input", None
         if fit is not None:
@@ -496,7 +499,7 @@ class GNMFaceGuideC2C:
         return fit, "new"
 
     @staticmethod
-    def _creature(head, name, strength, draw, inside, adjust, keys, teeth, frames) -> dict:
+    def _creature(head, name, strength, draw, inside, adjust, keys, teeth, frames, width) -> dict:
         """The creature file and everything about it that can be wrong, checked before the slow tracking."""
         from .gnm_guide import creature as CR, creature_draw as CD
 
@@ -505,8 +508,11 @@ class GNMFaceGuideC2C:
         path = CR.find(name)
         sha = WT.FILES["head"].sha256
         c = CR.load(path, head.num_vertices, sha)
-        CR.parse_keys(keys, frames)
+        CR.parse_keys(keys, frames, width)
         own = draw != CREATURE_DRAW[2]
+        no_chin = draw == CREATURE_DRAW[3] and c.chin is None
+        if draw == CREATURE_DRAW[3]:
+            c = c.with_chin()
         with_teeth = (inside != CREATURE_TEETH[2] and not (inside == CREATURE_TEETH[1] and teeth == TEETH[2])) if own else True
         jaw = None
         if own and inside == CREATURE_TEETH[1]:
@@ -522,9 +528,10 @@ class GNMFaceGuideC2C:
         name_ = str(c.meta.get("name") or name)
 
         def what(part, look, under):
-            return f"Creature: {name_} ({name}), {draw}." + {0: "", 1: f" Part: {part}. Under it: {under}.",
+            return f"Creature: {name_} ({name}), {draw}." + {0: "", 3: "", 1: f" Part: {part}. Under it: {under}.",
                                                              2: f" Part: {part}. Look: {look}. Under it: {under}."}[CREATURE_DRAW.index(draw)]
-        return {"creature": c, "id": name, "strength": float(strength), "adjust": CR.parse_adjust(adjust), "keys": keys, "mode": draw,
+        return {"creature": c, "id": name, "strength": float(strength), "adjust": CR.parse_adjust(adjust), "keys": keys,
+                "mode": CREATURE_DRAW[0] if draw == CREATURE_DRAW[3] else draw, "no_chin": no_chin,
                 "teeth": with_teeth, "jaw": jaw, "teeth_line": line, "what": what}
 
     @staticmethod
@@ -532,12 +539,14 @@ class GNMFaceGuideC2C:
         from .gnm_guide import creature as CR
 
         m, out = beast["creature"].meta, []
-        say = lambda k: str(m.get(k) or "not stated")[:300]                                            # noqa: E731
+        say = lambda k: m.get(k) or "not stated"                                                       # noqa: E731
         out.append(f"Creature source: {say('source')}. Author: {say('author')}. Licence: {say('licence')}."
                    + (f" Link: {say('link')}." if m.get("link") else "") + (f" Changes: {say('changes')}." if m.get("changes") else ""))
         if beast["strength"] != 1.0 or beast["adjust"]:
             out.append(f"Creature strength {beast['strength']:g}, sliders: "
                        + (", ".join(f"{k} {v:g}" for k, v in beast["adjust"].items()) or "none") + ".")
+        if beast["no_chin"]:
+            out.append("CHECK: this creature file has no outline with the full chin; its own outline was drawn.")
         idle = CR.idle_sliders(beast["creature"], head, beast["adjust"]) if beast["mode"] != CREATURE_DRAW[2] else []
         if idle:
             out.append(f"CHECK, nothing to see from: {', '.join(idle)} (a small value, or outside the area this creature draws).")
@@ -556,7 +565,6 @@ class GNMFaceGuideC2C:
         middle = U @ np.diag([1, 1, np.linalg.det(U @ Vt)]) @ Vt
         turn = np.degrees(np.arccos(np.clip((np.einsum("nij,ij->n", R, middle) - 1) / 2, -1, 1)))
         good = m.get("turn_ok_deg")
-        good = float(good) if isinstance(good, (int, float)) and np.isfinite(good) else None
         far = good is not None and turn.max() > good + .5
         out.append(("CHECK, h" if far else "H") + f"ead turn in this clip: up to {turn.max():.1f} degrees from its middle (frame "
                    f"{int(on[turn.argmax()])})" + (f"; this creature was tried up to {good:g}" if good is not None else "") + ". "
@@ -592,7 +600,7 @@ class GNMFaceGuideC2C:
                 for t, d in drawings(sorted(todo), dev):
                     if d is not None:
                         self._put(DR, img, t, d, dev, guide, mesh, mask, bg_t)
-                        count += 1
+                        count += t not in res.blank
                     todo.discard(t)
                     big.rest()
                     tick(1 - len(todo) / total)

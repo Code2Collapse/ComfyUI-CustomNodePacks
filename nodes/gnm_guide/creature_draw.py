@@ -225,6 +225,7 @@ class Result:
     pucker: np.ndarray
     plan: CR.Plan = None
     shut: np.ndarray = field(default=None)
+    blank: set = field(default_factory=set)     # frames on which nothing of the creature can be seen
 
     def peaks(self) -> Dict[str, Optional[int]]:
         """Three frames worth a look: widest, shut, and the narrowest open mouth."""
@@ -239,21 +240,26 @@ class Result:
         on = np.isfinite(self.want[:, 0])
         if not on.any():
             return ["Creature: not drawn on any frame."]
+        blank = sorted(self.blank)
+        many = lambda x: ", ".join(map(str, x[:40])) + (f" and {len(x) - 40} more" if len(x) > 40 else "")      # noqa: E731
         w, g = self.want[on], self.got[on]
         mid = slice(8, 21)
         a, b = w[:, mid].mean(1), g[:, mid].mean(1)
         r = float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and a.std() > 1e-3 and b.std() > 1e-3 else None
         shut = on & self.shut
         fold = np.flatnonzero(np.nan_to_num(self.folds[:, 0]) > 0)
-        many = lambda x: ", ".join(map(str, x[:40])) + (f" and {len(x) - 40} more" if len(x) > 40 else "")      # noqa: E731
-        out = [f"Creature lips: largest error at its 29 lip columns {np.nanmax(self.miss):.2f} px; between them, near the "
+        out = [f"WARNING: nothing of the creature can be seen on {len(blank)} of {int(on.sum())} frames ({many(blank)}): there the "
+               "guide is the plain clip. The face is outside the picture, or the shape in the creature file is not usable."] if blank else []
+        out += [f"Creature lips: largest error at its 29 lip columns {np.nanmax(self.miss):.2f} px; between them, near the "
                f"corners, up to {np.abs(w - g).max():.1f} px"
                + (f", correlation {r:.4f}" if r is not None else "") + ". The opening is carried, not how far the lips are "
                "pushed forward."]
         if shut.any():
             out.append(f"Closed frames: {int(shut.sum())}, largest opening drawn there {np.abs(self.got[shut]).max():.2f} px.")
+        if self.plan.off:
+            out.append("CHECK, creature_keys: the ends lie beside the mouth and were not used: frames " + many(self.plan.off))
         if self.plan.narrow:
-            out.append("CHECK, narrow mouth without a hand correction (may be drawn too wide): frames "
+            out.append("CHECK, narrow mouth or right beside one, without a hand correction (may be drawn too wide): frames "
                        + many(self.plan.narrow))
         if self.plan.unsure:
             out.append(f"CHECK, teeth are seen but not whether they touch (drawn touching): frames {many(self.plan.unsure)}")
@@ -325,9 +331,12 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
     opening, pucker, px = (np.full(T, np.nan) for _ in range(3))
     inside: List[Optional[CR.Inside]] = [None] * T
     nose = np.flatnonzero(head.group("nose_region"))
-    gap = np.full(T, -1.0)
+    gap, off = np.full(T, -1.0), []
     for t, v in head_vertices(fit, head, mo, device):
         check()
+        if is_open[t] and "ends" in hand.get(t, ()) and not CR.ends_on_mouth(v.cpu().numpy(), cam, hand[t]["ends"]):
+            hand[t] = {k: x for k, x in hand[t].items() if k != "ends"}
+            off.append(t)
         s = shape(t, v, hand)
         opening[t], pucker[t], px[t] = s.opening, s.pucker, s.px
         if jaw == JAW_MODEL and is_open[t]:
@@ -335,6 +344,7 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
         if fit.seen[t]:
             inside[t] = CR.look_inside(np.asarray(frame_at(t))[..., :3], v.cpu().numpy(), cam, s.px, bool(is_open[t]), nose)
     p = CR.plan(is_open, mo.drawn, opening, np.nan_to_num(pucker), px, inside, hand)
+    p.off = off
     if jaw is not None:                         # the clip is not asked; a hand correction still counts
         by_hand = [t for t, k in p.keys.items() if "jaw" in k]
         p.jaw[~np.isin(np.arange(T), by_hand)] = -1.0
@@ -378,12 +388,16 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
 
         def paint(t):
             d = creature_at(t) if painter is not None else None
+            if painter is not None and (d is None or float(d.mask.max()) < .02):
+                res.blank.add(int(t))
             if painter is not None and d is None:
                 whole.pop(t, None)
                 return None
             if scene is not None:
                 q = scene.draw(torch.from_numpy(np.asarray(frame_at(t))), whole.pop(t), cam.fx, (cam.cx, cam.cy),
                                float(fit.face_px[t]), near, check)
+                if d is None and style.opacity > 0 and (q is None or float(q.alpha.max()) < .02 * style.opacity):
+                    res.blank.add(int(t))
                 return q if d is None or q is None else _over(d, q)
             if d is None or opacity >= 1:
                 return d

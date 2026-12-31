@@ -14,7 +14,6 @@ The texts come out of files that can be made by anyone: show them as text, never
 """
 from __future__ import annotations
 
-import math
 from collections import OrderedDict
 from typing import Optional, Tuple
 from urllib.parse import quote
@@ -46,10 +45,11 @@ def _entry(cid: str, path: str) -> dict:
         d = CR.describe(path)
     except CR.CreatureError as exc:
         return {**out, "warning": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - one file never empties the whole list
+        return {**out, "warning": f"Face Guide GNM: this creature file cannot be read ({type(exc).__name__})."}
     m = d["meta"]
-    text = lambda k: str(m.get(k) or "")[:300]                                                     # noqa: E731
-    turn = m.get("turn_ok_deg")
-    turn = float(turn) if isinstance(turn, (int, float)) and not isinstance(turn, bool) and math.isfinite(turn) else None
+    text = lambda k: m.get(k) or ""                                                                # noqa: E731
+    turn = m["turn_ok_deg"]
     link = text("link")
     out.update(name=text("name") or out["name"], lip_quality=m.get("lip_quality") if m.get("lip_quality") in QUALITY else "low",
                has_skin=True, has_teeth=d["has_mouth"], turn_ok_deg=turn, licence=text("licence"), credit=text("author"),
