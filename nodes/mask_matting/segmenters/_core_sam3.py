@@ -374,7 +374,8 @@ class CoreSAM3:
                                f"{_hint()}")
         self._loaded_ref = weakref.ref(model)                       # L9.576: this handle's own patcher (no keepalive)
         if _ec is not None:
-            _ec.install_on(net)                                      # instance forward on the trunk; off = unchanged
+            # instance forward on the trunk; off = unchanged. The file fingerprint keeps results across a reload (S2)
+            _ec.install_on(net, _ec.model_fingerprint(path, net, model.model))
         self.model, self.clip = model, clip
 
     def _ensure(self):
