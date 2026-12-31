@@ -279,6 +279,8 @@ class Scene:
             return None
         rgb, cover, part = self.raster(v, focal, centre, box, max(1, int(st.supersample)), near,
                                        max(0.5, 0.0009 * face_px), check)
+        if st.part == PT.MOUTH:
+            part = one_piece(part)
         rgb = rgb / cover.clamp_min(1e-6)[..., None]
         soft = lambda extra: soften(part, grow + extra, edge)                               # noqa: E731
         alpha = torch.minimum(soft(0.0), cover) * float(st.opacity)
@@ -295,6 +297,16 @@ class Scene:
                 fill = fill_from_around(frame[y0:y1, x0:x1, :3].to(v.device, torch.float32), fa)
             mask = 1 - (1 - fa) * (1 - alpha)
         return Drawn(box[1], box[0], rgb, alpha, fill, fa, mask)
+
+
+def one_piece(part: torch.Tensor) -> torch.Tensor:
+    """The mouth without loose pieces. In a wide or twisted expression the inside of the mouth can come through the skin
+    beside the lips; that dark patch is not mouth. Coverage in one piece comes back as the same tensor."""
+    n, label, stat, _ = cv2.connectedComponentsWithStats((part > 0).cpu().numpy().astype(np.uint8), connectivity=8)
+    if n <= 2:
+        return part
+    keep = torch.from_numpy(label == 1 + int(stat[1:, cv2.CC_STAT_AREA].argmax())).to(part.device)
+    return torch.where(keep, part, torch.zeros_like(part))
 
 
 def soften(cover: torch.Tensor, grow: float, edge: float) -> torch.Tensor:

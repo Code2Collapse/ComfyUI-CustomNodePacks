@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2026-12-31 Face Guide GNM: the mouth is one piece (L9.680):** in wide or twisted expressions the dark inside of the mouth could come through the skin beside the lips and was drawn as part of the mouth (one frame in 141 on a real shot, two with `mouth_open_scale` 1.25). The `mouth` part is now always one piece. Other parts and all inputs are unchanged.
 - **2026-12-31 Face Guide GNM keeps its panel on a cached run (L9.688):** after reloading a workflow whose result ComfyUI reuses, the panel now shows the lip curve again instead of "No run yet".
 - **2026-12-31 Mask Tools `combine` works with one mask (L9.688):** when the second mask is not connected or its node is bypassed, the first mask now passes unchanged and the report says so. Before, the run stopped with an error.
 - **2026-12-31 New node: Face Guide GNM (C2C) (L9.688):** draws only the part you choose (mouth, lips, lower face, whole head ...) of a tracked 3D head over your clip, as a driving video for `ref_video_0` of a MiniMax H3 reference node. Every other pixel stays the clip's, bit for bit; the lip opening is measured on every frame (face points and the lip borders in the picture) and the mesh is set to it, without smoothing. It needs two Google model files (87 MB, `allow_download`) and the package `ai-edge-litert`. Wire the wide clip, not a tight face crop; the report warns when the face is cut off. See [Face Guide GNM](#face-guide-gnm-c2c-l9688).
