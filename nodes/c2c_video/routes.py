@@ -56,6 +56,7 @@ def _pools():
 _PREVIEW_LOCKS: dict[str, threading.Lock] = {}
 _PREVIEW_LOCK_GUARD = threading.Lock()
 _encode_calls = 0
+_PREVIEW_PROGRESS: dict[str, float] = {}      # file being written -> share of its frames that is done
 
 _PREVIEW_CHUNK = 8
 _DEFAULT_MAX_FRAMES = 240
@@ -698,6 +699,7 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
                     break
                 frame = _rgb_to_yuv(row, "yuv420p")
                 frame.pts = written
+                _PREVIEW_PROGRESS[out_path] = written / n
                 if sound:
                     sound.until(written / fps)
                 for packet in stream.encode(frame):
@@ -746,6 +748,7 @@ def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_fr
                 a = a_batch[i] if a_batch is not None else np.full(row.shape[:2], 255, np.uint8)
                 frame = _rgb_to_yuv(np.dstack([row, a]), _ALPHA_PIX)
                 frame.pts = written
+                _PREVIEW_PROGRESS[out_path] = written / n
                 if sound:
                     sound.until(written / fps)
                 for packet in stream.encode(frame):
@@ -759,7 +762,8 @@ def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_fr
         container.close()
 
 
-def ensure_preview(params: dict[str, Any]) -> str:
+def _preview_target(params: dict[str, Any]):
+    """(raw, loaded, max_frames, max_long, alpha, ext, path of the finished preview)"""
     raw, loaded = build_handle_from_params(params)
     max_frames = int(params.get("max_frames", _DEFAULT_MAX_FRAMES))
     max_long = _preview_long(params)                                    # L9.415 item 3: node-width preview size
@@ -772,15 +776,31 @@ def ensure_preview(params: dict[str, Any]) -> str:
     else:
         codec_name, ext = _pick_encoder()
         key = _cache_key(loaded, max_frames, pw, ph, ext, sound=sound)
-    out_path = os.path.join(_cache_dir(), f"{key}.{ext}")
+    return raw, loaded, max_frames, max_long, alpha, ext, os.path.join(_cache_dir(), f"{key}.{ext}")
+
+
+def _preview_tmp(out_path: str, ext: str) -> str:
+    return f"{out_path}.{os.getpid()}.tmp.{ext}"
+
+
+def preview_status(params: dict[str, Any]) -> dict[str, Any]:
+    """L9.698: {ready, progress 0..1 (None = not started or waiting for another preview)}. Starts nothing."""
+    raw, _l, _f, _m, _a, ext, out_path = _preview_target(params)
+    ready = os.path.isfile(out_path)
+    return {"ready": ready, "progress": 1.0 if ready else _PREVIEW_PROGRESS.get(_preview_tmp(out_path, ext)),
+            "source_codec": _codec_name(raw), "colour": _colour_dict(raw)}
+
+
+def ensure_preview(params: dict[str, Any]) -> str:
+    raw, loaded, max_frames, max_long, alpha, ext, out_path = _preview_target(params)
     if os.path.isfile(out_path):
         return out_path
 
-    lock = _lock_for(key)
+    lock = _lock_for(out_path)
     with lock:
         if os.path.isfile(out_path):
             return out_path
-        tmp = f"{out_path}.{os.getpid()}.tmp.{ext}"
+        tmp = _preview_tmp(out_path, ext)
         try:
             _encode_preview(loaded, raw, tmp, max_frames, alpha=alpha, max_long=max_long)
             os.replace(tmp, out_path)
@@ -792,6 +812,8 @@ def ensure_preview(params: dict[str, Any]) -> str:
             if isinstance(exc, RouteError):
                 raise
             raise RouteError(500, f"Could not build video preview: {exc}") from exc
+        finally:
+            _PREVIEW_PROGRESS.pop(tmp, None)
     return out_path
 
 
@@ -1095,12 +1117,15 @@ def register_routes() -> bool:
             log.exception("still failed")
             return web.json_response({"error": f"Could not show the frame: {exc}"}, status=500)
 
-    async def _json_job(request, what, work):
+    async def _handle_preview_status(request):
+        return await _json_job(request, "preview status", preview_status, _pools()[0])
+
+    async def _json_job(request, what, work, pool=None):
         import asyncio
 
         try:
             params = parse_request_params(dict(request.query))
-            data = await asyncio.get_running_loop().run_in_executor(_pools()[2], work, params)
+            data = await asyncio.get_running_loop().run_in_executor(pool or _pools()[2], work, params)
             return web.json_response(data)
         except RouteError as exc:
             return web.json_response({"error": exc.message}, status=exc.status)
@@ -1182,6 +1207,7 @@ def register_routes() -> bool:
     routes.post("/c2c/save_video/next_path")(_handle_save_next_path)
     routes.get("/c2c/video/probe")(_handle_probe)
     routes.get("/c2c/video/preview")(_handle_preview)
+    routes.get("/c2c/video/preview_status")(_handle_preview_status)
     routes.post("/c2c/frames/plan")(_handle_frames_plan)
     routes.get("/c2c/frames/thumb")(_handle_frames_thumb)
     _ROUTES_REGISTERED = True

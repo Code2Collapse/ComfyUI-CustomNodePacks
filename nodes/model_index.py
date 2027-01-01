@@ -140,6 +140,60 @@ def installed(shas: list, index_path: Optional[Path] = None) -> dict:
     return out
 
 
+def broken_reason(path: Path) -> str:
+    """Why a .safetensors file cannot be whole, or ''. Reads the header only: the last tensor must end where the file
+    ends, so a download that was cut off is found without hashing it."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as fh:
+            n = int.from_bytes(fh.read(8), "little")
+            if size < 10 or n > min(size - 8, 100_000_000):
+                return "not a safetensors file, or cut off in its header"
+            head = json.loads(fh.read(n))
+        end = max((int(v["data_offsets"][1]) for k, v in head.items() if k != "__metadata__"), default=0)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return "its header cannot be read"
+    except OSError as exc:
+        return f"cannot be opened: {exc.strerror or exc}"
+    want = 8 + n + end
+    return f"cut off: {size} of {want} bytes" if size < want else ""
+
+
+def local_facts(paths: list, index_path: Optional[Path] = None) -> list[dict]:
+    """size / modified / sha256 / duplicate_of / broken / civitai for listed files. Hashes and duplicates come from the
+    index only (empty until the file was downloaded here or identified): listing never hashes a model."""
+    with _LOCK:
+        known = _load(index_path)["by_path"]
+    by_sha: dict[str, list] = {}
+    for p, hit in known.items():
+        by_sha.setdefault(hit.get("sha256"), []).append(p)
+    out = []
+    for raw in paths:
+        f = {"size": None, "modified": None, "sha256": "", "duplicate_of": "", "broken": "", "civitai": None}
+        out.append(f)
+        if not raw:                                        # gone since the listing, or a broken link
+            continue
+        path = Path(raw)
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        f["size"], f["modified"] = st.st_size, int(st.st_mtime)
+        if path.suffix.lower() in (".safetensors", ".sft"):
+            f["broken"] = broken_reason(path)
+        key = str(path.resolve())
+        hit = known.get(key)
+        if hit and hit.get("size") == st.st_size and hit.get("mtime_ns") == st.st_mtime_ns:
+            f["sha256"] = hit["sha256"]
+            f["duplicate_of"] = next((q for q in by_sha[hit["sha256"]] if q != key and os.path.isfile(q)), "")
+        try:
+            meta = json.loads(Path(str(path) + SIDECAR_SUFFIX).read_text(encoding="utf-8"))
+            f["civitai"] = meta if isinstance(meta, dict) else None
+        except (OSError, ValueError):
+            pass
+    return out
+
+
 def civitai_meta(version: dict) -> dict:
     """The sidecar fields from a Civitai model-version object (by-hash or /model-versions/{id})."""
     model = version.get("model") or {}

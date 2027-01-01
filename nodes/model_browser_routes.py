@@ -101,6 +101,21 @@ def _friendly_http_error(status: int, url: str) -> str:
     return f"HTTP {status} from {host}"
 
 
+class SiteBusy(RuntimeError):
+    """HTTP 429: the site asks us to wait `retry_after` seconds (None when it does not say how long)."""
+
+    def __init__(self, text: str, retry_after: float | None):
+        super().__init__(text)
+        self.retry_after = retry_after
+
+
+def _failed(web, exc: Exception):
+    """A site's failure as JSON; a rate limit also says how long to wait, for the panel's countdown."""
+    if isinstance(exc, SiteBusy):
+        return web.json_response({"error": str(exc), "retry_after_s": exc.retry_after}, status=429)
+    return web.json_response({"error": str(exc)}, status=502)
+
+
 def _belongs(url: str, domains: tuple, bases: tuple) -> bool:
     """True when ``url`` is on one of ``domains`` (the host itself or a subdomain) or under a configured base (same
     host, path prefix). L3 S6: a substring test sent the token to e.g. civitai.example.net or huggingface.co.evil.io."""
@@ -138,7 +153,7 @@ async def _http_fetch(url: str, headers: dict | None = None, as_text: bool = Fal
     hdrs = {"User-Agent": _BROWSER_UA, "Accept": "application/json", **_auth_header(url)}
     if headers:
         hdrs.update(headers)
-    last = ""
+    last, busy, asked = "", False, None
     for attempt in range(_SEARCH_RETRIES + 1):
         wait = None
         try:
@@ -158,10 +173,13 @@ async def _http_fetch(url: str, headers: dict | None = None, as_text: bool = Fal
                     last = _friendly_http_error(r.status, url)
                     ra = r.headers.get("Retry-After", "")
                     wait = float(ra) if ra.isdigit() else None
+                    busy, asked = r.status == 429, wait
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            last = f"{type(exc).__name__} reaching {urllib.parse.urlparse(url).netloc}"
+            last, busy = f"{type(exc).__name__} reaching {urllib.parse.urlparse(url).netloc}", False
         if attempt < _SEARCH_RETRIES:
             await _sleep(min(wait if wait is not None else _SEARCH_BACKOFF_S[attempt], _SEARCH_MAX_WAIT_S))
+    if busy:
+        raise SiteBusy(last + " (tried 3 times)", asked)
     raise RuntimeError(last + " (tried 3 times)")
 
 
@@ -431,12 +449,14 @@ async def _local_search(q: str, model_type: str, page: int) -> dict:
     total = len(items)
     start = (page - 1) * per_page
     shown = items[start:start + per_page]
-    for it in shown:                                    # only the files on this page are looked at
-        try:
-            st = os.stat(folder_paths.get_full_path(it["type"], it["name"]))
-            it["size"], it["modified"] = st.st_size, int(st.st_mtime)
-        except (OSError, TypeError, AttributeError):    # gone since the listing, or a broken link
-            it["size"] = it["modified"] = None
+
+    def look():                                         # only the files on this page; small reads, off the event loop
+        from . import model_index
+        paths = [folder_paths.get_full_path(it["type"], it["name"]) if hasattr(folder_paths, "get_full_path") else None
+                 for it in shown]
+        for it, facts in zip(shown, model_index.local_facts(paths)):
+            it.update(facts)
+    await asyncio.to_thread(look)
     return {"items": shown, "total": total, "has_next": start + per_page < total}
 
 
@@ -465,6 +485,35 @@ def _get_comfyui_model_dirs() -> list[str]:
         return sorted(set(dirs)) if dirs else _default_dirs()
     except Exception:
         return _default_dirs()
+
+
+def _free_bytes(dirs: list[str]) -> dict:
+    """{folder: free bytes on its disk}; a folder that does not exist yet counts as the nearest parent that does."""
+    import shutil
+    out = {}
+    for d in dirs:
+        p = _comfy_base() / d
+        while not p.exists() and p != p.parent:
+            p = p.parent
+        try:
+            out[d] = shutil.disk_usage(p).free
+        except OSError:                                  # an unplugged or refused drive
+            out[d] = None
+    return out
+
+
+def _gpu() -> dict | None:
+    """{name, vram_total, vram_free} of the device ComfyUI runs models on, None on a CPU-only machine."""
+    try:
+        import comfy.model_management as mm
+        dev = mm.get_torch_device()
+        if dev.type == "cpu":
+            return None
+        return {"name": mm.get_torch_device_name(dev), "vram_total": int(mm.get_total_memory(dev)),
+                "vram_free": int(mm.get_free_memory(dev))}
+    except Exception as exc:  # noqa: BLE001 - only a hint for the page
+        log.debug("no GPU facts: %s", exc)
+        return None
 
 
 def _default_dirs() -> list[str]:
@@ -731,7 +780,7 @@ def register_routes(server) -> None:
             return web.json_response(result)
         except Exception as exc:
             log.error("Model search error: %s", exc, exc_info=True)
-            return web.json_response({"error": str(exc)}, status=502)
+            return _failed(web, exc)
 
     @server.routes.post("/c2c/models/download")
     async def model_download(request: web.Request) -> web.Response:
@@ -804,7 +853,7 @@ def register_routes(server) -> None:
         except SearchRefused as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except Exception as exc:  # noqa: BLE001 - shown in the panel
-            return web.json_response({"error": str(exc)}, status=502)
+            return _failed(web, exc)
 
     @server.routes.get("/c2c/models/huggingface_options")
     async def huggingface_options(_request: web.Request) -> web.Response:
@@ -871,6 +920,7 @@ def register_routes(server) -> None:
 
     @server.routes.get("/c2c/models/dest_dirs")
     async def model_dest_dirs(_request: web.Request) -> web.Response:
-        return web.json_response({"dirs": _get_comfyui_model_dirs()})
+        dirs = _get_comfyui_model_dirs()
+        return web.json_response({"dirs": dirs, "free_bytes": await asyncio.to_thread(_free_bytes, dirs), "gpu": _gpu()})
 
     log.info("Model browser routes registered (/c2c/models/*).")

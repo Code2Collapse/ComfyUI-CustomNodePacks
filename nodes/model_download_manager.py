@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ CHUNK = 1 << 20
 RETRIES = 3
 BACKOFF_S = (2.0, 5.0, 12.0)
 KEEP_FINISHED = 50
+DISK_SPARE = 10 ** 9                # a full system disk stops ComfyUI and the OS, not only the download
 ACTIVE = ("queued", "running")
 
 
@@ -224,6 +226,10 @@ class DownloadManager:
                 length = int(r.headers.get("Content-Length") or 0)
                 job.total = have + length if length else job.total
                 job.done = have
+                free = shutil.disk_usage(job.dest.parent).free
+                if length and free < length + DISK_SPARE:
+                    return ("error", f"not enough disk space: {length / 1e9:.1f} GB to download and 1 GB to spare, "
+                                     f"{free / 1e9:.1f} GB free in {job.dest.parent}", None)
                 t0, d0 = time.monotonic(), have
                 with open(job.part, "ab" if have else "wb") as fh:
                     async for chunk in r.content.iter_chunked(CHUNK):
