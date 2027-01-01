@@ -15,6 +15,7 @@ from .handle import C2CVideo
 from .nodes_load import (
     build_images_handle,
     is_changed_sequence,
+    is_sequence_path,
     load_plan,
     strip_path,
 )
@@ -72,10 +73,14 @@ def _canonical_widgets(widgets: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _media_stat_key(path: str) -> tuple[int, int]:
+def _media_stat_key(path: str, sequence: bool = True) -> tuple[int, int]:
+    """(size, time) of what is loaded. A pattern (shot.####.exr) or one frame of a sequence loads the whole sequence,
+    so every frame counts; ``sequence=False`` (a plain image loader) looks at that one file."""
     abspath = os.path.abspath(strip_path(path))
-    if os.path.isdir(abspath):
+    if os.path.isdir(abspath) or (sequence and is_sequence_path(abspath)):
         digest = is_changed_sequence(abspath)
+        if digest.startswith("missing:") and not os.path.exists(abspath):
+            raise PlanError(404, f"Nothing found at {abspath}.")
         return (0, int(hashlib.sha1(digest.encode("utf-8")).hexdigest()[:16], 16))
     if os.path.isfile(abspath):
         st = os.stat(abspath)
@@ -204,7 +209,7 @@ def _build_handles(node_type: str, widgets: dict[str, Any]) -> tuple[C2CVideo, C
 
 def _make_token(node_type: str, widgets: dict[str, Any], path: str) -> str:
     canon = _canonical_widgets(widgets)
-    size, mtime = _media_stat_key(path)
+    size, mtime = _media_stat_key(path, sequence=node_type not in _LOAD_IMAGE_TYPES)
     blob = json.dumps(
         {"node_type": node_type, "widgets": canon, "size": size, "mtime": mtime},
         sort_keys=True,
