@@ -16,6 +16,7 @@ except ImportError:  # imported stand-alone
     def _ic_check() -> None:
         return None
 
+import logging
 import math
 from typing import List, Optional
 
@@ -84,6 +85,46 @@ def _align_mask(mask: Optional[torch.Tensor], b: int, h: int, w: int, dev: torch
     return m.clamp(0.0, 1.0).unsqueeze(-1)
 
 
+_LOG = logging.getLogger("c2c.vfx_comp")
+
+
+def _say(node: str, unique_id, text: str, warn: bool = False) -> None:
+    """One plain sentence about the run: to the log, and to the page as event ``c2c.node_note`` (these nodes have no
+    text output)."""
+    (_LOG.warning if warn else _LOG.info)("[%s] %s", node, text)
+    if unique_id is None:
+        return
+    try:
+        from server import PromptServer
+        PromptServer.instance.send_sync("c2c.node_note", {
+            "node": str(unique_id), "text": text, "level": "warn" if warn else "info"})
+    except Exception:  # noqa: BLE001 - no server (tests, tools): the log line is enough
+        pass
+
+
+def _srgb_to_linear(x: torch.Tensor) -> torch.Tensor:
+    """sRGB curve, continued above 1 and mirrored below 0."""
+    a = x.abs()
+    return torch.sign(x) * torch.where(a <= 0.04045, a / 12.92, ((a.clamp(min=0.04045) + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb(x: torch.Tensor) -> torch.Tensor:
+    a = x.abs()
+    return torch.sign(x) * torch.where(a <= 0.0031308, a * 12.92, 1.055 * a.clamp(min=0.0031308) ** (1.0 / 2.4) - 0.055)
+
+
+def _premult_srgb_to_linear(A: torch.Tensor, aA: torch.Tensor) -> torch.Tensor:
+    """Premultiplied sRGB colour -> premultiplied linear colour: un-premultiply, decode, premultiply.
+
+    Colour brighter than its alpha (glow, fire: alpha near 0) cannot go that way, because A / alpha explodes. There the
+    part above the alpha is decoded as added light. Both rules meet at A = alpha, and give decode(A) at alpha 1.
+    """
+    a = A.abs()
+    body = aA * _srgb_to_linear((a / aA.clamp(min=1e-5)).clamp(max=1.0))
+    glow = aA + _srgb_to_linear(a) - _srgb_to_linear(aA)
+    return torch.sign(A) * torch.where(a <= aA, body, glow)
+
+
 # ── 1. VFXMergeProC2C (18 Nuke / Porter-Duff 32-bit float blend modes) ────────────────────────
 
 MERGE_OPS = [
@@ -131,7 +172,17 @@ class VFXMergeProC2C:
                     "default": 16.0, "min": 2.0, "max": 96.0, "step": 2.0,
                     "tooltip": "Blur spread radius (px) for edge_light_wrap.",
                 }),
+                # L9.700: appended last, so saved widget values keep their places
+                "negative_values": (["cut", "keep"], {"default": "cut",
+                    "tooltip": "What happens to values below 0 in the merged area. cut = they become 0, as before. "
+                               "keep = they stay, as in Nuke; use it for linear plates, where dark noise and "
+                               "colours outside the gamut are below 0."}),
+                "merge_space": (["as given", "linear light (sRGB in and out)"], {"default": "as given",
+                    "tooltip": "as given = the numbers are merged as they come, as before; right for linear plates. "
+                               "linear light = for ordinary display (sRGB) pictures: both are made linear, merged, "
+                               "and turned back to sRGB, so soft edges are not too dark."}),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     def execute(
@@ -147,7 +198,13 @@ class VFXMergeProC2C:
         protect_mask: Optional[torch.Tensor] = None,
         edge_light_wrap: float = 0.0,
         light_wrap_radius_px: float = 16.0,
+        negative_values: str = "cut",
+        merge_space: str = "as given",
+        unique_id=None,
     ):
+        keep_neg = str(negative_values) == "keep"
+        linear = str(merge_space).startswith("linear light")
+        n_low = n_high = 0
         dev = _dev()
         b = max(int(background_B.shape[0]), int(foreground_A.shape[0]))
         h, w = int(background_B.shape[1]), int(background_B.shape[2])
@@ -166,6 +223,11 @@ class VFXMergeProC2C:
             aA = _align_mask(a_sl, bs, h, w, dev)
             if aA is None:
                 aA = torch.ones((bs, h, w, 1), device=dev, dtype=torch.float32)
+
+            B_in = B
+            if linear:
+                A = _premult_srgb_to_linear(A, aA) if fg_premultiplied else _srgb_to_linear(A)
+                B = _srgb_to_linear(B)
 
             A_straight = A / aA.clamp(min=1e-5) if fg_premultiplied else A
             A_premult = A if fg_premultiplied else A * aA
@@ -222,9 +284,10 @@ class VFXMergeProC2C:
             else:
                 res = A_premult + B * (1.0 - aA)
 
+            raw = res
             if not preserve_hdr:
-                res = res.clamp(0.0, 1.0)
-            else:
+                res = res.clamp(max=1.0) if keep_neg else res.clamp(0.0, 1.0)
+            elif not keep_neg:
                 res = res.clamp(min=0.0)
 
             wt = torch.full((bs, h, w, 1), float(max(0.0, min(1.0, mix))), device=dev, dtype=torch.float32)
@@ -237,6 +300,12 @@ class VFXMergeProC2C:
             if m_pr is not None:
                 wt = wt * (1.0 - m_pr)
 
+            touched = wt[..., 0] > 0.0
+            if not keep_neg:
+                n_low += int(((raw < 0.0).any(-1) & touched).sum())
+            if not preserve_hdr:
+                n_high += int(((raw > 1.0).any(-1) & touched).sum())
+
             out = B * (1.0 - wt) + res * wt
             if float(edge_light_wrap) > 1e-4 and alpha_A is not None:
                 rad_i = max(1, int(round(float(light_wrap_radius_px))))
@@ -247,9 +316,19 @@ class VFXMergeProC2C:
                 lw = float(edge_light_wrap)
                 out = out + bg_blur * edge_b * (lw * 0.55)
                 if not preserve_hdr:
-                    out = out.clamp(0.0, 1.0)
+                    out = out.clamp(max=1.0) if keep_neg else out.clamp(0.0, 1.0)
+            if linear:
+                # untouched pixels are copied: decode + encode would move them by a rounding step
+                out = torch.where(wt > 0.0, _linear_to_srgb(out), B_in)
             out_chunks.append(out.cpu())
 
+        cuts = []
+        if n_low:
+            cuts.append(f"{n_low} pixels below 0 were cut to 0 (negative_values = keep leaves them)")
+        if n_high:
+            cuts.append(f"{n_high} pixels above 1 were cut to 1 (preserve_hdr on leaves them)")
+        if cuts:
+            _say("VFX Merge", unique_id, "; ".join(cuts) + ".", warn=True)
         return (torch.cat(out_chunks, dim=0),)
 
 
