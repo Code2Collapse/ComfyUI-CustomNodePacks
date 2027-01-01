@@ -487,8 +487,8 @@ def _get_comfyui_model_dirs() -> list[str]:
         return _default_dirs()
 
 
-def _free_bytes(dirs: list[str]) -> dict:
-    """{folder: free bytes on its disk}; a folder that does not exist yet counts as the nearest parent that does."""
+def _disk_bytes(dirs: list[str], what: str = "free") -> dict:
+    """{folder: "free" or "total" bytes of its disk}; a folder that does not exist yet counts as the nearest parent that does."""
     import shutil
     out = {}
     for d in dirs:
@@ -496,7 +496,7 @@ def _free_bytes(dirs: list[str]) -> dict:
         while not p.exists() and p != p.parent:
             p = p.parent
         try:
-            out[d] = shutil.disk_usage(p).free
+            out[d] = getattr(shutil.disk_usage(p), what)
         except OSError:                                  # an unplugged or refused drive
             out[d] = None
     return out
@@ -921,6 +921,8 @@ def register_routes(server) -> None:
     @server.routes.get("/c2c/models/dest_dirs")
     async def model_dest_dirs(_request: web.Request) -> web.Response:
         dirs = _get_comfyui_model_dirs()
-        return web.json_response({"dirs": dirs, "free_bytes": await asyncio.to_thread(_free_bytes, dirs), "gpu": _gpu()})
+        return web.json_response({"dirs": dirs, "gpu": _gpu(),
+                                  "free_bytes": await asyncio.to_thread(_disk_bytes, dirs),
+                                  "total_bytes": await asyncio.to_thread(_disk_bytes, dirs, "total")})
 
     log.info("Model browser routes registered (/c2c/models/*).")
