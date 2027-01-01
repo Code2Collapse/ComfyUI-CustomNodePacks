@@ -903,14 +903,15 @@ const DECK_SPECS = {
         toggles: [["use_rust_voronoi_extend", "Rust Voronoi"], ["premult_output", "Premult"]],
     },
     OlmImageAdjustC2C: {
-        id: "olm_adjust", title: "Cinema Grade Presets", minW: 300, height: 86,
+        id: "olm_adjust", title: "Cinema Grade Presets", minW: 300, height: 116,
+        segs: [{ widget: "colour_mode", items: [["classic", "Classic"], ["oklab", "Oklab"]] }],
         presets: [
             ["Filmic", { contrast: 0.22, highlights: -0.15, shadows: 0.12, vibrance: 0.15 }],
             ["Lift Dark", { exposure_ev: 1.2, shadows: 0.35, gamma: 1.15 }],
             ["Warm Key", { temperature: 0.25, tint: 0.05, gain: 1.05 }],
             ["Cool Night", { temperature: -0.3, contrast: 0.2, blacks: -0.15 }],
             ["Bleach", { saturation: -0.45, contrast: 0.35 }],
-            ["↺ Reset", { exposure_ev: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temperature: 0, tint: 0, vibrance: 0, saturation: 0, lift: 0, gamma: 1, gain: 1, sharpness: 0, strength: 1 }, true],
+            ["↺ Reset", { exposure_ev: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temperature: 0, tint: 0, vibrance: 0, saturation: 0, lift: 0, gamma: 1, gain: 1, sharpness: 0, strength: 1, colour_mode: "classic" }, true],
         ],
         toggles: [["preserve_hdr", "HDR 32f"]],
     },
