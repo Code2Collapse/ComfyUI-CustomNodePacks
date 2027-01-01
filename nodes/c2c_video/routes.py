@@ -511,11 +511,14 @@ _PREVIEW_VERSION = 2
 _PREVIEW_GOP = 12
 
 
-def _cache_key(loaded: C2CVideo, max_frames: int, out_w: int, out_h: int, ext: str, alpha: bool = False) -> str:
+def _cache_key(loaded: C2CVideo, max_frames: int, out_w: int, out_h: int, ext: str, alpha: bool = False,
+               sound: bool = False) -> str:
     # transfer: the same frames shown as data (normalised) or as a picture are two previews
     blob = f"v{_PREVIEW_VERSION}|{loaded.fingerprint()}|{max_frames}|{out_w}x{out_h}|{ext}|{loaded.colour.transfer}"
     if alpha:
         blob += "|alpha"                                 # L9.404: appended only for alpha proxies (RGB keys unchanged)
+    if sound:
+        blob += "|sound"                                 # L9.698: only clips with sound (silent previews stay cached)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
@@ -584,6 +587,58 @@ def _alpha_encoder_available() -> bool:
         return False
 
 
+# A longer preview stays silent: its whole sound would have to sit in memory (10 min of 48 kHz stereo is 230 MB).
+_PREVIEW_SOUND_MAX_S = 600.0
+
+
+def _has_sound(loaded: C2CVideo, raw: C2CVideo, max_frames: int) -> bool:
+    if raw.source.kind != "file" or raw.audio is None or not float(loaded.fps):
+        return False
+    return min(len(loaded), max(1, int(max_frames))) / float(loaded.fps) <= _PREVIEW_SOUND_MAX_S
+
+
+class _PreviewSound:
+    """L9.698: the preview's sound (the player has a volume control; its file had no sound). Encoded first, then
+    written between the pictures up to each picture's time. A clip whose sound cannot be read still gets a preview."""
+
+    def __init__(self, container, clip: C2CVideo, ext: str) -> None:
+        self._packets: list = []
+        try:
+            import av
+
+            from .audio import lazy_audio_for_handle
+
+            sound = lazy_audio_for_handle(clip)
+            wave, rate = sound["waveform"][0].numpy(), int(sound["sample_rate"])
+            stream = container.add_stream("libopus" if ext == "webm" else "aac", rate=48000, layout="stereo")
+            # one layout in, stereo 48 kHz out: 5.1 is mixed down by ffmpeg's own matrix
+            layout = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}.get(wave.shape[0])
+            if layout is None:
+                wave, layout = wave[:1], "mono"
+            res = av.AudioResampler(format=stream.codec_context.format.name, layout="stereo", rate=48000)
+            for at in range(0, wave.shape[1], rate):
+                frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(wave[:, at:at + rate]), format="fltp",
+                                                   layout=layout)
+                frame.sample_rate, frame.pts, frame.time_base = rate, at, Fraction(1, rate)
+                for f in res.resample(frame):
+                    self._packets += stream.encode(f)
+            for f in res.resample(None):
+                self._packets += stream.encode(f)
+            self._packets += stream.encode(None)
+        except Exception as exc:  # noqa: BLE001 - the picture matters more; said in the log
+            log.warning("preview without sound: %s: %s", type(exc).__name__, exc)
+            self._packets = []
+        self._container, self._i = container, 0
+
+    def until(self, seconds: float) -> None:
+        while self._i < len(self._packets):
+            p = self._packets[self._i]
+            if p.dts is not None and float(p.dts * p.time_base) > seconds:
+                return
+            self._container.mux(p)
+            self._i += 1
+
+
 def _wants_alpha_proxy(loaded: C2CVideo, raw: C2CVideo) -> bool:
     return bool(getattr(loaded, "has_alpha", False)) and not _is_data(raw) and _alpha_encoder_available()
 
@@ -634,6 +689,7 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
         stream.codec_context.gop_size = _PREVIEW_GOP
         if codec_name == "libx264":
             stream.options = {"crf": "23", "preset": "veryfast", "g": str(_PREVIEW_GOP)}
+        sound = _PreviewSound(container, capped, _ext) if _has_sound(loaded, raw, n) else None
         written = 0
         for chunk in iter_chunks(capped, _PREVIEW_CHUNK, fmt=fmt):
             rgb_batch = _chunk_to_rgb_uint8(chunk, linear, data)
@@ -642,11 +698,15 @@ def _encode_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_frames: 
                     break
                 frame = _rgb_to_yuv(row, "yuv420p")
                 frame.pts = written
+                if sound:
+                    sound.until(written / fps)
                 for packet in stream.encode(frame):
                     container.mux(packet)
                 written += 1
         for packet in stream.encode(None):
             container.mux(packet)
+        if sound:
+            sound.until(float("inf"))
     finally:
         container.close()
     _encode_calls += 1
@@ -675,6 +735,7 @@ def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_fr
         stream.codec_context.gop_size = _PREVIEW_GOP
         stream.options = {"crf": "32", "b": "0", "deadline": "realtime", "cpu-used": "8",
                           "g": str(_PREVIEW_GOP), "auto-alt-ref": "0"}
+        sound = _PreviewSound(container, capped, "webm") if _has_sound(loaded, raw, n) else None
         written = 0
         for chunk in iter_chunks(capped, _PREVIEW_CHUNK, fmt=fmt):
             rgb_batch = _chunk_to_rgb_uint8(chunk, linear, False)
@@ -685,11 +746,15 @@ def _encode_alpha_preview(loaded: C2CVideo, raw: C2CVideo, out_path: str, max_fr
                 a = a_batch[i] if a_batch is not None else np.full(row.shape[:2], 255, np.uint8)
                 frame = _rgb_to_yuv(np.dstack([row, a]), _ALPHA_PIX)
                 frame.pts = written
+                if sound:
+                    sound.until(written / fps)
                 for packet in stream.encode(frame):
                     container.mux(packet)
                 written += 1
         for packet in stream.encode(None):
             container.mux(packet)
+        if sound:
+            sound.until(float("inf"))
     finally:
         container.close()
 
@@ -700,12 +765,13 @@ def ensure_preview(params: dict[str, Any]) -> str:
     max_long = _preview_long(params)                                    # L9.415 item 3: node-width preview size
     pw, ph = _preview_scale(*_display_size(loaded, _par_of(raw)), max_long)      # L7.116: PAR-correct
     alpha = _wants_alpha_proxy(loaded, raw)                             # L9.404: keep the alpha plane
+    sound = _has_sound(loaded, raw, max_frames)
     if alpha:
         ext = "webm"
-        key = _cache_key(loaded, max_frames, pw, ph, ext, alpha=True)
+        key = _cache_key(loaded, max_frames, pw, ph, ext, alpha=True, sound=sound)
     else:
         codec_name, ext = _pick_encoder()
-        key = _cache_key(loaded, max_frames, pw, ph, ext)
+        key = _cache_key(loaded, max_frames, pw, ph, ext, sound=sound)
     out_path = os.path.join(_cache_dir(), f"{key}.{ext}")
     if os.path.isfile(out_path):
         return out_path
@@ -759,6 +825,30 @@ def still_png(params: dict[str, Any]) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(rgb)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def filmstrip_payload(params: dict[str, Any], count: int, height: int) -> dict[str, Any]:
+    """L9.698: the timeline's strip of pictures over the whole source clip (player_strip.filmstrip)."""
+    from .player_strip import filmstrip
+
+    raw = build_handle_from_params({**params, **_WHOLE_CLIP})[0]
+    dw, dh = _display_size(raw, _par_of(raw))
+    h = max(16, min(240, int(height))) // 2 * 2
+    w = max(2, min(8 * h, int(round(dw * h / max(1, dh)))) // 2 * 2)
+    linear, data = _is_linear(raw), _is_data(raw)
+    return filmstrip(raw, size=(w, h), count=count, fmt="float32" if (linear or data) else "uint8",
+                     to_rgb=lambda a: _chunk_to_rgb_uint8(a, linear, data), cache_dir=_cache_dir())
+
+
+def waveform_payload(params: dict[str, Any], points: int) -> dict[str, Any]:
+    from .player_strip import waveform
+
+    return waveform(build_handle_from_params({**params, **_WHOLE_CLIP})[0], points=points, cache_dir=_cache_dir())
+
+
+# the strip and the waveform do not depend on the selection: an In / Out that is invalid for a run must not hide them
+_WHOLE_CLIP = {"skip_first_frames": 0, "select_every_nth": 1, "frame_load_cap": 0, "seconds_cap": 0.0, "force_rate": 0.0,
+               "frame_range": "", "reverse": False, "format": "None", "skip_first_images": 0, "image_load_cap": 0}
 
 
 def _contact_sheet(plan, cells: int, long_side: int, fmt: str, linear: bool, data: bool) -> bytes:
@@ -1005,6 +1095,28 @@ def register_routes() -> bool:
             log.exception("still failed")
             return web.json_response({"error": f"Could not show the frame: {exc}"}, status=500)
 
+    async def _json_job(request, what, work):
+        import asyncio
+
+        try:
+            params = parse_request_params(dict(request.query))
+            data = await asyncio.get_running_loop().run_in_executor(_pools()[2], work, params)
+            return web.json_response(data)
+        except RouteError as exc:
+            return web.json_response({"error": exc.message}, status=exc.status)
+        except Exception as exc:
+            log.exception("%s failed", what)
+            return web.json_response({"error": f"Could not make the {what}: {exc}"}, status=500)
+
+    async def _handle_filmstrip(request):
+        q = dict(request.query)
+        return await _json_job(request, "filmstrip",
+                               lambda p: filmstrip_payload(p, _int_param(q, "count", 40), _int_param(q, "h", 48)))
+
+    async def _handle_waveform(request):
+        q = dict(request.query)
+        return await _json_job(request, "waveform", lambda p: waveform_payload(p, _int_param(q, "points", 800)))
+
     async def _handle_scan(request):
         """L9.89: the candidate sequences of a picked frame or a folder (inside the media roots)."""
         import asyncio
@@ -1061,6 +1173,8 @@ def register_routes() -> bool:
 
     routes.get("/c2c/media/still")(_handle_still)
     routes.get("/c2c/media/scan")(_handle_scan)
+    routes.get("/c2c/media/filmstrip")(_handle_filmstrip)
+    routes.get("/c2c/media/waveform")(_handle_waveform)
     routes.post("/c2c/media/upload")(_handle_upload)
     routes.get("/c2c/media/formats")(_handle_formats)
     routes.post("/c2c/video/cm/reload")(_handle_cm_reload)
@@ -1073,6 +1187,6 @@ def register_routes() -> bool:
     _ROUTES_REGISTERED = True
     log.info(
         "[c2c_video] registered GET /c2c/video/probe, /c2c/video/preview, "
-        "POST /c2c/frames/plan, GET /c2c/frames/thumb, /c2c/media/still|scan|formats, POST /c2c/media/upload",
+        "POST /c2c/frames/plan, GET /c2c/frames/thumb, /c2c/media/still|scan|formats|filmstrip|waveform, POST /c2c/media/upload",
     )
     return True
