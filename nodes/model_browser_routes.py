@@ -241,9 +241,10 @@ async def _civitai_search(q: str, model_type: str, page: int, filters: dict | No
     filters = filters or {}
     params: dict[str, Any] = {
         "limit": 20,
-        "sort": "Most Downloaded",
         "primaryFileOnly": "true",     # the file a "Download" button means; others stay on the detail view
     }
+    if not q:
+        params["sort"] = "Most Downloaded"   # with a query Civitai ranks by match when no sort is sent
     params.update(filters)
     if q:
         params["query"] = q

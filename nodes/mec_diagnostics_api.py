@@ -843,7 +843,7 @@ def register_routes(server) -> None:
             ent = _HF_FILES_CACHE.get(repo)
             if ent and (now - ent["ts"]) < _HF_CACHE_TTL:
                 return web.json_response(_envelope_ok({**ent["data"], "cached": True}))
-        url = f"https://huggingface.co/api/models/{repo}"
+        url = f"https://huggingface.co/api/models/{repo}?blobs=true"   # without it the Hub sends no sizes
         try:
             raw = await asyncio.get_event_loop().run_in_executor(
                 None, _hf_get_json, url)
