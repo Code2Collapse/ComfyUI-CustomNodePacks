@@ -236,7 +236,9 @@ class GNMFaceGuideC2C:
                 "creature_keys": ("STRING", {"default": "{}", **_adv("Creature", c2c_show_if=_CREATURE), "tooltip":
                                   "Corrections for single frames, as JSON in pixels of this clip, for example {\"46\": {\"ends\": [496, "
                                   "658]}}. ends: left and right end of the opening on a narrow mouth. jaw: gap between the rows of "
-                                  "teeth, -1 = touching. pucker: 0 to 1, how far the corners come in. Frames count from 0."}),
+                                  "teeth, -1 = touching. pucker: 0 to 1, how far the corners come in. Frames count from 0. "
+                                  "Written on a smaller or larger version of the clip? Add \"width\": its width in pixels, and "
+                                  "ends and jaw are scaled."}),
                 "mouth_delay": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05, **_adv("Lips"), "tooltip":
                                 "Draws the mouth this many frames later than on the clip; head, eyes and brows stay on time. For "
                                 "video models whose lips run ahead of the guide: MiniMax H3 was measured about 0.35 to 0.45 frame "

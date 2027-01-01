@@ -377,7 +377,8 @@ def find(name: str) -> str:
 def parse_keys(text, frames: int, width: Optional[int] = None) -> Dict[int, Dict]:
     """creature_keys: {"46": {"ends": [left x, right x], "pucker": 0..1, "jaw": px}}, in pixels of the clip.
     ends: where the opening ends on the plate; jaw: dark gap between the rows of teeth (-1 = touching). width: of the clip, to
-    refuse ends that lie outside the picture."""
+    refuse ends that lie outside the picture. An entry "width": N says that the numbers were written on a picture N px wide (the
+    same framing, another size); ends and jaw are then scaled to the clip."""
     if not str(text or "").strip():
         return {}
     bad = lambda t: CreatureError("bad_keys", "creature_keys: " + t)                               # noqa: E731
@@ -389,12 +390,24 @@ def parse_keys(text, frames: int, width: Optional[int] = None) -> Dict[int, Dict
         raise bad('write {"frame": {...}}.')
     out = {}
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e5       # nan, inf and huge: no  # noqa: E731
+    scale = 1.0
+    if "width" in d:
+        made = d.pop("width")
+        if not num(made) or made < 16:
+            raise bad("width must be the width in pixels of the picture the numbers were written on.")
+        scale = width / made if width else 1.0
     for k, v in d.items():
         if not re.fullmatch(r"\d{1,7}", k) or not isinstance(v, dict) or set(v) - {"ends", "pucker", "jaw"}:
             raise bad(f"{k[:20]!r} must be a frame number with ends, pucker or jaw.")
         e = v.get("ends")
         if "ends" in v and not (isinstance(e, list) and len(e) == 2 and all(map(num, e)) and e[1] - e[0] >= 1):
             raise bad(f"ends of frame {k} must be [left x, right x].")
+        if scale != 1.0:
+            v = dict(v)
+            if e:
+                e = v["ends"] = [x * scale for x in e]
+            if num(v.get("jaw")) and v["jaw"] > 0:
+                v["jaw"] = v["jaw"] * scale
         if e and width is not None and (e[1] <= 0 or e[0] >= width):
             raise bad(f"ends of frame {k} are {e[0]:g} and {e[1]:g}, outside the picture ({width} px wide). Write them in pixels "
                       "of this clip.")

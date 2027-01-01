@@ -257,7 +257,8 @@ class Result:
         if shut.any():
             out.append(f"Closed frames: {int(shut.sum())}, largest opening drawn there {np.abs(self.got[shut]).max():.2f} px.")
         if self.plan.off:
-            out.append("CHECK, creature_keys: the ends lie beside the mouth and were not used: frames " + many(self.plan.off))
+            out.append("CHECK, creature_keys: the ends lie beside the mouth and were not used: frames " + many(self.plan.off)
+                       + '. Written on a smaller or larger version of this clip? Add "width": its width in pixels.')
         if self.plan.narrow:
             out.append("CHECK, narrow mouth or right beside one, without a hand correction (may be drawn too wide): frames "
                        + many(self.plan.narrow))
@@ -322,7 +323,7 @@ def run(fit, head, mo, creature: CR.Creature, device, frame_at: Callable[[int], 
     b = CR.Bound(creature, head, fit.identity, strength, adjust)
     b.ids_t = torch.from_numpy(b.ids)
     T, rot = fit.frames, mo.pose.rot.cpu().numpy()
-    hand = CR.parse_keys(keys, T)
+    hand = CR.parse_keys(keys, T, W)
     is_open = np.nan_to_num(mo.openness, nan=0.0) >= .5
     lost = mo.estimated & ~fit.seen
     if lost.any():                              # a frame drawn from its neighbours: open when its mesh is open
