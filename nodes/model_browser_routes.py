@@ -837,7 +837,7 @@ def register_routes(server) -> None:
         try:
             return web.json_response(model_detail(await _http_get(f"{_CIVITAI_BASE}/models/{mid}"), nsfw))
         except Exception as exc:  # noqa: BLE001 - shown in the panel
-            return web.json_response({"error": str(exc)}, status=502)
+            return _failed(web, exc)
 
     @server.routes.get("/c2c/models/huggingface/model/{owner}/{repo}")
     async def huggingface_model(request: web.Request) -> web.Response:
@@ -870,7 +870,7 @@ def register_routes(server) -> None:
         try:
             return web.json_response(version_detail(await _http_get(f"{_CIVITAI_BASE}/model-versions/{vid}"), nsfw))
         except Exception as exc:  # noqa: BLE001
-            return web.json_response({"error": str(exc)}, status=502)
+            return _failed(web, exc)
 
     @server.routes.post("/c2c/models/installed")
     async def models_installed(request: web.Request) -> web.Response:
