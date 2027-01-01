@@ -57,22 +57,37 @@ def _fit(picture: np.ndarray, ratio: float) -> np.ndarray:
     return p
 
 
+def _nose_mask(b: CR.Bound, w: int, h: int) -> np.ndarray:
+    """(h, w) on the skin picture: 1 on the nose and right under it, 0 from a little above the upper lip on."""
+    size = np.float32((w, h))
+    nose, lip = b.uv[b.nose] * size, b.uv[b.up] * size
+    wide = float(np.ptp(lip[:, 0]))
+    m = np.zeros((h, w), np.uint8)
+    cv2.fillConvexPoly(m, cv2.convexHull(nose.round().astype(np.int32)), 1)
+    k = max(3, int(.1 * wide)) | 1
+    m = cv2.distanceTransform(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))), cv2.DIST_L2, 5)
+    order = np.argsort(lip[:, 0])
+    line = np.interp(np.arange(w), lip[order, 0], lip[order, 1])[None] - np.arange(h)[:, None]
+    return (CR._step(m / (.05 * wide)) * CR._step((line - .045 * wide) / (.065 * wide))).astype(np.float32)
+
+
 class Painter:
     def __init__(self, b: CR.Bound, device, supersample: int = 2, teeth: bool = True):
         self.b, self.device, self.ss = b, torch.device(device), max(1, int(supersample))
         c = b.creature
         self.with_teeth = bool(teeth) and c.mouth is not None
         to = self._to
-        self.tri, self.uv, self.near = to(b.tri), to(b.uv), to(b.near)
+        self.tri, self.uv, self.near = to(b.draw_tri), to(b.draw_uv), to(np.flatnonzero(b.near))
         self.lips = to(np.r_[b.up, b.lo])
         h, w = c.skin.shape[:2]
         near = cv2.dilate((c.skin[..., 3] > 0).astype(np.uint8), np.ones((9, 9), np.uint8))
-        xy = np.clip((b.uv * (w, h)).astype(int), 0, (w - 1, h - 1))
+        xy = np.clip((b.draw_uv * (w, h)).astype(int), 0, (w - 1, h - 1))
         seen = near[xy[:, 1], xy[:, 0]] > 0
-        self.seen = np.unique(b.tri[seen[b.tri].any(1)])                # vertices that can show
+        self.seen = np.unique(b.draw_tri[seen[b.draw_tri].any(1)])                # vertices that can show
         if not len(self.seen):
             raise CR.CreatureError("bad_file", "the outline of this creature is empty.")
         self._made: Dict[str, Tuple[float, torch.Tensor]] = {}
+        self.still = None if b.deep or len(b.nose) <= 3 else self._to(_nose_mask(b, w, h))[None, None]
         self.budget = 1 << 21
 
     def _to(self, a, kind=None):
@@ -110,7 +125,7 @@ class Painter:
         d1, d2 = xy[tri[:, 1]] - xy[tri[:, 0]], xy[tri[:, 2]] - xy[tri[:, 0]]
         area = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
         front = area * torch.sign(area[self.near].sum()) > 0
-        keep = tri[front & (z[tri].amin(1) < z[self.lips].mean() + 1.1 * b.eye)]     # not the far side of the head
+        keep = tri[front & (z[tri].amin(1) < z[self.lips].mean() + b.depth * b.eye)]     # not the far side of the head
         key = _rasterize(xy, z, keep, x0 * ss, y0 * ss, w, h, self.budget)
         pix = torch.nonzero(key != _EMPTY).squeeze(1)
         t = keep[key[pix] & 0xFFFFFFFF]
@@ -121,6 +136,31 @@ class Painter:
         skin = self._picture("skin", ratio)
         out = torch.zeros(h * w, 4, device=dev)
         out[pix] = self._sample(skin, (self.uv[t] * e[..., None]).sum(1), "bicubic")
+        if self.still is not None:      # a picture's nose stays one picture: the actor's nose tip would cut a line into the lip
+            A = np.linalg.lstsq(np.c_[q[b.nose], np.ones(len(b.nose))], b.uv[b.nose], rcond=None)[0]
+            at = torch.stack([(pix % w + .5) / ss + x0, torch.div(pix, w, rounding_mode="floor").add(.5) / ss + y0,
+                              torch.ones_like(pix, dtype=torch.float32)], 1).float() @ self._to(A.astype(np.float32))
+            part = self._sample(self.still, at, "bilinear")[:, 0]
+            part = part * ((at > 0) & (at < 1)).all(1)
+            i = torch.nonzero(part > 0).squeeze(1)
+            if len(i):
+                new, k = self._sample(skin, at[i], "bicubic"), part[i, None]
+                out[pix[i]] = torch.cat([torch.lerp(out[pix[i], :3], new[:, :3], k), out[pix[i], 3:]], 1)
+        last = key
+        for _ in range(3 if b.deep else 0):     # hair and ears have soft ends: what lies behind them is seen through
+            thin = pix[out[pix, 3] < .99]
+            if not len(thin):
+                break
+            last = _rasterize(xy, z, keep, x0 * ss, y0 * ss, w, h, self.budget, last)
+            under = last[thin]
+            thin, under = thin[under != _EMPTY], under[under != _EMPTY]
+            if not len(thin):
+                break
+            t = keep[under & 0xFFFFFFFF]
+            e = _edges(xy[t], thin % w + x0 * ss + .5, torch.div(thin, w, rounding_mode="floor") + y0 * ss + .5)
+            new = self._sample(skin, (self.uv[t] * (e / e.sum(1, keepdim=True))[..., None]).sum(1), "bicubic")
+            a, c = out[thin, 3:], new[:, 3:] * (1 - out[thin, 3:])
+            out[thin] = torch.cat([(out[thin, :3] * a + new[:, :3] * c) / (a + c).clamp_min(1e-6), a + c], 1)
         cover = torch.zeros(h * w, dtype=torch.bool, device=dev)
         cover[pix] = True
         flat = cover.view(h, w).to(torch.uint8).cpu().numpy()
@@ -128,6 +168,14 @@ class Painter:
         fixed = lambda p: (((p - (x0, y0)) * ss - .5) * 16).round().astype(np.int32)               # noqa: E731
         if m.opening > .6 * m.px:
             cv2.fillPoly(hole, [fixed(np.r_[q[b.up], q[b.lo][::-1]])], 1, shift=4)
+            if b.deep and hole.any():           # cheeks and neck behind a long snout are not seen through its open mouth
+                i = np.flatnonzero((hole > 0) & (flat > 0))
+                at = np.c_[(i % w + .5) / ss + x0, (i // w + .5) / ss + y0] @ m.axis
+                line = (q[b.up] + q[b.lo]) @ m.axis / 2
+                order = np.argsort(line)
+                lips = np.interp(at, line[order], np.maximum(m.v[b.up, 2], m.v[b.lo, 2])[order])
+                seen = m.v[keep.cpu().numpy()[(key.view(-1)[self._to(i)] & 0xFFFFFFFF).cpu().numpy()], 2].mean(1)
+                flat.reshape(-1)[i[seen > lips + .10 * b.eye]] = 0
             hole &= 1 - flat
         # the nostrils: their inside faces away, the picture shows them; it moves there with the nose
         full = flat | hole
@@ -277,7 +325,7 @@ def _whole(b: CR.Bound, inner, v: torch.Tensor, s: CR.Shape, R: np.ndarray) -> t
     lips = np.r_[b.up, b.lo]
     move = torch.from_numpy((b.offset[lips].mean(0) @ R.T).astype(np.float32)).to(v.device)
     out[inner] = out[inner] + move
-    out[b.ids_t.to(v.device)] = torch.from_numpy(s.v.astype(np.float32)).to(v.device)
+    out[b.ids_t.to(v.device)] = torch.from_numpy(s.v[:len(b.ids)].astype(np.float32)).to(v.device)
     return out
 
 

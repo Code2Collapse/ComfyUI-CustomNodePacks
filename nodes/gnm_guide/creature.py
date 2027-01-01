@@ -12,6 +12,11 @@ it is read without pickle, and everything in it is checked before use.
     chin         optional, uint8, a PNG with alpha of the size of skin: its alpha is a second outline, with the whole chin
     mouth        optional, uint8, a PNG with alpha: one picture of an open mouth (teeth, tongue, shade). `inside` says where
                  the lips are on it. Its upper part hangs on the upper lip, its lower part on the lower lip.
+    thumb        optional, uint8, a PNG with alpha for the picker; without it the picker shows the skin
+    part_points, part_tri, part_uv, part_on     optional, together: ears, horns, tusks, a mane. Extra meshes of n points:
+                 (n, 3) place from the head vertex it hangs on, axes and units of offset; (m, 3) whole numbers, the triangles,
+                 wound like those of the head; (n, 2) place in the skin picture; (n,) whole numbers, that head vertex. A part
+                 that hangs on a lip moves with the lip.
 
 Sizes on the picture are written in "reference pixels": the eye distance (on a head seen from the front) is REF of them.
 The lips carry the OPENING measured on the plate, column by column. How far the lips are pushed forward is not measured.
@@ -43,7 +48,9 @@ MAX_FILE = 32 << 20
 MAX_UNPACKED = 64 << 20
 MAX_SIDE = 4096
 _REQUIRED = ("meta", "offset", "spread", "uv", "skin")
-_OPTIONAL = ("mouth", "chin")
+_OPTIONAL = ("mouth", "chin", "thumb")      # pictures
+_PARTS = ("part_points", "part_tri", "part_uv", "part_on")
+MAX_PARTS = 60000                           # points and triangles of the extra meshes
 MAX_META = 1 << 20
 _TEXTS = ("id", "name", "source", "author", "licence", "link", "changes")
 
@@ -54,13 +61,18 @@ LOWER = np.array(CONTACT_ROW[:COLUMNS - 1:-1])
 # takes; narrow: how far the left / right corner comes in on a full "oo", reference px; pivot: the point between the corners
 # (0..1) that stays; pucker: mouth width / the actor's resting width at which narrowing starts and is complete; full: how far
 # a full "oo" pushes the lower edge of the lower lip out, the height of that lip, half the width of the push, reference px.
-LIPS = {"reach": 0.65, "up": 0.35, "narrow": [30.0, 30.0], "pivot": 0.5, "pucker": [0.93, 0.87], "full": [0.0, 52.0, 95.0]}
+# carry: 1 = the skin round the lips follows the actor's lip line alone (through `spread`), 0 = every vertex its own movement.
+# A muzzle needs 1: the actor's lips roll in and out, and on lips of another form that would turn triangles over.
+LIPS = {"reach": 0.65, "up": 0.35, "narrow": [30.0, 30.0], "pivot": 0.5, "pucker": [0.93, 0.87], "full": [0.0, 52.0, 95.0],
+        "carry": 0.0}
 # The mouth picture. upper_edge / lower_edge: [x, y] of the lips on it, picture px; scale: picture px per reference px; rows:
 # height of the upper and of the lower teeth, reference px: these parts keep their size and follow their lip, what lies
 # between them is stretched. touch: places along the opening (0..1) between which the rows close up when the plate shows
 # teeth that touch: from, fully, fully, to. dark: sRGB of the empty mouth, dim: share of the picture left in a dark mouth.
 INSIDE = {"upper_edge": [[0.0, 1.0], [0.0, 0.0]], "lower_edge": [[0.0, 1.0], [0.0, 0.0]], "scale": 1.0, "rows": [30.0, 37.0],
           "touch": [0.22, 0.34, 0.85, 0.93], "dark": [0.085, 0.055, 0.055], "dim": 0.12}
+# depth: how far behind the lips the skin is still drawn, eye distances. A long snout needs more than a flat face.
+DRAW = {"depth": 1.1}
 
 
 class CreatureError(ValueError):
@@ -82,6 +94,7 @@ class Creature:
     mouth: Optional[np.ndarray] = None          # (h, w, 4) float32 RGBA 0..1
     hash: str = ""                              # SHA-256 of the file: part of the node's cache key
     chin: Optional[np.ndarray] = None           # (h, w) float32 0..1, the outline with the whole chin
+    parts: Optional[Dict[str, np.ndarray]] = None           # points (n, 3), tri (m, 3), uv (n, 2), on (n,)
 
     @property
     def name(self) -> str:
@@ -142,9 +155,14 @@ def _read_meta(raw: np.ndarray, bad) -> Dict:
         raise bad("turn_ok_deg must be a number from 0 to 180, or be left out.")
     meta["turn_ok_deg"] = None if turn is None else float(turn)
     meta["lips"], meta["inside"] = (_numbers(meta.get(k), b, k, bad) for k, b in (("lips", LIPS), ("inside", INSIDE)))
+    if "draw" in meta:
+        meta["draw"] = _numbers(meta["draw"], DRAW, "draw", bad)
+        if not 0.1 <= meta["draw"]["depth"] <= 20:
+            raise bad("draw.depth is out of range.")
     lips, ins = meta["lips"], meta["inside"]
     if not (0.05 <= ins["scale"] <= 64 and min(ins["rows"]) > 0 and 0 < lips["pivot"] < 1
-            and lips["pucker"][0] > lips["pucker"][1] and lips["full"][0] >= 0 and min(lips["full"][1:]) > 0):
+            and lips["pucker"][0] > lips["pucker"][1] and lips["full"][0] >= 0 and min(lips["full"][1:]) > 0
+            and 0 <= lips["carry"] <= 1):
         raise bad("a value in lips or inside is out of range.")
     return meta
 
@@ -188,7 +206,7 @@ def load(path: str, vertices: int, head_sha256: str = "") -> Creature:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             info = z.infolist()
             names = [i.filename[:-4] if i.filename.endswith(".npy") else "?" + i.filename for i in info]
-            if len(set(names)) != len(names) or set(names) - {*_REQUIRED, *_OPTIONAL} or set(_REQUIRED) - set(names):
+            if len(set(names)) != len(names) or set(names) - {*_REQUIRED, *_OPTIONAL, *_PARTS} or set(_REQUIRED) - set(names):
                 raise bad("not a creature file (its parts are " + ", ".join(sorted(n[:40] for n in names)[:12]) + ").")
             if sum(i.file_size for i in info) > MAX_UNPACKED:
                 raise bad(f"unpacks to more than {MAX_UNPACKED >> 20} MB.")
@@ -221,6 +239,7 @@ def load(path: str, vertices: int, head_sha256: str = "") -> Creature:
         d[n] = a
     if (d["uv"][np.r_[UPPER, LOWER]] < 0).any():
         raise bad("the lips have no place in the skin picture.")
+    parts = _read_parts(d, vertices, bad)
     ins = meta["inside"]
     pics = {n: png_decode(d[n], n) for n in ("skin", *_OPTIONAL) if n in d}
     if "mouth" in pics:
@@ -235,12 +254,36 @@ def load(path: str, vertices: int, head_sha256: str = "") -> Creature:
     if "chin" in pics and pics["chin"].shape != pics["skin"].shape:
         raise bad("chin must be as large as the skin picture.")
     return Creature(meta, d["offset"], d["spread"], d["uv"], pics["skin"], pics.get("mouth"), hashlib.sha256(raw).hexdigest(),
-                    pics["chin"][..., 3].copy() if "chin" in pics else None)
+                    pics["chin"][..., 3].copy() if "chin" in pics else None, parts)
 
 
-def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int = 8, chin=None) -> None:
+def _read_parts(d: Dict, vertices: int, bad) -> Optional[Dict[str, np.ndarray]]:
+    """The extra meshes of a creature file, checked. None when it has none."""
+    have = [n for n in _PARTS if n in d]
+    if not have:
+        return None
+    if len(have) != len(_PARTS):
+        raise bad("its extra meshes are not complete.")
+    p, tri, uv, on = (d[n] for n in _PARTS)
+    n = len(p) if p.ndim == 2 else 0
+    if not 3 <= n <= MAX_PARTS or p.shape != (n, 3) or uv.shape != (n, 2) or on.shape != (n,) or tri.ndim != 2 \
+            or tri.shape[1] != 3 or not 1 <= len(tri) <= MAX_PARTS or p.dtype.kind + uv.dtype.kind != "ff" \
+            or tri.dtype.kind not in "iu" or on.dtype.kind not in "iu":
+        raise bad("its extra meshes have the wrong type or size.")
+    p, uv = p.astype(np.float32), uv.astype(np.float32)
+    if not (np.isfinite(p).all() and np.isfinite(uv).all()) or np.abs(p).max() > 5 or uv.min() < 0 or uv.max() > 1 \
+            or tri.min() < 0 or tri.max() >= n or on.min() < 0 or on.max() >= vertices:
+        raise bad("its extra meshes have values out of range.")
+    on = on.astype(np.int64)
+    if (d["uv"][on] < 0).any():
+        raise bad("an extra mesh hangs on a vertex that is not drawn.")
+    return {"points": p, "tri": tri.astype(np.int64), "uv": uv, "on": on}
+
+
+def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int = 8, chin=None, thumb=None,
+         parts: Optional[Dict] = None) -> None:
     """Writes a creature file (over a temporary file, so a broken write leaves the old one) and reads it back. chin (h, w):
-    the outline with the whole chin."""
+    the outline with the whole chin. thumb (h, w, 4): for the picker. parts: points, tri, uv, on, see the top."""
     d = {"meta": np.frombuffer(json.dumps({**meta, "format": FORMAT, "version": VERSION}).encode(), np.uint8),
          "offset": np.asarray(offset, np.float16), "spread": np.asarray(spread, np.float16),
          "uv": np.asarray(uv, np.float32), "skin": png_encode(skin, bits)}
@@ -249,6 +292,11 @@ def save(path: str, meta: Dict, offset, spread, uv, skin, mouth=None, bits: int 
     if chin is not None:
         chin = np.asarray(chin, np.float32)
         d["chin"] = png_encode(np.dstack([np.zeros((*chin.shape, 3), np.float32), chin]), bits)
+    if thumb is not None:
+        d["thumb"] = png_encode(thumb)
+    if parts is not None:
+        for n, kind in (("points", np.float16), ("tri", np.int32), ("uv", np.float32), ("on", np.int32)):
+            d["part_" + n] = np.asarray(parts[n], kind)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "wb") as fh:
@@ -288,14 +336,15 @@ def describe(path: str, head_sha256: str = "") -> Dict:
 
 
 def thumbnail(path: str, side: int = 256) -> bytes:
-    """PNG (side x side) of the skin inside the creature's outline, on dark grey."""
+    """PNG (side x side) of the creature's own small picture, or of the skin inside its outline, on dark grey."""
     try:
         if os.path.getsize(path) > MAX_FILE:
             raise CreatureError("bad_file", f"{os.path.basename(path)}: larger than {MAX_FILE >> 20} MB.")
         with zipfile.ZipFile(path) as z:
-            if z.getinfo("skin.npy").file_size > MAX_UNPACKED:
+            name = "thumb.npy" if "thumb.npy" in z.namelist() else "skin.npy"
+            if z.getinfo(name).file_size > MAX_UNPACKED:
                 raise CreatureError("bad_file", f"{os.path.basename(path)}: its picture is too large.")
-            raw = np.load(io.BytesIO(z.read("skin.npy")), allow_pickle=False)
+            raw = np.load(io.BytesIO(z.read(name)), allow_pickle=False)
         if raw.dtype != np.uint8 or raw.ndim != 1:
             raise CreatureError("bad_file", f"{os.path.basename(path)}: skin has the wrong type.")
         x = png_decode(raw, "skin")
@@ -500,7 +549,7 @@ class Camera(NamedTuple):
 @dataclass
 class Shape:
     """The creature on one frame. Pixels are those of the clip."""
-    v: np.ndarray                               # (n, 3) camera space, the vertices of Bound.ids
+    v: np.ndarray                               # (n, 3) camera space, the vertices of Bound.ids, then the extra meshes
     px: float                                   # clip pixels per reference pixel
     axis: np.ndarray                            # (2,) along the mouth
     down: np.ndarray                            # (2,) from the upper to the lower lip
@@ -591,6 +640,7 @@ class Bound:
         self.eye = float(np.linalg.norm(base[eyes[0]].mean(0) - base[eyes[1]].mean(0)))
         self.eye_ids = np.flatnonzero(eyes[0] | eyes[1])
         self.rest_width = base[UPPER[-1]] - base[UPPER[0]]
+        self.base = base
         drawn = (c.uv >= 0).all(1)
         ring = np.zeros(len(drawn), bool)
         ring[np.r_[UPPER, LOWER]] = True
@@ -611,6 +661,14 @@ class Bound:
             raise CreatureError("bad_file", f"creature {c.name!r}: its lips move no skin (spread is empty round the mouth).")
         nose = head.group("nose_region")[self.ids]
         self.nose = np.flatnonzero(nose)
+        self.draw_tri, self.draw_uv, self.hang = self.tri, self.uv, None        # with the extra meshes, for the drawing
+        if c.parts is not None:
+            self.hang = new[c.parts["on"]]
+            self.hung = c.parts["points"] * (self.eye * min(max(float(strength), 0.0), 1.5))
+            self.draw_tri = np.r_[self.tri, c.parts["tri"] + len(self.ids)]
+            self.draw_uv = np.r_[self.uv, c.parts["uv"]]
+        self.deep = "draw" in c.meta            # a snout: what lies behind the open lips is hidden by the mouth
+        self.depth = float(c.meta.get("draw", DRAW)["depth"])
         self.chain: List[int] = []
         j = head.joint_names.index("head") if "head" in head.joint_names else head.num_joints - 1
         while j >= 0:
@@ -623,6 +681,13 @@ class Bound:
         for j in self.chain:
             R = R @ rot[j]
         return R
+
+    def _carried(self, v: np.ndarray, R: np.ndarray, share: float) -> np.ndarray:
+        """What to add so that the skin round the lips moves with the actor's lip line instead of with its own vertices."""
+        steady = (v[self.eye_ids] @ R - self.base[self.eye_ids]).mean(0)
+        moved = lambda i: v[i] @ R - self.base[i] - steady                                          # noqa: E731
+        own = self.spread.sum(1, keepdims=True)
+        return ((self.spread @ moved(np.r_[UPPER, LOWER]) - own * moved(self.ids)) * share @ R.T).astype(v.dtype)
 
     def shape(self, v: np.ndarray, rot: np.ndarray, cam: Camera, is_open: bool, key: Optional[Dict] = None,
               rounds: int = 16, given: Optional[Mouth] = None) -> Shape:
@@ -656,6 +721,8 @@ class Bound:
             g = (given.want * s).astype(np.float32)
             along = (along[0] + given.rel * (along[-1] - along[0])).astype(np.float32)
         x = v[self.ids] + self.offset @ R.T
+        if L["carry"] > 0:
+            x = x + self._carried(v, R, L["carry"])
         q = cam.project(x)
         centre = (q[self.up] + q[self.lo]) / 2
         t = centre @ ax
@@ -700,8 +767,11 @@ class Bound:
         w = np.interp(centre @ ax, along, g, left=0, right=0)
         w[[0, -1]] = 0
         got = np.interp(along, centre @ ax, here)
+        folds = self.folds(q, plain, s), self.folds(plain, cam.project(v[self.ids]), s)
+        if self.hang is not None:
+            x = np.concatenate([x, (x[self.hang] + self.hung @ R.T).astype(x.dtype)])
         return Shape(x, s, ax, n, along, g, got, float(np.abs(here - w).max()), pucker, ends is not None,
-                     self.folds(q, plain, s), self.folds(plain, cam.project(v[self.ids]), s), (along - corners[0]) / corners[1])
+                     *folds, (along - corners[0]) / corners[1])
 
     def folds(self, q: np.ndarray, before: np.ndarray, s: float) -> int:
         """Triangles near the mouth that face the camera with the points `before` and are turned over with q."""

@@ -89,8 +89,9 @@ class GNMFaceGuideC2C:
         "mouth and one for the lower face.\n\n"
         "The tracked head is a HUMAN head model. With creature = human it is drawn as it is. Choose a creature and its shape, "
         "skin and mouth are drawn instead, its lips opened as far as the actor's. The opening is carried; lips pushed forward "
-        "(oo) are not, and narrow mouths may need corrections (creature_keys). A creature is made from one picture: it is meant "
-        "for about the head angle of that picture. Which creatures you have is in the menu; none comes with the pack yet. Use "
+        "(oo) are not, and narrow mouths may need corrections (creature_keys). The menu lists the creatures that come "
+        "with the pack (c2c:, whole computed heads, for head turns up to about 35 degrees) and your own (user:, a file made from "
+        "one picture is meant for about the head angle of that picture). Use "
         "the guide as a driving video; whether a video model follows it must be checked on its result. Needs the Google "
         "GNM / GLR model files (87 MB, Apache-2.0, allow_download) and the package ai-edge-litert."
     )
@@ -209,8 +210,8 @@ class GNMFaceGuideC2C:
                 # L9.692, appended: with creature = human and no mouth delay nothing above changes
                 "creature": (creature_names(), {"default": HUMAN, "c2c_section": "Creature", "tooltip":
                              "human: the head model as it is. A creature: its shape, skin and mouth are drawn over the actor, and "
-                             "its lips open as far as the actor's. The menu lists the creature files (.npz) in ComfyUI's user "
-                             "folder, default/c2c/creatures. A creature that is not on this machine stops the run; it is never "
+                             "its lips open as far as the actor's. c2c: comes with the pack. user: your own creature "
+                             "files (.npz) in ComfyUI's user folder, default/c2c/creatures. A creature that is not on this machine stops the run; it is never "
                              "replaced by human."}),
                 "creature_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05, "c2c_section": "Creature",
                                       "c2c_show_if": _CREATURE, "tooltip":

@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 _REGISTERED = False
 _THUMBS: "OrderedDict[str, bytes]" = OrderedDict()                      # file hash -> PNG
-GROUPS = ("apes", "cats", "hoofed", "fantasy", "mine")
+GROUPS = ("apes", "cats", "hoofed", "fantasy", "mine", "dogs", "bears", "rodents", "reptiles", "birds")
 QUALITY = ("high", "medium", "low", "jaw_only")
 
 

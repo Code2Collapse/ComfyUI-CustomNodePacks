@@ -50,9 +50,10 @@ class Drawn(NamedTuple):
     mask: torch.Tensor                  # (h, w) 1 - (1 - fill_alpha)(1 - alpha): exactly what was changed
 
 
-def _rasterize(xy, z, tris, x_lo, y_lo, w, h, budget):
+def _rasterize(xy, z, tris, x_lo, y_lo, w, h, budget, behind=None):
     """Nearest triangle of each pixel of the window [x_lo, x_lo + w) x [y_lo, y_lo + h): (h * w,) int64 keys, high half
-    the depth bits, low half the triangle number; _EMPTY where nothing was hit. Coordinates stay those of the picture."""
+    the depth bits, low half the triangle number; _EMPTY where nothing was hit. Coordinates stay those of the picture.
+    behind: an earlier answer; only what lies behind it is looked at."""
     dev = xy.device
     buf = torch.full((h * w,), _EMPTY, dtype=torch.int64, device=dev)
     p, d = xy[tris], z[tris]
@@ -88,6 +89,9 @@ def _rasterize(xy, z, tris, x_lo, y_lo, w, h, budget):
         dd = d[g]
         depth = (area / (e[:, 0] / dd[:, 0] + e[:, 1] / dd[:, 1] + e[:, 2] / dd[:, 2])).float()
         key = (depth.view(torch.int32).to(torch.int64) << 32) | g
+        if behind is not None:
+            far = key > behind[(py - y_lo) * w + (px - x_lo)]
+            py, px, key = py[far], px[far], key[far]
         buf.scatter_reduce_(0, (py - y_lo) * w + (px - x_lo), key, reduce="amin")
     return buf
 
