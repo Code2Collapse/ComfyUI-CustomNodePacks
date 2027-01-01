@@ -578,8 +578,9 @@ class SaveVideoC2C:
             base_dir=base_dir,
         )
 
-        exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h), window_out=str(exr_window_out),
-                                         input_alpha=str(input_alpha), channels=extras.channels,
+        exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h),
+                                         window_out=str(exr_window_out or EXR_WINDOW_OUT[0]),
+                                         input_alpha=str(input_alpha or INPUT_ALPHA[0]), channels=extras.channels,
                                          has_alpha=images.shape[-1] >= 4, keep_header=bool(keep_source_header),
                                          converted=(cs_in != cs_out and cs_out not in ("same as input", "same", "")))
         pp_warn += exr_warn
