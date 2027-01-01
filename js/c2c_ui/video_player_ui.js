@@ -6,7 +6,7 @@
 import { ensureStyles } from "./theme.js";
 import { emptyState, statusLine } from "./components.js";
 
-export const STYLE_ID = "c2c-vloader-v3";
+export const STYLE_ID = "c2c-vloader-v4";
 export const MARGIN = 2;
 export const TIMELINE_H = 28;
 export const INFO_H = 26;
@@ -19,6 +19,7 @@ export function ensureVloaderStyles() {
     if (document.getElementById(STYLE_ID)) return;
     document.getElementById("c2c-vloader-v1")?.remove();
     document.getElementById("c2c-vloader-v2")?.remove();
+    document.getElementById("c2c-vloader-v3")?.remove();
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
@@ -46,10 +47,22 @@ export function ensureVloaderStyles() {
 .c2c-vloader__preview--alpha .c2c-vloader__video,
 .c2c-vloader__preview--alpha .c2c-ab__b { background: transparent !important; }
 .c2c-vloader__video:not([src]) { display: none; }   /* empty: the message gets the whole viewport, not a sliver (L9.89) */
-.c2c-vloader__loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  background: var(--cu-sunken); }
-.c2c-vloader__loading::after { content: ""; width: 28px; height: 28px; border-radius: 50%;
+.c2c-vloader__loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: var(--cu-sunken); padding: 12px; }
+.c2c-vloader__loading::before { content: ""; width: 28px; height: 28px; border-radius: 50%;
   border: 2px solid var(--cu-edge); border-top-color: var(--cu-accent); animation: c2c-vloader-spin 0.8s linear infinite; }
+.c2c-vloader__loading-text { font-size: 11px; color: var(--cu-ink-soft); text-align: center; }
+.c2c-vloader__loading-bar { width: min(180px, 72%); height: 3px; border-radius: 2px; background: var(--cu-edge); overflow: hidden; }
+.c2c-vloader__loading-fill { height: 100%; width: 0%; background: var(--cu-accent); transition: width 0.15s linear; }
+.c2c-vloader__error { position: relative; margin: auto; background: color-mix(in srgb, var(--cu-warn) 10%, var(--cu-panel));
+  border: 1px solid color-mix(in srgb, var(--cu-warn) 55%, var(--cu-edge-strong)); border-radius: 8px;
+  padding: 12px 14px; max-width: calc(100% - 20px); display: flex; flex-direction: column; gap: 6px; align-items: flex-start;
+  color: var(--cu-ink); box-sizing: border-box; }
+.c2c-vloader__error-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; color: var(--cu-warn); }
+.c2c-vloader__error-msg { font-size: 11px; color: var(--cu-ink-soft); overflow-wrap: anywhere; max-width: 100%; }
+.c2c-vloader__error-btn { height: 26px; padding: 0 10px; border-radius: 5px; border: 1px solid var(--cu-edge-strong);
+  background: var(--cu-raised); color: var(--cu-ink); font-size: 11px; font-weight: 600; cursor: pointer; }
+.c2c-vloader__error-btn:hover { border-color: var(--cu-accent); }
 @keyframes c2c-vloader-spin { to { transform: rotate(360deg); } }
 .c2c-vloader [hidden] { display: none !important; }
 .c2c-vloader__timeline { display: flex; flex-direction: column; gap: 4px; }
@@ -57,13 +70,13 @@ export function ensureVloaderStyles() {
 .c2c-vloader__timeline-sel { position: absolute; top: 0; bottom: 0; background: var(--cu-accent); border-radius: 3px; opacity: 0.85; }
 .c2c-vloader__timeline-ticks { position: absolute; top: 0; bottom: 0; pointer-events: none; opacity: 0.55;
   background-image: linear-gradient(90deg, var(--cu-ground) 0 1px, transparent 1px); background-repeat: repeat-x; }
-.c2c-vloader__timeline-labels { display: flex; justify-content: space-between; font-size: 10px; color: var(--cu-ink-soft); }
+.c2c-vloader__timeline-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--cu-ink-soft); }
 .c2c-vloader__info { display: flex; flex-wrap: wrap; gap: 4px; }
-.c2c-vloader__chip { font-size: 10px; line-height: 1.3; padding: 2px 6px; border-radius: 4px;
+.c2c-vloader__chip { font-size: 11px; line-height: 1.3; padding: 2px 6px; border-radius: 4px;
   background: var(--cu-raised); border: 1px solid var(--cu-edge-strong); color: var(--cu-ink-soft); white-space: nowrap; }
-.c2c-vloader__chip--hdr { border-color: rgba(255, 42, 75, 0.55); background: rgba(255, 42, 75, 0.14); color: var(--cu-accent-hover); font-weight: 600; }
+.c2c-vloader__chip--hdr { border-color: color-mix(in srgb, var(--cu-warn) 55%, transparent); background: color-mix(in srgb, var(--cu-warn) 14%, transparent); color: var(--cu-warn); font-weight: 600; }
 .c2c-vloader__summary { display: flex; flex-direction: column; gap: 4px; }
-.c2c-vloader__summary-lines { font-size: 10px; line-height: 13px; color: var(--cu-ink-soft);
+.c2c-vloader__summary-lines { font-size: 11px; line-height: 14px; color: var(--cu-ink-soft);
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .c2c-vloader__summary-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .c2c-vloader__hint { display: inline-flex; align-items: center; gap: 4px; }
@@ -195,6 +208,7 @@ export function setEmpty(ui, cfg) {
     ui.video?.pause();
     if (ui.video) ui.video.removeAttribute("src");
     ui.viewport.querySelector(".c2c-ui-empty")?.remove();
+    ui.viewport.querySelector(".c2c-vloader__error")?.remove();
     ui.viewport.insertBefore(
         emptyState({ title: cfg.emptyTitle, hint: cfg.emptyHint }),
         ui.loadingEl,
@@ -206,7 +220,107 @@ export function setLoading(ui, on, aspect) {
     if (!ui.viewport) return;
     ui.root?.style.setProperty("--c2c-aspect", String(aspect || DEFAULT_ASPECT));
     ui.loadingEl.hidden = !on;
-    if (on) ui.viewport.querySelector(".c2c-ui-empty")?.remove();
+    if (on) {
+        ui.viewport.querySelector(".c2c-ui-empty")?.remove();
+        ui.viewport.querySelector(".c2c-vloader__error")?.remove();
+    } else {
+        setLoadingProgress(ui, null, "");
+    }
+}
+
+export function setLoadingProgress(ui, progress, label = "") {
+    if (!ui?.loadingEl) return;
+    let txt = ui.loadingEl.querySelector(".c2c-vloader__loading-text");
+    let bar = ui.loadingEl.querySelector(".c2c-vloader__loading-bar");
+    let fill = bar?.querySelector(".c2c-vloader__loading-fill");
+    if (!label && typeof progress !== "number") {
+        if (txt) txt.hidden = true;
+        if (bar) bar.hidden = true;
+        return;
+    }
+    if (!txt) {
+        txt = document.createElement("div");
+        txt.className = "c2c-vloader__loading-text";
+        ui.loadingEl.appendChild(txt);
+    }
+    txt.textContent = label || "";
+    txt.hidden = !label;
+    if (typeof progress === "number" && Number.isFinite(progress)) {
+        if (!bar) {
+            bar = document.createElement("div");
+            bar.className = "c2c-vloader__loading-bar";
+            fill = document.createElement("div");
+            fill.className = "c2c-vloader__loading-fill";
+            bar.appendChild(fill);
+            ui.loadingEl.appendChild(bar);
+        }
+        bar.hidden = false;
+        fill.style.width = `${Math.max(0, Math.min(100, Math.round(progress * 100)))}%`;
+    } else if (bar) {
+        bar.hidden = true;
+    }
+}
+
+export function setError(ui, { title = "File missing", message = "", tooltip = "", actionLabel = "Choose file", onAction = null } = {}) {
+    if (!ui?.viewport) return;
+    ui.video?.pause();
+    if (ui.video) ui.video.removeAttribute("src");
+    if (ui.loadingEl) ui.loadingEl.hidden = true;
+    ui.viewport.querySelector(".c2c-ui-empty")?.remove();
+    ui.viewport.querySelector(".c2c-vloader__error")?.remove();
+
+    const card = document.createElement("div");
+    card.className = "c2c-vloader__error";
+    if (tooltip) card.title = tooltip;
+
+    const head = document.createElement("div");
+    head.className = "c2c-vloader__error-head";
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const tri = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    tri.setAttribute("d", "M8 2.2 14.2 13.2H1.8Z");
+    const stem = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    stem.setAttribute("d", "M8 6.2v3.3");
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", "8");
+    dot.setAttribute("cy", "11.4");
+    dot.setAttribute("r", "0.6");
+    dot.setAttribute("fill", "currentColor");
+    svg.append(tri, stem, dot);
+    const titleEl = document.createElement("span");
+    titleEl.textContent = title;
+    head.append(svg, titleEl);
+    card.appendChild(head);
+
+    if (message) {
+        const msgEl = document.createElement("div");
+        msgEl.className = "c2c-vloader__error-msg";
+        msgEl.textContent = message;
+        if (tooltip) msgEl.title = tooltip;
+        card.appendChild(msgEl);
+    }
+
+    if (actionLabel && typeof onAction === "function") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "c2c-vloader__error-btn";
+        btn.textContent = actionLabel;
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            onAction(e);
+        });
+        card.appendChild(btn);
+    }
+
+    ui.viewport.insertBefore(card, ui.loadingEl || null);
 }
 
 /** L9.404: show an 8px checkerboard behind alpha-carrying video/image previews (VP9 WebM / RGBA). */

@@ -15,6 +15,8 @@ import {
     buildDom,
     setEmpty,
     setLoading,
+    setLoadingProgress,
+    setError,
     setAlphaChecker,
     renderChips,
     renderTimeline,
@@ -200,9 +202,28 @@ function mountLoaderWidget(node, cfg) {
     let domain = { frames: 1, fps: 24 };
     let previewSrc = "";
     let lastPreviewBaseParams = null;
+    let lastStripKey = "";
+    let previewStatusTimer = 0;
     let loadedPreviewW = 0;
     let didInitialGrow = false;
     let ux = null;
+
+    const stopPreviewStatus = () => {
+        if (previewStatusTimer) {
+            clearTimeout(previewStatusTimer);
+            previewStatusTimer = 0;
+        }
+    };
+    const chooseFile = () => {
+        const inp = ui.sourceBar?.querySelector?.('input[data-c2c-upload="files"]');
+        if (inp) {
+            inp.value = "";
+            inp.click();
+            return;
+        }
+        const w = node.widgets?.find((x) => x.name === "video" || x.name === "path" || x.name === "directory");
+        if (w?.inputEl?.focus) w.inputEl.focus();
+    };
 
     // The player replaces the static selection bar: it shows the whole clip, the playhead and the selection, and its
     // handles write the selection widgets (skip / cap), which then refresh the probe through their callbacks.
@@ -269,6 +290,7 @@ function mountLoaderWidget(node, cfg) {
     const refresh = async () => {
         if (abortCtrl) abortCtrl.abort();
         abortCtrl = new AbortController();
+        stopPreviewStatus();
         const params = collectParams(node, cfg);
         if (!params) {
             setEmpty(ui, cfg);
@@ -277,6 +299,10 @@ function mountLoaderWidget(node, cfg) {
             previewSrc = "";
             loadedPreviewW = 0;
             lastPreviewBaseParams = null;
+            lastStripKey = "";
+            player?.setDisabled?.(false);
+            player?.setMediaSources?.({ filmstripUrl: null, waveformUrl: null });
+            ui.timeline?.querySelectorAll?.(".c2c-vcrop__bar")?.forEach((el) => { el.hidden = false; });
             return;
         }
 
@@ -312,6 +338,8 @@ function mountLoaderWidget(node, cfg) {
             if (sourceCtx) renderSource(ui, probeJson.media, sourceCtx);
 
             if (cfg.hasPreview && ui.video && player) {
+                player.setDisabled?.(false);
+                ui.timeline?.querySelectorAll?.(".c2c-vcrop__bar")?.forEach((el) => { el.hidden = false; });
                 // whole clip (after force_rate) for the scrubber; the exact count of this selection from the probe
                 const dParams = domainParams(params, cfg);
                 const dResp = await fetch(api.apiURL("/c2c/video/probe?" + dParams.toString()), { signal: abortCtrl.signal });
@@ -337,6 +365,20 @@ function mountLoaderWidget(node, cfg) {
                 const count = probeJson.selection?.count ?? selW.count;
                 player.setSelection({ in: selW.in, out: selW.in + Math.max(0, count - 1) * nth, count, nth });
 
+                player.setAudioInfo?.({
+                    hasAudio: Boolean(probeJson.audio),
+                    duration: Number(probeJson.duration) || 0,
+                    sampleRate: probeJson.audio?.sample_rate || 0,
+                    channels: probeJson.audio?.channels || 0,
+                });
+                const stripKey = dParams.toString();
+                if (stripKey !== lastStripKey) {
+                    lastStripKey = stripKey;
+                    player.setMediaSources?.({
+                        filmstripUrl: api.apiURL("/c2c/media/filmstrip?" + stripKey + "&count=24&h=48"),
+                        waveformUrl: probeJson.audio ? api.apiURL("/c2c/media/waveform?" + stripKey + "&points=400") : null,
+                    });
+                }
                 // L9.415: request preview width matched to stage width × DPR (bucketed to 64px so tiny drags don't re-encode)
                 const wantPreviewW = () => {
                     const cssW = Math.max(Number(ui.previewWrap?.clientWidth) || 0, Number(node.size?.[0]) || 360);
@@ -352,9 +394,27 @@ function mountLoaderWidget(node, cfg) {
                     loadedPreviewW = targetW;
                     ui.viewport.querySelector(".c2c-ui-empty")?.remove();
                     setLoading(ui, true, aspect);
+                    const statusUrl = api.apiURL("/c2c/video/preview_status?" + pParams.toString());
+                    const sig = abortCtrl.signal;
+                    const pollStatus = async () => {
+                        if (sig.aborted || tornDown || ui.loadingEl?.hidden) return;
+                        try {
+                            const sr = await fetch(statusUrl, { signal: sig });
+                            if (!sr.ok || sig.aborted) return;
+                            const sd = await sr.json();
+                            if (sig.aborted || ui.loadingEl?.hidden) return;
+                            const label = sd.source_codec ? `Preparing preview (${sd.source_codec})…` : "Preparing preview…";
+                            setLoadingProgress(ui, sd.progress, label);
+                            if (!sd.ready) {
+                                previewStatusTimer = setTimeout(pollStatus, 500);
+                            }
+                        } catch (_e) { /* aborted or offline */ }
+                    };
+                    previewStatusTimer = setTimeout(pollStatus, 500);
                     ui.video.src = previewUrl;
-                    ui.video.onloadeddata = () => setLoading(ui, false, aspect);
+                    ui.video.onloadeddata = () => { stopPreviewStatus(); setLoading(ui, false, aspect); };
                     ui.video.onerror = () => {
+                        stopPreviewStatus();
                         setLoading(ui, false, aspect);
                         ui.status.setText("Could not play the preview.", "danger");
                     };
@@ -387,11 +447,34 @@ function mountLoaderWidget(node, cfg) {
             fitNode(initExtra);
         } catch (err) {
             if (err.name === "AbortError") return;
+            stopPreviewStatus();
             ux?.update(null);
             if (sourceCtx) renderSource(ui, null, sourceCtx);      // no stale still / sheet / chips after an error
             setLoading(ui, false, aspect);
-            if (cfg.hasPreview && !ui.video?.src) setEmpty(ui, cfg);
-            ui.status.setText(err.message || "Something went wrong.", "danger");
+            lastStripKey = "";
+            player?.setDisabled?.(true);
+            player?.setMediaSources?.({ filmstripUrl: null, waveformUrl: null });
+            ui.timeline?.querySelectorAll?.(".c2c-vcrop__bar")?.forEach((el) => { el.hidden = true; });
+            const msg = err.message || "Something went wrong.";
+            const isMissing = /not found|missing|does not exist|nothing found|no such file/i.test(msg);
+            const fullPath = String(
+                (widgetValue(node, "location") === "server path" ? widgetValue(node, "path") : widgetValue(node, "video"))
+                || widgetValue(node, "directory")
+                || ""
+            ).trim();
+            if (cfg.hasPreview && ui.viewport) {
+                const shortName = fullPath ? fullPath.split(/[\\/]/).pop() : msg;
+                setError(ui, {
+                    title: isMissing ? "File missing" : "Could not load clip",
+                    message: isMissing ? (shortName || msg) : msg,
+                    tooltip: fullPath || msg,
+                    actionLabel: "Choose file",
+                    onAction: chooseFile,
+                });
+                ui.status.setText("", "default");
+            } else {
+                ui.status.setText(msg, "danger");
+            }
             fitNode();
         }
     };
@@ -516,6 +599,7 @@ function mountLoaderWidget(node, cfg) {
     node.onRemoved = function (...args) {
         if (abortCtrl) abortCtrl.abort();
         if (debounceTimer) clearTimeout(debounceTimer);
+        stopPreviewStatus();
         try { ui.video?.pause(); } catch (_e) { /* ignore */ }
         if (teardownTimer) clearTimeout(teardownTimer);
         teardownTimer = setTimeout(() => {
