@@ -527,6 +527,28 @@ def _lens_first_fold(k1: float, k2: float) -> float:
     return min((t for t in roots if t > 0.0), default=math.inf)
 
 
+def _lens_start(X: torch.Tensor, Y: torch.Tensor, k1: float, k2: float, fold: float):
+    """First guess for _lens_inverse: the radial part alone, read backwards from a table that ends at the fold.
+
+    Starting at (X, Y) itself is not enough: with k1 above 0 and k2 below 0 that point can lie behind the fold, and the
+    steps then never come back (up to 37 % of the picture was called "no answer" although it has one)."""
+    R = torch.hypot(X, Y)
+    curve = lambda r: r * (1.0 + k1 * r * r + k2 * r ** 4)  # noqa: E731
+    if math.isfinite(fold):
+        end = math.sqrt(fold)
+    else:
+        end, top = 1.0, float(R.max())
+        while curve(end) < top and end < 1e3:
+            end *= 2.0
+    s = torch.linspace(0.0, 1.0, 2048, device=X.device, dtype=X.dtype)
+    r = end * (1.0 - (1.0 - s) ** 2)                # denser near the fold, where the curve is flat
+    g = torch.cummax(curve(r), 0).values
+    i = torch.searchsorted(g, R.contiguous()).clamp(1, len(g) - 1)
+    f = ((R - g[i - 1]) / (g[i] - g[i - 1]).clamp(min=1e-12)).clamp(0.0, 1.0)
+    q = (r[i - 1] + f * (r[i] - r[i - 1])) / R.clamp(min=1e-12)
+    return X * q, Y * q
+
+
 def _lens_inverse(X: torch.Tensor, Y: torch.Tensor, k1: float, k2: float, p1: float, p2: float, px: float):
     """Solve _lens_forward(u, v) = (X, Y) by Newton steps. ``px`` = pixels per unit. Returns u, v, solved.
 
@@ -535,7 +557,7 @@ def _lens_inverse(X: torch.Tensor, Y: torch.Tensor, k1: float, k2: float, p1: fl
     fold = _lens_first_fold(k1, k2)
     us, vs, oks = [], [], []
     for X_, Y_ in zip(X.split(256), Y.split(256)):  # rows: a 4K frame needs about 100 MB this way, not 1.5 GB
-        u, v = X_.clone(), Y_.clone()
+        u, v = _lens_start(X_, Y_, k1, k2, fold)
         for _ in range(_LENS_MAX_STEPS):
             r2 = u * u + v * v
             rad = 1.0 + k1 * r2 + k2 * r2 * r2
