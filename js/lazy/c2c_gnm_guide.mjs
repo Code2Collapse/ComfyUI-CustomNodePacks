@@ -373,15 +373,74 @@ const CSS = `
 }
 .c2c-gnm__picker {
   flex-shrink: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
-  gap: 5px;
-  max-height: 170px;
-  overflow-y: auto;
-  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  max-height: 248px;
+  overflow: hidden;
   border-radius: 5px;
   background: var(--cu-ground);
   border: 1px solid var(--cu-edge);
+}
+.c2c-gnm__psearch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--cu-edge);
+  background: var(--cu-panel);
+}
+.c2c-gnm__pinput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--cu-edge-strong);
+  background: var(--cu-ground);
+  color: var(--cu-ink);
+  font-size: 11px;
+  outline: none;
+}
+.c2c-gnm__pinput:focus {
+  border-color: var(--cu-accent);
+}
+.c2c-gnm__pcount {
+  font-family: var(--cu-font-mono);
+  font-size: 11px;
+  color: var(--cu-ink-dim);
+  white-space: nowrap;
+  flex: none;
+}
+.c2c-gnm__plist {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.c2c-gnm__pgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.c2c-gnm__pghdr {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cu-ink-soft);
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 2px;
+  border-bottom: 1px solid var(--cu-edge);
+}
+.c2c-gnm__pgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: 5px;
 }
 .c2c-gnm__pcard {
   all: unset;
@@ -802,6 +861,10 @@ function attachPanel(node) {
 
     // Row 1b: creature strip + missing/damaged warning + collapsible picker tray
     let pickerOpen = false;
+    let pickerQuery = "";
+    let lastPickerKey = "";
+    let needScrollToActive = false;
+    let thumbIo = null;
     let moreSlidersOpen = false;
     let keyEditOpen = false;
 
@@ -828,6 +891,7 @@ function attachPanel(node) {
     btnPick.addEventListener("click", (e) => {
         e.stopPropagation();
         pickerOpen = !pickerOpen;
+        if (pickerOpen) needScrollToActive = true;
         if (pickerOpen && catalogState.state === "idle") {
             loadCreatureCatalog(false).then(() => {
                 if (catalogState.state === "ok") syncComboValues(node, catalogState.creatures);
@@ -866,6 +930,7 @@ function attachPanel(node) {
     warnBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         pickerOpen = true;
+        needScrollToActive = true;
         schedulePaint();
     });
     warnBox.append(warnTxt, warnBtn);
@@ -873,6 +938,44 @@ function attachPanel(node) {
     const pickerTray = document.createElement("div");
     pickerTray.className = "c2c-gnm__picker";
     pickerTray.style.display = "none";
+
+    const pickerSearchBar = document.createElement("div");
+    pickerSearchBar.className = "c2c-gnm__psearch";
+    const pickerInput = document.createElement("input");
+    pickerInput.type = "search";
+    pickerInput.className = "c2c-gnm__pinput";
+    pickerInput.placeholder = "Search creatures…";
+    pickerInput.setAttribute("aria-label", "Search creatures");
+    for (const ev of ["pointerdown", "mousedown", "wheel", "keydown"]) {
+        pickerInput.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    pickerInput.addEventListener("input", (e) => {
+        e.stopPropagation();
+        pickerQuery = pickerInput.value;
+        schedulePaint();
+    });
+    const pickerClearBtn = document.createElement("button");
+    pickerClearBtn.type = "button";
+    pickerClearBtn.className = "c2c-gnm__btn";
+    pickerClearBtn.textContent = "×";
+    pickerClearBtn.title = "Clear search";
+    pickerClearBtn.style.display = "none";
+    pickerClearBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    pickerClearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pickerQuery = "";
+        pickerInput.value = "";
+        pickerInput.focus();
+        schedulePaint();
+    });
+    const pickerCount = document.createElement("span");
+    pickerCount.className = "c2c-gnm__pcount";
+    pickerSearchBar.append(pickerInput, pickerClearBtn, pickerCount);
+
+    const pickerList = document.createElement("div");
+    pickerList.className = "c2c-gnm__plist";
+    pickerList.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+    pickerTray.append(pickerSearchBar, pickerList);
 
     const cinfoCard = document.createElement("div");
     cinfoCard.className = "c2c-gnm__cinfo";
@@ -1071,13 +1174,58 @@ function attachPanel(node) {
         container.appendChild(sp);
     }
 
+    const GROUP_ORDER = [
+        ["apes", "Apes"],
+        ["cats", "Cats"],
+        ["dogs", "Dogs"],
+        ["bears", "Bears"],
+        ["hoofed", "Hoofed"],
+        ["rodents", "Rodents"],
+        ["reptiles", "Reptiles"],
+        ["fish", "Fish"],
+        ["birds", "Birds"],
+        ["fantasy", "Fantasy & Monsters"],
+        ["monsters", "Monsters"],
+        ["mine", "My creatures"],
+    ];
+    const GROUP_LABELS = new Map(GROUP_ORDER);
+
     function renderPickerTray(activeId) {
-        pickerTray.textContent = "";
         if (!pickerOpen) {
             pickerTray.style.display = "none";
+            lastPickerKey = "";
             return;
         }
-        pickerTray.style.display = "grid";
+        pickerTray.style.display = "flex";
+        pickerClearBtn.style.display = pickerQuery.trim() ? "" : "none";
+
+        const key = [
+            activeId, pickerQuery.trim().toLowerCase(),
+            catalogState.state, catalogState.creatures.length,
+        ].join("|");
+        if (key === lastPickerKey) return;
+        lastPickerKey = key;
+
+        if (thumbIo) {
+            thumbIo.disconnect();
+            thumbIo = null;
+        }
+        pickerList.textContent = "";
+
+        if (typeof IntersectionObserver === "function") {
+            thumbIo = new IntersectionObserver((entries) => {
+                for (const entry of entries) {
+                    if (!entry.isIntersecting) continue;
+                    const img = entry.target;
+                    const src = img.dataset.src;
+                    if (src) {
+                        img.src = src;
+                        delete img.dataset.src;
+                    }
+                    thumbIo?.unobserve(img);
+                }
+            }, { root: pickerList, rootMargin: "80px" });
+        }
 
         const mkCard = (id, name, sub, thumbUrl, usable, warnText) => {
             const btn = document.createElement("button");
@@ -1092,9 +1240,14 @@ function attachPanel(node) {
             if (thumbUrl) {
                 const img = document.createElement("img");
                 img.className = "c2c-gnm__pthumb";
-                img.loading = "lazy";
                 img.alt = "";
-                img.src = api.apiURL ? api.apiURL(thumbUrl) : thumbUrl;
+                const resolved = api.apiURL ? api.apiURL(thumbUrl) : thumbUrl;
+                if (thumbIo) {
+                    img.dataset.src = resolved;
+                    thumbIo.observe(img);
+                } else {
+                    img.src = resolved;
+                }
                 btn.appendChild(img);
             } else {
                 const ph = document.createElement("div");
@@ -1123,27 +1276,114 @@ function attachPanel(node) {
             return btn;
         };
 
-        pickerTray.appendChild(mkCard("human", "Human", "default", "", true, ""));
+        const q = pickerQuery.trim().toLowerCase();
+        const showHuman = !q || "human".includes(q) || "default".includes(q);
+        if (showHuman) {
+            const hGrid = document.createElement("div");
+            hGrid.className = "c2c-gnm__pgrid";
+            hGrid.appendChild(mkCard("human", "Human", "default", "", true, ""));
+            pickerList.appendChild(hGrid);
+        }
 
         if (catalogState.state === "loading") {
+            pickerCount.textContent = "…";
             const msg = document.createElement("div");
             msg.className = "c2c-gnm__psub";
             msg.textContent = "Loading creatures...";
-            pickerTray.appendChild(msg);
+            pickerList.appendChild(msg);
             return;
         }
         if (catalogState.state === "ok" && catalogState.creatures.length === 0) {
+            pickerCount.textContent = "0";
             const msg = document.createElement("div");
             msg.className = "c2c-gnm__psub";
             msg.textContent = `No creature files found. Put .npz files into: ${catalogState.folder || "user/default/c2c/creatures"}`;
-            pickerTray.appendChild(msg);
+            pickerList.appendChild(msg);
             return;
         }
+
+        const filtered = [];
         for (const c of catalogState.creatures) {
-            const usable = c.usable !== false;
-            const turn = c.turn_ok_deg != null ? ` · ≤${c.turn_ok_deg}°` : "";
-            const sub = `${c.group || "creature"} · ${c.lip_quality || "high"}${turn}`;
-            pickerTray.appendChild(mkCard(c.id, c.name || c.id, sub, c.thumb || "", usable, c.warning || ""));
+            const gKey = String(c.group || "other").toLowerCase();
+            const gLabel = GROUP_LABELS.get(gKey) || gKey;
+            if (q) {
+                const hay = `${c.name || ""} ${c.id || ""} ${gKey} ${gLabel}`.toLowerCase();
+                if (!hay.includes(q)) continue;
+            }
+            filtered.push({ c, gKey });
+        }
+        pickerCount.textContent = `${filtered.length}/${catalogState.creatures.length}`;
+
+        if (!filtered.length && !showHuman) {
+            const empty = document.createElement("div");
+            empty.className = "c2c-gnm__cstrip";
+            const msg = document.createElement("span");
+            msg.textContent = `No creatures matching "${pickerQuery.trim()}"`;
+            const clr = document.createElement("button");
+            clr.type = "button";
+            clr.className = "c2c-gnm__btn";
+            clr.textContent = "Clear search";
+            clr.addEventListener("pointerdown", (e) => e.stopPropagation());
+            clr.addEventListener("click", (e) => {
+                e.stopPropagation();
+                pickerQuery = "";
+                pickerInput.value = "";
+                schedulePaint();
+            });
+            empty.append(msg, clr);
+            pickerList.appendChild(empty);
+            return;
+        }
+
+        const byGroup = new Map();
+        for (const { c, gKey } of filtered) {
+            if (!byGroup.has(gKey)) byGroup.set(gKey, []);
+            byGroup.get(gKey).push(c);
+        }
+
+        const orderedKeys = [];
+        for (const [gKey] of GROUP_ORDER) {
+            if (byGroup.has(gKey)) orderedKeys.push(gKey);
+        }
+        for (const gKey of byGroup.keys()) {
+            if (!GROUP_LABELS.has(gKey)) orderedKeys.push(gKey);
+        }
+
+        for (const gKey of orderedKeys) {
+            const list = byGroup.get(gKey);
+            const sec = document.createElement("div");
+            sec.className = "c2c-gnm__pgroup";
+            const hdr = document.createElement("div");
+            hdr.className = "c2c-gnm__pghdr";
+            const title = document.createElement("span");
+            title.textContent = GROUP_LABELS.get(gKey) || (gKey.charAt(0).toUpperCase() + gKey.slice(1));
+            const cnt = document.createElement("span");
+            cnt.className = "c2c-gnm__pcount";
+            cnt.textContent = String(list.length);
+            hdr.append(title, cnt);
+            const grid = document.createElement("div");
+            grid.className = "c2c-gnm__pgrid";
+            for (const c of list) {
+                const usable = c.usable !== false;
+                const turn = c.turn_ok_deg != null ? ` · ≤${c.turn_ok_deg}°` : "";
+                const sub = `${c.lip_quality || "high"}${turn}`;
+                grid.appendChild(mkCard(c.id, c.name || c.id, sub, c.thumb || "", usable, c.warning || ""));
+            }
+            sec.append(hdr, grid);
+            pickerList.appendChild(sec);
+        }
+
+        if (needScrollToActive) {
+            needScrollToActive = false;
+            requestAnimationFrame(() => {
+                const activeCard = pickerList.querySelector('.c2c-gnm__pcard[aria-pressed="true"]');
+                if (!activeCard) return;
+                const lr = pickerList.getBoundingClientRect();
+                const cr = activeCard.getBoundingClientRect();
+                if (lr.height > 0 && cr.height > 0) {
+                    pickerList.scrollTop += (cr.top - lr.top) - (lr.height - cr.height) / 2;
+                }
+            });
         }
     }
 
