@@ -285,9 +285,27 @@ const CSS = `
   border-color: var(--cu-accent);
   color: var(--cu-ink);
 }
-.c2c-gnm__btn:disabled {
-  opacity: 0.4;
-  cursor: default;
+.c2c-gnm__btn--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+.c2c-gnm__btn--icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.c2c-gnm__ctiny {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--cu-panel);
+  border: 1px solid var(--cu-edge);
 }
 .c2c-gnm__cv {
   flex-shrink: 0;
@@ -353,17 +371,23 @@ const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 7px;
+  padding: 6px 8px;
   border-radius: 5px;
-  border: 1px solid var(--cu-danger);
-  background: color-mix(in srgb, var(--cu-danger) 14%, var(--cu-ground));
-  color: var(--cu-danger);
+  border: 1px solid color-mix(in srgb, var(--cu-warn) 55%, var(--cu-edge));
+  background: var(--cu-panel);
+  color: var(--cu-ink);
   font-size: 11px;
   line-height: 1.3;
 }
 .c2c-gnm__warnbox[data-tone="warn"] {
-  border-color: var(--cu-warn);
-  background: color-mix(in srgb, var(--cu-warn) 12%, var(--cu-ground));
+  border-color: color-mix(in srgb, var(--cu-warn) 55%, var(--cu-edge));
+  background: var(--cu-panel);
+  color: var(--cu-ink);
+}
+.c2c-gnm__warnico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
   color: var(--cu-warn);
 }
 .c2c-gnm__warntxt {
@@ -491,9 +515,12 @@ const CSS = `
 .c2c-gnm__pname {
   font-weight: 700;
   font-size: 11px;
-  white-space: nowrap;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
 }
 .c2c-gnm__psub {
   font-family: var(--cu-font-mono);
@@ -875,10 +902,14 @@ function attachPanel(node) {
     const clabel = document.createElement("span");
     clabel.className = "c2c-gnm__clabel";
     clabel.textContent = "Creature";
+    const ctiny = document.createElement("img");
+    ctiny.className = "c2c-gnm__ctiny";
+    ctiny.alt = "";
+    ctiny.style.display = "none";
     const cbadge = document.createElement("span");
     cbadge.className = "c2c-gnm__stat";
     cbadge.textContent = "Human";
-    cleft.append(clabel, cbadge);
+    cleft.append(clabel, ctiny, cbadge);
 
     const cbtns = document.createElement("div");
     cbtns.className = "c2c-gnm__cbtns";
@@ -920,6 +951,12 @@ function attachPanel(node) {
     const warnBox = document.createElement("div");
     warnBox.className = "c2c-gnm__warnbox";
     warnBox.style.display = "none";
+    const warnIco = svgEl("svg", { class: "c2c-gnm__warnico", viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+    warnIco.append(
+        svgEl("path", { d: "M8 2.2 14.2 13.2H1.8Z" }),
+        svgEl("path", { d: "M8 6.2v3.3" }),
+        svgEl("circle", { cx: "8", cy: "11.4", r: "0.6", fill: "currentColor", stroke: "none" }),
+    );
     const warnTxt = document.createElement("span");
     warnTxt.className = "c2c-gnm__warntxt";
     const warnBtn = document.createElement("button");
@@ -933,7 +970,7 @@ function attachPanel(node) {
         needScrollToActive = true;
         schedulePaint();
     });
-    warnBox.append(warnTxt, warnBtn);
+    warnBox.append(warnIco, warnTxt, warnBtn);
 
     const pickerTray = document.createElement("div");
     pickerTray.className = "c2c-gnm__picker";
@@ -1066,8 +1103,21 @@ function attachPanel(node) {
         schedulePaint();
     };
 
-    const btnPrev = mkBtn("◀", "Previous frame", () => setFrame(curFrame - 1));
-    const btnNext = mkBtn("▶", "Next frame", () => setFrame(curFrame + 1));
+    const mkStepBtn = (dir, title, onClick) => {
+        const b = mkBtn("", title, onClick);
+        b.classList.add("c2c-gnm__btn--icon");
+        b.setAttribute("aria-label", title);
+        const s = svgEl("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+        if (dir < 0) {
+            s.append(svgEl("path", { d: "M4.5 3.5v9" }), svgEl("path", { d: "M11.5 3.5 6.5 8l5 4.5" }));
+        } else {
+            s.append(svgEl("path", { d: "M11.5 3.5v9" }), svgEl("path", { d: "M4.5 3.5 9.5 8l-5 4.5" }));
+        }
+        b.appendChild(s);
+        return b;
+    };
+    const btnPrev = mkStepBtn(-1, "Previous frame", () => setFrame(curFrame - 1));
+    const btnNext = mkStepBtn(1, "Next frame", () => setFrame(curFrame + 1));
     const btnWorst = mkBtn("Worst", "Jump to frame with largest lip error", () => {
         const card = getCard();
         const errs = card?.lip_error_px;
@@ -1232,10 +1282,10 @@ function attachPanel(node) {
             btn.type = "button";
             btn.className = "c2c-gnm__pcard";
             btn.setAttribute("aria-pressed", String(id === activeId));
+            btn.title = usable ? name : (warnText || `${name} (damaged creature file)`);
             if (!usable) {
                 btn.dataset.usable = "false";
                 btn.disabled = true;
-                btn.title = warnText || "Damaged creature file";
             }
             if (thumbUrl) {
                 const img = document.createElement("img");
@@ -1730,15 +1780,22 @@ function attachPanel(node) {
         const isDamaged = Boolean(creatureObj && creatureObj.usable === false);
 
         btnPick.textContent = pickerOpen ? "Pick ▾" : "Pick ▸";
+        if (creatureVal !== "human" && creatureObj?.thumb) {
+            const thumbSrc = api.apiURL ? api.apiURL(creatureObj.thumb) : creatureObj.thumb;
+            if (ctiny.getAttribute("src") !== thumbSrc) ctiny.src = thumbSrc;
+            ctiny.style.display = "";
+        } else {
+            ctiny.style.display = "none";
+        }
         if (creatureVal === "human") {
             cbadge.textContent = "Human";
             cbadge.dataset.tone = "";
         } else if (isMissing) {
             cbadge.textContent = `${creatureVal} · not on this machine`;
-            cbadge.dataset.tone = "danger";
+            cbadge.dataset.tone = "warn";
         } else if (isDamaged) {
             cbadge.textContent = `${creatureObj.name || creatureVal} · damaged file`;
-            cbadge.dataset.tone = "danger";
+            cbadge.dataset.tone = "warn";
         } else if (creatureObj) {
             cbadge.textContent = `${creatureObj.name || creatureVal} · ${creatureObj.lip_quality || "high"}`;
             cbadge.dataset.tone = "ok";
@@ -1749,12 +1806,12 @@ function attachPanel(node) {
 
         if (isMissing) {
             warnBox.style.display = "flex";
-            warnBox.dataset.tone = "";
+            warnBox.dataset.tone = "warn";
             warnBtn.style.display = "";
             warnTxt.textContent = `Creature '${creatureVal}' is not on this machine. Put its .npz file into ${catalogState.folder || "user/default/c2c/creatures"}, or choose another creature.`;
         } else if (isDamaged) {
             warnBox.style.display = "flex";
-            warnBox.dataset.tone = "";
+            warnBox.dataset.tone = "warn";
             warnBtn.style.display = "";
             warnTxt.textContent = creatureObj.warning || `Creature '${creatureVal}' is damaged.`;
         } else if (catalogState.state === "error" && (pickerOpen || creatureVal !== "human")) {
