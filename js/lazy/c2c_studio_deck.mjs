@@ -903,7 +903,7 @@ const DECK_SPECS = {
         toggles: [["use_rust_voronoi_extend", "Rust Voronoi"], ["premult_output", "Premult"]],
     },
     OlmImageAdjustC2C: {
-        id: "olm_adjust", title: "Cinema Grade Presets", minW: 300, height: 116,
+        id: "olm_adjust", title: "Cinema Grade Presets", minW: 300, height: 142,
         segs: [{ widget: "colour_mode", items: [["classic", "Classic"], ["oklab", "Oklab"]] }],
         presets: [
             ["Filmic", { contrast: 0.22, highlights: -0.15, shadows: 0.12, vibrance: 0.15 }],
