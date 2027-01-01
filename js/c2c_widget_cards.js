@@ -530,16 +530,22 @@ function setNodeNote(node, text, level = "info", onClick = null) {
     if (!root) return;
     let note = root.querySelector(".c2c-card__note");
     if (!text) {
-        if (note) note.hidden = true;
+        if (note && !note.hidden) {
+            note.hidden = true;
+            st.refreshSoon?.();
+        }
         return;
     }
+    let created = false;
     if (!note) {
+        created = true;
         note = document.createElement("div");
         note.className = "c2c-card__note";
         note.style.cssText = "font-size:11px;line-height:1.3;padding:4px 7px;margin-top:4px;border-radius:4px;border:1px solid var(--cu-edge);background:var(--cu-panel);color:var(--cu-ink-soft);word-break:break-word;";
         root.appendChild(note);
     }
     const wasHidden = note.hidden;
+    const prevText = note.textContent || "";
     note.hidden = false;
     note.textContent = text;
     if (level === "warn") {
@@ -551,7 +557,7 @@ function setNodeNote(node, text, level = "info", onClick = null) {
     }
     note.style.cursor = typeof onClick === "function" ? "pointer" : "";
     note.onclick = typeof onClick === "function" ? (e) => { e.stopPropagation(); onClick(); } : null;
-    if (wasHidden) st.refreshSoon?.();
+    if (created || wasHidden || prevText.length !== text.length) st.refreshSoon?.();
 }
 
 const NODE_RUN_START = new Map();
