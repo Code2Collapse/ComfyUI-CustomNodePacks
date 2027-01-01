@@ -153,6 +153,39 @@ def frame_numbers(files: Any) -> list[int] | None:
     return nums
 
 
+#: L9.700: what Save Video may copy from the source's header into an EXR. A fixed list on purpose: serial numbers, owner,
+#: GPS and paths stay out, and so does everything that describes the file itself (colour, windows, compression).
+CAMERA_KEYS = (
+    "Make", "Model", "cameraMake", "cameraModel", "Exif:LensMake", "Exif:LensModel", "lensMake", "lensModel",
+    "Exif:ISOSpeedRatings", "Exif:PhotographicSensitivity", "isoSpeed", "ExposureTime", "shutterAngle",
+    "Exif:FocalLength", "Exif:FocalLengthIn35mmFilm", "focalLength", "nominalFocalLength", "effectiveFocalLength",
+    "FNumber", "Exif:ApertureValue", "aperture", "tStop", "DateTime", "Exif:DateTimeOriginal", "capDate")
+
+
+def _camera_keys(path: str) -> dict[str, Any]:
+    import OpenImageIO as oiio  # type: ignore[import-not-found]
+    inp = oiio.ImageInput.open(path)
+    if inp is None:
+        raise RuntimeError(f"cannot open {os.path.basename(path)}: {oiio.geterror()}")
+    try:
+        found = {a.name: a.value for a in inp.spec().extra_attribs if a.name in CAMERA_KEYS}
+    finally:
+        inp.close()
+    return {k: found[k] for k in CAMERA_KEYS if isinstance(found.get(k), (str, int, float))}
+
+
+def camera_header(files: Any) -> dict[str, Any] | None:
+    """{keys: {name: value}, differs: [names]} from the first, middle and last file: a value is taken only when all
+    three agree, so a zoom or a changed exposure is not written as one number. None when there is nothing."""
+    files = list(files)
+    if not files:
+        return None
+    heads = [_camera_keys(f) for f in dict.fromkeys((files[0], files[len(files) // 2], files[-1]))]
+    names = [k for k in CAMERA_KEYS if any(k in h for h in heads)]
+    same = {k: heads[0][k] for k in names if all(k in h and h[k] == heads[0][k] for h in heads)}
+    return {"keys": same, "differs": [k for k in names if k not in same]} if names else None
+
+
 def _exr_record(loaded: Any, sel: list[int]) -> dict[str, Any] | None:
     """L9.700: where the loaded picture sits in the EXR plane, for Save Video's "from Load": {canvas, display} as
     (x, y, width, height), canvas None with the reason when no single window describes it. None for other sources."""
@@ -217,6 +250,12 @@ def record(raw: Any, loaded: Any) -> dict[str, Any]:
             exr = {"canvas": None, "display": None, "why": f"the EXR headers could not be read ({exc})"}
         if exr is not None:
             rec["exr"] = exr
+        try:
+            camera = camera_header([raw.source.files[i] for i in sel if 0 <= i < len(raw.source.files)])
+        except Exception:  # noqa: BLE001 - no OpenImageIO or an unreadable header: nothing to carry
+            camera = None
+        if camera is not None:
+            rec["camera"] = camera
     return rec
 
 

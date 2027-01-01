@@ -1017,6 +1017,7 @@ def execute_video_load(
         video_info[SMETA.INFO_KEY] = SMETA.record(raw, selected)     # numbers, timecode, pixel aspect, reel (L9.55)
     except Exception:  # noqa: BLE001 - source metadata is a bonus, never a reason not to load
         pass
+    camera = (video_info.get(SMETA.INFO_KEY) or {}).get("camera")
     data_layer = facts.layer_kind not in ("", "colour", "alpha")
     colour = None if data_layer else CM.plan(raw, colorspace_in, working_space)   # depth / normals are values
     if colour is not None:
@@ -1056,6 +1057,8 @@ def execute_video_load(
         summary["media"] = media_summary(raw, loaded, facts, timeline, data_layer=data_layer, exr_window=exr_window,
                                          exr_alpha=exr_alpha)
         summary.update(streams)
+        if camera:
+            summary["camera_header"] = camera              # L9.700: what keep_source_header on Save Video writes
         if proxy is not None:
             summary["proxy"] = proxy
         if handles_rec is not None:

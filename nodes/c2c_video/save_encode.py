@@ -176,16 +176,22 @@ class ExrOut:
     window: tuple[int, int, int, int] | None = None        # data window (x, y, w, h) of the picture; None = 0,0,w,h
     display: tuple[int, int, int, int] | None = None       # with ``window``: the display window
     premultiplied: bool = False                            # the frames' colour is multiplied by alpha already
+    header: dict[str, Any] | None = None                   # camera attributes of the source (source_meta.CAMERA_KEYS)
 
     def report(self) -> dict[str, Any]:
         """What was written, for the node's report and the manifest."""
         return {"data_window": list(self.window) if self.window else None,
                 "display_window": list(self.display) if self.display else None,
-                "alpha": "premultiplied frames, written as they are" if self.premultiplied else None}
+                "alpha": "premultiplied frames, written as they are" if self.premultiplied else None,
+                "header": dict(self.header) if self.header else None}
 
 
-def _apply_exr_window(ospec, exr_out: "ExrOut | None") -> None:
-    if exr_out is not None and exr_out.window is not None:
+def _apply_exr_out(ospec, exr_out: "ExrOut | None") -> None:
+    if exr_out is None:
+        return
+    for name, value in (exr_out.header or {}).items():
+        ospec.attribute(name, value)
+    if exr_out.window is not None:
         ospec.x, ospec.y = exr_out.window[:2]
         ospec.full_x, ospec.full_y, ospec.full_width, ospec.full_height = exr_out.display
 
@@ -880,7 +886,7 @@ def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has
         ospec.attribute("png:compressionLevel", max(0, min(9, int(extras.png_compression))))
     _source_attrs(oiio, ospec, spec, attrs)
     if spec.codec == "oiio_exr":
-        _apply_exr_window(ospec, exr_out)
+        _apply_exr_out(ospec, exr_out)
     out = oiio.ImageOutput.create(fpath)
     if out is None:
         raise SaveVideoError(f"OpenImageIO cannot write {fpath}: {oiio.geterror()}")
@@ -924,6 +930,7 @@ def _encode_sequence_oiio(
     interop_id: str | None = None,
     carry: dict | None = None,
     exr_out: "ExrOut | None" = None,
+    start_frame: int = 0,
 ) -> list[str]:
     import OpenImageIO as oiio  # type: ignore[import-not-found]
     from .source_meta import pack_tc, tc_add
@@ -937,7 +944,8 @@ def _encode_sequence_oiio(
         interrupt()
         row = images[i].cpu().numpy().astype(np.float32)
         row = _convert(row[None, ...], colorspace_in, colorspace_out, cm)[0]
-        nums = (carry or {}).get("numbers")
+        # L9.700: start_frame renames the files only; the timecode below stays the source's
+        nums = range(start_frame, start_frame + n) if start_frame > 0 else (carry or {}).get("numbers")
         num = int(nums[i]) if nums and i < len(nums) else i + 1          # L9.55: the source's frame numbers
         pad = max(4, len(str(int(nums[-1]) if nums else n)))
         fname = f"{stem}.{num:0{pad}d}.{ext}"
@@ -997,7 +1005,7 @@ def _encode_sequence_oiio(
             if interop_id:
                 ospec.attribute("colorInteropID", str(interop_id))
             _source_attrs(oiio, ospec, spec, attrs)
-            _apply_exr_window(ospec, exr_out)
+            _apply_exr_out(ospec, exr_out)
             out = oiio.ImageOutput.create(fpath)
             if out is None:
                 raise SaveVideoError(f"OpenImageIO cannot write {fpath}: {oiio.geterror()}")
@@ -1200,6 +1208,7 @@ def _encode_video(
     interop_id: str | None = None,
     carry: dict | None = None,
     exr_out: "ExrOut | None" = None,
+    start_frame: int = 0,
 ) -> dict[str, Any]:
     if images.ndim == 3:
         images = images.unsqueeze(0)
@@ -1255,6 +1264,7 @@ def _encode_video(
                 interop_id=interop_id,
                 carry=carry,
                 exr_out=exr_out,
+                start_frame=start_frame,
             )
         elif spec.codec == "pil_gif":
             paths = _encode_gif(images, full_path, fps, quality, colorspace_in, out_cs, cm)

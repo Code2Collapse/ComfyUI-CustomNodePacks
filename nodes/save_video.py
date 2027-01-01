@@ -230,6 +230,13 @@ class SaveVideoC2C:
                     "needs. premultiplied: it is multiplied already (Load Video with exr_alpha = as stored): written "
                     "as it is, so every value comes back exactly, also fire and glow where alpha is 0. For an exact "
                     "round trip colorspace_in and colorspace_out must be the same."}),
+                "start_frame": ("INT", {"default": 0, "min": 0, "max": 10_000_000, "tooltip":
+                    "Number of the first file of an image sequence: 1001 writes 1001, 1002, ... 0 = the source's own "
+                    "frame numbers, or 1, 2, ... as before. Only the numbers change: the timecode stays the source's."}),
+                "keep_source_header": ("BOOLEAN", {"default": False, "tooltip":
+                    "EXR only. Copy the camera data of the source images Load Video (C2C) read: camera and lens make and "
+                    "model, ISO, shutter, focal length, aperture, capture date. Only values that are the same in the "
+                    "first, middle and last frame; the node names the others. No serial numbers, owner, GPS or paths."}),
                 "exr_window_out": (list(EXR_WINDOW_OUT), {"default": EXR_WINDOW_OUT[0], "tooltip":
                     "EXR only. picture = full frame: the file's frame is exactly the picture. from Load: the picture goes "
                     "back to the place Load Video (C2C) read it from: the source's display window, and as data window the "
@@ -334,6 +341,8 @@ class SaveVideoC2C:
         sanity_guard="warn",
         review_slate_frames=0,
         input_alpha="straight (as before)",
+        start_frame=0,
+        keep_source_header=False,
         exr_window_out="picture = full frame (as before)",
         prompt=None,
         extra_pnginfo=None,
@@ -571,9 +580,17 @@ class SaveVideoC2C:
 
         exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h), window_out=str(exr_window_out),
                                          input_alpha=str(input_alpha), channels=extras.channels,
-                                         has_alpha=images.shape[-1] >= 4,
+                                         has_alpha=images.shape[-1] >= 4, keep_header=bool(keep_source_header),
                                          converted=(cs_in != cs_out and cs_out not in ("same as input", "same", "")))
         pp_warn += exr_warn
+        first_number = int(start_frame or 0)
+        shown = carry                                # what the burn-in and the slate show: the numbers of the files
+        if first_number > 0:
+            shown = dict(carry or {"timecode": None, "step": 1},
+                         numbers=list(range(first_number, first_number + int(images.shape[0]))))
+            if not spec.sequence:
+                pp_warn.append(f"start_frame: {spec.label} is one file without frame numbers. {first_number} is used only "
+                               "for the burn-in and slate of a review copy.")
 
         # L9.52 (owner 2026-10-25: "dont write workflow metadata into video"): the workflow goes into '<name>.png' next
         # to the file (its first written frame), never into the video container
@@ -595,6 +612,7 @@ class SaveVideoC2C:
                 interop_id=exr_id,
                 carry=carry,
                 exr_out=exr_out,
+                start_frame=first_number,
             )
         except _SanityError:
             _remove_partial(path_info[0])        # L9.579: a stream refused mid-write leaves nothing behind
@@ -616,11 +634,11 @@ class SaveVideoC2C:
                     slate_kw = {}
                     if int(review_slate_frames or 0) > 0:      # L9.580: only built when asked (0 = as before)
                         slate_kw = {"slate_frames": int(review_slate_frames),
-                                    "slate_info": _slate_info(ctx, carry, images, eff_fps, spec.label,
+                                    "slate_info": _slate_info(ctx, shown, images, eff_fps, spec.label,
                                                               _generation_summary(prompt, unique_id))}
                     review = SR.write_review(images, master_path=master, out_root=root, folder_type=result["type"],
                                              fps=eff_fps, audio=audio, cs_in=cs_in, burn_mode=str(burn_in),
-                                             template=str(burn_in_template or ""), carry=carry, ctx=ctx, **slate_kw)
+                                             template=str(burn_in_template or ""), carry=shown, ctx=ctx, **slate_kw)
                 except Exception as exc:  # noqa: BLE001 - the master is written; the review only reports
                     review = {"note": f"the review copy failed: {exc}"}
         elif int(review_slate_frames or 0) > 0:
@@ -674,6 +692,8 @@ class SaveVideoC2C:
                                     "range": colour.range},
                            "plan": None if cm_plan is None else cm_plan.report(), "interop_id": exr_id},
                 "review": review, "workflow_png": workflow_png,
+                **({"numbers_written": [first_number, first_number + int(result["frames"]) - 1]}
+                   if first_number > 0 and spec.sequence else {}),
                 **({} if exr_out is None else {"exr": exr_out.report()}),        # L9.700
                 "warnings": pp_warn + list(result.get("warnings") or []),
                 "validation": validation,
@@ -756,6 +776,8 @@ class SaveVideoC2C:
             ui_entry["validation"] = manifest["validation"]
         if provenance is not None:               # agy idea #9: only when write_provenance is on
             ui_entry["provenance"] = provenance
+        if first_number > 0 and spec.sequence:   # L9.700: "carry" keeps the source's numbers
+            ui_entry["numbers_written"] = [first_number, first_number + int(result["frames"]) - 1]
         if exr_out is not None:                  # L9.700: only when one of its inputs is used
             ui_entry["exr"] = exr_out.report()
         if guard is not None:                    # L9.579: UI only (files, manifest and provenance unchanged)
@@ -769,7 +791,8 @@ class SaveVideoC2C:
 
 EXR_WINDOW_OUT = ("picture = full frame (as before)", "from Load")
 INPUT_ALPHA = ("straight (as before)", "premultiplied")
-_EXR_DEFAULTS = {"exr_window_out": (None, EXR_WINDOW_OUT[0]), "input_alpha": (None, INPUT_ALPHA[0])}
+_EXR_DEFAULTS = {"exr_window_out": (None, EXR_WINDOW_OUT[0]), "input_alpha": (None, INPUT_ALPHA[0]),
+                 "start_frame": (None, 0), "keep_source_header": (None, False)}
 
 
 def _is_exr(spec) -> bool:
@@ -782,7 +805,7 @@ def _exr_default(key: str, value: Any) -> bool:
 
 
 def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str, input_alpha: str, channels: str,
-                 has_alpha: bool, converted: bool) -> tuple[Any, list[str]]:
+                 has_alpha: bool, converted: bool, keep_header: bool) -> tuple[Any, list[str]]:
     """L9.700: (SE.ExrOut or None, warnings). Anything asked for that cannot be done is said, never dropped silently."""
     for name, value, known in (("exr_window_out", window_out, EXR_WINDOW_OUT), ("input_alpha", input_alpha, INPUT_ALPHA)):
         if value not in known:
@@ -824,9 +847,22 @@ def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str, inpu
                 warn.append("input_alpha = premultiplied with a colour conversion: the conversion ran on colour that is "
                             "multiplied by alpha, which is exact only between linear spaces. For an exact round trip "
                             "set colorspace_in and colorspace_out to the same space.")
-    if window is None and not premultiplied:
+    header = None
+    if keep_header:
+        rec = video_info.get(SMETA.INFO_KEY) if isinstance(video_info, dict) else None
+        camera = rec.get("camera") if isinstance(rec, dict) else None
+        if not is_exr:
+            warn.append(f"keep_source_header does nothing here: {spec.label} is not an EXR.")
+        elif not isinstance(camera, dict):
+            warn.append("keep_source_header: Load Video (C2C) found no camera data in the source, so none was written.")
+        else:
+            header = dict(camera.get("keys") or {}) or None
+            if camera.get("differs"):
+                warn.append("keep_source_header: not written because they change during the clip: "
+                            + ", ".join(camera["differs"]) + ".")
+    if window is None and not premultiplied and header is None:
         return None, warn
-    return SE.ExrOut(window=window, display=display, premultiplied=premultiplied), warn
+    return SE.ExrOut(window=window, display=display, premultiplied=premultiplied, header=header), warn
 
 
 PAR_AUTO = "auto (from Load)"
@@ -1096,7 +1132,8 @@ APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
                       "write_provenance",                          # agy idea #9: appended last; off = as before
                       "sanity_guard",                              # L9.579: appended last; warn = same files
                       "review_slate_frames",                       # L9.580: appended last; 0 = as before
-                      "input_alpha", "exr_window_out")             # L9.700: appended last; defaults = same files
+                      "input_alpha", "start_frame", "keep_source_header",
+                      "exr_window_out")                            # L9.700: appended last; defaults = same files
 
 
 def _generation_summary(prompt: Any, unique_id: Any) -> dict:
@@ -1149,7 +1186,8 @@ if declare_layout is not None:
     declare_layout(SaveVideoC2C, sections(
         Colour=["colorspace_in", "colorspace_out", "color_primaries", "color_transfer", "color_range"],
         Output=["naming", "subfolder", "save_output", "save_metadata", "write_mode", "pingpong", "write_manifest",
-                "pixel_aspect", "pixel_aspect_custom", "write_provenance", "sanity_guard"],
+                "pixel_aspect", "pixel_aspect_custom", "write_provenance", "sanity_guard", "start_frame",
+                "keep_source_header", "exr_window_out"],
         Handles=["handles_trim", "trim_frames", "trim_side"],
-        Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression"],
+        Encoder=["encoder_preset", "gop", "bitrate_kbps", "channels", "png_compression", "input_alpha"],
         Review=["review_copy", "burn_in", "burn_in_template", "burn_in_artist", "review_slate_frames"]))
