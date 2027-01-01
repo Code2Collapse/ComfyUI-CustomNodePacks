@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 ALLOWED_TAGS = {"p", "br", "b", "strong", "i", "em", "u", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "code",
-                "pre", "blockquote", "a", "hr", "span", "div"}
+                "pre", "blockquote", "a", "hr", "span", "div", "table", "tr", "th", "td"}
 DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "svg", "math", "template", "noscript", "form",
                      "textarea", "select", "button", "input", "link", "meta", "head", "title"}
 VOID = {"br", "hr"}

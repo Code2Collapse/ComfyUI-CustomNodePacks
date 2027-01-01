@@ -127,7 +127,12 @@ def _auth_header(url: str) -> dict:
 
 
 async def _http_get(url: str, headers: dict | None = None) -> Any:
-    """GET JSON. 429 / 5xx / network errors retry twice with a short backoff (Retry-After honoured, capped): a
+    """GET JSON (see _http_fetch)."""
+    return (await _http_fetch(url, headers))[0]
+
+
+async def _http_fetch(url: str, headers: dict | None = None, as_text: bool = False) -> tuple[Any, str]:
+    """GET JSON (or text) -> (data, Link header). 429 / 5xx / network errors retry twice with a short backoff (Retry-After honoured, capped): a
     search must stay interactive. Other failures raise with a plain-English message."""
     import aiohttp
     hdrs = {"User-Agent": _BROWSER_UA, "Accept": "application/json", **_auth_header(url)}
@@ -140,8 +145,11 @@ async def _http_get(url: str, headers: dict | None = None) -> Any:
             async with aiohttp.ClientSession() as sess:
                 async with sess.get(url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=15)) as r:
                     if r.status == 200:
+                        link = r.headers.get("Link", "")
+                        if as_text:
+                            return await r.text(errors="replace"), link
                         try:
-                            return await r.json(content_type=None)
+                            return await r.json(content_type=None), link
                         except Exception:
                             # Cloudflare human-check pages return HTML with a 200 on some paths
                             raise RuntimeError(_friendly_http_error(403, url)) from None
@@ -223,12 +231,12 @@ async def _civitai_search(q: str, model_type: str, page: int, filters: dict | No
         params["query"] = q
     fk = _filters_key(filters)
     if page > 1:
-        cur = _civitai_cursors.get((q, model_type, fk, page))
-        if cur:
-            params["cursor"] = cur
-        # Cold jump to page N without a recorded cursor falls back to page 1
-        # results — the UI only pages sequentially, so this stays consistent.
         # (Never `page` with `query`: Civitai returns 400 for that pair.)
+        cur = await _cursor_for(_civitai_cursors, (q, model_type, fk), page,
+                                lambda p: _civitai_search(q, model_type, p, filters))
+        if cur is None:
+            return {"items": [], "total": 0, "has_next": False}
+        params["cursor"] = cur
     if model_type:
         params["types"] = model_type
     qs = urllib.parse.urlencode(params, doseq=True)   # baseModels repeats: baseModels=SDXL%201.0&baseModels=...
@@ -239,6 +247,24 @@ async def _civitai_search(q: str, model_type: str, page: int, filters: dict | No
     if meta.get("nextCursor"):
         _civitai_cursors[(q, model_type, fk, page + 1)] = str(meta["nextCursor"])
     return {"items": items, "total": meta.get("totalItems", len(items)), "has_next": bool(meta.get("nextCursor"))}
+
+
+_MAX_WALK = 10
+
+
+async def _cursor_for(known: dict, key: tuple, page: int, fetch) -> str | None:
+    """The cursor that reaches `page`. After a restart the recorded cursors are gone: walk forward from the last page
+    that is known instead of showing page 1 under another number. None = the list ends before `page`."""
+    have = page
+    while have > 1 and key + (have,) not in known:
+        have -= 1
+    if page - have > _MAX_WALK:
+        raise RuntimeError(f"Page {page} is too far to open directly; go there with Next.")
+    for p in range(have, page):
+        await fetch(p)
+        if key + (p + 1,) not in known:
+            return None
+    return known[key + (page,)]
 
 
 _ENUMS_CACHE: dict[str, Any] = {}
@@ -271,36 +297,96 @@ _HF_TYPE_TAGS = {
     "Upscaler": "upscaler",
 }
 
-async def _hf_search(q: str, model_type: str, page: int) -> dict:
-    params: dict[str, Any] = {
-        "limit": 20,
-        "offset": (page - 1) * 20,
-        "sort": "downloads",
-        "direction": -1,
-        "full": "true",
-    }
-    tag = _HF_TYPE_TAGS.get(model_type)
+HF_SORTS = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified",
+            "newest": "createdAt"}
+HF_FORMATS = ("safetensors", "gguf", "onnx")
+_hf_cursors: dict[tuple, str] = {}        # (q, type, filters, page) -> cursor that REACHES that page
+
+
+def hf_filters(raw: dict) -> dict:
+    """Validated Hugging Face filters: sort, format, tag (one repo tag, e.g. comfyui), base (owner/repo of the base
+    model)."""
+    f: dict[str, Any] = {}
+    sort = (raw.get("sort") or "").strip()
+    if sort:
+        if sort not in HF_SORTS:
+            raise SearchRefused(f"sort must be one of: {', '.join(HF_SORTS)}")
+        f["sort"] = sort
+    fmt = (raw.get("format") or "").strip()
+    if fmt:
+        if fmt not in HF_FORMATS:
+            raise SearchRefused(f"format must be one of: {', '.join(HF_FORMATS)}")
+        f["format"] = fmt
+    tag = (raw.get("tag") or "").strip()
     if tag:
-        params["filter"] = tag
+        f["tag"] = tag[:100]
+    base = (raw.get("base") or "").strip()
+    if base:
+        if not _HF_REPO_RE.fullmatch(base):
+            raise SearchRefused("base must be a repo name, owner/repo")
+        f["base"] = base
+    return f
+
+
+async def _hf_search(q: str, model_type: str, page: int, filters: dict | None = None) -> dict:
+    """One page of repos. The site ignores `offset` (every page was page 1); the next page is the cursor in its Link
+    header."""
+    from . import hf_detail
+    filters = filters or {}
+    params: dict[str, Any] = {"limit": 20, "sort": HF_SORTS[filters.get("sort", "downloads")], "direction": -1,
+                              "full": "true"}
+    tags = [_HF_TYPE_TAGS.get(model_type), filters.get("format"), filters.get("tag"),
+            f"base_model:{filters['base']}" if filters.get("base") else None]
+    tags = [t for t in tags if t]
+    if tags:
+        params["filter"] = tags
     if q:
         params["search"] = q
-    qs = urllib.parse.urlencode(params)
-    url = f"{_HF_API_BASE}/models?{qs}"
-    data = await _http_get(url)
+    key = (q, model_type, _filters_key(filters))
+    if page > 1:
+        cur = await _cursor_for(_hf_cursors, key, page, lambda p: _hf_search(q, model_type, p, filters))
+        if cur is None:
+            return {"items": [], "total": None, "has_next": False}
+        params["cursor"] = cur
+    data, link = await _http_fetch(f"{_HF_API_BASE}/models?{urllib.parse.urlencode(params, doseq=True)}")
+    nxt = hf_detail.next_cursor(link)
+    if nxt:
+        _hf_cursors[key + (page + 1,)] = nxt
     items = []
     for m in (data if isinstance(data, list) else []):
+        repo = m.get("modelId") or m.get("id")
+        files = hf_detail.model_files(m.get("siblings"))
+        media = hf_detail.repo_media(_HF_BASE, repo, m.get("siblings"))
         items.append({
-            "id"           : m.get("modelId") or m.get("id"),
-            "name"         : m.get("modelId") or m.get("id"),
+            "id"           : repo,
+            "name"         : repo,
             "type"         : model_type or "Model",
             "image"        : None,
+            "preview"      : media[0] if media else None,
             "description"  : m.get("description", ""),
             "stats"        : {"downloadCount": m.get("downloads", 0)},
-            "siblings"     : m.get("siblings", []),
+            "siblings"     : [{"rfilename": f["path"]} for f in files],      # model files only
+            "files"        : files,
+            "file_count"   : len(files),
             "modelVersions": [],
             "_source"      : "huggingface",
+            **hf_detail.facts(m),
         })
-    return {"items": items, "total": len(items)}
+    return {"items": items, "total": None, "has_next": bool(nxt)}       # the site does not say how many there are
+
+
+async def _hf_model(repo: str) -> dict:
+    from . import hf_detail
+    if not _HF_REPO_RE.fullmatch(repo):
+        raise SearchRefused("model must be owner/repo")
+    m = await _http_get(f"{_HF_API_BASE}/models/{repo}?blobs=true")
+    name = m.get("id") or repo                                             # a renamed repo redirects
+    try:
+        readme = (await _http_fetch(f"{_HF_BASE}/{name}/raw/main/README.md", {"Accept": "text/plain"}, True))[0]
+    except RuntimeError as exc:                                            # no card, or the licence is not accepted
+        log.info("no model card for %s: %s", name, exc)
+        readme = ""
+    return hf_detail.detail(m, readme, _HF_BASE)
 
 
 # ── Local (on-disk) search ───────────────────────────────────────────────────
@@ -344,7 +430,14 @@ async def _local_search(q: str, model_type: str, page: int) -> dict:
     per_page = 20
     total = len(items)
     start = (page - 1) * per_page
-    return {"items": items[start:start + per_page], "total": total}
+    shown = items[start:start + per_page]
+    for it in shown:                                    # only the files on this page are looked at
+        try:
+            st = os.stat(folder_paths.get_full_path(it["type"], it["name"]))
+            it["size"], it["modified"] = st.st_size, int(st.st_mtime)
+        except (OSError, TypeError, AttributeError):    # gone since the listing, or a broken link
+            it["size"] = it["modified"] = None
+    return {"items": shown, "total": total, "has_next": start + per_page < total}
 
 
 # ── ComfyUI dest dirs ─────────────────────────────────────────────────────────
@@ -434,13 +527,57 @@ def resolve_dest_dir(dest_dir: str, roots: list[Path] | None = None, base: Path 
     raise DownloadRefused(f"destDir '{raw}' is not inside a ComfyUI model folder; pick one from /c2c/models/dest_dirs")
 
 
+_CIVITAI_FILE_KEYS = ("type", "format", "size", "fp")
+
+
+async def _civitai_file(model_id: str, file_id: str, version_id: str = "") -> dict:
+    """{version, query, name, sha256} of a Civitai file. The download address takes the VERSION id, and a second file
+    of that version is chosen by type / format / size / fp; the file id itself is not an address (it used to be sent
+    as one, which asked for whatever model has that version number)."""
+    for what, v in (("modelId", model_id), ("fileId", file_id), ("versionId", version_id or "0")):
+        if not str(v).isdigit():
+            raise DownloadRefused(f"Civitai {what} must be a number")
+    if version_id:
+        versions = [await _http_get(f"{_CIVITAI_BASE}/model-versions/{version_id}")]
+    else:
+        versions = (await _http_get(f"{_CIVITAI_BASE}/models/{model_id}")).get("modelVersions") or []
+    for v in versions:
+        for f in v.get("files") or []:
+            if str(f.get("id")) == str(file_id):
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(f.get("downloadUrl") or "").query)
+                return {"version": str(v["id"]), "query": {k: q[k][0] for k in _CIVITAI_FILE_KEYS if q.get(k)},
+                        "name": f.get("name") or "", "sha256": (f.get("hashes") or {}).get("SHA256") or ""}
+    raise DownloadRefused(f"Civitai does not list file {file_id} in model {model_id} any more; open the model again.")
+
+
+def _plain_name(name: str) -> str:
+    """A site's file name as a plain one for every OS, or '' when nothing usable is left."""
+    name = re.sub(r"[^\w .()+-]+", "_", str(name).replace("\\", "/").rsplit("/", 1)[-1]).strip(" ._")
+    stem, dot, ext = name.rpartition(".")
+    name = f"{stem[:150]}{dot}{ext}"
+    return name if _SAFE_NAME_RE.fullmatch(name) else ""
+
+
+def _free_name(taken, name: str, mark: str) -> str:
+    """`name`, or `name` with `mark` when another model already has it: a download never replaces a different model
+    (diffusion_pytorch_model.safetensors is in thousands of repos)."""
+    if not taken(name):
+        return name
+    stem, _, ext = name.rpartition(".")
+    mark = re.sub(r"[^\w.-]+", "_", mark)
+    out, n = f"{stem}_{mark}.{ext}", 2
+    while taken(out):
+        out, n = f"{stem}_{mark}_{n}.{ext}", n + 1
+    return out
+
+
 def download_plan(source: str, model_id: str, file_id: str) -> tuple[str, dict, str]:
-    """(url, headers, file name) for a model file. Secrets go in headers only - never in the URL, the response or
+    """(url, headers, file name) for a model file. For Civitai `file_id` is the VERSION id (see _civitai_file). Secrets go in headers only - never in the URL, the response or
     the log (the Civitai token used to ride in ?token= and was returned to the browser)."""
     hdrs = {"User-Agent": _BROWSER_UA}
     if source == "civitai":
         if not str(file_id).isdigit():
-            raise DownloadRefused("Civitai fileId must be the numeric file id")
+            raise DownloadRefused("Civitai fileId must be a number")
         if not re.fullmatch(r"[\w-]{1,64}", str(model_id)):
             raise DownloadRefused("Civitai modelId must be an id")
         key = os.environ.get("CIVITAI_API_KEY", "").strip()
@@ -517,21 +654,40 @@ def _record_finished(job) -> None:
 
 
 async def _download_model(source: str, model_id: str, file_id: str, dest_dir: str,
-                          sha256: str | None = None, meta: dict | None = None) -> dict:
+                          sha256: str | None = None, meta: dict | None = None, version_id: str = "",
+                          keep_existing: bool = False) -> dict:
     """Queue a download in the download manager (Civitai: numeric file id; Hugging Face: path in the repo).
     Raises DownloadRefused for a destination outside the model folders or a malformed id. `sha256` = the hash the
-    site publishes (Civitai file hashes.SHA256); for Hugging Face it is looked up when not given."""
+    site publishes (Civitai file hashes.SHA256); it is looked up when not given. `keep_existing` (the browser page):
+    the same file already there is not fetched again, and a different file of that name is not replaced."""
     from .model_download_manager import get_manager
 
     abs_dest = resolve_dest_dir(dest_dir)
-    url, hdrs, fname = download_plan(source, model_id, file_id)
     if sha256 and not _SHA_RE.match(str(sha256)):
         raise DownloadRefused("sha256 must be 64 hex characters")
+    if source == "civitai":
+        f = await _civitai_file(model_id, file_id, version_id or str((meta or {}).get("civitai_version_id") or ""))
+        url, hdrs, fname = download_plan(source, model_id, f["version"])
+        if f["query"]:
+            url += "?" + urllib.parse.urlencode(f["query"])
+        fname = _plain_name(f["name"]) or fname
+        sha256 = sha256 or (f["sha256"] if _SHA_RE.match(f["sha256"]) else None)
+        mark = f["version"]
+    else:
+        url, hdrs, fname = download_plan(source, model_id, file_id)
+        mark = str(model_id)
     if not sha256 and source == "huggingface":
         sha256 = await _hf_lfs_sha256(model_id, file_id)
     abs_dest.mkdir(parents=True, exist_ok=True)
     mgr = get_manager()
     mgr.on_done = _record_finished
+    if keep_existing:
+        from . import model_index
+        if (abs_dest / fname).is_file() and sha256 and await asyncio.to_thread(model_index.cached_sha256, abs_dest / fname) == sha256.lower():
+            return {"status": "exists", "job": None, "dest": str(abs_dest / fname), "verify": True}
+        busy = {j.dest for j in getattr(mgr, "jobs", {}).values()
+                if j.status in ("queued", "running", "paused") and j.url != url}
+        fname = _free_name(lambda n: (abs_dest / n).exists() or abs_dest / n in busy, fname, mark)
     job = mgr.add(url, abs_dest / fname, hdrs, sha256=sha256, label=f"{model_id} / {fname}",
                   meta=clean_meta(meta) if source == "civitai" else {"hf_repo": model_id, "hf_file": file_id})
     return {"status": job.status, "job": job.id, "dest": str(job.dest), "verify": bool(job.sha256)}
@@ -548,11 +704,12 @@ def register_routes(server) -> None:
         q      = request.rel_url.query.get("q", "").strip()
         mtype  = request.rel_url.query.get("type", "").strip()
         try:
-            filters = civitai_filters(dict(request.rel_url.query)) if source == "civitai" else {}
+            read = {"civitai": civitai_filters, "huggingface": hf_filters}.get(source)
+            filters = read(dict(request.rel_url.query)) if read else {}
         except SearchRefused as exc:
             return web.json_response({"error": str(exc)}, status=400)
         try:
-            page = int(request.rel_url.query.get("page", "1"))
+            page = max(1, int(request.rel_url.query.get("page", "1")))
         except ValueError:
             page = 1
 
@@ -567,7 +724,7 @@ def register_routes(server) -> None:
             elif source == "civitai":
                 result = await _civitai_search(q, mtype, page, filters)
             elif source == "huggingface":
-                result = await _hf_search(q, mtype, page)
+                result = await _hf_search(q, mtype, page, filters)
             else:
                 return web.json_response({"error": f"Unknown source: {source}"}, status=400)
             _cache_set(cache_key, result)
@@ -590,7 +747,8 @@ def register_routes(server) -> None:
             if not model_id or not file_id:
                 return web.json_response({"error": "modelId and fileId required"}, status=400)
             result = await _download_model(source, model_id, file_id, dest_dir, sha256=body.get("sha256") or None,
-                                           meta=body.get("meta"))
+                                           meta=body.get("meta"), version_id=str(body.get("versionId") or ""),
+                                           keep_existing=True)
             return web.json_response(result)
         except DownloadRefused as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -631,6 +789,27 @@ def register_routes(server) -> None:
             return web.json_response(model_detail(await _http_get(f"{_CIVITAI_BASE}/models/{mid}"), nsfw))
         except Exception as exc:  # noqa: BLE001 - shown in the panel
             return web.json_response({"error": str(exc)}, status=502)
+
+    @server.routes.get("/c2c/models/huggingface/model/{owner}/{repo}")
+    async def huggingface_model(request: web.Request) -> web.Response:
+        """L9.699 detail view: every model file with size / format / quant / SHA-256, the card and its pictures."""
+        name = f"{request.match_info['owner']}/{request.match_info['repo']}"
+        key = ("hf_model", name)
+        try:
+            out = _cache_get(key)
+            if out is None:
+                out = await _hf_model(name)
+                _cache_set(key, out)
+            return web.json_response(out)
+        except SearchRefused as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001 - shown in the panel
+            return web.json_response({"error": str(exc)}, status=502)
+
+    @server.routes.get("/c2c/models/huggingface_options")
+    async def huggingface_options(_request: web.Request) -> web.Response:
+        return web.json_response({"sorts": list(HF_SORTS), "formats": list(HF_FORMATS),
+                                  "token_set": bool(os.environ.get("HF_TOKEN", "").strip())})
 
     @server.routes.get("/c2c/models/civitai/version/{version_id}")
     async def civitai_version(request: web.Request) -> web.Response:
