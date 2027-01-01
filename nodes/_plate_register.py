@@ -300,8 +300,8 @@ class PlateRegister:
         gains = {}
 
         def take(s, idx):
+            self.check()                                      # every read: one large hole at 4K takes minutes
             if s not in gains:
-                self.check()
                 gains[s] = self.gain(t, s) if match_gain else 1.0
             x, y = (idx % self.w).astype(np.float64), (idx // self.w).astype(np.float64)
             val, ok = self._sample(s, *_map(self.between(t, s), x, y))
