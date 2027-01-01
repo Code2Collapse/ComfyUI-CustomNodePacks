@@ -31,6 +31,11 @@ WINDOW_DATA, WINDOW_DISPLAY, WINDOW_OVERSCAN = "data window (as before)", "displ
 WINDOW_MODES = (WINDOW_DATA, WINDOW_DISPLAY, WINDOW_OVERSCAN)
 Window = tuple[int, int, int, int]
 
+# An EXR stores colour already multiplied by alpha (L9.700).
+ALPHA_STORED, ALPHA_DIVIDE = "as stored (as before)", "unpremultiply colour"
+ALPHA_MODES = (ALPHA_STORED, ALPHA_DIVIDE)
+ALPHA_FLOOR = 1e-6          # at or below it the colour is light without cover (fire, glow): dividing would explode it
+
 
 @dataclass(frozen=True)
 class Layer:
@@ -312,6 +317,14 @@ def place_on_canvas(arr: np.ndarray, x: int, y: int, canvas: Window) -> np.ndarr
     if x1 > x0 and y1 > y0:
         out[y0 - cy:y1 - cy, x0 - cx:x1 - cx] = arr[y0 - y:y1 - y, x0 - x:x1 - x]
     return out
+
+
+def unpremultiply(arr: np.ndarray) -> np.ndarray:
+    """[H, W, 4] premultiplied -> straight, as float32. Pixels with alpha at or below ALPHA_FLOOR (or NaN) keep their
+    colour as stored, so glow is not lost here."""
+    out = arr.astype(np.float32)
+    a = out[..., 3:4]
+    return np.concatenate([np.divide(out[..., :3], a, out=out[..., :3].copy(), where=a > ALPHA_FLOOR), a], axis=-1)
 
 
 def describe_windows(files, part: int, limit: int = 0) -> dict:

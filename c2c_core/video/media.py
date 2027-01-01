@@ -97,10 +97,12 @@ def _with_rate(h: C2CVideo, fps: Fraction) -> C2CVideo:
 
 
 def probe_media(path: str, *, mode: str = "auto", layer: str = "auto", sequence_fps: float = 0.0,
-                frame_hint: int | None = None, window: str | None = None) -> tuple[C2CVideo, MediaFacts]:
+                frame_hint: int | None = None, window: str | None = None,
+                alpha_mode: str | None = None) -> tuple[C2CVideo, MediaFacts]:
     """(lazy handle with its rate, facts). ``mode`` is one of SOURCE_MODES; ``layer`` an EXR layer key or "auto";
     ``sequence_fps`` 0 = the file's own rate (EXR FramesPerSecond / DPX frame rate) else 24; ``frame_hint`` picks the
-    frame of a sequence a single-frame mode loads (default: its first); ``window`` one of exr.WINDOW_MODES."""
+    frame of a sequence a single-frame mode loads (default: its first); ``window`` one of exr.WINDOW_MODES,
+    ``alpha_mode`` one of exr.ALPHA_MODES."""
     from .exr import inspect_image, pick_layer
     from .probe import probe_file, probe_sequence, resolve_sequence
 
@@ -181,7 +183,8 @@ def probe_media(path: str, *, mode: str = "auto", layer: str = "auto", sequence_
     lay_arg = (layer or "auto") if is_exr else (None if str(layer or "auto").lower() in ("", "auto") else layer)
     lay = pick_layer(info, lay_arg) if lay_arg is not None else None
     still = single or (len(files) == 1 and not pattern and mode == "auto")
-    h = probe_sequence(path if pattern else files[0], files=tuple(files), still=still, layer=lay_arg, window=window)
+    h = probe_sequence(path if pattern else files[0], files=tuple(files), still=still, layer=lay_arg, window=window,
+                       alpha_mode=alpha_mode)
     fps, fps_from = _seq_rate(h, sequence_fps, info.fps)
     step = grid_step(source_numbers(h))
     if step > 1:

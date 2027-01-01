@@ -161,6 +161,7 @@ def parse_request_params(raw: Mapping[str, str]) -> dict[str, Any]:
         par_mode = raw.get("par_mode") or "keep"                                     # L7.116
         params["par_mode"] = par_mode if par_mode in ("keep", "to_square") else "keep"
     params["exr_window"] = raw.get("exr_window") or None                             # L9.700: both loaders
+    params["exr_alpha"] = raw.get("exr_alpha") or None
     params["max_frames"] = min(_MAX_FRAMES_CAP, max(1, _int_param(raw, "max_frames", _DEFAULT_MAX_FRAMES)))
     return params
 
@@ -242,6 +243,7 @@ def plan_from_params(params: dict[str, Any], *, full: bool = False):
             source_mode=str(params.get("source_mode") or "auto"),
             exr_layer=str(params.get("exr_layer") or "auto"),
             exr_window=params.get("exr_window"),
+            exr_alpha=params.get("exr_alpha"),
             sequence_fps=float(params.get("sequence_fps", 24)),
             frame_range=str(params.get("frame_range") or ""),
             missing_frames=str(params.get("missing_frames") or "skip (as before)"),
@@ -275,7 +277,8 @@ def build_handle_from_params(params: dict[str, Any]) -> tuple[C2CVideo, C2CVideo
         directory = resolve_media_path(params)
         from .probe import probe_sequence
 
-        raw = probe_sequence(directory, layer=params.get("exr_layer"), window=params.get("exr_window"))
+        raw = probe_sequence(directory, layer=params.get("exr_layer"), window=params.get("exr_window"),
+                             alpha_mode=params.get("exr_alpha"))
         n_before = len(raw)
         loaded = build_images_handle(
             directory,
@@ -284,6 +287,7 @@ def build_handle_from_params(params: dict[str, Any]) -> tuple[C2CVideo, C2CVideo
             image_load_cap=int(params["image_load_cap"]),
             exr_layer=params.get("exr_layer"),
             exr_window=params.get("exr_window"),
+            exr_alpha=params.get("exr_alpha"),
         )
         if len(loaded) == 0:
             raise RouteError(
@@ -414,7 +418,8 @@ def _hdr_peak(raw: C2CVideo, loaded: C2CVideo) -> float | None:
         return None
     src = raw.source.path if raw.source.kind == "file" else raw.source.pattern
     key = (str(src), int(sel[0]), int(raw.frame_count), int(loaded.width), int(loaded.height),
-           tuple(getattr(raw.source, "canvas", ()) or ()), str(getattr(raw.source, "layer", "") or ""))
+           tuple(getattr(raw.source, "canvas", ()) or ()), str(getattr(raw.source, "layer", "") or ""),
+           bool(getattr(raw.source, "unpremultiply", False)))
     with _HDR_PEAK_LOCK:
         if key in _HDR_PEAK_CACHE:
             return _HDR_PEAK_CACHE[key]
@@ -440,7 +445,8 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
             plan = plan_from_params(params)
             media = media_summary(plan.raw, plan.loaded, plan.facts, plan.timeline,
                                   data_layer=plan.facts.layer_kind not in ("", "colour", "alpha"),
-                                  exr_window=params.get("exr_window"), header_limit=_PROBE_HEADERS)
+                                  exr_window=params.get("exr_window"), exr_alpha=params.get("exr_alpha"),
+                                  header_limit=_PROBE_HEADERS)
         except RouteError:
             raise
         except Exception as exc:  # noqa: BLE001 - the probe still answers; the media chips stay empty
@@ -458,7 +464,8 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - shown in the node; the run reports the same
         cm = {"error": str(exc)}
     try:                                              # L9.700: windows and alpha of an EXR, for both loaders
-        rep = exr_report(loaded, exr_window=params.get("exr_window"), limit=_PROBE_HEADERS)
+        rep = exr_report(loaded, exr_window=params.get("exr_window"), exr_alpha=params.get("exr_alpha"),
+                         limit=_PROBE_HEADERS)
         exr = None if rep is None else dict(rep[0], warnings=rep[1])
     except Exception as exc:  # noqa: BLE001 - the probe still answers
         exr = {"error": str(exc)}

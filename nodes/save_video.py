@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from typing import Any
 
@@ -224,6 +225,11 @@ class SaveVideoC2C:
                     "steps, cfg, model and LoRA file names). 0 = no slate. Needs review_copy. Audio in the review "
                     "starts after the slate."}),
                 # L9.700 item 1: EXR round trip - appended last; the defaults write the same files
+                "input_alpha": (list(INPUT_ALPHA), {"default": INPUT_ALPHA[0], "tooltip":
+                    "EXR only: what the colour of 4-channel frames is. straight: the save multiplies it by alpha, as EXR "
+                    "needs. premultiplied: it is multiplied already (Load Video with exr_alpha = as stored): written "
+                    "as it is, so every value comes back exactly, also fire and glow where alpha is 0. For an exact "
+                    "round trip colorspace_in and colorspace_out must be the same."}),
                 "exr_window_out": (list(EXR_WINDOW_OUT), {"default": EXR_WINDOW_OUT[0], "tooltip":
                     "EXR only. picture = full frame: the file's frame is exactly the picture. from Load: the picture goes "
                     "back to the place Load Video (C2C) read it from: the source's display window, and as data window the "
@@ -327,6 +333,7 @@ class SaveVideoC2C:
         write_provenance=False,
         sanity_guard="warn",
         review_slate_frames=0,
+        input_alpha="straight (as before)",
         exr_window_out="picture = full frame (as before)",
         prompt=None,
         extra_pnginfo=None,
@@ -385,6 +392,10 @@ class SaveVideoC2C:
         colour = SM.Colour(color_primaries or "auto", color_transfer or "auto", color_range or "auto")
         SM.check_colour(colour)
         spec, format_how = SM.resolve(str(format), choice, alpha=images.shape[-1] >= 4)
+        if str(input_alpha) == INPUT_ALPHA[1] and _is_exr(spec) and images.shape[-1] >= 4 and extras.channels == "auto":
+            # auto drops an alpha that is 0 everywhere; here it says that the light has no cover, so it is written
+            channels = "RGBA"
+            extras = dataclasses.replace(extras, channels=channels)
         # L9.52 (owner 2026-10-25): no video_info wire -> follow images (or latent) back to the Load Video it came from
         # and use the video_info that Load produced (handles, fps). A wired video_info always wins.
         traced_note = None
@@ -558,7 +569,10 @@ class SaveVideoC2C:
             base_dir=base_dir,
         )
 
-        exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h), window_out=str(exr_window_out))
+        exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h), window_out=str(exr_window_out),
+                                         input_alpha=str(input_alpha), channels=extras.channels,
+                                         has_alpha=images.shape[-1] >= 4,
+                                         converted=(cs_in != cs_out and cs_out not in ("same as input", "same", "")))
         pp_warn += exr_warn
 
         # L9.52 (owner 2026-10-25: "dont write workflow metadata into video"): the workflow goes into '<name>.png' next
@@ -754,7 +768,12 @@ class SaveVideoC2C:
 
 
 EXR_WINDOW_OUT = ("picture = full frame (as before)", "from Load")
-_EXR_DEFAULTS = {"exr_window_out": (None, EXR_WINDOW_OUT[0])}
+INPUT_ALPHA = ("straight (as before)", "premultiplied")
+_EXR_DEFAULTS = {"exr_window_out": (None, EXR_WINDOW_OUT[0]), "input_alpha": (None, INPUT_ALPHA[0])}
+
+
+def _is_exr(spec) -> bool:
+    return str(spec.codec).startswith("oiio_exr")
 
 
 def _exr_default(key: str, value: Any) -> bool:
@@ -762,11 +781,13 @@ def _exr_default(key: str, value: Any) -> bool:
     return key in _EXR_DEFAULTS and value in _EXR_DEFAULTS[key]
 
 
-def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str) -> tuple[Any, list[str]]:
+def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str, input_alpha: str, channels: str,
+                 has_alpha: bool, converted: bool) -> tuple[Any, list[str]]:
     """L9.700: (SE.ExrOut or None, warnings). Anything asked for that cannot be done is said, never dropped silently."""
-    if window_out not in EXR_WINDOW_OUT:
-        raise SaveVideoError(f"exr_window_out: unknown choice {window_out!r} (pick one of {', '.join(EXR_WINDOW_OUT)}).")
-    is_exr = str(spec.codec).startswith("oiio_exr")
+    for name, value, known in (("exr_window_out", window_out, EXR_WINDOW_OUT), ("input_alpha", input_alpha, INPUT_ALPHA)):
+        if value not in known:
+            raise SaveVideoError(f"{name}: unknown choice {value!r} (pick one of {', '.join(known)}).")
+    is_exr = _is_exr(spec)
     warn: list[str] = []
     window = display = None
     if window_out == "from Load":
@@ -789,9 +810,23 @@ def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str) -> t
         else:
             warn.append(f"exr_window_out = from Load: {why}. "
                         + (f"A full frame of {w}x{h} was written." if is_exr else "It does nothing here."))
-    if window is None:
+    premultiplied = False
+    if input_alpha == INPUT_ALPHA[1]:
+        if not is_exr:
+            warn.append(f"input_alpha = premultiplied does nothing here: {spec.label} is not an EXR. The colour was "
+                        "written as it came, without dividing it by alpha.")
+        elif not has_alpha:
+            warn.append("input_alpha = premultiplied does nothing here: the frames have no alpha channel (join the mask "
+                        "to the image first).")
+        else:
+            premultiplied = channels != "RGB"
+            if converted:
+                warn.append("input_alpha = premultiplied with a colour conversion: the conversion ran on colour that is "
+                            "multiplied by alpha, which is exact only between linear spaces. For an exact round trip "
+                            "set colorspace_in and colorspace_out to the same space.")
+    if window is None and not premultiplied:
         return None, warn
-    return SE.ExrOut(window=window, display=display), warn
+    return SE.ExrOut(window=window, display=display, premultiplied=premultiplied), warn
 
 
 PAR_AUTO = "auto (from Load)"
@@ -1061,7 +1096,7 @@ APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
                       "write_provenance",                          # agy idea #9: appended last; off = as before
                       "sanity_guard",                              # L9.579: appended last; warn = same files
                       "review_slate_frames",                       # L9.580: appended last; 0 = as before
-                      "exr_window_out")                            # L9.700: appended last; default = same files
+                      "input_alpha", "exr_window_out")             # L9.700: appended last; defaults = same files
 
 
 def _generation_summary(prompt: Any, unique_id: Any) -> dict:

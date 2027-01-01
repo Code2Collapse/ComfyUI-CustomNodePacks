@@ -175,11 +175,13 @@ class ExrOut:
     """L9.700: what Save Video writes into an EXR sequence beside the pixels. The defaults write what it always wrote."""
     window: tuple[int, int, int, int] | None = None        # data window (x, y, w, h) of the picture; None = 0,0,w,h
     display: tuple[int, int, int, int] | None = None       # with ``window``: the display window
+    premultiplied: bool = False                            # the frames' colour is multiplied by alpha already
 
     def report(self) -> dict[str, Any]:
         """What was written, for the node's report and the manifest."""
         return {"data_window": list(self.window) if self.window else None,
-                "display_window": list(self.display) if self.display else None}
+                "display_window": list(self.display) if self.display else None,
+                "alpha": "premultiplied frames, written as they are" if self.premultiplied else None}
 
 
 def _apply_exr_window(ospec, exr_out: "ExrOut | None") -> None:
@@ -847,7 +849,7 @@ def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has
     data = row[..., :len(names)].astype(np.float32)
     bits = spec.bit_depth
     if spec.codec == "oiio_exr":
-        if alpha:
+        if alpha and not (exr_out is not None and exr_out.premultiplied):
             data = np.concatenate([data[..., :3] * data[..., 3:4], data[..., 3:4]], axis=-1)
         fmt, arr = (oiio.HALF if bits == 16 else oiio.FLOAT), data
     elif spec.codec == "oiio_tiff" and bits == 32:
@@ -982,7 +984,8 @@ def _encode_sequence_oiio(
             if has_alpha and row.shape[-1] >= 4:
                 # EXR stores PREMULTIPLIED colour (Nuke's Read assumes it); ComfyUI's IMAGE + alpha is straight.
                 a_ = row[..., 3].astype(np.float32)
-                planes = [pl * a_ for pl in planes]
+                if not (exr_out is not None and exr_out.premultiplied):
+                    planes = [pl * a_ for pl in planes]
                 names.append("A")
                 planes.append(a_)
             stacked = np.stack(planes, axis=-1)

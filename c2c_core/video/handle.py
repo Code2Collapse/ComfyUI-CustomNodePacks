@@ -53,6 +53,7 @@ class SequenceSource:
     alpha_channel: str = ""                                    # with ``channels``: the alpha read with them
     layer: str = ""                                            # the layer key those channels came from
     canvas: tuple[int, ...] = field(default_factory=tuple)     # L9.700: EXR window (x, y, w, h) every frame is placed on
+    unpremultiply: bool = False                                # L9.700: divide the colour by alpha while reading
 
 
 def _normpath(path: str) -> str:
@@ -228,6 +229,8 @@ class C2CVideo:
                        self.source.channels, self.source.alpha_channel]
             if getattr(self.source, "canvas", ()):             # only when set: older fingerprints stay as they were
                 src_key.append(["canvas", self.source.canvas])
+            if getattr(self.source, "unpremultiply", False):
+                src_key.append("unpremultiply")
         payload = {
             "source": src_key,
             "stream_index": self.stream_index,

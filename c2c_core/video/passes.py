@@ -22,10 +22,11 @@ TYPE = "C2C_EXR_PASSES"
 class ExrPasses:
     c2c_type = TYPE
 
-    def __init__(self, handle: C2CVideo | None, layers=(), *, layer_used: str = "") -> None:
+    def __init__(self, handle: C2CVideo | None, layers=(), *, layer_used: str = "", unpremultiply: bool = False) -> None:
         self._handle = handle
         self._layers = {lay.key: lay for lay in layers}
         self.layer_used = layer_used
+        self._unpremultiply = bool(unpremultiply)      # asked for at Load; acts on colour layers only
 
     @classmethod
     def empty(cls) -> ExrPasses:
@@ -62,6 +63,8 @@ class ExrPasses:
         if getattr(src, "kind", "") != "sequence":             # by kind: a vendored copy has its own class
             raise KeyError("only image sources have passes")
         new_src = replace(src, part=lay.part, channels=tuple(lay.channels), alpha_channel=lay.alpha, layer=lay.key)
+        if self._unpremultiply:
+            new_src = replace(new_src, unpremultiply=lay.kind == "colour" and bool(lay.alpha))
         return replace(self._handle, source=new_src, has_alpha=bool(lay.alpha))
 
     def read(self, key: str, positions: Sequence[int] | None = None) -> np.ndarray:
