@@ -919,6 +919,26 @@ def trimap_resaware(coarse_obhw: torch.Tensor, band_scale: float, hard_edge_band
     return out
 
 
+def keep_thin_core(flat: torch.Tensor, fg: torch.Tensor, band: int) -> torch.Tensor:
+    """Sure foreground for mask parts the band swallows whole (L9.157: a small or thin object had no sure pixel left,
+    and the matter then returned almost nothing for it).
+
+    A part with no core within 2 x band gets one from a smaller erosion (band / 2, / 4 ... 1), and a part only one or
+    two pixels wide is taken as it is. Everything else keeps its core, so a mask without such parts is unchanged. Masks are (N, H, W)."""
+    def bare(core):
+        return flat * (1.0 - morph_dilate(core, 2 * band))
+
+    left = bare(fg)
+    radius = band // 2
+    while bool(left.any()):
+        fg = torch.maximum(fg, (morph_erode(flat, radius) if radius else flat) * left)
+        if not radius:
+            break
+        left = bare(fg)
+        radius //= 2
+    return fg
+
+
 #: L9.547 perf: VRAM budget for one GPU trimap chunk (about six (O, n, H, W) float temporaries live at once)
 _TRIMAP_GPU_BYTES = 1 << 30
 
@@ -950,6 +970,7 @@ def _trimap_chunk(coarse_obhw: torch.Tensor, s: int, n: int, band: int, hard_edg
         unknown = torch.where(moving, unknown, unk2)
         del fg2, unk2, moving
     res = (fg + unknown * 0.5).clamp(0, 1)
+    res = torch.maximum(res, keep_thin_core(flat[:, 0], fg.reshape(O * n, H, W), band).reshape(O, n, H, W))
     del flat, fg, unknown
     return res
 
@@ -996,7 +1017,7 @@ def widen_band_for_motion(trimaps: torch.Tensor, coarse_obhw: torch.Tensor, img_
         moving = morph_dilate((mag > 1.0).float()[None], extra)[0]       # utils morph: (B,H,W) in and out
         for o in range(O):
             m = flat[o, b][None]
-            fg_w = morph_erode(m, base + extra)[0]
+            fg_w = keep_thin_core(m, morph_erode(m, base + extra), base + extra)[0]
             out_w = morph_dilate(m, base + extra)[0]
             wide = (fg_w + (out_w - fg_w).clamp(0, 1) * 0.5).clamp(0, 1)
             out[o, b] = torch.where(moving > 0.5, wide, out[o, b])   # only where the edge actually moves
