@@ -1145,6 +1145,7 @@ The tracked head is a HUMAN head model. With creature = human it is drawn as it 
 | `creature_adjust` | `STRING` | default `"{}"` | Changes to the shape, -1 to 1 each, as JSON, for example {"muzzle_width": 0.3, "brow": -0.5}. Sliders: muzzle_forward, muzzle_width, mouth_width, upper_lip, lower_lip, brow, nose_length, nose_width, chin, jaw_width. |
 | `creature_keys` | `STRING` | default `"{}"` | Corrections for single frames, as JSON in pixels of this clip, for example {"46": {"ends": [496, 658]}}. ends: left and right end of the opening on a narrow mouth. jaw: gap between the rows of teeth, -1 = touching. pucker: 0 to 1, how far the corners come in. Frames count from 0. Written on a smaller or larger version of the clip? Add "width": its width in pixels, and ends and jaw are scaled. |
 | `mouth_delay` | `FLOAT` | default `0.0`, range 0.0…2.0, step 0.05 | Draws the mouth this many frames later than on the clip; head, eyes and brows stay on time. For video models whose lips run ahead of the guide: MiniMax H3 was measured about 0.35 to 0.45 frame early on one clip. A closed mouth of one frame stays closed. Works with human and creatures. 0 = off. |
+| `mouth_delay_frames` | `STRING` | default `""` | The same as mouth_delay, but changing over the clip: frame: delay, with commas between, for example 60: 0, 80: 0.4. Between two frames it changes evenly; before the first and after the last it stays. When filled in, mouth_delay is not used. Empty = one delay for the whole clip. |
 
 **Outputs**
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+import re
 import hashlib
 import json
 import logging
@@ -430,17 +431,46 @@ def motion(fit: GNMFit, head: HeadModel, device, *, head_smoothing=0.0, expressi
     return Motion(full, drawn, est, spread(LP.opening(g_plate)), spread(LP.opening(g_points)), spread(k_open), spread(final), spread(raw), spread(err), spread(now))
 
 
-def late_frames(mo: Motion, delay: float, cuts=()) -> List[List[tuple]]:
-    """For every drawn frame the frames (with weights) that make up the mouth of `delay` frames earlier: Catmull-Rom, which
+def parse_delay(text, frames: int) -> Optional[np.ndarray]:
+    """mouth_delay_frames: "60: 0, 80: 0.4" -> the delay of every frame, even steps between the points; None when empty."""
+    if not str(text or "").strip():
+        return None
+    bad = lambda t: ValueError(f"Face Guide GNM: mouth_delay_frames: {t} Write frame: delay, for example 60: 0, 80: 0.4.")  # noqa: E731
+    at: Dict[int, float] = {}
+    for part in re.split(r"[,;\n]", str(text)):
+        if not part.strip():
+            continue
+        m = re.fullmatch(r"\s*(\d{1,7})\s*[:=]\s*(\d*\.?\d+|\d+\.)\s*", part)
+        if m is None:
+            raise bad(f"{part.strip()[:40]!r} is not understood.")
+        k, v = int(m[1]), float(m[2])
+        if v > 2:
+            raise bad(f"the delay at frame {k} is {v:g}; it must be from 0 to 2 frames.")
+        if k in at:
+            raise bad(f"frame {k} is there twice.")
+        at[k] = v
+    if not at:
+        raise bad("there is no number in it.")
+    ks = sorted(at)
+    for a, b in zip(ks[:-1], ks[1:]):
+        if at[b] - at[a] > b - a:
+            raise bad(f"from frame {a} to {b} the delay grows by more than one frame per frame, so the mouth would run backwards.")
+    return np.interp(np.arange(frames), ks, [at[k] for k in ks])
+
+
+def late_frames(mo: Motion, delay, cuts=()) -> List[List[tuple]]:
+    """For every drawn frame the frames (with weights) that make up the mouth of `delay` frames earlier (one number, or one for
+    every frame): Catmull-Rom, which
     keeps the peaks of fast lips. Never across lost frames or a scene cut; before the first frame its mouth is held.
     A closure too short to be hit by the new times (a P or B of one frame) is kept: the nearest frame shows it closed."""
     shut = mo.drawn & (np.nan_to_num(mo.openness, nan=1.0) < .5)
+    d_ = np.broadcast_to(np.asarray(delay, dtype=float), (len(mo.drawn),))
     out: List[List[tuple]] = [[] for _ in range(len(mo.drawn))]
     for a, b in runs(mo.drawn):
         edges = [a, *(c for c in sorted(cuts) if a < c < b), b]
         for lo, hi in zip(edges[:-1], edges[1:]):
             for t in range(lo, hi):
-                at = min(max(t - float(delay), lo), hi - 1)
+                at = min(max(t - float(d_[t]), lo), hi - 1)
                 k = int(np.floor(at))
                 u = at - k
                 w = (-.5 * u + u ** 2 - .5 * u ** 3, 1 - 2.5 * u ** 2 + 1.5 * u ** 3, .5 * u + 2 * u ** 2 - 1.5 * u ** 3,
@@ -456,7 +486,7 @@ def late_frames(mo: Motion, delay: float, cuts=()) -> List[List[tuple]]:
                 if d == hi or any(all(c <= s < d for s, x in out[t] if x > 0) for t in range(c, min(d + 4, hi))):
                     continue
                 middle = (c + d - 1) / 2
-                out[min(max(int(round(middle + float(delay))), lo), hi - 1)] = [(int(middle), 1.0)]
+                out[min(max(int(round(middle + float(d_[int(middle)]))), lo), hi - 1)] = [(int(middle), 1.0)]
     return out
 
 

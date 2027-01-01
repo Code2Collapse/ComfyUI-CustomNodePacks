@@ -206,7 +206,7 @@ class GNMFaceGuideC2C:
                 "fit_width": ("INT", {"default": 1920, "min": 0, "max": 8192, "step": 8, **_adv("Tracking", **_NO_FIT), "tooltip":
                               "Wider clips are measured at this width (drawing is always at full size). 0 = full size. Raise it "
                               "when the face is small in a 4K frame."}),
-                # L9.692, appended: with creature = human and mouth_delay = 0 nothing above changes
+                # L9.692, appended: with creature = human and no mouth delay nothing above changes
                 "creature": (creature_names(), {"default": HUMAN, "c2c_section": "Creature", "tooltip":
                              "human: the head model as it is. A creature: its shape, skin and mouth are drawn over the actor, and "
                              "its lips open as far as the actor's. The menu lists the creature files (.npz) in ComfyUI's user "
@@ -243,6 +243,10 @@ class GNMFaceGuideC2C:
                                 "Draws the mouth this many frames later than on the clip; head, eyes and brows stay on time. For "
                                 "video models whose lips run ahead of the guide: MiniMax H3 was measured about 0.35 to 0.45 frame "
                                 "early on one clip. A closed mouth of one frame stays closed. Works with human and creatures. 0 = off."}),
+                "mouth_delay_frames": ("STRING", {"default": "", **_adv("Lips"), "tooltip":
+                                       "The same as mouth_delay, but changing over the clip: frame: delay, with commas between, for "
+                                       "example 60: 0, 80: 0.4. Between two frames it changes evenly; before the first and after the "
+                                       "last it stays. When filled in, mouth_delay is not used. Empty = one delay for the whole clip."}),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -254,13 +258,13 @@ class GNMFaceGuideC2C:
         return True
 
     @classmethod
-    def IS_CHANGED(cls, unique_id=None, creature=HUMAN, mouth_delay=0.0, **_kw):
+    def IS_CHANGED(cls, unique_id=None, creature=HUMAN, mouth_delay=0.0, mouth_delay_frames="", **_kw):
         """mesh_only (1) and part_mask (2) are only made when wired, so which of them are wired is part of the key. A creature
         adds the hash of its file; human and mouth_delay 0 add nothing."""
-        return cls._links_key(unique_id) + cls._creature_key(creature, mouth_delay)
+        return cls._links_key(unique_id) + cls._creature_key(creature, mouth_delay, mouth_delay_frames)
 
     @staticmethod
-    def _creature_key(creature, mouth_delay) -> str:
+    def _creature_key(creature, mouth_delay, mouth_delay_frames="") -> str:
         out = ""
         if creature != HUMAN:
             from .gnm_guide import creature as CR
@@ -274,6 +278,8 @@ class GNMFaceGuideC2C:
                     out += f"|creature:{n}:missing"
         if mouth_delay is None or float(mouth_delay) != 0.0:
             out += f"|mouth_delay:{mouth_delay}"
+        if mouth_delay_frames is None or str(mouth_delay_frames).strip():
+            out += f"|mouth_delay_frames:{mouth_delay_frames}"
         return out
 
     @staticmethod
@@ -297,7 +303,8 @@ class GNMFaceGuideC2C:
             lip_measure=MEASURE[0], teeth=TEETH[0],
             mouth_open_scale=1.0, head_smoothing=0.0, expression_smoothing=0.0, lost_frames=LOST[0], face_index=0, landmark_views=5,
             fit_width=1920, creature=HUMAN, creature_strength=1.0, creature_draw=CREATURE_DRAW[0], creature_teeth=CREATURE_TEETH[0],
-            creature_adjust="{}", creature_keys="{}", mouth_delay=0.0, _prompt=None, _unique_id=None, _card=False):
+            creature_adjust="{}", creature_keys="{}", mouth_delay=0.0, mouth_delay_frames="",
+            _prompt=None, _unique_id=None, _card=False):
         import comfy.model_management as mm
         import comfy.utils
 
@@ -312,6 +319,9 @@ class GNMFaceGuideC2C:
         delay = float(mouth_delay)
         if not 0 <= delay <= 2:                                 # nan too; before the tracking
             raise ValueError(f"Face Guide GNM: mouth_delay is {mouth_delay}; it must be from 0 to 2 frames.")
+        moving = EN.parse_delay(mouth_delay_frames, T)
+        if moving is not None:
+            delay = float(moving.max())                         # > 0: on; the numbers of every frame are in `moving`
         bg = parse_colour(mesh_background, "mesh_background")
         under_rgb = parse_colour(under_colour, "under_colour") if under_part == UNDER[2] else (0.5, 0.5, 0.5)
         check = mm.throw_exception_if_processing_interrupted
@@ -370,7 +380,7 @@ class GNMFaceGuideC2C:
         t2 = time.time()
         late, shown = None, mo
         if delay:
-            late = EN.late_frames(mo, delay, fit.info.get("cuts", ()))
+            late = EN.late_frames(mo, delay if moving is None else moving, fit.info.get("cuts", ()))
             shown = EN.late_mouth(mo, head, late)
 
         channels = int(img.shape[3])
@@ -417,7 +427,10 @@ class GNMFaceGuideC2C:
         if head_smoothing or expression_smoothing:
             lines.append(f"Smoothing: head {head_smoothing:g}, expression {expression_smoothing:g}.")
         if delay:
-            lines.append(f"mouth_delay {delay:g}: frame t shows the mouth of frame t - {delay:g}; head, eyes and brows are on time. All "
+            said = (f"mouth_delay {delay:g}: frame t shows the mouth of frame t - {delay:g}" if moving is None else
+                    f"mouth_delay_frames {' '.join(str(mouth_delay_frames).split())}: the mouth comes later by {moving.min():g} to "
+                    f"{delay:g} frames" + (" (mouth_delay is not used)" if float(mouth_delay) else ""))
+            lines.append(said + "; head, eyes and brows are on time. All "
                          "openings, frame numbers and the table below are those of the clip, before the delay"
                          + (", except the creature's own numbers." if beast else "."))
         extra = {}
@@ -432,6 +445,8 @@ class GNMFaceGuideC2C:
             return result
         num = lambda a: [None if not np.isfinite(v) else round(float(v), 2) for v in a]                 # noqa: E731
         more = {"mouth_delay": delay} if delay else {}
+        if delay and moving is not None:
+            more["mouth_delay_frames"] = str(mouth_delay_frames)
         if beast:
             m = beast["creature"].meta
             fold = np.nan_to_num(res.folds)
