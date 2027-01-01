@@ -553,7 +553,7 @@ without asking). Every quality expectation is from published mechanisms. **Nothi
 - https://github.com/netflix/void-model
 - https://github.com/ByteDance-Seed/Depth-Anything-3
 - https://github.com/DepthAnything/Video-Depth-Anything
-- https://github.com/apple/ml-depth-pro
+- https://github.com/apple-aiml-research/ml-depth-pro
 - https://github.com/Tencent/DepthCrafter
 - https://github.com/Binyr/NormalCrafter
 - https://github.com/princeton-vl/RAFT
