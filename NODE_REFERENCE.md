@@ -456,6 +456,7 @@ Grades a picture or video in float precision: exposure, tone and colour. Values 
 |---|---|---|---|
 | `mask` | `MASK` |  | Optional mask: grade only inside mask. |
 | `protect_mask` | `MASK` |  | Optional VFX protect mask: kept 100% ungraded. |
+| `colour_mode` | choice: `classic`, `oklab` | default `"classic"` | How contrast, vibrance and saturation work. classic: in RGB, as before. oklab: the hue stays the same, contrast is a soft S-curve, and strong colours ease up to the limit instead of clipping. Needs a display (sRGB) picture. No effect while those three are 0. |
 
 **Outputs**
 

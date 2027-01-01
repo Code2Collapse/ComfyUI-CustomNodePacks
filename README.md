@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2027-01-01 Image Adjust Pro: `colour_mode = oklab` (L9.422):** contrast, vibrance and saturation can now work in Oklab. The hue does not move, and strong colours ease up to the limit instead of clipping. Measured on 72 frames from six clips (contrast .3, vibrance .5, saturation .3, output limited to 0..1): hue shift 0.0 degrees on average (classic 3.9), newly clipped pixels 1.7 % (classic 36 %). It is slower: about 0.6 s per 4K frame on an RTX 4060 laptop, classic 0.12 s. `classic` stays the default and is unchanged.
 - **2027-01-01 Mask Ops: a little faster on 4K clips, same pixels (L7.155):** the frames for the tracker and the temporal median are prepared without extra copies and sorting. Measured on 24 frames of 2880x2880: 38.9 s to 36.0 s per run (about 7 %), all outputs bit for bit the same, peak GPU memory 4 GB.
 - **2027-01-01 Face Guide GNM: the mouth delay can change over the clip (L9.692):** new last input `mouth_delay_frames`, for example `60: 0, 80: 0.4`. On our one test clip MiniMax H3 had the lips on time in the first half and about 0.4 frame early in the second, which one number cannot correct. Empty = as before.
 - **2027-01-01 Face Guide GNM: `creature_keys` fit any size of the clip (L9.692):** an entry `"width": 1536` says on which picture width the numbers were written; the node scales them to the clip. Keys without it work as before. When keys lie beside the mouth, the report now says how to fix it.

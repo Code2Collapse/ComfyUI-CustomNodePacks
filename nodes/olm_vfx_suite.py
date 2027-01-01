@@ -114,6 +114,67 @@ def _gaussian_blur_rgb(x_bhwc: torch.Tensor, radius: float) -> torch.Tensor:
     return t.movedim(1, -1)
 
 
+# ── Oklab grade (L9.422 Q3) ────────────────────────────────────────────────────────────────────
+
+COLOUR_MODES = ["classic", "oklab"]
+_OK_PIVOT = 0.5981807   # Oklab lightness of display grey 0.5, the pivot the classic contrast uses
+_OK_KNEE = 0.8          # a boost is free up to 80 % of the way to the gamut edge, then it eases in
+
+
+def _oklab_edge(L: torch.Tensor, ua: torch.Tensor, ub: torch.Tensor, C: torch.Tensor, top: Optional[float],
+                to_lin) -> torch.Tensor:
+    """Largest chroma at this lightness and hue whose linear RGB stays >= 0 (and <= top when given); bisection.
+    Near pure blue the gamut edge bends inwards, so the search may stop early: a pixel whose own chroma ``C`` is
+    already in range never gets an edge below it."""
+    def inside(c):
+        rgb = to_lin(torch.stack([L, ua * c, ub * c], dim=-1))
+        ok = rgb.amin(dim=-1) >= -1e-5
+        return ok if top is None else ok & (rgb.amax(dim=-1) <= top + 1e-5)
+
+    lo = torch.zeros_like(L)
+    hi = 0.8 * L.clamp_min(0.0)                                   # the widest sRGB chroma is 0.69 * L (pure blue)
+    for _ in range(14):
+        mid = (lo + hi) * 0.5
+        ok = inside(mid)
+        lo, hi = torch.where(ok, mid, lo), torch.where(ok, hi, mid)
+    return torch.where(inside(C), torch.maximum(lo, C), lo)
+
+
+def _oklab_grade(x: torch.Tensor, contrast: float, vibrance: float, saturation: float, keep_hdr: bool) -> torch.Tensor:
+    """Contrast, vibrance and saturation of display sRGB in Oklab: the hue angle never changes, and a boost stops
+    softly at the gamut edge instead of clipping one channel.
+
+    Contrast above 0 is an S-curve on lightness with fixed black, pivot and white (values above white are left as they
+    are); below 0 it moves lightness straight towards the pivot. Chroma follows lightness, so saturation holds."""
+    from .image_suite.wave2_precision_vfx import (_lin_to_oklab, _linear_to_srgb_ext, _oklab_to_lin,
+                                                  _srgb_to_linear_ext)
+    L, a, b = _lin_to_oklab(_srgb_to_linear_ext(x)).unbind(-1)
+    if abs(contrast) > 1e-6:
+        c, p = max(0.0, 1.0 + float(contrast)), _OK_PIVOT
+        if c > 1.0:
+            toe = p * (L.clamp(0.0, p) / p) ** c
+            shoulder = 1.0 - (1.0 - p) * ((1.0 - L.clamp(p, 1.0)) / (1.0 - p)) ** c
+            new = torch.where((L <= 0.0) | (L >= 1.0), L, torch.where(L < p, toe, shoulder))
+        else:
+            new = p + (L - p) * c
+        k = (new / L.clamp_min(1e-4)).clamp(0.0, 4.0)             # 4: a lifted near-black must not turn vivid
+        L, a, b = new, a * k, b * k
+    if not keep_hdr:
+        L = L.clamp(0.0, 1.0)
+    C = torch.sqrt(a * a + b * b)
+    safe = C.clamp_min(1e-7)
+    ua, ub = a / safe, b / safe
+    edge = _oklab_edge(L, ua, ub, C, None if keep_hdr else 1.0, _oklab_to_lin)
+    rel = C / edge.clamp_min(1e-6)                                # 0 = grey, 1 = at the gamut edge
+    rel_in = rel.clamp(max=1.0)
+    gain = ((1.0 + float(vibrance) * (1.0 - rel_in)) * max(0.0, 1.0 + float(saturation))).clamp_min(0.0)
+    want = rel * gain
+    soft = _OK_KNEE + (1.0 - _OK_KNEE) * (1.0 - torch.exp(-(want - _OK_KNEE).clamp_min(0.0) / (1.0 - _OK_KNEE)))
+    boosted = torch.maximum(torch.where(want > _OK_KNEE, soft, want), rel_in)     # a boost never removes colour
+    C = torch.where(gain > 1.0, boosted, want.clamp(max=1.0)) * edge
+    return _linear_to_srgb_ext(_oklab_to_lin(torch.stack([L, ua * C, ub * C], dim=-1)))
+
+
 # ── 1. OlmImageAdjustC2C (32-bit float GPU 14-param VFX Grade) ─────────────────────────────────
 
 class OlmImageAdjustC2C:
@@ -169,6 +230,12 @@ class OlmImageAdjustC2C:
             "optional": {
                 "mask": ("MASK", {"tooltip": "Optional mask: grade only inside mask."}),
                 "protect_mask": ("MASK", {"tooltip": "Optional VFX protect mask: kept 100% ungraded."}),
+                # L9.422 Q3: appended last, so saved workflows keep their values
+                "colour_mode": (COLOUR_MODES, {"default": "classic",
+                    "tooltip": "How contrast, vibrance and saturation work. classic: in RGB, as before. oklab: the "
+                               "hue stays the same, contrast is a soft S-curve, and strong colours ease up to the "
+                               "limit instead of clipping. Needs a display (sRGB) picture. No effect while those "
+                               "three are 0."}),
             },
         }
 
@@ -193,7 +260,11 @@ class OlmImageAdjustC2C:
         preserve_hdr: bool = True,
         mask: Optional[torch.Tensor] = None,
         protect_mask: Optional[torch.Tensor] = None,
+        colour_mode: str = "classic",
     ):
+        if colour_mode not in COLOUR_MODES:
+            raise ValueError(f"colour_mode must be one of {', '.join(COLOUR_MODES)}, got {colour_mode!r}")
+        oklab = colour_mode == "oklab" and any(abs(v) > 1e-6 for v in (contrast, vibrance, saturation))
         dev = _device()
         b_total = int(image.shape[0])
         chunk = 16
@@ -243,12 +314,16 @@ class OlmImageAdjustC2C:
                     x = x + float(whites) * 0.25 * wh_w
 
             # 5. Contrast around pivot 0.5
-            if abs(contrast) > 1e-6:
+            if oklab:
+                # per pixel, so it runs in 1 M pixel pieces: the edge search needs about 10x its input's memory
+                x = torch.cat([_oklab_grade(px, contrast, vibrance, saturation, preserve_hdr)
+                               for px in x.reshape(-1, 3).split(1 << 20)]).view_as(x)
+            elif abs(contrast) > 1e-6:
                 c_mul = 1.0 + float(contrast)
                 x = (x - 0.5) * c_mul + 0.5
 
             # 6. Vibrance & Saturation
-            if abs(vibrance) > 1e-6 or abs(saturation) > 1e-6:
+            if not oklab and (abs(vibrance) > 1e-6 or abs(saturation) > 1e-6):
                 lum = _luma(x)
                 if abs(vibrance) > 1e-6:
                     cmax = x.max(dim=-1, keepdim=True).values
