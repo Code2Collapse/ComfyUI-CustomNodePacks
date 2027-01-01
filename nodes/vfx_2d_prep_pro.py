@@ -323,6 +323,7 @@ class VFXCleanPlateProC2C:
         "area stay exactly as they were."
     )
     FUNCTION = "execute"
+    TEMPORAL = True   # the temporal fill modes need the whole clip (never chunked by auto-batching)
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING", "MASK")
     RETURN_NAMES = ("clean_plate", "cleaned_mask", "diff_preview", "report", "unseen_mask")
     OUTPUT_TOOLTIPS = (
@@ -644,6 +645,9 @@ class VFXCleanPlateProC2C:
         if b < 2:
             raise ValueError("Clean Plate: temporal_registered takes the background from other frames and needs at "
                              "least 2. This clip has 1 frame. Use nearest_pixel_patch or hybrid_telea_texture.")
+        if not bool((masks > 0.5).any()):
+            notes.append("The mask is empty in every frame: nothing was filled.")
+            return None
         src = image[..., :3].detach()
         plate = PlateRegister(lambda i: np.ascontiguousarray(src[i].cpu().numpy(), dtype=np.float32),
                               lambda i: objects[i].numpy() > 0.05, b, h, w, static, _interrupt_check)
