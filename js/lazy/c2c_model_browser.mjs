@@ -21,6 +21,66 @@ let _isOpen = false;
 let _debounceTimer = null;
 let _currentSource = "local";
 let _page = 1;
+let _searchSeq = 0;
+let _searchAbort = null;
+
+const _MODEL_FILE_RE = /\.(safetensors|ckpt|pt|pth|bin|gguf|onnx|sft)$/i;
+
+function _safeHttpsUrl(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    return u.protocol === "https:" ? u.href : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function _isVideoPreview(url, imgObj) {
+  if (imgObj?.type === "video") return true;
+  return /\.(mp4|webm|mov)(\?|$)/i.test(String(url || ""));
+}
+
+function _getCardFiles(item, source) {
+  if (Array.isArray(item?.files) && item.files.length) return item.files;
+  const raw = item?.modelVersions?.[0]?.files || item?.siblings || [];
+  if (source === "huggingface") {
+    return raw.filter((f) => _MODEL_FILE_RE.test(f?.name || f?.rfilename || f?.path || ""));
+  }
+  return raw;
+}
+
+function _buildMediaEl(rawUrl, imgObj, w, h, altText) {
+  const safeUrl = _safeHttpsUrl(rawUrl);
+  const makePlaceholder = () => _el(
+    "div",
+    `width:${w}px;height:${h}px;background:var(--c2c-neutral920);border-radius:4px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:24px;`,
+    "📦",
+  );
+  if (!safeUrl) return makePlaceholder();
+  if (_isVideoPreview(safeUrl, imgObj)) {
+    const wrap = _el("div", `position:relative;width:${w}px;height:${h}px;flex-shrink:0;border-radius:4px;overflow:hidden;background:var(--c2c-neutral990);`);
+    const v = document.createElement("video");
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.preload = "metadata";
+    v.src = safeUrl;
+    v.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+    wrap.addEventListener("mouseenter", () => { v.play().catch(() => {}); });
+    wrap.addEventListener("mouseleave", () => { v.pause(); });
+    v.addEventListener("error", () => { wrap.replaceWith(makePlaceholder()); });
+    const badge = _el("span", "position:absolute;right:3px;bottom:3px;background:rgba(0,0,0,.65);color:var(--c2c-gray100);font-size:11px;line-height:1.1;padding:0 4px;border-radius:3px;pointer-events:none;", "▶");
+    wrap.append(v, badge);
+    return wrap;
+  }
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.alt = altText || "preview";
+  img.src = safeUrl;
+  img.style.cssText = `width:${w}px;height:${h}px;object-fit:cover;border-radius:4px;flex-shrink:0;background:var(--c2c-neutral990);`;
+  img.addEventListener("error", () => { img.replaceWith(makePlaceholder()); });
+  return img;
+}
 
 /* ─── backend API calls ─── */
 
@@ -47,7 +107,13 @@ async function _loadCivitaiOptions() {
     const fill = (id, values, first) => {
       const sel = document.getElementById(id);
       if (!sel) return;
-      sel.innerHTML = `<option value="">${first}</option>` + values.map(v => `<option>${_esc(v)}</option>`).join("");
+      const opts = [(() => { const o = document.createElement("option"); o.value = ""; o.textContent = first; return o; })()];
+      for (const v of values) {
+        const o = document.createElement("option");
+        o.textContent = String(v);
+        opts.push(o);
+      }
+      sel.replaceChildren(...opts);
     };
     fill("c2c-mb-f-sort", o.sorts || [], "Sort: Most Downloaded");
     fill("c2c-mb-f-period", o.periods || [], "Period: all time");
@@ -70,8 +136,11 @@ function _syncFilterBar() {
   if (on) _loadCivitaiOptions();
 }
 
-async function _searchModels(source, query, type, page) {
-  const resp = await api.fetchApi(`/c2c/models/search?source=${source}&q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}&page=${page}${_filterQuery()}`);
+async function _searchModels(source, query, type, page, signal) {
+  const resp = await api.fetchApi(
+    `/c2c/models/search?source=${source}&q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}&page=${page}${_filterQuery()}`,
+    signal ? { signal } : undefined,
+  );
   if (!resp.ok) throw new Error(await resp.text());
   return resp.json();
 }
@@ -95,8 +164,10 @@ async function _downloadModel(source, modelId, fileId, destDir, sha256, meta) {
 let _dlTimer = null;
 
 function _fmtBytes(n) {
-  if (!n) return "0 MB";
-  return n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (!n || !Number.isFinite(n)) return "0 MB";
+  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(2)} GB`;
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
 function _fmtEta(s) {
@@ -321,7 +392,8 @@ function _buildPanel() {
   panel.querySelector("#c2c-mb-prev").addEventListener("click", () => {
     if (_page > 1) { _page--; _doSearch(); }
   });
-  panel.querySelector("#c2c-mb-next").addEventListener("click", () => {
+  panel.querySelector("#c2c-mb-next").addEventListener("click", (e) => {
+    if (e.currentTarget.disabled) return;
     _page++;
     _doSearch();
   });
@@ -356,24 +428,41 @@ async function _doSearch() {
   const type  = document.querySelector("#c2c-mb-type")?.value || "";
   const results = document.getElementById("c2c-mb-results");
   const pageInfo = document.getElementById("c2c-mb-page-info");
+  const prevBtn = document.getElementById("c2c-mb-prev");
+  const nextBtn = document.getElementById("c2c-mb-next");
   if (!results) return;
 
-  results.innerHTML = `<div style="text-align:center;padding:30px;color:var(--c2c-gray500);">Searching…</div>`;
+  const seq = ++_searchSeq;
+  if (_searchAbort) { _searchAbort.abort(); _searchAbort = null; }
+  const ac = new AbortController();
+  _searchAbort = ac;
+
+  results.replaceChildren(_el("div", "text-align:center;padding:30px;color:var(--c2c-gray500);", "Searching…"));
 
   try {
-    const data = await _searchModels(_currentSource, query, type, _page);
-    pageInfo && (pageInfo.textContent = `Page ${_page}`);
+    const data = await _searchModels(_currentSource, query, type, _page, ac.signal);
+    if (seq !== _searchSeq) return;
 
     const items = data.items || data.results || [];
+    const hasNext = typeof data.has_next === "boolean" ? data.has_next : (items.length >= 20);
+    if (prevBtn) { prevBtn.disabled = _page <= 1; prevBtn.style.opacity = prevBtn.disabled ? "0.4" : "1"; }
+    if (nextBtn) { nextBtn.disabled = !hasNext; nextBtn.style.opacity = nextBtn.disabled ? "0.4" : "1"; }
+    if (pageInfo) {
+      pageInfo.textContent = data.total
+        ? `Page ${_page} · ${_fmtNum(data.total)} items${hasNext ? "" : " (end)"}`
+        : `Page ${_page}${hasNext ? "" : " (end)"}`;
+    }
+
     if (items.length === 0) {
-      results.innerHTML = `<div style="text-align:center;padding:30px;color:var(--c2c-gray500);">No results</div>`;
+      results.replaceChildren(_el("div", "text-align:center;padding:30px;color:var(--c2c-gray500);", "No results"));
       return;
     }
 
     const destData = await _listDestDirs();
+    if (seq !== _searchSeq) return;
     const destDirs = destData.dirs || [];
 
-    results.innerHTML = "";
+    results.replaceChildren();
     const cards = [];
     for (const item of items) {
       const card = _buildCard(item, destDirs);
@@ -384,6 +473,7 @@ async function _doSearch() {
       const pickFile = (it) => { const fs = it.modelVersions?.[0]?.files || [];
         return fs.find(f => /\.safetensors$/i.test(f.name || "")) || fs[0]; };
       _installed(cards.map(([it]) => pickFile(it)?.hashes?.SHA256)).then((inst) => {
+        if (seq !== _searchSeq) return;
         for (const [it, card] of cards) {
           const hit = inst[pickFile(it)?.hashes?.SHA256];
           const col = card.querySelector("[data-dl]")?.parentElement;
@@ -392,14 +482,16 @@ async function _doSearch() {
       });
     }
   } catch (err) {
+    if (err?.name === "AbortError" || seq !== _searchSeq) return;
     // The backend replies {"error": "<plain-English reason>"} — surface THAT,
     // not raw JSON braces or a blank line (a network fail has no message).
     let msg = err?.message || "";
     try { const j = JSON.parse(msg); if (j && j.error) msg = j.error; } catch (_) {}
     if (!msg.trim()) msg = "Could not reach the ComfyUI server (network error).";
-    const esc = msg.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    results.innerHTML = `<div style="text-align:center;padding:30px 40px;color:var(--c2c-dangerSoft);line-height:1.55;">
-      ${esc}<br><small style="color:var(--c2c-gray500);">Details are in the ComfyUI console.</small></div>`;
+    const errBox = _el("div", "text-align:center;padding:30px 40px;color:var(--c2c-dangerSoft);line-height:1.55;");
+    errBox.append(document.createTextNode(msg), document.createElement("br"),
+      _el("small", "color:var(--c2c-gray500);", "Details are in the ComfyUI console."));
+    results.replaceChildren(errBox);
   }
 }
 
@@ -578,11 +670,12 @@ function _renderVersion(box, model, v, destDirs) {
   if (v.images?.length) {
     const grid = _el("div", "display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;");
     for (const im of v.images) {
+      const safeUrl = _safeHttpsUrl(im?.url);
+      if (!safeUrl) continue;
       const a = _el("a");
-      a.href = im.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-      const img = _el("img", "width:110px;height:110px;object-fit:cover;border-radius:4px;background:var(--c2c-neutral920);");
-      img.loading = "lazy"; img.src = im.url; img.alt = "example image";
-      a.append(img); grid.append(a);
+      a.href = safeUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.append(_buildMediaEl(safeUrl, im, 110, 110, "example preview"));
+      grid.append(a);
     }
     box.append(grid);
   }
@@ -660,6 +753,85 @@ function _defaultDest(type, destDirs) {
   return destDirs.find(d => d === `models/${want}`) || destDirs.find(d => d.split("/").pop() === want) || destDirs[0];
 }
 
+async function _openHfDetail(repoId, item, fallbackFiles, destDirs) {
+  const results = document.getElementById("c2c-mb-results");
+  if (!results) return;
+  const scroll = results.scrollTop;
+  const saved = [...results.childNodes];
+  const restore = () => { results.replaceChildren(...saved); results.scrollTop = scroll; };
+  results.replaceChildren(_el("div", "text-align:center;padding:30px;color:var(--c2c-gray500);", "Loading HuggingFace repo…"));
+
+  let detail = null;
+  try {
+    const parts = String(repoId || "").split("/");
+    if (parts.length >= 2) {
+      detail = await _getJson(`/c2c/models/huggingface/model/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts.slice(1).join("/"))}`);
+    }
+  } catch (_) {
+    /* B7 route may not be deployed yet; fall back to search item data */
+  }
+
+  const files = _getCardFiles(detail || { files: fallbackFiles }, "huggingface");
+  const wrap = _el("div", "padding:2px 2px 10px;");
+  wrap.id = "c2c-mb-detail";
+  const top = _el("div", "display:flex;gap:8px;align-items:center;flex-wrap:wrap;");
+  const back = _el("button", _BTN, "◀ Back");
+  back.addEventListener("click", restore);
+  top.append(back, _el("span", "font-weight:600;font-size:14px;", detail?.id || repoId || "HuggingFace Repo"));
+  if (detail?.license) top.append(_el("span", "font-size:11px;background:rgba(255,255,255,.08);padding:1px 6px;border-radius:3px;", String(detail.license)));
+  if (detail?.gated) {
+    const g = _el("span", "font-size:11px;background:var(--c2c-warnBg, rgba(250,179,135,.15));color:var(--c2c-warnSoft);padding:1px 6px;border-radius:3px;font-weight:600;", "Gated");
+    g.title = "Accept the model terms on huggingface.co and set HF_TOKEN on the server.";
+    top.append(g);
+  }
+  const safeRepoUrl = _safeHttpsUrl(`https://huggingface.co/${repoId}`);
+  if (safeRepoUrl) {
+    const ext = _el("a", "font-size:11px;color:var(--c2c-accentLink);margin-left:auto;", "Open on HF ↗");
+    ext.href = safeRepoUrl; ext.target = "_blank"; ext.rel = "noopener noreferrer";
+    top.append(ext);
+  }
+  wrap.append(top);
+
+  const dest = _el("select", "background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);border-radius:4px;padding:2px 5px;color:inherit;font-size:11px;max-width:180px;");
+  const def = _defaultDest(item?.type, destDirs);
+  for (const d of destDirs) { const o = _el("option", null, d); if (d === def) o.selected = true; dest.append(o); }
+  const destRow = _el("div", "display:flex;gap:6px;align-items:center;font-size:11px;margin:8px 0;");
+  destRow.append(_el("span", "color:var(--c2c-gray450);", "Save into:"), dest);
+  wrap.append(destRow);
+
+  if (!files.length) {
+    wrap.append(_el("div", "font-size:12px;color:var(--c2c-gray450);padding:10px 0;", "No model weight files (.safetensors/.ckpt/.pt/.gguf/...) found in this repo."));
+  } else {
+    const table = _el("div", "display:grid;grid-template-columns:1fr auto auto auto;gap:4px 10px;align-items:center;font-size:11px;margin:6px 0;");
+    for (const h of ["File", "Size", "Format", ""]) table.append(_el("span", "color:var(--c2c-gray450);font-weight:600;", h));
+    for (const f of files) {
+      const fname = f.name || f.rfilename || f.path || "file";
+      const fileId = f.path || f.rfilename || f.name || "";
+      const fbytes = f.sizeKB ? f.sizeKB * 1024 : (f.size_kb ? f.size_kb * 1024 : (f.size || 0));
+      const nameEl = _el("span", "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", fname);
+      nameEl.title = fileId;
+      const sizeEl = _el("span", null, fbytes ? _fmtBytes(fbytes) : "—");
+      const fmtEl = _el("span", null, [f.format, f.quant].filter(Boolean).join(" · ") || "—");
+      const dl = _el("button", _BTN + "background:var(--c2c-okBg2);border-color:var(--c2c-okMute);color:var(--c2c-okSoft2);", "⬇");
+      dl.title = `Download ${fname}`;
+      dl.addEventListener("click", async () => {
+        dl.disabled = true; dl.textContent = "⏳";
+        try {
+          await _downloadModel("huggingface", String(repoId), String(fileId), dest.value, f.sha256 || "");
+          dl.textContent = "✓";
+          _pollDownloads();
+        } catch (err) {
+          dl.textContent = "✗"; dl.title = err.message; dl.disabled = false;
+        }
+      });
+      table.append(nameEl, sizeEl, fmtEl, dl);
+    }
+    wrap.append(table);
+  }
+  results.replaceChildren(wrap);
+  results.scrollTop = 0;
+}
+
 function _buildCard(item, destDirs) {
   const card = document.createElement("div");
   card.style.cssText = `
@@ -672,107 +844,128 @@ function _buildCard(item, destDirs) {
     background: rgba(255,255,255,.03);
   `;
 
-  const thumb = item.modelVersions?.[0]?.images?.[0]?.url || item.image || "";
-  const name  = item.name || item.id || "Model";
-  const type  = item.type || item.model_type || "";
+  const src       = item._source || _currentSource;
+  const previewObj = item.modelVersions?.[0]?.images?.[0] || null;
+  const thumb     = previewObj?.url || item.image || "";
+  const name      = item.name || item.id || "Model";
+  const type      = item.type || item.model_type || "";
   const downloads = item.stats?.downloadCount || item.downloads || 0;
   const rating    = item.stats?.rating?.toFixed(1) || "";
-  const files     = item.modelVersions?.[0]?.files || item.siblings || [];
+  const files     = _getCardFiles(item, src);
   const modelId   = item.id || item.modelId || "";
   const versionId = item.modelVersions?.[0]?.id || "";
 
-  card.innerHTML = `
-    ${thumb ? `<img src="${thumb}" style="width:70px;height:70px;object-fit:cover;border-radius:4px;flex-shrink:0;background:var(--c2c-neutral990);">` : `<div style="width:70px;height:70px;background:var(--c2c-neutral920);border-radius:4px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:24px;">📦</div>`}
-    <div style="flex:1;min-width:0;">
-      <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-        ${item._source === "civitai" || (_currentSource === "civitai" && item._source !== "local")
-          ? `<a href="#" data-detail style="color:inherit;text-decoration:underline dotted;" title="Versions, files, trigger words, images">${_esc(name)}</a>`
-          : _esc(name)}</div>
-      <div style="font-size:11px;color:var(--c2c-gray400);margin-top:2px;">
-        ${type ? `<span style="background:rgba(255,255,255,.08);padding:1px 5px;border-radius:3px;">${_esc(type)}</span> ` : ""}
-        ${downloads ? `⬇ ${_fmtNum(downloads)} ` : ""}
-        ${rating ? `⭐ ${rating}` : ""}
-      </div>
-      <div style="font-size:11px;color:var(--c2c-gray500);margin-top:3px;">
-        ${item.description ? _esc(item.description.replace(/<[^>]+>/g,"")).slice(0,120) + "…" : ""}
-      </div>
-      <div style="display:flex;gap:6px;margin-top:7px;flex-wrap:wrap;" data-model-id="${modelId}" data-version-id="${versionId}">
-        ${files.slice(0,3).map((f, i) => {
-          const fname = f.name || f.rfilename || `file-${i}`;
-          const fsize = f.sizeKB ? `${(f.sizeKB/1024).toFixed(1)}GB` : f.size ? `${(f.size/1e9).toFixed(1)}GB` : "";
-          return `<span style="font-size:11px;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:3px;white-space:nowrap;cursor:default;" title="${_esc(fname)}">
-            ${_esc(fname.slice(0,22))} ${fsize ? `<span style="color:var(--c2c-gray500)">(${fsize})</span>` : ""}
-          </span>`;
-        }).join("")}
-      </div>
-    </div>
-    <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;flex-shrink:0;">
-      ${item._source === "local"
-        ? `<span style="font-size:11px;background:var(--c2c-okBg);border:1px solid var(--c2c-okMute);
-                padding:4px 10px;border-radius:5px;color:var(--c2c-okSoft2);font-weight:600;">✓ On disk</span>
-           <button data-add-local style="${_BTN}">Add to workflow</button>
-           <button data-identify style="${_BTN}" title="Hash the file and look it up on Civitai (writes a .civitai.json next to it)">Identify on Civitai</button>
-           <div data-ident-out style="font-size:11px;color:var(--c2c-gray450);max-width:220px;text-align:right;"></div>`
-        : `<select data-dest style="background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);
-              border-radius:4px;padding:2px 5px;color:inherit;font-size:11px;max-width:140px;">
-          ${destDirs.map(d => `<option${d === _defaultDest(type, destDirs) ? " selected" : ""}>${_esc(d)}</option>`).join("")}
-        </select>
-        <button data-dl
-          style="padding:4px 12px;background:var(--c2c-okBg2);border:1px solid var(--c2c-okMute);
-                 border-radius:5px;cursor:pointer;color:var(--c2c-okSoft2);font-size:12px;font-weight:600;">
-          ⬇ Download
-        </button>`
-      }
-    </div>
-  `;
+  const mediaEl = _buildMediaEl(thumb, previewObj, 70, 70, name);
 
-  card.querySelector("[data-detail]")?.addEventListener("click", (e) => { e.preventDefault(); _openDetail(modelId); });
-  card.querySelector("[data-add-local]")?.addEventListener("click", () => _addToWorkflow(item.type, item.name));
-  card.querySelector("[data-identify]")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget, out = card.querySelector("[data-ident-out]");
-    btn.disabled = true; btn.textContent = "Hashing…";
-    try {
-      const r = await api.fetchApi("/c2c/models/identify", { method: "POST", headers: { "Content-Type": "application/json" },
-                                                          body: JSON.stringify({ folder: item.type, name: item.name }) });
-      const j = await r.json();
-      if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
-      out.textContent = j.found
-        ? `${j.model_name} · ${j.version_name}${j.base_model ? " · " + j.base_model : ""}` +
-          (j.trained_words?.length ? ` · words: ${j.trained_words.join(", ")}` : "")
-        : j.message;
-      btn.textContent = j.found ? "✓ Identified" : "Not on Civitai";
-    } catch (err) {
-      out.textContent = err.message; btn.textContent = "Identify on Civitai"; btn.disabled = false;
-    }
-  });
-  if (item._source !== "local") {
-    card.querySelector("[data-dl]").addEventListener("click", async (e) => {
-      const btn     = e.currentTarget;
-      const destSel = card.querySelector("[data-dest]");
-      const destDir = destSel?.value || "models/checkpoints";
-      // L5.05: prefer a .safetensors file (no pickled code) when the version lists several
-      const pick = files.find(f => /\.safetensors$/i.test(f.name || f.rfilename || "")) || files[0];
-      const fileId = pick?.id || pick?.rfilename || "";
-      const sha256 = pick?.hashes?.SHA256 || pick?.hashes?.sha256 || "";
-      btn.textContent = "⏳";
+  const infoCol = _el("div", "flex:1;min-width:0;");
+  const titleRow = _el("div", "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;");
+  if (src === "civitai" || src === "huggingface") {
+    const a = _el("a", "color:inherit;text-decoration:underline dotted;", name);
+    a.href = "#";
+    a.title = src === "civitai" ? "Versions, files, trigger words, images" : "Files, licence, repo details";
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (src === "civitai") _openDetail(modelId);
+      else _openHfDetail(modelId, item, files, destDirs);
+    });
+    titleRow.append(a);
+  } else {
+    titleRow.textContent = name;
+  }
+
+  const metaRow = _el("div", "font-size:11px;color:var(--c2c-gray400);margin-top:2px;");
+  if (type) metaRow.append(_el("span", "background:rgba(255,255,255,.08);padding:1px 5px;border-radius:3px;margin-right:4px;", type));
+  if (downloads) metaRow.append(document.createTextNode(`⬇ ${_fmtNum(downloads)} `));
+  if (rating) metaRow.append(document.createTextNode(`⭐ ${rating}`));
+
+  const descRow = _el("div", "font-size:11px;color:var(--c2c-gray500);margin-top:3px;");
+  if (item.description) descRow.textContent = String(item.description).replace(/<[^>]+>/g, "").slice(0, 120) + "…";
+
+  const chipsRow = _el("div", "display:flex;gap:6px;margin-top:7px;flex-wrap:wrap;");
+  chipsRow.dataset.modelId = String(modelId);
+  chipsRow.dataset.versionId = String(versionId);
+  for (let i = 0; i < Math.min(3, files.length); i++) {
+    const f = files[i];
+    const fname = f.name || f.rfilename || f.path || `file-${i}`;
+    const fbytes = f.sizeKB ? f.sizeKB * 1024 : (f.size_kb ? f.size_kb * 1024 : (f.size || 0));
+    const fsize = fbytes ? _fmtBytes(fbytes) : "";
+    const chip = _el("span", "font-size:11px;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:3px;white-space:nowrap;cursor:default;");
+    chip.title = fname;
+    chip.append(document.createTextNode(fname.slice(0, 22) + (fsize ? " " : "")));
+    if (fsize) chip.append(_el("span", "color:var(--c2c-gray500);", `(${fsize})`));
+    chipsRow.append(chip);
+  }
+  infoCol.append(titleRow, metaRow, descRow, chipsRow);
+
+  const actCol = _el("div", "display:flex;flex-direction:column;gap:5px;align-items:flex-end;flex-shrink:0;");
+  if (src === "local") {
+    const badge = _el("span", "font-size:11px;background:var(--c2c-okBg);border:1px solid var(--c2c-okMute);padding:4px 10px;border-radius:5px;color:var(--c2c-okSoft2);font-weight:600;", "✓ On disk");
+    const addBtn = _el("button", _BTN, "Add to workflow");
+    addBtn.addEventListener("click", () => _addToWorkflow(item.type, item.name));
+    const idBtn = _el("button", _BTN, "Identify on Civitai");
+    idBtn.title = "Hash the file and look it up on Civitai (writes a .civitai.json next to it)";
+    const idOut = _el("div", "font-size:11px;color:var(--c2c-gray450);max-width:220px;text-align:right;");
+    idBtn.addEventListener("click", async () => {
+      idBtn.disabled = true; idBtn.textContent = "Hashing…";
+      try {
+        const r = await api.fetchApi("/c2c/models/identify", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ folder: item.type, name: item.name }) });
+        const j = await r.json();
+        if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+        idOut.textContent = j.found
+          ? `${j.model_name} · ${j.version_name}${j.base_model ? " · " + j.base_model : ""}` +
+            (j.trained_words?.length ? ` · words: ${j.trained_words.join(", ")}` : "")
+          : j.message;
+        idBtn.textContent = j.found ? "✓ Identified" : "Not on Civitai";
+      } catch (err) {
+        idOut.textContent = err.message; idBtn.textContent = "Identify on Civitai"; idBtn.disabled = false;
+      }
+    });
+    actCol.append(badge, addBtn, idBtn, idOut);
+  } else if (src === "huggingface" && files.length !== 1) {
+    const btn = _el("button", _BTN + "padding:4px 12px;font-size:12px;font-weight:600;",
+      files.length > 1 ? `Select file (${files.length})` : "No weight files");
+    if (files.length === 0) {
       btn.disabled = true;
+      btn.style.opacity = "0.45";
+      btn.style.cursor = "not-allowed";
+    } else {
+      btn.addEventListener("click", () => _openHfDetail(modelId, item, files, destDirs));
+    }
+    actCol.append(btn);
+  } else {
+    const dest = _el("select", "background:var(--c2c-overlay-hover);border:1px solid var(--c2c-border);border-radius:4px;padding:2px 5px;color:inherit;font-size:11px;max-width:140px;");
+    const defDir = _defaultDest(type, destDirs);
+    for (const d of destDirs) { const o = _el("option", null, d); if (d === defDir) o.selected = true; dest.append(o); }
+    const dlBtn = _el("button", "padding:4px 12px;background:var(--c2c-okBg2);border:1px solid var(--c2c-okMute);border-radius:5px;cursor:pointer;color:var(--c2c-okSoft2);font-size:12px;font-weight:600;", "⬇ Download");
+    dlBtn.dataset.dl = "1";
+    const pick = files.find(f => /\.safetensors$/i.test(f.name || f.rfilename || f.path || "")) || files[0];
+    if (pick && src === "huggingface") dlBtn.title = `Download ${pick.name || pick.rfilename || pick.path}`;
+    dlBtn.addEventListener("click", async () => {
+      const destDir = dest.value || "models/checkpoints";
+      const fileId = pick?.id || pick?.path || pick?.rfilename || pick?.name || "";
+      const sha256 = pick?.hashes?.SHA256 || pick?.hashes?.sha256 || pick?.sha256 || "";
+      dlBtn.textContent = "⏳";
+      dlBtn.disabled = true;
       try {
         const res = await _downloadModel(_currentSource, String(modelId), String(fileId), destDir, sha256,
           _currentSource === "civitai" ? { civitai_model_id: Number(modelId), civitai_version_id: Number(versionId) || undefined,
                                           model_name: name, model_type: type } : undefined);
-        btn.textContent = "✓ Queued";
-        btn.title = res.verify ? "Will be checked against the published SHA-256" : "No published hash: not verified";
-        btn.style.background = "var(--c2c-okBg)";
+        dlBtn.textContent = "✓ Queued";
+        dlBtn.title = res.verify ? "Will be checked against the published SHA-256" : "No published hash: not verified";
+        dlBtn.style.background = "var(--c2c-okBg)";
         _pollDownloads();
       } catch (err) {
-        btn.textContent = "✗ Error";
-        btn.style.background = "var(--c2c-dangerBg)";
-        btn.title = err.message;
-        setTimeout(() => { btn.textContent = "⬇ Download"; btn.disabled = false; btn.style.background = ""; }, 2000);
+        dlBtn.textContent = "✗ Error";
+        dlBtn.style.background = "var(--c2c-dangerBg)";
+        dlBtn.title = err.message;
+        setTimeout(() => { dlBtn.textContent = "⬇ Download"; dlBtn.disabled = false; dlBtn.style.background = ""; }, 2000);
       }
     });
+    actCol.append(dest, dlBtn);
   }
 
+  card.append(mediaEl, infoCol, actCol);
   return card;
 }
 
