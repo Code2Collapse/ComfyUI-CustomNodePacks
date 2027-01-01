@@ -1224,6 +1224,24 @@ def _count_cut_pixels(plate: torch.Tensor, edit: torch.Tensor, alpha: torch.Tens
     return n
 
 
+def _peak_light(ecode: torch.Tensor, ocode: torch.Tensor, alpha: torch.Tensor, rect, rng: HdrRange) -> Tuple[float, float]:
+    """The brightest light where one frame shows only the edit: (in the edit at the plate's size, in the result)."""
+    h, w = alpha.shape[1:]
+    x0, y0, x1, y1 = (int(v) for v in rect)
+    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return 0.0, 0.0
+    core = alpha[0, sy0:sy1, sx0:sx1] > 0.999
+    if not bool(core.any()):
+        return 0.0, 0.0
+    # averaged, like the composite's own resize: otherwise a highlight of one pixel would look dimmed by it
+    e = F.interpolate(ecode.cpu().movedim(-1, 1), size=(max(2, y1 - y0), max(2, x1 - x0)), mode="area").movedim(1, -1)[0]
+    e = e[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0]
+    o = ocode[0, sy0:sy1, sx0:sx1].cpu()
+    before, after = rng.decode(torch.stack([e[core].max(), o[core].max()])).tolist()
+    return before, after
+
+
 class VFXElementCompositeProC2C:
     """
     Production 32-bit float Multi-Band Seamless Element / Face Compositor.
@@ -1386,6 +1404,7 @@ class VFXElementCompositeProC2C:
         out = plate[..., :3].detach().clone().float()
         alpha = torch.zeros((b, h, w), dtype=torch.float32)
         shifts, unsolved, near_max, near_px, info = [], [], 0.0, 0, {}
+        dimmed = None                       # (share kept, light before, light after, frame) of the worst frame
         edit_max = max(float(torch.nan_to_num(f[..., :3], nan=0.0, posinf=0.0, neginf=0.0).max()) for f in edit)
         for i in range(b):
             _ic_check()
@@ -1397,8 +1416,11 @@ class VFXElementCompositeProC2C:
             one = {**meta, "rects": [rects[min(i, len(rects) - 1)]]}
             src = out[i:i + 1]
             code = rng.encode(src)
-            o, a, rep = self._composite(code, rng.encode(edit[j:j + 1, ..., :3]), mk, json.dumps(one), one, *args, pm,
-                                        *tail, seed0=1009 + i, float_poisson=True)
+            ecode = rng.encode(edit[j:j + 1, ..., :3])
+            o, a, rep = self._composite(code, ecode, mk, json.dumps(one), one, *args, pm, *tail, seed0=1009 + i,
+                                        float_poisson=True)
+            # resizing overshoots at hard edges, and past the range the log curve makes that 2 to 6 times the light
+            o = o.clamp(0.0, 1.0)
             info = json.loads(rep)
             shifts += info["shifts_px"]
             unsolved += [i] * len(info.pop("poisson_unsolved", ()))
@@ -1410,13 +1432,23 @@ class VFXElementCompositeProC2C:
                 near_max = max(near_max, float(lit.max()) if lit.numel() else 0.0)
             # only what the composite really touched is decoded: everything else keeps the plate's bits
             changed = (a > 0).to(o.device) & (o != code).any(dim=-1)
+            # a NaN is coded as black, so a black edit on top of it looks unchanged
+            changed |= (a > 0.5).to(o.device) & ~torch.isfinite(src).all(dim=-1)
             out[i:i + 1] = keep_outside(rng.decode(o), src, changed)
             alpha[i:i + 1] = a
+            if str(args[4]) != "off":
+                before, after = _peak_light(ecode, o, a, one["rects"][0], rng)
+                if before > 1.0 and after < 0.7 * before and (dimmed is None or after / before < dimmed[0]):
+                    dimmed = (after / before, before, after, i)
         warnings = []
         if near_px:
             warnings.append(f"The edit's brightest value is {edit_max:.3g}, but the plate in and around the mask reaches "
                             f"{near_max:.3g} ({near_px} pixels above 1). The new part will look too dark there: the "
                             "switch keeps light, it cannot invent it. Give an edit in the plate's own space and range.")
+        if dimmed:
+            warnings.append(f"Colour matching took the brightest light in the edited area from {dimmed[1]:.3g} to "
+                            f"{dimmed[2]:.3g} (frame {dimmed[3]}). If the edit already has the right light, set "
+                            "color_match to affine or off.")
         bad = non_finite(plate), non_finite(edit)
         if any(bad):
             warnings.append(f"NaN or infinite pixels: {bad[0]} in the plate, {bad[1]} in the edit. They were left out of "
