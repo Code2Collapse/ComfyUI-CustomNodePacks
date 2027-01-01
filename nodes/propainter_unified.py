@@ -51,6 +51,7 @@ from typing import Any, Dict, Optional
 
 import torch
 
+from ._hdr_range import HdrRange, keep_outside, non_finite, outside_sdr, tell_front_end
 from ._is_changed_util import hash_args_and_kwargs
 
 log = logging.getLogger("MEC.ProPainter")
@@ -96,7 +97,7 @@ _MODES = ["temporal", "remove", "stitch", "stitch_refine", "flow"]
 # not imported here, so registering the node never imports the bridge (which probes for a ProPainter checkout).
 _BACKENDS = ["propainter", "auto", "auto_no_propainter", "opencv_flow"]
 # Inputs appended after the A28 pin (tests/test_a28_cnp_a_layout.py excludes these, as for MaskToolsMEC's extras).
-L792_APPENDED_INPUTS = ("backend",)
+L792_APPENDED_INPUTS = ("backend", "preserve_hdr")     # L9.700: preserve_hdr
 _CV_LABEL = ("APPROXIMATE model-free fallback (Farneback flow + temporal propagation + Telea; "
              "not ProPainter quality)")
 
@@ -136,11 +137,13 @@ def _complete_flow_nc(flow, invalid, sigmas=(4.0, 16.0, 64.0, 256.0)):
     return out  # anything still in `todo` keeps zero motion
 
 
-def _opencv_flow_fill(images: torch.Tensor, mask: torch.Tensor, max_flow_side: int = 512, telea_radius: int = 5):
+def _opencv_flow_fill(images: torch.Tensor, mask: torch.Tensor, max_flow_side: int = 512, telea_radius: int = 5,
+                      telea_16bit: bool = False):
     """L7.92 model-free video fill: Farneback flow (at <= max_flow_side) -> flow completion inside the hole ->
     forward and backward temporal propagation from the original frames (the source nearest in time wins) -> Telea
     for what no frame shows. Outside the hole the frames are returned bit-exact. APPROXIMATE: no learned prior, so
-    it cannot invent structure the way ProPainter can.
+    it cannot invent structure the way ProPainter can. telea_16bit (L9.700, preserve_hdr): the last step in 16 bits,
+    because 8-bit steps are visible bands on log-coded light. (The 8-bit grey pictures only steer the motion search.)
 
     images (B,H,W,3) float 0-1, mask (B,H,W) float -> (filled (B,H,W,3) float32 cpu, stats dict)."""
     import cv2
@@ -215,6 +218,12 @@ def _opencv_flow_fill(images: torch.Tensor, mask: torch.Tensor, max_flow_side: i
         if not unknown[t].any():
             continue
         _check_interrupt()
+        if telea_16bit:
+            from .vfx_2d_prep_pro import _telea_hdr_channel
+            u = unknown[t].astype(np.uint8) * 255
+            for c in range(3):
+                fill[t][..., c] = _telea_hdr_channel(np.ascontiguousarray(fill[t][..., c]), u, int(telea_radius))
+            continue
         u8 = (np.clip(fill[t], 0, 1) * 255.0 + 0.5).astype(np.uint8)
         tel = cv2.inpaint(u8, unknown[t].astype(np.uint8) * 255, float(telea_radius), cv2.INPAINT_TELEA)
         fill[t][unknown[t]] = tel[unknown[t]].astype(np.float32) / 255.0
@@ -394,6 +403,13 @@ class ProPainterMEC:
                                "licence-safe for commercial work, never ProPainter.\nopencv_flow: model-free OpenCV "
                                "fallback (optical flow + temporal propagation + Telea) - APPROXIMATE, not ProPainter "
                                "quality. Nothing is ever downloaded. The info output says which engine ran and why."}),
+                # L9.700: appended last, off = the result of every earlier save
+                "preserve_hdr":     ("BOOLEAN", {"default": False,
+                    "tooltip": "[temporal/remove] For linear plates (EXR): keep light above 1 and values below 0. The fill "
+                               "runs on a log curve over the clip's own range, and every pixel outside the mask "
+                               "(after the dilate in remove mode) is the plate's, bit for bit. Off = light above 1 is "
+                               "cut, and the info output says how many pixels. No effect in stitch, stitch_refine "
+                               "and flow."}),
             },
         }
 
@@ -502,10 +518,88 @@ class ProPainterMEC:
                 frame_a: Optional[torch.Tensor] = None,
                 frame_b: Optional[torch.Tensor] = None,
                 flow_mask: Optional[torch.Tensor] = None,
-                backend: str = "propainter"):
+                backend: str = "propainter",
+                preserve_hdr: bool = False):
 
+        args = (mode, use_half, color_match_mode, raft_iter, neighbor_stride, ref_stride, subvideo_length, raft_chunk,
+                blend_boundary, remove_quality, remove_dilate_pixels, boundary_band_pixels, preserve_inpaint_center,
+                upscale_method, ring_pixels, flow_consistency_thr)
+        tail = (masks, _as_stitch_data(stitch_data), inpainted_image, stitched_image, mask_override, frame_a, frame_b,
+                flow_mask, backend)
+        fills = mode in ("temporal", "remove") and images is not None and masks is not None
+        if bool(preserve_hdr) and fills:
+            return self._execute_hdr(args, images, tail)
+        result = self._execute_sdr(*args, images, *tail)
+        cut, text = self._cut_line(mode, result, images, tail[1], stitched_image)
+        if bool(preserve_hdr):
+            text = (f"preserve_hdr has no effect in mode={mode}" +
+                    ("" if mode == "flow" else ": its pictures come from the stitcher, not from 'images'") +
+                    (f"; {text}" if text else ""))
+        if cut:
+            log.warning("[ProPainterMEC] %s", text)
+        tell_front_end("ProPainterMEC", bool(preserve_hdr), cut, text)
+        return (*result[:4], f"{result[4]} | HDR: {text}") if text else result
+
+    @staticmethod
+    def _cut_line(mode, result, images, stitch_data, stitched_image):
+        """(pixels, text): what this 0..1 run cut, measured on the output against the mode's input."""
+        ref = {"temporal": images, "remove": images, "stitch_refine": stitched_image,
+               "stitch": stitch_data.get("canvas_image") if isinstance(stitch_data, dict) else None}.get(mode)
+        out, region = result[0], result[1]
+        if not isinstance(ref, torch.Tensor) or tuple(ref.shape[:3]) != tuple(out.shape[:3]):
+            return 0, ""
+        cut = hot = 0
+        for t in range(int(out.shape[0])):
+            was = outside_sdr(ref[t]).cpu()
+            keep = region[t].cpu() <= 0.5
+            hot += int((was & keep).sum())
+            cut += int((was & keep & ~outside_sdr(out[t]).cpu()).sum())
+        if not hot:
+            return 0, ""
+        text = (f"{cut} pixels outside the mask with light above 1 or below 0 were cut to 0..1" if cut else
+                "no pixel outside the mask was cut") + ", and the fill cannot go above 1."
+        return cut, text + (" Switch preserve_hdr on to keep the light." if mode in ("temporal", "remove") else "")
+
+    def _execute_hdr(self, args, images, tail):
+        """temporal / remove on log codes of one clip-wide range (nodes/_hdr_range.py); every pixel outside the mask that
+        was really used is then copied from the source."""
+        from .propainter_stitch_suite import _binary_dilate, _ensure_bhw_mask
+        mode, dilate, blend = args[0], int(args[10]), bool(args[8])
+        masks, stitch_data = tail[0], tail[1]
+        if images.dim() != 4 or images.shape[-1] < 3:
+            raise ValueError(f"[ProPainterMEC] IMAGE [B,H,W,3] expected, got {tuple(images.shape)}")
+        src = images[..., :3]
+        B, H, W, _ = src.shape
+        used = _ensure_bhw_mask(masks, B, H, W)
+        if mode == "remove" and dilate > 0:
+            used = _binary_dilate(used, dilate)
+        hole = used > 0.5
+        # The range comes from the pixels that stay: a hot object that is being removed must not squeeze the rest. With a
+        # boundary blend some of the masked picture stays as well, so then it counts too.
+        blended = (mode == "temporal" and blend and isinstance(stitch_data, dict)
+                   and stitch_data.get("stitch_blend_mask_crop") is not None)
+        rng = HdrRange.measure([src] if blended or bool(hole.all()) else [(src, ~hole)])
+        r = self._execute_sdr(*args, rng.encode(src), *tail, telea_16bit=True)
+        if tuple(r[0].shape[:3]) != (B, H, W):
+            raise RuntimeError(f"[ProPainterMEC] the fill came back as {tuple(r[0].shape)}, not {(B, H, W, 3)}")
+        out = keep_outside(rng.decode(r[0]), src, hole).contiguous()
+        diff, changed, qc = self._qc(out, src, r[1])
+        text = f"preserve_hdr on: {rng.describe()}, every pixel outside the mask is the source's"
+        bad = non_finite(src)
+        if bad:
+            text += (f"; {bad} NaN or infinite pixels were left out of the range (outside the mask they are unchanged, the "
+                     "fill saw them as black or as the end of the range)")
+            log.warning("[ProPainterMEC] %d NaN or infinite pixels in the plate", bad)
+        tell_front_end("ProPainterMEC", True, 0, text)
+        return (out, r[1], diff, changed, f"{r[4].rpartition(' | qc:')[0]} | {qc} | HDR: {text}")
+
+    def _execute_sdr(self, mode, use_half, color_match_mode, raft_iter, neighbor_stride, ref_stride, subvideo_length,
+                     raft_chunk, blend_boundary, remove_quality, remove_dilate_pixels, boundary_band_pixels,
+                     preserve_inpaint_center, upscale_method, ring_pixels, flow_consistency_thr, images, masks,
+                     stitch_data, inpainted_image, stitched_image, mask_override, frame_a, frame_b, flow_mask, backend,
+                     telea_16bit=False):
+        """The node on 0..1 pictures."""
         cm = self._normalise_cm(color_match_mode)
-        stitch_data = _as_stitch_data(stitch_data)
 
         # L7.92: backend choice for the two filling modes. "propainter" (every pre-L7.92 save) skips this block and
         # runs the unchanged code below, info text included.
@@ -518,7 +612,7 @@ class ProPainterMEC:
             prefix = f"backend={resolved} (requested {backend}: {why}) | "
             if resolved == "opencv_flow":
                 return self._run_opencv(mode, images, masks, stitch_data, cm, bool(blend_boundary),
-                                        int(remove_dilate_pixels), prefix)
+                                        int(remove_dilate_pixels), prefix, telea_16bit)
 
         result = self._run_mode(mode, cm, stitch_data, use_half, raft_iter, neighbor_stride, ref_stride,
                                 subvideo_length, raft_chunk, blend_boundary, remove_quality, remove_dilate_pixels,
@@ -531,7 +625,8 @@ class ProPainterMEC:
             result = (*result[:4], f"{head} | {prefix}{tail}" if sep else f"{info} | {prefix.rstrip(' |')}")
         return result
 
-    def _run_opencv(self, mode, images, masks, stitch_data, cm, blend_boundary, dilate_px, prefix):
+    def _run_opencv(self, mode, images, masks, stitch_data, cm, blend_boundary, dilate_px, prefix,
+                    telea_16bit=False):
         """L7.92 model-free fallback for temporal / remove (see _opencv_flow_fill)."""
         import time
         from .propainter_stitch_suite import _binary_dilate, _ensure_bhw_mask
@@ -551,7 +646,7 @@ class ProPainterMEC:
             out = images.float().cpu()
             notes.append("NOOP_empty_mask")
         else:
-            out, stats = _opencv_flow_fill(images, hole)
+            out, stats = _opencv_flow_fill(images, hole, telea_16bit=telea_16bit)
             notes.append(_fallback_info(stats))
             cm_t = {"off": "none", "lab": "lab_transfer"}.get(cm, cm)
             if cm_t not in ("none", "reinhard", "lab_transfer"):
@@ -708,4 +803,5 @@ if declare_layout is not None:
         "ring_pixels": {"c2c_show_if": {"mode": ["stitch_refine"]}},
         "flow_consistency_thr": {"c2c_show_if": {"mode": ["flow"]}},
         "backend": {"c2c_show_if": {"mode": ["temporal", "remove"]}},
+        "preserve_hdr": {"c2c_show_if": {"mode": ["temporal", "remove"]}},
     })
