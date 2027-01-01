@@ -504,14 +504,78 @@ class AlphaDespillEdgeProC2C:
         return (torch.cat(fg_chunks, dim=0), torch.cat(a_chunks, dim=0), torch.cat(comp_chunks, dim=0))
 
 
+_LENS_MAX_STEPS = 12
+
+
+def _lens_forward(x, y, k1, k2, p1, p2):
+    """Brown-Conrady: where the node reads for the (height-normalised) position x, y."""
+    r2 = x * x + y * y
+    rad = 1.0 + k1 * r2 + k2 * (r2 * r2)
+    return (x * rad + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x),
+            y * rad + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y)
+
+
+def _lens_first_fold(k1: float, k2: float) -> float:
+    """r^2 where the radial curve r(1 + k1 r^2 + k2 r^4) stops growing; the picture folds over itself beyond it."""
+    a, b = 5.0 * k2, 3.0 * k1                      # a t^2 + b t + 1 = 0, t = r^2
+    if abs(a) < 1e-12:
+        return -1.0 / b if b < 0.0 else math.inf
+    disc = b * b - 4.0 * a
+    if disc < 0.0:
+        return math.inf
+    roots = [(-b - math.sqrt(disc)) / (2.0 * a), (-b + math.sqrt(disc)) / (2.0 * a)]
+    return min((t for t in roots if t > 0.0), default=math.inf)
+
+
+def _lens_inverse(X: torch.Tensor, Y: torch.Tensor, k1: float, k2: float, p1: float, p2: float, px: float):
+    """Solve _lens_forward(u, v) = (X, Y) by Newton steps. ``px`` = pixels per unit. Returns u, v, solved.
+
+    Solved = the last step was below .001 px, the equation holds within .01 px, and the point lies before the first
+    fold (beyond it the lens formula has a second, wrong answer)."""
+    fold = _lens_first_fold(k1, k2)
+    us, vs, oks = [], [], []
+    for X_, Y_ in zip(X.split(256), Y.split(256)):  # rows: a 4K frame needs about 100 MB this way, not 1.5 GB
+        u, v = X_.clone(), Y_.clone()
+        for _ in range(_LENS_MAX_STEPS):
+            r2 = u * u + v * v
+            rad = 1.0 + k1 * r2 + k2 * r2 * r2
+            dr = 2.0 * k1 + 4.0 * k2 * r2
+            fx, fy = _lens_forward(u, v, k1, k2, p1, p2)
+            ex, ey = fx - X_, fy - Y_
+            a = rad + u * u * dr + 2.0 * p1 * v + 6.0 * p2 * u
+            b = u * v * dr + 2.0 * p1 * u + 2.0 * p2 * v
+            d = rad + v * v * dr + 6.0 * p1 * v + 2.0 * p2 * u
+            det = a * d - b * b
+            du = ((d * ex - b * ey) / det).nan_to_num(0.5, 0.5, -0.5).clamp(-0.5, 0.5)
+            dv = ((a * ey - b * ex) / det).nan_to_num(0.5, 0.5, -0.5).clamp(-0.5, 0.5)
+            u, v = u - du, v - dv
+            step = torch.hypot(du, dv) * px
+            if float(step.max()) < 1e-3:
+                break
+        fx, fy = _lens_forward(u, v, k1, k2, p1, p2)
+        us.append(u)
+        vs.append(v)
+        oks.append((step < 1e-3) & (torch.hypot(fx - X_, fy - Y_) * px < 1e-2) & (det > 0.0) & (u * u + v * v < fold))
+    return torch.cat(us), torch.cat(vs), torch.cat(oks)
+
+
 # ── 3. OpticalLensDistortC2C (32-bit float GPU Brown-Conrady Distort / Undistort) ────────────
 
 class OpticalLensDistortC2C:
     CATEGORY = "C2C/VFX"
-    DESCRIPTION = "Adds or removes lens distortion and colour fringing, for a picture and its mask."
+    DESCRIPTION = ("Adds or removes lens distortion and colour fringing, for a picture and its mask, and gives the "
+                   "same warp as an ST map.")
     FUNCTION = "execute"
-    RETURN_TYPES = ("IMAGE", "MASK")
-    RETURN_NAMES = ("image", "mask")
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE")
+    RETURN_NAMES = ("image", "mask", "st_map")
+    OUTPUT_TOOLTIPS = (
+        "The warped picture.",
+        "The mask, warped with the picture. Without a mask input it is white. With inverse_mode = exact it is black "
+        "where the lens formula has no answer.",
+        "The warp as an ST map (one frame, as the lens does not change): red = across, green = up or down, counted "
+        "from pixel centres, 0..1 inside the picture. Save it as 32-bit float EXR; 16-bit half is too coarse. With "
+        "colour fringing it holds the green channel's warp. -1 = the lens formula has no answer there.",
+    )
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -531,7 +595,8 @@ class OpticalLensDistortC2C:
                     "tooltip": "Zoom around the centre. Above 1 enlarges the picture, for example to hide empty "
                                "corners."}),
                 "invert_undistort": ("BOOLEAN", {"default": False,
-                                                 "tooltip": "Negates coefficients to reverse a previously applied distortion."}),
+                                                 "tooltip": "Reverses a distortion added with the same values. How well "
+                                                            "is set by inverse_mode."}),
                 "border_mode": (["zeros", "border", "reflection"], {"default": "border",
                     "tooltip": "What fills areas outside the picture: zeros = black, border = the stretched "
                                "edge, reflection = a mirrored picture."}),
@@ -543,7 +608,17 @@ class OpticalLensDistortC2C:
                     "default": 0.0, "min": -8.0, "max": 8.0, "step": 0.1,
                     "tooltip": "Cinema radial lateral chromatic aberration (shifts R outward & B inward in edge pixels).",
                 }),
+                # L9.700: appended last, so saved widget values keep their places
+                "inverse_mode": (["sign flip", "exact"], {"default": "sign flip",
+                    "tooltip": "Only used when invert_undistort is on. sign flip = the values are negated, as before; "
+                               "quick but wrong by several pixels near the edges, and scale and colour fringing are "
+                               "not undone. exact = the lens formula is solved for every pixel, scale and colour "
+                               "fringing included. Where it has no answer the picture and the mask are black."}),
+                "st_map_origin": (["top (NukeMax)", "bottom (Nuke)"], {"default": "top (NukeMax)",
+                    "tooltip": "Only for the st_map output: where green starts at 0. top = for the NukeMax ST Map "
+                               "node. bottom = for Nuke's STMap node."}),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     def execute(
@@ -558,6 +633,9 @@ class OpticalLensDistortC2C:
         border_mode: str = "border",
         mask: Optional[torch.Tensor] = None,
         chromatic_aberration_px: float = 0.0,
+        inverse_mode: str = "sign flip",
+        st_map_origin: str = "top (NukeMax)",
+        unique_id=None,
     ):
         dev = _dev()
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
@@ -576,6 +654,34 @@ class OpticalLensDistortC2C:
         yd = yn * rad + P1 * (r2 + 2.0 * yn * yn) + 2.0 * P2 * xn * yn
         grid = torch.stack((xd / ar, yd), dim=-1).unsqueeze(0)  # [1, H, W, 2]
 
+        has_ca = abs(float(chromatic_aberration_px)) > 1e-3
+        ca = float(chromatic_aberration_px) * (2.0 / max(64.0, float(max(h, w)))) if has_ca else 0.0
+        grid_r, grid_b = grid * (1.0 + ca), grid * (1.0 - ca)
+        solved = None
+        if invert_undistort and str(inverse_mode) == "exact":
+            # The node reads at D(X / scale) * (1 +- fringe). So the way back is scale * D^-1(X / (1 +- fringe)).
+            dt = torch.float32 if dev.type == "mps" else torch.float64
+            X, Y = gx.to(dt) * ar, gy.to(dt)
+            sc = max(0.1, float(scale))
+
+            def back(f: float):
+                _ic_check()
+                u, v, ok = _lens_inverse(X / f, Y / f, float(k1), float(k2), float(p1), float(p2), h / 2.0)
+                g = torch.stack((u * sc / ar, v * sc), dim=-1).to(torch.float32)
+                return torch.where(ok[..., None], g, torch.zeros_like(g)).unsqueeze(0), ok
+
+            grid, solved = back(1.0)
+            if has_ca:
+                grid_r, ok_r = back(1.0 + ca)
+                grid_b, ok_b = back(1.0 - ca)
+                solved = solved & ok_r & ok_b
+            outside = solved & (grid[0].abs() > 1.0).any(-1)
+            _say("Optical Lens", unique_id,
+                 f"Exact inverse: {100.0 * float(solved.float().mean()):.1f} % of the picture solved"
+                 f" ({100.0 * float(outside.float().mean()):.1f} % reads outside the source picture and shows"
+                 f" border_mode = {border_mode}); {100.0 * float((~solved).float().mean()):.1f} % has no answer and is"
+                 " black in the picture and the mask.", warn=not bool(solved.all()))
+
         img_chunks, m_chunks = [], []
         for s in range(0, b, 16):
             _ic_check()  # L9.525: Stop button
@@ -583,27 +689,41 @@ class OpticalLensDistortC2C:
             bs = e - s
             x = image[s:e, ..., :3].detach().to(dev, dtype=torch.float32).movedim(-1, 1)
             gb = grid.expand(bs, -1, -1, -1)
-            if abs(float(chromatic_aberration_px)) > 1e-3:
-                ca = float(chromatic_aberration_px) * (2.0 / max(64.0, float(max(h, w))))
-                gb_r = (grid * (1.0 + ca)).expand(bs, -1, -1, -1)
-                gb_b = (grid * (1.0 - ca)).expand(bs, -1, -1, -1)
+            if has_ca:
+                gb_r = grid_r.expand(bs, -1, -1, -1)
+                gb_b = grid_b.expand(bs, -1, -1, -1)
                 wr = F.grid_sample(x[:, 0:1], gb_r, mode="bicubic", padding_mode=border_mode, align_corners=True)
                 wg = F.grid_sample(x[:, 1:2], gb, mode="bicubic", padding_mode=border_mode, align_corners=True)
                 wb = F.grid_sample(x[:, 2:3], gb_b, mode="bicubic", padding_mode=border_mode, align_corners=True)
                 warped = torch.cat((wr, wg, wb), dim=1).movedim(1, -1)
             else:
                 warped = F.grid_sample(x, gb, mode="bicubic", padding_mode=border_mode, align_corners=True).movedim(1, -1)
+            if solved is not None:
+                warped = torch.where(solved[None, ..., None], warped, torch.zeros_like(warped))
             img_chunks.append(warped.cpu())
 
             if mask is not None:
                 m_sl = _match_batch(mask, b)[s:e] if mask.ndim >= 3 else mask
                 m_t = _align_mask(m_sl, bs, h, w, dev).movedim(-1, 1)  # [bs, 1, H, W]
                 mw = F.grid_sample(m_t, gb, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1)
+                if solved is not None:
+                    mw = mw * solved[None]
                 m_chunks.append(mw.clamp(0.0, 1.0).cpu())
+            elif solved is not None:
+                m_chunks.append(solved.float().cpu()[None].expand(bs, -1, -1).clone())
             else:
                 m_chunks.append(torch.ones((bs, h, w), dtype=torch.float32))
 
-        return (torch.cat(img_chunks, dim=0), torch.cat(m_chunks, dim=0))
+        # The grid counts -1..1 from the first to the last pixel CENTRE; an ST map counts 0..1 from edge to edge.
+        g = grid[0].double() if dev.type != "mps" else grid[0]
+        su = ((g[..., 0] + 1.0) * 0.5 * (w - 1) + 0.5) / w
+        sv = ((g[..., 1] + 1.0) * 0.5 * (h - 1) + 0.5) / h
+        if str(st_map_origin).startswith("bottom"):
+            sv = 1.0 - sv
+        st = torch.stack((su, sv, torch.zeros_like(su)), dim=-1)
+        if solved is not None:
+            st[..., :2][~solved] = -1.0
+        return (torch.cat(img_chunks, dim=0), torch.cat(m_chunks, dim=0), st.float().cpu().unsqueeze(0))
 
 
 # ── 4. OpticalDefocusProC2C (32-bit float GPU Optical Bokeh / Depth Defocus) ─────────────────
