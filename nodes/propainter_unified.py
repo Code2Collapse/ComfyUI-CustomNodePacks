@@ -579,11 +579,13 @@ class ProPainterMEC:
         blended = (mode == "temporal" and blend and isinstance(stitch_data, dict)
                    and stitch_data.get("stitch_blend_mask_crop") is not None)
         rng = HdrRange.measure([src] if blended or bool(hole.all()) else [(src, ~hole)])
-        r = self._execute_sdr(*args, rng.encode(src), *tail, telea_16bit=True)
-        if tuple(r[0].shape[:3]) != (B, H, W):
-            raise RuntimeError(f"[ProPainterMEC] the fill came back as {tuple(r[0].shape)}, not {(B, H, W, 3)}")
-        out = keep_outside(rng.decode(r[0]), src, hole).contiguous()
-        diff, changed, qc = self._qc(out, src, r[1])
+        fill, region, _diff, _changed, info = self._execute_sdr(*args, rng.encode(src), *tail, telea_16bit=True)
+        del _diff, _changed                 # made from codes; freed before the clip-sized copies below
+        if tuple(fill.shape[:3]) != (B, H, W):
+            raise RuntimeError(f"[ProPainterMEC] the fill came back as {tuple(fill.shape)}, not {(B, H, W, 3)}")
+        out = keep_outside(rng.decode(fill), src, hole).contiguous()
+        del fill
+        diff, changed, qc = self._qc(out, src, region)
         text = f"preserve_hdr on: {rng.describe()}, every pixel outside the mask is the source's"
         bad = non_finite(src)
         if bad:
@@ -591,7 +593,7 @@ class ProPainterMEC:
                      "fill saw them as black or as the end of the range)")
             log.warning("[ProPainterMEC] %d NaN or infinite pixels in the plate", bad)
         tell_front_end("ProPainterMEC", True, 0, text)
-        return (out, r[1], diff, changed, f"{r[4].rpartition(' | qc:')[0]} | {qc} | HDR: {text}")
+        return (out, region, diff, changed, f"{info.rpartition(' | qc:')[0]} | {qc} | HDR: {text}")
 
     def _execute_sdr(self, mode, use_half, color_match_mode, raft_iter, neighbor_stride, ref_stride, subvideo_length,
                      raft_chunk, blend_boundary, remove_quality, remove_dilate_pixels, boundary_band_pixels,

@@ -26,6 +26,9 @@ import torch
 LOG = logging.getLogger("C2C.HdrRange")
 K = 0.18 / 8.0
 FRONT_END_EVENT = "c2c.hdr_range"
+# Renderers write the largest float32 (3.4e38) for "nothing here". Times the headroom it no longer fits a float32, and
+# decode would overflow, so the range stops here; a brighter pixel counts as the end of the range.
+LIMIT = 1e36
 
 Picture = Union[torch.Tensor, Tuple[torch.Tensor, Optional[torch.Tensor]]]
 
@@ -40,6 +43,16 @@ def _curve_of(v: float) -> float:
 
 def _frames(image: torch.Tensor) -> Iterable[torch.Tensor]:
     return image if image.ndim > 3 else (image,)
+
+
+def _by_frame(fn, x: torch.Tensor) -> torch.Tensor:
+    """fn(x), one frame at a time: on a whole 4K clip the steps in between would need four more copies of it."""
+    if x.ndim < 4 or x.shape[0] < 2:
+        return fn(x)
+    out = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+    for i in range(int(x.shape[0])):
+        out[i] = fn(x[i])
+    return out
 
 
 class HdrRange(NamedTuple):
@@ -70,19 +83,26 @@ class HdrRange(NamedTuple):
         if lo is None:
             return cls(0.0, 1.0)
         lo, hi = min(lo, 0.0), max(hi, 0.0) * float(headroom)
+        lo, hi = max(lo, -LIMIT), min(hi, LIMIT)
         return cls(lo, hi if hi > lo else lo + 1.0)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Light to code 0..1 (float32). Values outside the range are clamped to it; NaN counts as black."""
-        x = torch.nan_to_num(x.float(), nan=0.0, posinf=self.hi, neginf=self.lo).clamp(self.lo, self.hi)
         a, b = _curve_of(self.lo), _curve_of(self.hi)
-        return ((_curve(x) - a) / (b - a)).clamp(0.0, 1.0)
+
+        def one(v):
+            v = torch.nan_to_num(v.float(), nan=0.0, posinf=self.hi, neginf=self.lo).clamp(self.lo, self.hi)
+            return ((_curve(v) - a) / (b - a)).clamp(0.0, 1.0)
+        return _by_frame(one, x)
 
     def decode(self, code: torch.Tensor) -> torch.Tensor:
         """Code back to light."""
         a, b = _curve_of(self.lo), _curve_of(self.hi)
-        y = code.float() * (b - a) + a
-        return torch.sign(y) * K * torch.expm1(y.abs())
+
+        def one(c):
+            y = c.float() * (b - a) + a
+            return torch.sign(y) * K * torch.expm1(y.abs())
+        return _by_frame(one, code)
 
     def describe(self) -> str:
         grey = float(self.encode(torch.tensor(0.18)))
