@@ -35,6 +35,7 @@ except ImportError:  # imported stand-alone
         return None
 
 import json
+import logging
 import math
 import os
 from typing import List, Optional, Tuple
@@ -51,6 +52,7 @@ except Exception:
     _rs_vfx = None
     _HAS_RUST_VFX = False
 
+from ._hdr_range import HdrRange, keep_outside, non_finite, outside_sdr, tell_front_end
 from ._value_range import value_range
 from .face_crop_pro import (
     _parse_stitch_data,
@@ -66,6 +68,9 @@ try:  # L9.649: unwired outputs -> placeholders (nodes/_output_pruning.py)
     from ._output_pruning import prune_unwired_outputs as _c2c_prune
 except ImportError:  # loaded by file path (no parent package): behave exactly as before
     _c2c_prune = lambda *_a, **_k: (lambda c: c)  # noqa: E731
+
+LOG = logging.getLogger("C2C.ElementReplace")
+
 
 def _detect_face_box_robust(
     rgb_u8: np.ndarray,
@@ -191,6 +196,107 @@ def _laplacian_pyramid_blend(
         ml = g_m[lvl]
         out = out + (lap_b[lvl] * (1.0 - ml) + lap_f[lvl] * ml)
     return out[0].movedim(0, -1)
+
+
+def _neighbour_sum(x: torch.Tensor) -> torch.Tensor:
+    """Sum of the 4 neighbours of [C,H,W]; a neighbour outside the picture counts 0."""
+    out = torch.zeros_like(x)
+    out[:, 1:] += x[:, :-1]
+    out[:, :-1] += x[:, 1:]
+    out[:, :, 1:] += x[:, :, :-1]
+    out[:, :, :-1] += x[:, :, 1:]
+    return out
+
+
+def _harmonic_fill(rhs: np.ndarray, inside: np.ndarray, tol: float = 1e-5, max_iter: int = 200) -> Tuple[np.ndarray, bool]:
+    """Solve sum over the 4 neighbours (h_i - h_j) = rhs_i for the pixels ``inside``, h = 0 on the other pixels, no
+    condition at the picture border. Conjugate gradient on all channels at once; one multigrid V-cycle per step makes
+    the number of steps nearly independent of the mask's size (plain CG took minutes on a 700 px mask).
+    ``tol`` is the largest correction a step still wants to make. Returns (h, converged)."""
+    r = torch.from_numpy(np.ascontiguousarray(rhs, dtype=np.float64)).movedim(-1, 0).contiguous()
+    levels = []
+    m = torch.from_numpy(np.ascontiguousarray(inside)).to(torch.float64)[None]
+    while True:
+        deg = _neighbour_sum(torch.ones_like(m))
+        levels.append((m, deg))
+        h, w = int(m.shape[-2]), int(m.shape[-1])
+        if min(h, w) < 8:
+            break
+        m = F.avg_pool2d(F.pad(m, (0, w % 2, 0, h % 2)), 2).floor()     # all four pixels inside
+        if not bool(m.any()):
+            break
+
+    def cycle(res, k):
+        mk, dg = levels[k]
+        step = 0.8 * mk / dg
+        last = k == len(levels) - 1
+        x = res * step
+        for _ in range(30 if last else 1):
+            x = x + step * (res - dg * x + _neighbour_sum(x))
+        if last:
+            return x
+        d = (res - dg * x + _neighbour_sum(x)) * mk
+        h, w = int(d.shape[-2]), int(d.shape[-1])
+        c = 4.0 * F.avg_pool2d(F.pad(d, (0, w % 2, 0, h % 2)), 2) * levels[k + 1][0]
+        c = cycle(c, k + 1).repeat_interleave(2, -1).repeat_interleave(2, -2)[:, :h, :w]
+        x = x + c * mk
+        for _ in range(2):
+            x = x + step * (res - dg * x + _neighbour_sum(x))
+        return x
+
+    m, deg = levels[0]
+    r = r * m
+    x = torch.zeros_like(r)
+    d, rz, ok = None, None, False
+    for _ in range(max_iter):
+        _ic_check()
+        z = cycle(r, 0)
+        if float(z.abs().max()) <= tol:
+            ok = True
+            break
+        new = (r * z).sum(dim=(1, 2), keepdim=True)
+        d = z if d is None else z + torch.where(rz > 0, new / rz.clamp_min(1e-300), torch.zeros_like(rz)) * d
+        rz = new
+        q = (deg * d - _neighbour_sum(d)) * m
+        dq = (d * q).sum(dim=(1, 2), keepdim=True)
+        a = torch.where(dq > 0, rz / dq.clamp_min(1e-300), torch.zeros_like(rz))
+        x += a * d
+        r -= a * q
+    return x.movedim(0, -1).contiguous().numpy(), ok
+
+
+def _poisson_clone_float(src: np.ndarray, plate: np.ndarray, mask: np.ndarray, tol: float = 1e-5
+                         ) -> Tuple[np.ndarray, bool]:
+    """Poisson cloning in float (L9.700). cv2.seamlessClone does this in 256 steps, which would be visible bands on
+    log-coded light. Same recipe: the gradients of ``src`` in the mask less a 3 px rim, those of ``plate`` on the rim,
+    the plate's values around the mask. Returns (picture, converged); outside ``mask`` it is the plate."""
+    inside = mask > 0.5
+    ys, xs = np.nonzero(inside)
+    out = plate.copy()
+    if len(ys) == 0:
+        return out, True
+    box = (slice(max(0, ys.min() - 1), ys.max() + 2), slice(max(0, xs.min() - 1), xs.max() + 2))
+    ins = inside[box]
+    s, p = src[box].astype(np.float64), plate[box].astype(np.float64)
+    core = cv2.erode(inside.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=3)[box] > 0
+    # solved for the correction h = result - s. An edge inside the core keeps src's gradient and adds nothing; any
+    # other edge takes the plate's, so it adds the difference of (plate - src) along it.
+    d = p - s
+    d[~ins] = 0.0           # there the result is the plate, whatever src holds
+    s = np.where(ins[..., None], s, p)
+    rhs = np.zeros_like(d)
+    for ax in (0, 1):
+        a = [slice(None)] * 2
+        b = [slice(None)] * 2
+        a[ax], b[ax] = slice(0, -1), slice(1, None)
+        a, b = tuple(a), tuple(b)
+        e = np.where((core[a] & core[b])[..., None], 0.0, d[a] - d[b])
+        rhs[a] += e
+        rhs[b] -= e
+    corr, ok = _harmonic_fill(rhs, ins, tol)
+    roi = out[box]
+    roi[ins] = (s + corr)[ins].astype(np.float32)
+    return out, ok
 
 
 def _estimate_ring_shift_px(
@@ -945,8 +1051,10 @@ def _composite_outward_classic_legacy(
     protect_mask: Optional[torch.Tensor],
     register_mode: str,
     lighting_preserve: float,
+    seed0: int = 1009,
 ):
-    """VFXElementCompositeProC2C.execute as of 33a22ed (before feather_mode). Verbatim; do not "improve" it."""
+    """VFXElementCompositeProC2C.execute as of 33a22ed (before feather_mode). Verbatim; do not "improve" it. (seed0 is
+    the old constant 1009: preserve_hdr runs the clip frame by frame and passes the frame's own seed, L9.700.)"""
     meta = json.loads(stitch_data)
     rects = meta["rects"]
     b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
@@ -1059,7 +1167,7 @@ def _composite_outward_classic_legacy(
 
         # 5. Synthesize real plate camera grain inside edit zone
         edit_roi = _match_sensor_grain(
-            plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=1009 + i,
+            plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=seed0 + i,
         )
 
         # 6. Multi-band Laplacian pyramid seamless blend OR classic alpha blend
@@ -1085,6 +1193,35 @@ def _composite_outward_classic_legacy(
         "shifts_px": shifts,
     }, indent=2)
     return (out, full_alpha, report)
+
+
+def _count_cut_pixels(plate: torch.Tensor, edit: torch.Tensor, alpha: torch.Tensor, rects, inward: bool,
+                      clamps: bool) -> int:
+    """How many pixels lost light because preserve_hdr is off. The inward path cuts the edited area to 0..1; the classic
+    path cuts the edit to the plate's range inside the crop (only when one of its matching steps runs)."""
+    if value_range(plate) == (0.0, 1.0) and value_range(edit) == (0.0, 1.0):
+        return 0
+    if not inward and not clamps:
+        return 0
+    n, (h, w) = 0, alpha.shape[1:]
+    for i in range(int(plate.shape[0])):
+        x0, y0, x1, y1 = (int(v) for v in rects[min(i, len(rects) - 1)])
+        sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if sx1 <= sx0 or sy1 <= sy0:
+            continue
+        p = plate[i, sy0:sy1, sx0:sx1, :3].cpu()
+        # nearest neighbour: a filter would overshoot and count pixels that were never outside
+        e = F.interpolate(edit[min(i, int(edit.shape[0]) - 1)][None, ..., :3].float().cpu().movedim(-1, 1),
+                          size=(max(2, y1 - y0), max(2, x1 - x0)), mode="nearest-exact").movedim(1, -1)[0]
+        e = e[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0]
+        a = alpha[i, sy0:sy1, sx0:sx1]
+        if inward:          # where alpha is 1 nothing of the plate is left to cut
+            lost = outside_sdr(e) | (outside_sdr(p) & (a < 1.0))
+        else:
+            lo, hi = value_range(p)
+            lost = ((e < lo) | (e > hi)).any(dim=-1)
+        n += int((lost & (a > 0)).sum())
+    return n
 
 
 class VFXElementCompositeProC2C:
@@ -1167,6 +1304,16 @@ class VFXElementCompositeProC2C:
                     "default": "inward_zero_bleed (Rust VFX)",
                     "tooltip": "inward_zero_bleed feathers strictly INSIDE edit_mask via Euclidean Distance Transform so mask==0 stays 100% bit-exact (zero halo/border blur!).",
                 }),
+                # L9.700: appended last, off = the result of every earlier save
+                "preserve_hdr": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "For linear plates (EXR): keep light above 1 and values below 0 in the edited area. Matching "
+                               "and blending then run on a log curve over the clip's own range, and pixels outside "
+                               "the mask are the plate's, bit for bit. The edited crop must be in the same colour "
+                               "space and range as the plate: an edit that ends at 1 stays darker than a bright "
+                               "plate, and the report says so. Off = everything above 1 is cut, and the report "
+                               "says how many pixels.",
+                }),
             },
         }
 
@@ -1190,16 +1337,114 @@ class VFXElementCompositeProC2C:
         register_mode: str = "affine_ecc (zero-offset)",
         lighting_preserve: float = 0.35,
         feather_mode: str = "inward_zero_bleed (Rust VFX)",
+        preserve_hdr: bool = False,
     ):
         meta = _parse_stitch_data(
             stitch_data, "VFX Element/Face Seamless Composite Pro (C2C)", "VFX Element/Face Replace Prep Pro (C2C)"
         )
+        args = (blend_mode, pyramid_levels, mask_grow_px, feather_px, color_match, color_match_strength,
+                register_shift, max_shift_px, grain_match, micro_detail_boost)
+        tail = (register_mode, lighting_preserve, feather_mode)
+        if bool(preserve_hdr):
+            return self._composite_hdr(original_plate, edited_crop, mask_crop, meta, args, protect_mask, tail)
+        out, alpha, report = self._composite(original_plate, edited_crop, mask_crop, stitch_data, meta, *args,
+                                             protect_mask, *tail)
+        clamps = any(float(v) > 1e-4 for v in (color_match_strength if str(color_match) != "off" else 0.0,
+                                               grain_match, micro_detail_boost))
+        inward = (str(feather_mode).startswith("inward")
+                  and str(blend_mode).startswith(("laplacian", "hybrid_poisson", "poisson")))
+        cut = _count_cut_pixels(original_plate, edited_crop, alpha, meta["rects"], inward, clamps)
+        text = ""
+        if cut:
+            text = (f"{cut} pixels with light above 1 or below 0 were cut in the edited area. Switch preserve_hdr on to "
+                    "keep them." if inward else
+                    f"{cut} pixels of the edit were cut to the plate's own range. Switch preserve_hdr on to keep them.")
+            LOG.warning("Element Composite: %s", text)
+            report = json.dumps({**json.loads(report), "preserve_hdr": False, "cut_pixels": cut, "warning": text},
+                                indent=2)
+        tell_front_end("VFXElementCompositeProC2C", False, cut, text)
+        return (out, alpha, report)
+
+    def _composite_hdr(self, plate, edit, mask_crop, meta, args, protect_mask, tail):
+        """The same composite on log codes of one clip-wide range (nodes/_hdr_range.py), one frame at a time so a 4K
+        clip needs one coded frame, not a coded copy of the clip."""
+        rects = meta["rects"]
+        b, h, w = (int(v) for v in plate.shape[:3])
+
+        def rect(i):
+            x0, y0, x1, y1 = (int(v) for v in rects[min(i, len(rects) - 1)])
+            return max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+
+        def crops():
+            for i in range(b):
+                x0, y0, x1, y1 = rect(i)
+                if x1 > x0 and y1 > y0:
+                    yield plate[i, y0:y1, x0:x1, :3]
+            yield edit[..., :3]
+
+        rng = HdrRange.measure(crops(), headroom=1.05)
+        out = plate[..., :3].detach().clone().float()
+        alpha = torch.zeros((b, h, w), dtype=torch.float32)
+        shifts, unsolved, near_max, near_px, info = [], [], 0.0, 0, {}
+        edit_max = max(float(torch.nan_to_num(f[..., :3], nan=0.0, posinf=0.0, neginf=0.0).max()) for f in edit)
+        for i in range(b):
+            _ic_check()
+            j = min(i, int(edit.shape[0]) - 1)
+            mk = mask_crop if mask_crop.ndim != 3 else mask_crop[min(i, int(mask_crop.shape[0]) - 1)][None]
+            pm = protect_mask
+            if pm is not None and pm.ndim == 3:
+                pm = pm[min(i, int(pm.shape[0]) - 1)][None]
+            one = {**meta, "rects": [rects[min(i, len(rects) - 1)]]}
+            src = out[i:i + 1]
+            code = rng.encode(src)
+            o, a, rep = self._composite(code, rng.encode(edit[j:j + 1, ..., :3]), mk, json.dumps(one), one, *args, pm,
+                                        *tail, seed0=1009 + i, float_poisson=True)
+            info = json.loads(rep)
+            shifts += info["shifts_px"]
+            unsolved += [i] * len(info.pop("poisson_unsolved", ()))
+            if edit_max <= 1.0:             # is the plate brighter than that in the mask or close to it?
+                near = _dilate_mask_bhw((a > 0).float(), 24)[0] > 0.5
+                lit = src[0].amax(dim=-1)
+                lit = lit[near.to(lit.device) & torch.isfinite(lit) & (lit > 1.0)]
+                near_px += int(lit.numel())
+                near_max = max(near_max, float(lit.max()) if lit.numel() else 0.0)
+            # only what the composite really touched is decoded: everything else keeps the plate's bits
+            changed = (a > 0).to(o.device) & (o != code).any(dim=-1)
+            out[i:i + 1] = keep_outside(rng.decode(o), src, changed)
+            alpha[i:i + 1] = a
+        warnings = []
+        if near_px:
+            warnings.append(f"The edit's brightest value is {edit_max:.3g}, but the plate in and around the mask reaches "
+                            f"{near_max:.3g} ({near_px} pixels above 1). The new part will look too dark there: the "
+                            "switch keeps light, it cannot invent it. Give an edit in the plate's own space and range.")
+        bad = non_finite(plate), non_finite(edit)
+        if any(bad):
+            warnings.append(f"NaN or infinite pixels: {bad[0]} in the plate, {bad[1]} in the edit. They were left out of "
+                            "the range; outside the mask the plate's are unchanged, in the mask they counted as black "
+                            "(NaN) or as the end of the range.")
+        if unsolved:
+            warnings.append(f"The float Poisson solver did not settle on frames {unsolved[:20]}; those frames have the "
+                            "laplacian blend without the Poisson step.")
+        for t in warnings:
+            LOG.warning("Element Composite: %s", t)
+        info.update(frames=b, shifts_px=shifts, preserve_hdr=True, cut_pixels=0, hdr=rng.describe())
+        if warnings:
+            info["warning"] = " ".join(warnings)
+        tell_front_end("VFXElementCompositeProC2C", True, 0, " ".join(warnings))
+        return (out, alpha, json.dumps(info, indent=2))
+
+    def _composite(self, original_plate, edited_crop, mask_crop, stitch_data, meta, blend_mode, pyramid_levels,
+                   mask_grow_px, feather_px, color_match, color_match_strength, register_shift, max_shift_px,
+                   grain_match, micro_detail_boost, protect_mask, register_mode, lighting_preserve, feather_mode,
+                   seed0: int = 1009, float_poisson: bool = False):
+        """The composite on 0..1 pictures. float_poisson: own float solver instead of OpenCV's 8-bit one (HDR codes)."""
+        unsolved: List[int] = []
         if str(feather_mode) == LEGACY_FEATHER_MODE:
             # L9.607 X11: the pre-feather_mode composite, bit-identical (ring, registration, protect order, edge fade)
             return _composite_outward_classic_legacy(
                 original_plate, edited_crop, mask_crop, stitch_data, blend_mode, pyramid_levels, mask_grow_px,
                 feather_px, color_match, color_match_strength, register_shift, max_shift_px, grain_match,
-                micro_detail_boost, protect_mask, register_mode, lighting_preserve,
+                micro_detail_boost, protect_mask, register_mode, lighting_preserve, seed0,
             )
         rects = meta["rects"]
         b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
@@ -1304,7 +1549,7 @@ class VFXElementCompositeProC2C:
                 if _HAS_RUST_VFX:
                     lap_np = _rs_vfx.seamless_palette_blend_rs(
                         p_np, e_np, m_np, int(ring_px), feath_i,
-                        int(pyramid_levels), lab_cstr, float(grain_match), 1009 + i,
+                        int(pyramid_levels), lab_cstr, float(grain_match), seed0 + i,
                     )
                     inw_np = _rs_vfx.inward_feather_mask_rs(m_np, feath_i)
                 else:
@@ -1326,7 +1571,7 @@ class VFXElementCompositeProC2C:
                                 sm, ss = float(elab[..., cc][izone].mean()), float(elab[..., cc][izone].std()) + 1e-5
                                 mlab[..., cc] = elab[..., cc] * (1.0 - lab_cstr) + ((elab[..., cc] - sm) * np.clip(ts / ss, 0.65, 1.45) + tm) * lab_cstr
                             e_np = np.clip(cv2.cvtColor(mlab, cv2.COLOR_Lab2RGB), 0.0, 1.0)
-                    et = _match_sensor_grain(plate_roi, torch.from_numpy(e_np).to(plate_roi.device), ring, torch.from_numpy(inw_np).to(plate_roi.device), float(grain_match), 1009 + i)
+                    et = _match_sensor_grain(plate_roi, torch.from_numpy(e_np).to(plate_roi.device), ring, torch.from_numpy(inw_np).to(plate_roi.device), float(grain_match), seed0 + i)
                     lap_t = _laplacian_pyramid_blend(plate_roi, et, torch.from_numpy(inw_np).to(plate_roi.device), levels=int(pyramid_levels))
                     lap_np = np.clip(lap_t.detach().cpu().numpy(), 0.0, 1.0)
                     lap_np[m_np <= 0.5] = p_np[m_np <= 0.5]
@@ -1339,11 +1584,17 @@ class VFXElementCompositeProC2C:
                         cy1, cx1 = nz.max(axis=0) + 1
                         ctr = (int((cx0 + cx1) // 2), int((cy0 + cy1) // 2))
                         try:
-                            pois = cv2.seamlessClone(
-                                np.clip(lap_np * 255, 0, 255).round().astype(np.uint8),
-                                np.clip(p_np * 255, 0, 255).round().astype(np.uint8),
-                                bm_u8 * 255, ctr, cv2.NORMAL_CLONE,
-                            ).astype(np.float32) / 255.0
+                            if float_poisson:
+                                pois, solved = _poisson_clone_float(lap_np, p_np, m_np)
+                                if not solved:
+                                    unsolved.append(i)
+                                    pois = lap_np
+                            else:
+                                pois = cv2.seamlessClone(
+                                    np.clip(lap_np * 255, 0, 255).round().astype(np.uint8),
+                                    np.clip(p_np * 255, 0, 255).round().astype(np.uint8),
+                                    bm_u8 * 255, ctr, cv2.NORMAL_CLONE,
+                                ).astype(np.float32) / 255.0
                             if str(blend_mode).startswith("hybrid_poisson"):
                                 sig_p = max(4.0, float(feath_i) * 0.6)
                                 lo_p = cv2.GaussianBlur(pois, (0, 0), sig_p)
@@ -1377,7 +1628,7 @@ class VFXElementCompositeProC2C:
                 )
             alpha = _gaussian_blur_2d(m_roi.unsqueeze(0), float(feather_px))[0] if float(feather_px) > 0.5 else m_roi
             alpha = alpha.clamp(0.0, 1.0)
-            edit_roi = _match_sensor_grain(plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=1009 + i)
+            edit_roi = _match_sensor_grain(plate_roi, edit_roi, ring, alpha, grain_strength=float(grain_match), seed=seed0 + i)
             if str(blend_mode).startswith("laplacian"):
                 blended = _laplacian_pyramid_blend(plate_roi, edit_roi, alpha, levels=int(pyramid_levels))
                 hard_keep = (alpha > 0.002).float().unsqueeze(-1)
@@ -1399,6 +1650,7 @@ class VFXElementCompositeProC2C:
             "color_match": color_match,
             "grain_match": grain_match,
             "shifts_px": shifts,
+            **({"poisson_unsolved": unsolved} if unsolved else {}),
         }, indent=2)
         return (out, full_alpha, report)
 
