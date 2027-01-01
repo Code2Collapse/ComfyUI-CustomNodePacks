@@ -7,7 +7,8 @@ Two dedicated production 2D VFX prep nodes accelerated via c2c_rust_core (PyO3 +
        via mask OR click point(s) (SAM / CIE-Lab color flood / mask), then reconstruct a clean
        plate by retrieving the nearest clean surrounding pixels + boundary-mirrored texture
        synthesis + Jacobi harmonic diffusion + outer-ring calibrated cinema sensor grain.
-     - Also supports temporal_median_bg mode for static/stabilized video clips.
+     - Also supports temporal_median_bg mode for static/stabilized video clips, and temporal_registered for a
+       moving camera (nodes/_plate_register.py).
      - Hard-locks every pixel outside the cleaned mask to 0.00000000 diff!
 
   2. VFXBeautySkinPrepC2C ("VFX 2D Beauty Skin Soften & Surface Blend Pro (Rust 32f / C2C)")
@@ -281,6 +282,30 @@ def _python_clean_plate_fallback(img_f32: np.ndarray, mask_f32: np.ndarray, smoo
     return out
 
 
+def _static_masked_median(frames: np.ndarray, usable: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Median over time of the usable values only. frames [B, H, W, 3], usable bool [B, H, W]. Returns the plate
+    [H, W, 3] and which pixels were usable in at least one frame. Works in rows to stay small on 4K clips."""
+    b, h, w = usable.shape
+    plate, seen = np.zeros((h, w, 3), np.float32), np.zeros((h, w), bool)
+    rows = max(1, 256 * 2 ** 20 // (b * w * 3 * 4 * 2))
+    for y in range(0, h, rows):
+        _interrupt_check()
+        v = np.array(frames[:, y:y + rows, :, :3], dtype=np.float32)
+        ok = usable[:, y:y + rows] & np.isfinite(v).all(-1)
+        v[~ok] = np.inf                                         # sorts behind every real value
+        v.sort(axis=0)
+        n = ok.sum(0)
+        lo, hi = np.maximum(n - 1, 0) // 2, np.minimum(n // 2, b - 1)
+        pick = lambda k: np.take_along_axis(v, k[None, ..., None], 0)[0]  # noqa: E731
+        m = 0.5 * (pick(lo) + pick(hi))
+        m[n == 0] = 0.0
+        plate[y:y + rows], seen[y:y + rows] = m, n > 0
+    return plate, seen
+
+
+_FILL_REGISTERED = "temporal_registered (moving camera)"
+
+
 @_c2c_prune()  # L9.649: unwired outputs -> placeholders
 class VFXCleanPlateProC2C:
     """
@@ -298,8 +323,16 @@ class VFXCleanPlateProC2C:
         "area stay exactly as they were."
     )
     FUNCTION = "execute"
-    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING")
-    RETURN_NAMES = ("clean_plate", "cleaned_mask", "diff_preview", "report")
+    RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "STRING", "MASK")
+    RETURN_NAMES = ("clean_plate", "cleaned_mask", "diff_preview", "report", "unseen_mask")
+    OUTPUT_TOOLTIPS = (
+        "The picture with the area filled.",
+        "The area that was filled.",
+        "The change, four times stronger.",
+        "What was done, as text.",
+        "The part of the filled area that is invented, because no frame showed what is behind the object. With the "
+        "fill modes that use only the picture itself that is the whole area.",
+    )
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -310,11 +343,13 @@ class VFXCleanPlateProC2C:
                     "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
                     "temporal_median_bg (video static/stabilized plate)",
                     "hybrid_telea_texture (large gaps)",
+                    _FILL_REGISTERED,
                 ], {"default": "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)",
                     "tooltip": "How the removed area is filled. nearest_pixel_patch: from the pixels around it, "
                                "for wires and small marks. temporal_median_bg: from the other frames, for a "
                                "video whose camera does not move (3 frames or more). hybrid_telea_texture: for "
-                               "large areas."}),
+                               "large areas. temporal_registered: from the other frames, for a video whose camera "
+                               "moves; the frames are matched to each other first."}),
                 "selection_mode": ([
                     "mask_or_click (auto)",
                     "sam_click_segment (1-click SAM3 -> flood fallback)",
@@ -360,6 +395,29 @@ class VFXCleanPlateProC2C:
                     "tooltip": "Optional strictly inward EDT feather (0 = crisp full fill, 4-16 = soft organic blend on textured skin/cloth).",
                 }),
                 "preserve_hdr": ("BOOLEAN", {"default": False, "tooltip": _PRESERVE_HDR_TIP_PLATE}),
+                # L9.700: appended last, so saved widget values keep their places
+                "plate_motion": (["homography", "static"], {"default": "homography",
+                    "tooltip": "Only for temporal_registered. homography = the camera pans, turns or zooms, or looks "
+                               "at a flat surface; every frame is matched. static = the camera does not move; "
+                               "nothing is matched."}),
+                "source_frames": ("INT", {"default": 48, "min": 4, "max": 512, "step": 1,
+                    "tooltip": "Only for temporal_registered. How many of the nearest other frames may be used for "
+                               "each frame. More = more of the background is found, but it takes longer and the "
+                               "frames match less well."}),
+                "fill_from": (["median (clean)", "nearest frame (keeps grain)"], {"default": "median (clean)",
+                    "tooltip": "Only for temporal_registered. median = the middle value of all frames that show the "
+                               "place: no grain, no passing people; grain_strength then puts grain from the nearest "
+                               "frame back. nearest frame = one frame's own pixels with their grain."}),
+                "gain_match": ("BOOLEAN", {"default": True,
+                    "tooltip": "Only for temporal_registered. Evens out brightness changes between the frames."}),
+                "median_ignores_mask": ("BOOLEAN", {"default": False,
+                    "tooltip": "Only for temporal_median_bg. Off = the median counts the object too, as before, so a "
+                               "slow object stays visible. On = masked pixels are left out; places that are masked "
+                               "in every frame are filled from around and shown in unseen_mask."}),
+                "ignore_match_error": ("BOOLEAN", {"default": False,
+                    "tooltip": "Only for temporal_registered. Off = the node stops when the frames are more than "
+                               "1.5 px apart after matching (things at different depth). On = it goes on; expect "
+                               "double edges."}),
             },
         }
 
@@ -379,15 +437,27 @@ class VFXCleanPlateProC2C:
         protect_mask: Optional[torch.Tensor] = None,
         inward_feather_px: int = 0,
         preserve_hdr: bool = False,
+        plate_motion: str = "homography",
+        source_frames: int = 48,
+        fill_from: str = "median (clean)",
+        gain_match: bool = True,
+        median_ignores_mask: bool = False,
+        ignore_match_error: bool = False,
     ):
         hdr = bool(preserve_hdr)
         native = _HAS_C2C_RUST and (not hdr or _native_hdr_ok())
+        registered = str(fill_mode).startswith("temporal_registered")
         b, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
         pts = _parse_click_points(click_points_json, w, h)
         out = image[..., :3].detach().clone().float()
         masks_out = torch.zeros((b, h, w), dtype=torch.float32)
         diffs_out = torch.zeros((b, h, w, 3), dtype=torch.float32)
         seg_used = "wired_mask"
+        unseen_out = torch.zeros((b, h, w), dtype=torch.float32)
+        objects = None                # the object before protect_mask cut it: a protected object is still no plate
+        notes: List[str] = []
+        extra = {}
+        cut_px = 0
 
         # Optional temporal median background for static/stabilized video clips
         temporal_bg = None
@@ -419,6 +489,9 @@ class VFXCleanPlateProC2C:
                 m_np = cv2.erode((m_np > 0.5).astype(np.float32), k)
 
             if protect_mask is not None:
+                if objects is None:
+                    objects = masks_out.clone()
+                objects[i] = torch.from_numpy(m_np.copy())
                 pm = protect_mask[min(i, protect_mask.shape[0] - 1)] if protect_mask.ndim == 3 else protect_mask
                 if tuple(pm.shape[-2:]) != (h, w):
                     pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
@@ -427,10 +500,68 @@ class VFXCleanPlateProC2C:
             m_np = np.ascontiguousarray(m_np, dtype=np.float32)
             masks_out[i] = torch.from_numpy(m_np)
 
+        if objects is None:
+            objects = masks_out
+        if (registered or (median_ignores_mask and temporal_bg is not None)) and b > 1:
+            if mask is None:
+                notes.append("No mask is wired: the clicks select the same place in every frame. A moving object or "
+                             "camera needs a mask for every frame.")
+            elif mask.ndim == 2 or int(mask.shape[0]) < b:
+                notes.append(f"The mask has {1 if mask.ndim == 2 else int(mask.shape[0])} frames and the clip has {b}: "
+                             "the last mask was used for the rest.")
+
+        plate = None
+        if registered:
+            plate = self._match_plate(image, masks_out, objects, str(plate_motion) == "static", int(source_frames),
+                                      bool(ignore_match_error), extra, notes)
+        elif str(fill_mode).startswith("temporal_median") and b < 3:
+            notes.append(f"temporal_median_bg needs 3 frames or more and got {b}: the area was filled from the pixels "
+                         "around it.")
+        median_seen = None
+        if temporal_bg is not None:
+            usable = objects.numpy() <= 0.05
+            if median_ignores_mask:
+                temporal_bg, median_seen = _static_masked_median(image[..., :3].detach().float().cpu().numpy(), usable)
+            else:
+                median_seen = usable.any(0)
+
+        def fill_around(im_np, m_np, i):
+            """The nearest_pixel_patch fill: from the pixels around the hole of this frame."""
+            if native and _native_shapes_ok(im_np, m_np) and hdr:
+                return _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
+                                               float(grain_strength), 1009 + i)
+            if native and _native_shapes_ok(im_np, m_np):
+                return _c2c_rs.clean_plate_fill_rs(
+                    im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
+                )
+            return _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)
+
+        for i in range(b):
+            _interrupt_check()
+            m_np = masks_out[i].numpy()
             if float(m_np.max()) <= 0.5:
                 continue
+            im_np = np.ascontiguousarray(out[i].cpu().numpy(), dtype=np.float32)
+            hole = m_np > 0.5
+            unseen = hole                                       # no other frame was asked: all of it is invented
 
-            if temporal_bg is not None:
+            if plate is not None or (temporal_bg is not None and median_ignores_mask):
+                res_np = im_np.copy()
+                if plate is not None:
+                    val, seen = plate.fill(i, hole, plate.sources(i, int(source_frames)),
+                                           str(fill_from).startswith("nearest"), bool(gain_match), float(grain_strength))
+                    res_np[hole] = val
+                    unseen = np.zeros_like(hole)
+                    unseen[hole] = ~seen
+                else:
+                    res_np[hole] = temporal_bg[hole]
+                    unseen = hole & ~median_seen
+                if unseen.any():
+                    res_np[unseen] = im_np[unseen]
+                    res_np = np.ascontiguousarray(res_np, dtype=np.float32)
+                    res_np = np.array(fill_around(res_np, unseen.astype(np.float32), i), dtype=np.float32)
+            elif temporal_bg is not None:
+                unseen = hole & ~median_seen
                 res_np = im_np.copy()
                 # Blend temporal median inside mask with smooth inward feather
                 if _HAS_C2C_RUST:
@@ -457,17 +588,15 @@ class VFXCleanPlateProC2C:
                 else:
                     res_np = base_t
             else:
-                if native and _native_shapes_ok(im_np, m_np) and hdr:
-                    res_np = _native_clean_plate_hdr(im_np, m_np, int(smooth_iters), float(texture_strength),
-                                                     float(grain_strength), 1009 + i)
-                elif native and _native_shapes_ok(im_np, m_np):
-                    res_np = _c2c_rs.clean_plate_fill_rs(
-                        im_np, m_np, int(smooth_iters), float(texture_strength), float(grain_strength), 1009 + i,
-                    )
-                else:
-                    res_np = _python_clean_plate_fallback(im_np, m_np, int(smooth_iters), hdr)
+                res_np = fill_around(im_np, m_np, i)
 
-            if int(inward_feather_px) > 0 and temporal_bg is None:
+            if not hdr and (temporal_bg is None or median_ignores_mask) and unseen.any():
+                known = im_np[~hole]
+                if known.size and (float(np.nanmax(known)) > 1.0 or float(np.nanmin(known)) < 0.0):
+                    cut_px += int(unseen.sum())
+            unseen_out[i] = torch.from_numpy(unseen.astype(np.float32))
+
+            if int(inward_feather_px) > 0 and (temporal_bg is None or median_ignores_mask):
                 if _HAS_C2C_RUST:
                     feath = _c2c_rs.inward_edt_feather_batch_rs(m_np[None, ...], int(inward_feather_px))[0]
                 else:
@@ -482,6 +611,16 @@ class VFXCleanPlateProC2C:
             out[i] = torch.from_numpy(res_np)
             diffs_out[i] = torch.from_numpy(np.clip(np.abs(res_np - im_np) * 4.0, 0.0, 1.0))
 
+        if cut_px:
+            notes.append(f"preserve_hdr is off and the plate has values outside 0..1: {cut_px} pixels were filled with "
+                         "values limited to 0..1. Switch preserve_hdr on to keep the light.")
+        if plate is not None:
+            total = max(int((masks_out > 0.5).sum()), 1)
+            lost = int(unseen_out.sum())
+            extra["seen_pct"] = round(100.0 * (total - lost) / total, 2)
+            extra["unseen_pct"] = round(100.0 * lost / total, 2)
+            if lost:
+                notes.append("Pixels that no used frame shows were filled from around and are white in unseen_mask.")
         report = json.dumps({
             "node": "VFXCleanPlateProC2C",
             "backend": "c2c_rust_core_f32" if native else ("opencv_fallback_f32" if hdr else "opencv_fallback"),
@@ -492,8 +631,59 @@ class VFXCleanPlateProC2C:
             "click_points": pts,
             "mask_coverage_pct": round(float((masks_out > 0.5).float().mean().item()) * 100.0, 3),
             **({"preserve_hdr": True} if hdr else {}),
+            **extra,
+            **({"notes": notes} if notes else {}),
         }, indent=2)
-        return (out, masks_out, diffs_out, report)
+        return (out, masks_out, diffs_out, report, unseen_out)
+
+    @staticmethod
+    def _match_plate(image, masks, objects, static: bool, count: int, go_on: bool, extra: dict, notes: List[str]):
+        """temporal_registered: match the frames, check how well they lie on each other, or stop with plain words."""
+        from ._plate_register import MAX_ERROR_PX, PlateRegister
+        b, h, w = (int(v) for v in masks.shape)
+        if b < 2:
+            raise ValueError("Clean Plate: temporal_registered takes the background from other frames and needs at "
+                             "least 2. This clip has 1 frame. Use nearest_pixel_patch or hybrid_telea_texture.")
+        src = image[..., :3].detach()
+        plate = PlateRegister(lambda i: np.ascontiguousarray(src[i].cpu().numpy(), dtype=np.float32),
+                              lambda i: objects[i].numpy() > 0.05, b, h, w, static, _interrupt_check)
+        extra["plate_motion"] = "static" if static else "homography"
+        groups = [plate.group.count(g) for g in sorted(set(plate.group))]
+        if max(groups) < 2:
+            raise ValueError("Clean Plate: no two frames could be matched. Outside the mask there is too little "
+                             "detail to hold on to, or every frame is a different shot. If the camera does not "
+                             "move, set plate_motion to static; else use nearest_pixel_patch or "
+                             "hybrid_telea_texture.")
+        if len(groups) > 1:
+            notes.append(f"The clip falls into {len(groups)} parts that could not be matched with each other (a cut, "
+                         f"or too little detail), with {', '.join(map(str, groups))} frames. Each part was filled "
+                         "only from itself.")
+        # about 12 frames are checked, each against near and far frames it uses
+        with_hole = [i for i in range(b) if float(masks[i].max()) > 0.5]
+        worst, checked = (0.0, 0, 0), 0
+        for t in with_hole[::max(1, len(with_hole) // 12)]:
+            _interrupt_check()
+            r = plate.plane_error(t, masks[t].numpy() > 0.5, plate.sources(t, count))
+            if r is not None:
+                checked += 1
+                worst = max(worst, (r[0], t, r[1]))
+        if not checked:
+            if with_hole:
+                notes.append("How well the frames match could not be measured: too little detail near the area. Look "
+                             "at the result.")
+            return plate
+        extra["match_error_px"] = round(worst[0], 3)
+        if worst[0] > MAX_ERROR_PX:
+            text = (f"near the area, frames {worst[1]} and {worst[2]} (counted from 0) are still {worst[0]:.1f} px apart "
+                    f"after matching; the limit is {MAX_ERROR_PX} px")
+            if not go_on:
+                why = ("The camera moves: set plate_motion to homography." if static else
+                       "The usual reason is depth: things near and far do not move together, and one flat plane "
+                       "cannot fit both. Lower source_frames so that only close frames are used, or switch "
+                       "ignore_match_error on and expect double edges.")
+                raise ValueError(f"Clean Plate: {text}. {why}")
+            notes.append(f"ignore_match_error is on: {text}. Expect double edges.")
+        return plate
 
 
 @_c2c_prune()  # L9.649: unwired outputs -> placeholders
