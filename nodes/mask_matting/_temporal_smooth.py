@@ -109,8 +109,23 @@ def _map_frames(fn, frames: Sequence[int], h: int, w: int) -> list:
             raise
 
 
+def _mean3(x: np.ndarray) -> np.ndarray:
+    """x[..., :3].mean(axis=-1), the same bits for float32, several times faster (numpy's loop over 3 values is slow)."""
+    m = x[..., 0] + x[..., 1]
+    m += x[..., 2]
+    m /= np.float32(3)
+    return m
+
+
+def _median3(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """np.median(np.stack((a, b, c)), axis=0), the same bits, without sorting. A nan stays a nan in both."""
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    np.minimum(hi, c, out=hi)
+    return np.maximum(lo, hi, out=hi)
+
+
 def _gray_u8(img_hwc: np.ndarray) -> np.ndarray:
-    g = img_hwc[..., :3].mean(axis=-1) if img_hwc.shape[-1] >= 3 else img_hwc[..., 0]
+    g = _mean3(img_hwc) if img_hwc.shape[-1] >= 3 else img_hwc[..., 0]
     return np.clip(g * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
@@ -149,7 +164,7 @@ def smooth_alpha(image_bhwc: torch.Tensor, alpha_bhw: torch.Tensor, trimap_bhw: 
         warped_a = cv2.remap(a[i - 1], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         warped_i = cv2.remap(np.ascontiguousarray(img[i - 1]), mx, my, cv2.INTER_LINEAR,
                              borderMode=cv2.BORDER_REPLICATE)
-        err = cv2.blur(np.abs(warped_i - img[i]).mean(axis=-1), (3, 3))   # a patch, not one pixel
+        err = cv2.blur(_mean3(np.abs(warped_i - img[i])), (3, 3))   # a patch, not one pixel
         trust = np.clip(1.0 - err / PHOTO_TOL, 0.0, 1.0)
         w = (s * trust) * band[i]
         if bool((w > 0).any()):
@@ -237,7 +252,7 @@ def smooth_alpha_bidir_median(
         mx, my = gx + fl[..., 0], gy + fl[..., 1]
         wa = cv2.remap(a[src_idx], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         wi = cv2.remap(np.ascontiguousarray(img[src_idx]), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        err = cv2.blur(np.abs(wi - img[cur_idx]).mean(axis=-1), (3, 3))
+        err = cv2.blur(_mean3(np.abs(wi - img[cur_idx])), (3, 3))
         trust = np.clip(1.0 - err / PHOTO_TOL, 0.0, 1.0)
         return wa, trust
 
@@ -245,7 +260,7 @@ def smooth_alpha_bidir_median(
         wa_p, tr_p = _warp_from(i - 1, i, dis)
         wa_n, tr_n = _warp_from(i + 1, i, dis)
         # Motion-compensated 3-tap median kills single-frame pops & edge chatter!
-        med = np.median(np.stack((wa_p, a[i], wa_n), axis=0), axis=0)
+        med = _median3(wa_p, a[i], wa_n)
         # Apply across both the unknown trimap band AND any frame-to-frame boundary disagreement
         disagree = np.maximum(np.abs(wa_p - a[i]), np.abs(wa_n - a[i])) > 0.04
         if trimap_bhw is not None and tuple(trimap_bhw.shape) == (B, H, W):

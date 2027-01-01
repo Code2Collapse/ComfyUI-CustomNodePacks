@@ -47,6 +47,7 @@
 
 ## Overview
 
+- **2027-01-01 Mask Ops: a little faster on 4K clips, same pixels (L7.155):** the frames for the tracker and the temporal median are prepared without extra copies and sorting. Measured on 24 frames of 2880x2880: 38.9 s to 36.0 s per run (about 7 %), all outputs bit for bit the same, peak GPU memory 4 GB.
 - **2027-01-01 Face Guide GNM: the mouth delay can change over the clip (L9.692):** new last input `mouth_delay_frames`, for example `60: 0, 80: 0.4`. On our one test clip MiniMax H3 had the lips on time in the first half and about 0.4 frame early in the second, which one number cannot correct. Empty = as before.
 - **2027-01-01 Face Guide GNM: `creature_keys` fit any size of the clip (L9.692):** an entry `"width": 1536` says on which picture width the numbers were written; the node scales them to the clip. Keys without it work as before. When keys lie beside the mouth, the report now says how to fix it.
 - **2027-01-01 Face Guide GNM: the creature's lower lip fills out on an "oo" (L9.692):** a creature file can say how far a rounded mouth pushes its lower lip out (`lips.full`: push, height of the lip, half width). The measured opening stays exactly the same. Files without the setting draw as before; a file with it needs this version. The "oo" itself is still found by mouth width, so a very narrow one may need a hand correction.

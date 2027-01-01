@@ -443,6 +443,23 @@ def _frames_to_pil(img_bhwc: torch.Tensor) -> List[Any]:
     return out
 
 
+def _tracker_frames(img_bhwc: torch.Tensor) -> torch.Tensor:
+    """(B, H, W, 3) float32 CPU: exactly the values of _frames_to_pil read back as RGB / 255, without the pictures in
+    between (L7.155). One frame at a time on a few threads, so no second copy of the clip is made."""
+    from concurrent.futures import ThreadPoolExecutor
+    B, H, W = (int(v) for v in img_bhwc.shape[:3])
+    out = np.empty((B, H, W, 3), dtype=np.float32)      # numpy: threads are outside ComfyUI's inference mode
+
+    def one(i: int) -> None:
+        x = img_bhwc[i, ..., :3].detach().to("cpu")
+        out[i] = (x * 255.0).clamp_(0, 255).to(torch.uint8).to(torch.float32).div_(255.0).numpy()
+
+    with ThreadPoolExecutor(max_workers=max(1, min(4, B)), thread_name_prefix="c2c-frames") as ex:
+        for _ in ex.map(one, range(B)):
+            _ic_check()
+    return torch.from_numpy(out)
+
+
 def _mask_frame(external_mask: Optional[torch.Tensor], frame: int, B: int, H: int, W: int) -> np.ndarray:
     if external_mask is None:
         raise ValueError(
@@ -2009,11 +2026,10 @@ def run_onyx_pipeline(
 
     t_track = time.perf_counter()
     prog = _Progress(0)
-    pils = _frames_to_pil(img_bhwc)
-    state = model.init_state(
-        resource_path=pils,
-        offload_video_to_cpu=(B >= 8),
-    )
+    if getattr(model, "takes_frames", False) is True and img_bhwc.ndim == 4 and int(img_bhwc.shape[-1]) >= 3:
+        state = model.init_state(frames=_tracker_frames(img_bhwc), offload_video_to_cpu=(B >= 8))
+    else:
+        state = model.init_state(resource_path=_frames_to_pil(img_bhwc), offload_video_to_cpu=(B >= 8))
     gate_masks: Dict[Tuple[int, int], np.ndarray] = {}
     cut_union: Optional[torch.Tensor] = None
     try:

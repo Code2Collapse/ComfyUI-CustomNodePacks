@@ -846,6 +846,7 @@ class CoreVideoTracker:
 
     def __init__(self, core: CoreSAM3):
         self.core = core
+        self.takes_frames = True                           # init_state(frames=...) instead of a list of PIL pictures
         self.model = self                                  # ONYX checks seg._video_predictor.model
 
     # protocol
