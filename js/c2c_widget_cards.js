@@ -201,7 +201,7 @@ export const CARDS = {
                 "audio_when_missing", "handles", "handle_frames", "handle_target", "handle_side", "handle_grid",
                 "handle_custom_step", "handle_custom_plus", "colorspace_in", "working_space", "name_prefix",
                 "name_suffix", "extra_handles", "location", "path", "source_mode", "sequence_fps", "frame_range",
-                "reverse", "frame_offset", "missing_frames", "edge_policy", "exr_layer", "par_mode"],
+                "reverse", "frame_offset", "missing_frames", "edge_policy", "exr_layer", "exr_window", "exr_alpha", "par_mode"],
             moreLabel: "Advanced & Sequence",
         }),
     }),

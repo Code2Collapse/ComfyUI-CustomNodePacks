@@ -65,7 +65,7 @@ const COLOUR_WIDGETS = ["colorspace_in", "working_space"];
 // L9.89 (owner A21): the unified loader - where the source is, what it is, which frames and layer. They change the
 // clip itself, so the preview follows them too (frame_offset only renumbers frame_map: not sent)
 const UNIFIED_WIDGETS = ["location", "path", "source_mode", "sequence_fps", "frame_range", "reverse",
-                         "missing_frames", "edge_policy", "exr_layer"];
+                         "missing_frames", "edge_policy", "exr_layer", "exr_window", "exr_alpha"];
 
 const LOADERS = {
     LoadVideoC2C: {
@@ -328,6 +328,23 @@ function mountLoaderWidget(node, cfg) {
             setAlphaChecker(ui, Boolean(probeJson?.has_alpha || probeJson?.alpha));
             renderChips(ui.info, probeJson);
             addParChip(ui.info, probeJson.pixel_aspect, probeJson.display_aspect);      // L7.116
+            const exrWarns = [
+                ...(Array.isArray(probeJson?.exr?.warnings) ? probeJson.exr.warnings : []),
+                ...(probeJson?.exr?.error ? [String(probeJson.exr.error)] : []),
+            ].filter(Boolean);
+            let exrNote = ui.info?.parentElement?.querySelector(".c2c-vloader__exr-warn");
+            if (exrWarns.length && ui.info?.parentElement) {
+                if (!exrNote) {
+                    exrNote = document.createElement("div");
+                    exrNote.className = "c2c-vloader__exr-warn";
+                    exrNote.style.cssText = "font-size:11px;line-height:1.3;color:var(--cu-warn);padding:2px 4px;word-break:break-word;";
+                    ui.info.parentElement.insertBefore(exrNote, ui.info.nextSibling);
+                }
+                exrNote.textContent = exrWarns.join(" · ");
+                exrNote.hidden = false;
+            } else if (exrNote) {
+                exrNote.hidden = true;
+            }
             ux?.update(probeJson);
             if (crop) {
                 crop.setFrameSize(probeJson.width || 0, probeJson.height || 0);
@@ -872,7 +889,13 @@ function installSettingsUx(node, cfg, ui, scheduleRefresh, fitNode) {
         // picking, uploading or dropping a new clip loads it with default settings; opening a workflow does not.
         // L9.89: a frame range, a layer and reverse belong to the source they were set for - a new source starts clean
         const resetSource = () => {
-            for (const [name, def] of [["frame_range", ""], ["exr_layer", "auto"], ["reverse", false]]) {
+            for (const [name, def] of [
+                ["frame_range", ""],
+                ["exr_layer", "auto"],
+                ["exr_window", "data window (as before)"],
+                ["exr_alpha", "as stored (as before)"],
+                ["reverse", false],
+            ]) {
                 if (W(name) && W(name).value !== def) setWidget(node, name, def);
             }
         };
