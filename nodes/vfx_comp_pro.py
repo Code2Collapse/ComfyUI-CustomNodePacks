@@ -572,7 +572,7 @@ class OpticalLensDistortC2C:
         "The warped picture.",
         "The mask, warped with the picture. Without a mask input it is white. With inverse_mode = exact it is black "
         "where the lens formula has no answer.",
-        "The warp as an ST map (one frame, as the lens does not change): red = across, green = up or down, counted "
+        "The warp as an ST map (the same for every frame; one frame is enough to save): red = across, green = up or down, counted "
         "from pixel centres, 0..1 inside the picture. Save it as 32-bit float EXR; 16-bit half is too coarse. With "
         "colour fringing it holds the green channel's warp. -1 = the lens formula has no answer there.",
     )
@@ -723,7 +723,9 @@ class OpticalLensDistortC2C:
         st = torch.stack((su, sv, torch.zeros_like(su)), dim=-1)
         if solved is not None:
             st[..., :2][~solved] = -1.0
-        return (torch.cat(img_chunks, dim=0), torch.cat(m_chunks, dim=0), st.float().cpu().unsqueeze(0))
+        # One map, shown b times without a copy: auto-batching needs every output as long as its chunk of frames.
+        st = st.float().cpu().unsqueeze(0).expand(b, -1, -1, -1)
+        return (torch.cat(img_chunks, dim=0), torch.cat(m_chunks, dim=0), st)
 
 
 # ── 4. OpticalDefocusProC2C (32-bit float GPU Optical Bokeh / Depth Defocus) ─────────────────
