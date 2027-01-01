@@ -49,7 +49,7 @@ import { parseInputRule, ruleAllows, watchedBy } from "./_c2c_layout_rules.js";
 const OWNER = "CNP";
 const OTHER_ENGINE = "MiniMaxH3.NodeLayout";       // the same engine in the other pack
 
-const ENGINE_VERSION = 5;          // raise it in BOTH packs when the engine changes
+const ENGINE_VERSION = 6;          // raise it in BOTH packs when the engine changes
 const BAR = "_c2c_layout_sections";
 const PROP = "c2c_sections_open";
 const SETTING = "c2c.sections.enabled";
@@ -59,8 +59,13 @@ const CHIP_H = 22;                 // matches .c2c-section-chip (10px/1.3 + padd
 const GAP = 4;
 const PAD_Y = 5, PAD_X = 6;        // matches .c2c-sections-bar (padding: 4px 6px + border 1px)
 
+const NOTICE_WIDGET = "_c2c_exec_notice";
+const NOTICE_MARGIN = 4;
+const NOTICE_SKIP_OWN_AIR = new Set(["MiniMaxH3_SubjectUncrop"]);
+
 const RULES = new Map();           // node type -> { rules: Map(name -> rule), watch: Set, status: bool, group } | null
 const LIVE = new Set();            // managed nodes currently in a graph (event-driven refresh only, never polled)
+const NOTICE_LIVE = new Set();     // nodes currently showing an amber execution notice
 const STATUS = new Map();          // node type -> { state: "pending" | "ok" | "failed", data }
 
 globalThis.__c2cVisibilityOwners = globalThis.__c2cVisibilityOwners || new Set();
@@ -465,6 +470,105 @@ function replaceOlderEngine() {
     } catch (err) { __c2cReport("_c2c_node_layout", err); }
 }
 
+function isNoticeNode(nodeData) {
+    const name = String(nodeData?.name || "");
+    const cat = String(nodeData?.category || "");
+    if (/^(?:MiniMaxH3_|NG|C2C|VFX|Olm)/.test(name) || name.endsWith("C2C")) return true;
+    return /^(?:MiniMax H3|C2C|Code2Collapse)/.test(cat);
+}
+
+function extractExecNotices(output, nodeType) {
+    const chunks = [];
+    for (const src of [output?.text, output?.ui?.text, output?.report]) {
+        if (Array.isArray(src)) {
+            for (const s of src) if (typeof s === "string" && s.trim()) chunks.push(s);
+        } else if (typeof src === "string" && src.trim()) {
+            chunks.push(src);
+        }
+    }
+    if (!chunks.length) return [];
+    const seen = new Set();
+    const out = [];
+    const skipOwnAir = NOTICE_SKIP_OWN_AIR.has(nodeType);
+    for (const chunk of chunks) {
+        for (const rawLine of chunk.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line || /\breference only,\s*not applied\b/i.test(line)) continue;
+            const matched =
+                /^[^:\n]+:\s*(?:not applied|refused)\b/i.test(line) ||
+                /\bframes\s+\d+-\d+:\s*(?:not applied|refused)\b/i.test(line) ||
+                /\b(?:not applied|refused)\s*[-–—:]/i.test(line) ||
+                /^WARNING\b[:\s-]/i.test(line);
+            if (!matched) continue;
+            if (skipOwnAir && /^(?:plate air|haze match|haze floor|motion blur):\s*not applied\b/i.test(line)) continue;
+            if (!seen.has(line)) {
+                seen.add(line);
+                out.push(line);
+            }
+        }
+    }
+    return out;
+}
+
+function updateExecNotice(node, lines) {
+    if (!node) return;
+    let w = node.widgets?.find((x) => x.name === NOTICE_WIDGET);
+    if (!lines || !lines.length) {
+        NOTICE_LIVE.delete(node);
+        if (!w) return;
+        setWidgetVisible(node, w, false);
+        if (w.element) {
+            w.element.textContent = "";
+            w.element.title = "";
+        }
+        if (managed(node)) {
+            schedule(node);
+        } else if (vueNodesActive()) {
+            vueSyncNodeWidgets(node);
+            vueFitNodeHeight(node);
+        } else if (node.size && typeof node.computeSize === "function") {
+            node.setSize?.([node.size[0], node.computeSize()[1]]);
+            node.setDirtyCanvas?.(true, true);
+        }
+        return;
+    }
+
+    if (!w) {
+        const root = document.createElement("div");
+        root.className = "c2c-exec-notice";
+        Object.assign(root.style, {
+            boxSizing: "border-box",
+            padding: "3px 7px",
+            borderRadius: "4px",
+            borderLeft: "2px solid var(--cu-warn, rgb(245, 194, 107))",
+            background: "color-mix(in srgb, var(--cu-warn, rgb(245, 194, 107)) 12%, var(--cu-panel, rgb(24, 24, 34)))",
+            color: "var(--cu-warn, rgb(245, 194, 107))",
+            font: "500 11px/1.3 var(--cu-font-ui, system-ui, sans-serif)",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+        });
+        w = node.addDOMWidget(NOTICE_WIDGET, "c2c-notice", root, { serialize: false, margin: NOTICE_MARGIN });
+        w.serialize = false;
+        w.computeSize = (width) => [Math.max(width || 0, node.size?.[0] || 0), w.hidden ? 0 : 24 + 2 * NOTICE_MARGIN];
+    }
+
+    w.element.textContent = lines.length === 1 ? `⚠ ${lines[0]}` : `⚠ ${lines[0]} (+${lines.length - 1} more)`;
+    w.element.title = lines.join("\n");
+    setWidgetVisible(node, w, true);
+    NOTICE_LIVE.add(node);
+
+    if (managed(node)) {
+        schedule(node);
+    } else if (vueNodesActive()) {
+        vueSyncNodeWidgets(node);
+        vueFitNodeHeight(node);
+    } else if (node.size && typeof node.computeSize === "function") {
+        node.setSize?.([node.size[0], Math.max(node.size[1], node.computeSize()[1])]);
+        node.setDirtyCanvas?.(true, true);
+    }
+}
+
 replaceOlderEngine();
 if (!globalThis.__c2cNodeLayoutExt) {
     globalThis.__c2cNodeLayoutExt = true;
@@ -475,7 +579,8 @@ if (!globalThis.__c2cNodeLayoutExt) {
         beforeRegisterNodeDef(nodeType, nodeData) {
             const spec = parseRules(nodeData);
             RULES.set(nodeData?.name, spec);
-            if (!spec) return;
+            const wantNotice = Boolean(spec) || isNoticeNode(nodeData);
+            if (!wantNotice) return;
             const proto = nodeType.prototype;
             const wrap = (key, after) => {
                 const orig = proto[key];
@@ -485,6 +590,9 @@ if (!globalThis.__c2cNodeLayoutExt) {
                     return r;
                 };
             };
+            wrap("onExecuted", function (output) { updateExecNotice(this, extractExecNotices(output, this.type)); });
+            wrap("onRemoved", function () { LIVE.delete(this); NOTICE_LIVE.delete(this); });
+            if (!spec) return;
             wrap("onNodeCreated", function () { queueMicrotask(() => attach(this)); });
             wrap("onConfigure", function (info) {
                 // the widget card mounts AFTER onConfigure, so its own hook never sees the saved height: keep it on the node
@@ -501,7 +609,6 @@ if (!globalThis.__c2cNodeLayoutExt) {
             wrap("onAfterGraphConfigured", function () { attach(this); });
             wrap("onAdded", function () { attach(this); });                  // paste, convert to subgraph, undo
             wrap("onConnectionsChange", function () { if (managed(this)) schedule(this); });
-            wrap("onRemoved", function () { LIVE.delete(this); });
             wrap("onResize", function () {
                 // a width drag can re-wrap the bar: follow it once the drag frame is done (classic only)
                 if (vueNodesActive() || !this.__c2cLayoutChips?.length) return;
@@ -517,6 +624,13 @@ if (!globalThis.__c2cNodeLayoutExt) {
             // a model download (or a missing-model error) changes what c2c_show_if_status shows
             api.addEventListener("execution_success", refreshAllStatus);
             api.addEventListener("execution_error", refreshAllStatus);
+            api.addEventListener("execution_start", () => {
+                for (const n of NOTICE_LIVE) {
+                    if (!n.graph) { NOTICE_LIVE.delete(n); continue; }
+                    updateExecNotice(n, []);
+                }
+                NOTICE_LIVE.clear();
+            });
             // entering / leaving a subgraph mounts that graph's nodes (Nodes 2.0 re-measures them)
             const canvasEl = app.canvas?.canvas;
             canvasEl?.addEventListener?.("litegraph:set-graph", (e) => {
