@@ -1052,9 +1052,11 @@ def _composite_outward_classic_legacy(
     register_mode: str,
     lighting_preserve: float,
     seed0: int = 1009,
+    split_highlights: bool = False,
 ):
     """VFXElementCompositeProC2C.execute as of 33a22ed (before feather_mode). Verbatim; do not "improve" it. (seed0 is
-    the old constant 1009: preserve_hdr runs the clip frame by frame and passes the frame's own seed, L9.700.)"""
+    the old constant 1009: preserve_hdr runs the clip frame by frame and passes the frame's own seed, L9.700;
+    split_highlights: only then, see _split_highlights.)"""
     meta = json.loads(stitch_data)
     rects = meta["rects"]
     b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
@@ -1121,6 +1123,10 @@ def _composite_outward_classic_legacy(
                     edit_roi = _warp_subpixel_hwc(edit_roi, dx, dy)
         shifts.append([round(dx, 3), round(dy, 3), round(sc_est, 4), round(rot_est, 2)])
 
+        above = None
+        if split_highlights:
+            edit_roi, above = _split_highlights(edit_roi, ring, color_match, color_match_strength)
+
         # 2. Ring-calibrated color & exposure match in 32-bit float
         edit_roi = _match_color_on_ring(
             plate_roi, edit_roi, ring, mode=str(color_match), strength=float(color_match_strength),
@@ -1180,6 +1186,8 @@ def _composite_outward_classic_legacy(
             a3 = alpha.unsqueeze(-1)
             final_roi = plate_roi * (1.0 - a3) + edit_roi * a3
 
+        if above is not None:
+            final_roi = final_roi + above.to(final_roi) * alpha.to(final_roi).unsqueeze(-1)
         out[i, sy0:sy1, sx0:sx1] = final_roi
         full_alpha[i, sy0:sy1, sx0:sx1] = alpha
 
@@ -1193,6 +1201,22 @@ def _composite_outward_classic_legacy(
         "shifts_px": shifts,
     }, indent=2)
     return (out, full_alpha, report)
+
+
+def _split_highlights(edit_hwc: torch.Tensor, ring_hw: torch.Tensor, color_match: str,
+                      strength: float) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """(edit up to the knee, the rest above it or None) in log codes. A match learned on the ring says nothing about
+    light the ring never shows; stretched up to a lamp it took half of it. Matching the first part and adding the second
+    afterwards gives everything above the knee the gain AT the knee (in log codes an offset is a gain). Knee: the
+    bright end (99 %) of the edit's own ring, so material like the ring's is matched as before."""
+    px = edit_hwc[ring_hw > 0.5]
+    if str(color_match) == "off" or float(strength) <= 1e-4 or px.shape[0] < 64:
+        return edit_hwc, None
+    peak = px.amax(dim=-1).sort().values
+    knee = float(peak[int(0.99 * (peak.numel() - 1))])
+    base = edit_hwc.clamp(max=knee)
+    above = edit_hwc - base
+    return base, (above if bool((above > 0).any()) else None)
 
 
 def _count_cut_pixels(plate: torch.Tensor, edit: torch.Tensor, alpha: torch.Tensor, rects, inward: bool,
@@ -1418,7 +1442,7 @@ class VFXElementCompositeProC2C:
             code = rng.encode(src)
             ecode = rng.encode(edit[j:j + 1, ..., :3])
             o, a, rep = self._composite(code, ecode, mk, json.dumps(one), one, *args, pm, *tail, seed0=1009 + i,
-                                        float_poisson=True)
+                                        float_poisson=True, split_highlights=True)
             # resizing overshoots at hard edges, and past the range the log curve makes that 2 to 6 times the light
             o = o.clamp(0.0, 1.0)
             info = json.loads(rep)
@@ -1468,15 +1492,16 @@ class VFXElementCompositeProC2C:
     def _composite(self, original_plate, edited_crop, mask_crop, stitch_data, meta, blend_mode, pyramid_levels,
                    mask_grow_px, feather_px, color_match, color_match_strength, register_shift, max_shift_px,
                    grain_match, micro_detail_boost, protect_mask, register_mode, lighting_preserve, feather_mode,
-                   seed0: int = 1009, float_poisson: bool = False):
-        """The composite on 0..1 pictures. float_poisson: own float solver instead of OpenCV's 8-bit one (HDR codes)."""
+                   seed0: int = 1009, float_poisson: bool = False, split_highlights: bool = False):
+        """The composite on 0..1 pictures. float_poisson: own float solver instead of OpenCV's 8-bit one (HDR codes).
+        split_highlights: HDR codes only, see _split_highlights."""
         unsolved: List[int] = []
         if str(feather_mode) == LEGACY_FEATHER_MODE:
             # L9.607 X11: the pre-feather_mode composite, bit-identical (ring, registration, protect order, edge fade)
             return _composite_outward_classic_legacy(
                 original_plate, edited_crop, mask_crop, stitch_data, blend_mode, pyramid_levels, mask_grow_px,
                 feather_px, color_match, color_match_strength, register_shift, max_shift_px, grain_match,
-                micro_detail_boost, protect_mask, register_mode, lighting_preserve, seed0,
+                micro_detail_boost, protect_mask, register_mode, lighting_preserve, seed0, split_highlights,
             )
         rects = meta["rects"]
         b, h, w = int(original_plate.shape[0]), int(original_plate.shape[1]), int(original_plate.shape[2])
@@ -1554,6 +1579,10 @@ class VFXElementCompositeProC2C:
                 if tuple(pm.shape[-2:]) != (h, w):
                     pm = F.interpolate(pm[None, None].float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0]
                 m_roi = (m_roi * (1.0 - pm[sy0:sy1, sx0:sx1].float().clamp(0.0, 1.0))).clamp(0.0, 1.0)
+
+            above = None
+            if split_highlights:
+                edit_roi, above = _split_highlights(edit_roi, ring, color_match, color_match_strength)
 
             # Fast 32-bit float Rust Zero-Border-Bleed Fusion path (inward EDT + outer-ring CIE-Lab + 6-level Laplacian + grain)
             use_inward = str(feather_mode).startswith("inward")
@@ -1638,7 +1667,10 @@ class VFXElementCompositeProC2C:
                         except cv2.error:
                             pass
 
-                out[i, sy0:sy1, sx0:sx1] = torch.from_numpy(lap_np).to(out.device)
+                lap_t = torch.from_numpy(lap_np).to(out.device)
+                if above is not None:
+                    lap_t = lap_t + above.to(lap_t) * torch.from_numpy(inw_np).to(lap_t).unsqueeze(-1)
+                out[i, sy0:sy1, sx0:sx1] = lap_t
                 full_alpha[i, sy0:sy1, sx0:sx1] = torch.from_numpy(inw_np)
                 continue
 
@@ -1669,6 +1701,8 @@ class VFXElementCompositeProC2C:
                 a3 = alpha.unsqueeze(-1)
                 final_roi = plate_roi * (1.0 - a3) + edit_roi * a3
 
+            if above is not None:
+                final_roi = final_roi + above.to(final_roi) * alpha.to(final_roi).unsqueeze(-1)
             out[i, sy0:sy1, sx0:sx1] = final_roi
             full_alpha[i, sy0:sy1, sx0:sx1] = alpha
 
