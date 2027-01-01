@@ -32,6 +32,7 @@ const PRESETS = {
         "1-Click Wire / Tracking Marker": { fill_mode: "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)", selection_mode: "lab_click_flood (instant 1-click color region)", click_color_tolerance: 24.0, mask_grow_px: 4, smooth_iters: 28, texture_strength: 0.72, grain_strength: 0.85, inward_feather_px: 0 },
         "Skin Blemish / Scar Clean": { fill_mode: "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)", mask_grow_px: 3, smooth_iters: 24, texture_strength: 0.82, grain_strength: 0.90, inward_feather_px: 6 },
         "Video Static Plate (Median BG)": { fill_mode: "temporal_median_bg (video static/stabilized plate)", mask_grow_px: 6, grain_strength: 0.0 },
+        "Moving Camera": { fill_mode: "temporal_registered (moving camera)", mask_grow_px: 5 },
     },
     VFXBeautySkinPrepC2C: {
         "Cinema Natural (100% Pores Locked)": { mask_source: "wired_mask_or_auto_skin", freq_separation_sigma: 3.5, smooth_radius_px: 9, edge_preserve_range: 0.08, pore_preserve: 0.88, nearby_pixel_blend: 0.20, protect_eyes_and_lips: true, redness_reduce: 0.20, micro_pore_sharpen: 0.10 },

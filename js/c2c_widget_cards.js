@@ -157,6 +157,7 @@ export const CARDS = {
     }),
     VFXElementCompositeProC2C: (d) => autoRows(d, {
         units: { mask_grow_px: "px", feather_px: "px", max_shift_px: "px" },
+        labels: { preserve_hdr: "Keep HDR light" },
         more: ["pyramid_levels", "max_shift_px", "micro_detail_boost", "register_mode", "lighting_preserve", "feather_mode"],
         moreLabel: "Registration, Lighting & Rust Feather",
     }),
@@ -166,8 +167,9 @@ export const CARDS = {
         moreLabel: "SSS Scatter & Light-Wrap Tuning",
     }),
     VFXCleanPlateProC2C: (d) => autoRows(d, {
-        units: { click_max_radius_px: "px", mask_grow_px: "px", inward_feather_px: "px" },
-        more: ["click_color_tolerance", "click_max_radius_px", "smooth_iters", "inward_feather_px"],
+        units: { click_max_radius_px: "px", mask_grow_px: "px", inward_feather_px: "px", source_frames: "f" },
+        labels: { plate_motion: "Moving camera", ignore_match_error: "Ignore match error" },
+        more: ["click_color_tolerance", "click_max_radius_px", "smooth_iters", "inward_feather_px", "ignore_match_error"],
         moreLabel: "Click Flood & Diffusion Tuning",
     }),
     VFXBeautySkinPrepC2C: (d) => autoRows(d, {
@@ -177,7 +179,8 @@ export const CARDS = {
     }),
     VFXMergeProC2C: (d) => autoRows(d, {
         units: { light_wrap_radius_px: "px" },
-        more: ["fg_premultiplied", "preserve_hdr", "edge_light_wrap", "light_wrap_radius_px"],
+        labels: { negative_values: "Below 0", merge_space: "Merge in" },
+        more: ["fg_premultiplied", "edge_light_wrap", "light_wrap_radius_px"],
         moreLabel: "HDR & Interactive Light-Wrap",
     }),
     AlphaDespillEdgeProC2C: (d) => autoRows(d, {
@@ -520,6 +523,37 @@ function setNodeLiveStatus(node, mode, text, pct = null) {
     if (wasHidden) st.refreshSoon?.();
 }
 
+function setNodeNote(node, text, level = "info", onClick = null) {
+    const st = node?.__c2cCard;
+    if (!st) return;
+    const root = st.el;
+    if (!root) return;
+    let note = root.querySelector(".c2c-card__note");
+    if (!text) {
+        if (note) note.hidden = true;
+        return;
+    }
+    if (!note) {
+        note = document.createElement("div");
+        note.className = "c2c-card__note";
+        note.style.cssText = "font-size:11px;line-height:1.3;padding:4px 7px;margin-top:4px;border-radius:4px;border:1px solid var(--cu-edge);background:var(--cu-panel);color:var(--cu-ink-soft);word-break:break-word;";
+        root.appendChild(note);
+    }
+    const wasHidden = note.hidden;
+    note.hidden = false;
+    note.textContent = text;
+    if (level === "warn") {
+        note.style.borderColor = "color-mix(in srgb, var(--cu-warn) 55%, var(--cu-edge))";
+        note.style.color = "var(--cu-warn)";
+    } else {
+        note.style.borderColor = "var(--cu-edge)";
+        note.style.color = "var(--cu-ink-soft)";
+    }
+    note.style.cursor = typeof onClick === "function" ? "pointer" : "";
+    note.onclick = typeof onClick === "function" ? (e) => { e.stopPropagation(); onClick(); } : null;
+    if (wasHidden) st.refreshSoon?.();
+}
+
 const NODE_RUN_START = new Map();
 let LIVE_WIRED = false;
 function wireLiveExecutionEvents() {
@@ -549,7 +583,10 @@ function wireLiveExecutionEvents() {
         if (id != null) {
             NODE_RUN_START.set(String(id), now);
             const node = findNode(id);
-            if (node) setNodeLiveStatus(node, "is-run", "Running…", 5);
+            if (node) {
+                setNodeLiveStatus(node, "is-run", "Running…", 5);
+                setNodeNote(node, "", "info", null);
+            }
         }
     });
     api.addEventListener("progress", (ev) => {
@@ -583,6 +620,50 @@ function wireLiveExecutionEvents() {
         } else if (d.strategy === "original" && d.reason) {
             setNodeLiveStatus(node, "is-ok", `AutoBatch: ${d.reason}`, null);
         }
+    });
+    // n55: per-node note & HDR range warnings
+    api.addEventListener("c2c.node_note", (ev) => {
+        const d = ev?.detail;
+        if (!d) return;
+        const node = findNode(d.node);
+        if (!node) return;
+        setNodeNote(node, d.text || "", d.level === "warn" ? "warn" : "info", null);
+    });
+    api.addEventListener("c2c.hdr_range", (ev) => {
+        const d = ev?.detail;
+        if (!d) return;
+        const node = findNode(d.node);
+        if (!node) return;
+        const cut = Number(d.cut_pixels || 0);
+        const text = String(d.text || "");
+        if (!cut && !text) {
+            setNodeNote(node, "", "info", null);
+            return;
+        }
+        const phdr = Boolean(d.preserve_hdr);
+        if (!phdr && cut > 0) {
+            const canClick = d.type !== "ProPainterMEC" || ["temporal", "remove"].includes(String(node.widgets?.find((w) => w.name === "mode")?.value || ""));
+            const onClick = canClick ? () => {
+                const w = node.widgets?.find((x) => x.name === "preserve_hdr");
+                if (w) {
+                    w.value = true;
+                    w.callback?.(true, app.canvas, node);
+                    node.setDirtyCanvas?.(true, true);
+                }
+            } : null;
+            setNodeNote(node, text, "warn", onClick);
+            return;
+        }
+        if (phdr && d.type === "VFXElementCompositeProC2C") {
+            setNodeNote(node, text, text ? "warn" : "info", null);
+            return;
+        }
+        if (phdr && d.type === "ProPainterMEC") {
+            const isWarn = text.startsWith("preserve_hdr has no effect in mode=") || text.includes("NaN or infinite");
+            setNodeNote(node, text, isWarn ? "warn" : "info", null);
+            return;
+        }
+        setNodeNote(node, text, "info", null);
     });
 }
 

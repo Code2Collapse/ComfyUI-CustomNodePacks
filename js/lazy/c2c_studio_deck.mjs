@@ -933,6 +933,7 @@ const DECK_SPECS = {
         presets: [
             ["Wire/Rig", { fill_mode: "nearest_pixel_patch (Rust 32f — wires/markers/blemishes)", mask_grow_px: 3, smooth_iters: 24, texture_strength: 0.7 }],
             ["Static Video BG", { fill_mode: "temporal_median_bg (video static/stabilized plate)", mask_grow_px: 5 }],
+            ["Moving Camera", { fill_mode: "temporal_registered (moving camera)", mask_grow_px: 5 }],
             ["Large Object", { fill_mode: "hybrid_telea_texture (large gaps)", mask_grow_px: 8, smooth_iters: 48, texture_strength: 0.8 }],
         ],
         toggles: [["preserve_hdr", "HDR 32f"]],
@@ -956,7 +957,7 @@ const DECK_SPECS = {
         ],
     },
     VFXElementCompositeProC2C: {
-        id: "elem_comp", title: "Seamless VFX Composite Engine", minW: 320, height: 112,
+        id: "elem_comp", title: "Seamless VFX Composite Engine", minW: 320, height: 134,
         segs: [
             { widget: "feather_mode", items: [["inward_zero_bleed (Rust VFX)", "Rust Zero-Bleed"], ["outward_classic", "Classic Outward"]] },
             { widget: "register_mode", items: [["affine_ecc (zero-offset)", "ECC Affine"], ["translation_fft", "FFT Shift"], ["off", "Off"]] },
@@ -965,6 +966,7 @@ const DECK_SPECS = {
             ["Laplacian Hero", { blend_mode: "laplacian_pyramid (VFX seamless)", color_match: "outer_ring_lab (VFX zero-shift)", grain_match: 0.85 }],
             ["Poisson Relight", { blend_mode: "hybrid_poisson_laplacian (relight + pores)", color_match: "outer_ring_lab (VFX zero-shift)", lighting_preserve: 0.45 }],
         ],
+        toggles: [["preserve_hdr", "HDR 32f"]],
     },
     VFXAnatomyAlignGuideC2C: {
         id: "anat_guide", title: "Anatomy & Creature Presets", minW: 310, height: 102,
@@ -1007,7 +1009,13 @@ const DECK_SPECS = {
             { widget: "mode", items: [["remove", "Remove"], ["temporal", "Temporal"], ["stitch", "Stitch"], ["stitch_refine", "Refine"], ["flow", "Flow"]] },
             { widget: "remove_quality", items: [["fast", "Fast"], ["balanced", "Balanced"], ["quality", "Hero Quality"]] },
         ],
-        toggles: [["use_half", "FP16"], ["blend_boundary", "Blend Edge"]],
+        toggles: [["use_half", "FP16"], ["blend_boundary", "Blend Edge"], ["preserve_hdr", "HDR 32f"]],
+        onSync: (node, root) => {
+            const m = String(getW(node, "mode")?.value || "");
+            const show = m === "temporal" || m === "remove";
+            const btn = [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === "HDR 32f");
+            if (btn) btn.style.display = show ? "" : "none";
+        },
     },
     VideoStabilizerMEC: {
         id: "vid_stab", title: "Stabilizer Preset & Framing", minW: 310, height: 102,
