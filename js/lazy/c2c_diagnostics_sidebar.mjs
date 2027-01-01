@@ -1016,17 +1016,25 @@ async function _renderSettings(body) {
             hfFilesSel.innerHTML = `<option value="">— no .gguf files in this repo —</option>`;
             return;
         }
+        const _fmtGguf = (b) => {
+            if (!b || !Number.isFinite(b)) return "";
+            const gb = b / (1024 ** 3);
+            return gb >= 0.1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(b / (1024 ** 2)))} MB`;
+        };
+        const maxNameLen = Math.min(48, Math.max(20, ...files.map(f => (f.file || "").length)));
         hfFilesSel.innerHTML = `<option value="">— pick a .gguf file —</option>` +
             files.map(f => {
                 _hfFilesMap.set(f.file, f);
-                const sz = f.size ? ` (${_fmtBytes(f.size)})` : "";
-                return `<option value="${f.file.replace(/"/g,"&quot;")}">${f.file}${sz}</option>`;
+                const sz = f.size ? _fmtGguf(f.size).padStart(8, "\u00A0") : "";
+                const nm = (f.file || "").padEnd(maxNameLen + 2, "\u00A0");
+                return `<option value="${f.file.replace(/"/g,"&quot;")}">${nm}${sz}</option>`;
             }).join("");
     }
 
     hfFilesSel.onchange = () => {
         const f = _hfFilesMap.get(hfFilesSel.value);
-        hfFileInfo.textContent = f ? `${_fmtBytes(f.size)} · destination: models/llm/${f.file}` : "";
+        const gb = f && f.size ? (f.size / (1024 ** 3) >= 0.1 ? `${(f.size / (1024 ** 3)).toFixed(1)} GB` : _fmtBytes(f.size)) : "";
+        hfFileInfo.textContent = f ? `${gb} · destination: models/llm/${f.file}` : "";
     };
 
     async function _hfStartDownload() {

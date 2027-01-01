@@ -115,7 +115,8 @@ async function _loadCivitaiOptions() {
       }
       sel.replaceChildren(...opts);
     };
-    fill("c2c-mb-f-sort", o.sorts || [], "Sort: Most Downloaded");
+    fill("c2c-mb-f-sort", o.sorts || [], "Sort: most downloaded");
+    _syncCivitaiSortLabel();
     fill("c2c-mb-f-period", o.periods || [], "Period: all time");
     fill("c2c-mb-f-base", o.base_models || [], "Any base model");
     const fav = document.getElementById("c2c-mb-f-fav");
@@ -128,12 +129,22 @@ async function _loadCivitaiOptions() {
   } catch (_) { /* offline: the filters stay at their defaults */ }
 }
 
+function _syncCivitaiSortLabel() {
+  const sel = document.getElementById("c2c-mb-f-sort");
+  const q = document.getElementById("c2c-mb-search")?.value?.trim() || "";
+  const opt = sel?.querySelector('option[value=""]');
+  if (opt) opt.textContent = q ? "Sort: best match" : "Sort: most downloaded";
+}
+
 function _syncFilterBar() {
   const bar = document.getElementById("c2c-mb-filters");
   if (!bar) return;
   const on = _currentSource === "civitai";
   bar.style.display = on ? "flex" : "none";
-  if (on) _loadCivitaiOptions();
+  if (on) {
+    _loadCivitaiOptions();
+    _syncCivitaiSortLabel();
+  }
 }
 
 async function _searchModels(source, query, type, page, signal) {
@@ -324,7 +335,7 @@ function _buildPanel() {
     </div>
     <div id="c2c-mb-filters" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 16px;
                 border-bottom:1px solid rgba(255,255,255,.08);font-size:11px;">
-      <select id="c2c-mb-f-sort" data-f="sort" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:3px 6px;color:inherit;font-size:11px;"><option value="">Sort: Most Downloaded</option></select>
+      <select id="c2c-mb-f-sort" data-f="sort" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:3px 6px;color:inherit;font-size:11px;"><option value="">Sort: most downloaded</option></select>
       <select id="c2c-mb-f-period" data-f="period" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:3px 6px;color:inherit;font-size:11px;"><option value="">Period: all time</option></select>
       <select id="c2c-mb-f-base" data-f="base" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:3px 6px;color:inherit;font-size:11px;max-width:150px;"><option value="">Any base model</option></select>
       <input id="c2c-mb-f-tag" data-f="tag" placeholder="Tag" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:3px 6px;color:inherit;font-size:11px;width:90px;">
@@ -385,6 +396,7 @@ function _buildPanel() {
 
   panel.querySelector("#c2c-mb-close").addEventListener("click", _close);
   panel.querySelector("#c2c-mb-search").addEventListener("input", () => {
+    _syncCivitaiSortLabel();
     clearTimeout(_debounceTimer);
     _debounceTimer = setTimeout(() => { _page = 1; _doSearch(); }, SEARCH_DEBOUNCE_MS);
   });
