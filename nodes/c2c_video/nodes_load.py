@@ -44,12 +44,14 @@ except ImportError:  # c2c_video imported stand-alone (unit tests): load the sib
 try:                                   # L9.89: the unified media engine (c2c_core, the vendored shared core)
     from ...c2c_core.timeline import ledger as LEDGER
     from ...c2c_core.video import media as MEDIA
+    from ...c2c_core.video import exr as EXR
     from ...c2c_core.video.exr import inspect_image
     from ...c2c_core.video.passes import ExrPasses
     from ...c2c_core.video.sequence import EDGE_POLICIES, parse_frame_range, scan_directory
 except (ImportError, ValueError):      # tests: the pack root is on sys.path
     from c2c_core.timeline import ledger as LEDGER
     from c2c_core.video import media as MEDIA
+    from c2c_core.video import exr as EXR
     from c2c_core.video.exr import inspect_image
     from c2c_core.video.passes import ExrPasses
     from c2c_core.video.sequence import EDGE_POLICIES, parse_frame_range, scan_directory
@@ -252,7 +254,7 @@ def missing_policy(choice: str) -> str:
 
 
 def probe_for_load(path: str, *, source_mode: str = "auto", exr_layer: str = "auto", sequence_fps: float = 24,
-                   frame_range: str = ""):
+                   frame_range: str = "", exr_window: str | None = None):
     """(raw handle, MediaFacts) - c2c_core.video.media.probe_media with the loader's widgets."""
     path = strip_path(path)
     hint = None
@@ -262,7 +264,7 @@ def probe_for_load(path: str, *, source_mode: str = "auto", exr_layer: str = "au
         except ValueError:
             hint = None
     return MEDIA.probe_media(path, mode=source_mode or "auto", layer=exr_layer or "auto",
-                             sequence_fps=float(sequence_fps or 0), frame_hint=hint)
+                             sequence_fps=float(sequence_fps or 0), frame_hint=hint, window=exr_window)
 
 
 def source_times_for_handle(h: C2CVideo) -> list[float]:
@@ -487,12 +489,13 @@ def load_plan(
     divisible_by: int = 1,
     snap_frames: bool = True,
     par_mode: str = "keep",
+    exr_window: str | None = None,
 ) -> LoadPlan:
     """The whole selection a run makes - probe, timeline (frame range / missing frames / edges), retime, skip,
     seconds, every-nth, cap, format, crop, size, reverse - in ONE place, so the run, the probe route and the frame
     planner always agree (L9.89). The defaults reproduce the old loader exactly."""
     raw, facts = probe_for_load(path, source_mode=source_mode, exr_layer=exr_layer, sequence_fps=sequence_fps,
-                                frame_range=frame_range)
+                                frame_range=frame_range, exr_window=exr_window)
     single = str(source_mode or "").startswith("single")
     base, timeline = MEDIA.apply_timeline(raw, frame_range="" if single else frame_range,
                                           missing=missing_policy(missing_frames), edge=str(edge_policy or "hold"))
@@ -535,11 +538,12 @@ def build_images_handle(
     select_every_nth: int,
     image_load_cap: int,
     exr_layer: str | None = None,
+    exr_window: str | None = None,
 ) -> C2CVideo:
     """``exr_layer`` (L9.171): None / "" = the first channels of the first part, as always; "auto" or a layer name =
     that layer of a (multi-part) EXR, by name."""
     layer = str(exr_layer).strip() if exr_layer is not None and str(exr_layer).strip() else None
-    h = probe_sequence(strip_path(directory), layer=layer)
+    h = probe_sequence(strip_path(directory), layer=layer, window=exr_window)
     return h.trimmed(int(skip_first_images)).every(int(select_every_nth)).capped(int(image_load_cap))
 
 
@@ -558,7 +562,7 @@ def frames_that_fit_budget(w: int, h: int, has_alpha: bool, available: int) -> i
     return max(0, budget // bpf)
 
 
-def check_image_budget(node_name: str, n: int, w: int, h: int, has_alpha: bool) -> None:
+def check_image_budget(node_name: str, n: int, w: int, h: int, has_alpha: bool, hint: str = "") -> None:
     # Fixed decision #4
     import psutil
 
@@ -573,8 +577,17 @@ def check_image_budget(node_name: str, n: int, w: int, h: int, has_alpha: bool) 
     raise RuntimeError(
         f"{node_name}: this selection is {n} frames of {w}x{h}, {need_gb:.1f} GB as an IMAGE, "
         f"and only {free_gb:.1f} GB of RAM is free. Lower frame_load_cap (at most {fits} frames fit), "
-        f"raise select_every_nth, or set custom_width/custom_height."
+        f"raise select_every_nth, or set custom_width/custom_height.{hint}"
     )
+
+
+def _overscan_hint(h: C2CVideo, exr_window: str | None) -> str:
+    """Said in the out-of-memory refusal: overscan makes every frame as large as all the clip's windows together."""
+    if exr_window != EXR.WINDOW_OVERSCAN:
+        return ""
+    d = EXR.read_windows(h.source.files[0], h.source.part).display if getattr(h.source, "canvas", ()) else None
+    return "" if d is None else (f" exr_window = {exr_window} makes each frame {h.source.canvas[2]}x"
+                                 f"{h.source.canvas[3]}; display window would be {d[2]}x{d[3]}.")
 
 
 def _raise_if_empty_selection(
@@ -918,6 +931,7 @@ def execute_video_load(
     missing_frames: str = "skip (as before)",
     edge_policy: str = "hold",
     par_mode: str = "keep",
+    exr_window: str = EXR.WINDOW_DATA,
 ) -> tuple[Any, int, LazyAudio | None, dict, C2CVideo, Any | None, str, str, Any, str, dict | None]:
     """(IMAGE, frame_count, audio, video_info, video, mask, info, frame_map, exr_passes, metadata, latent). The
     defaults of every input added after the first release reproduce the old behaviour (decoder "auto" only switches
@@ -959,6 +973,7 @@ def execute_video_load(
         divisible_by=divisible_by,
         snap_frames=hmode != "fit",              # fit pads UP to the grid; the format's own snap would cut first
         par_mode=par_mode,
+        exr_window=exr_window,
     )
     raw, facts, timeline, loaded, n_before_skip = lp.raw, lp.facts, lp.timeline, lp.loaded, lp.n_before_skip
     square = lp.square                                  # L7.116: to_square output size, None = frames as coded
@@ -1031,7 +1046,7 @@ def execute_video_load(
 
     def info(used: DecoderPlan | None) -> str:
         summary = load_summary(raw, loaded, format_name=format or "None", plan=used, audio_mode=audio_mode)
-        summary["media"] = media_summary(raw, loaded, facts, timeline, data_layer=data_layer)
+        summary["media"] = media_summary(raw, loaded, facts, timeline, data_layer=data_layer, exr_window=exr_window)
         summary.update(streams)
         if proxy is not None:
             summary["proxy"] = proxy
@@ -1057,7 +1072,8 @@ def execute_video_load(
     used = plan
     if decode:
         ow, oh = square if square is not None else (loaded.width, loaded.height)
-        check_image_budget(node_name, count, ow, oh, bool(loaded.has_alpha and needs_mask))
+        check_image_budget(node_name, count, ow, oh, bool(loaded.has_alpha and needs_mask),
+                           _overscan_hint(loaded, exr_window))
         image, mask, used = decode_with_plan(loaded, plan, colour, square, want_mask=needs_mask)
     if needs_latent:
         if image is not None:                       # decoded once: encode exactly those (colour-managed) frames
@@ -1071,7 +1087,50 @@ def execute_video_load(
     return (image, count, audio, video_info, loaded, mask, info(used)) + tail + (latent,)
 
 
-def media_summary(raw: C2CVideo, loaded: C2CVideo, facts, timeline, *, data_layer: bool = False) -> dict[str, Any]:
+def exr_report(loaded: C2CVideo, *, exr_window: str | None = None, limit: int = 0) -> tuple[dict, list[str]] | None:
+    """L9.700: (facts, warnings) about an EXR's windows for the frames that load; None for other sources. ``limit``:
+    see exr.describe_windows (the live probe reads a few headers, a run reads all)."""
+    src = loaded.source
+    files = tuple(getattr(src, "files", ()) or ())
+    picked = [files[i] for i in dict.fromkeys(int(i) for i in loaded.selected_indices()) if 0 <= i < len(files)]
+    if not picked or os.path.splitext(picked[0])[1].lower() != ".exr":
+        return None
+    mode = exr_window or EXR.WINDOW_DATA
+    out = EXR.describe_windows(picked, int(getattr(src, "part", 0) or 0), limit)
+    canvas = tuple(getattr(src, "canvas", ()) or ())
+    out["window"] = mode
+    out["picture_window"] = list(canvas) if canvas else None
+    dx, dy, dw, dh = out["display_window"]
+    ux, uy, uw, uh = out["data_union"]
+    over = out["overscan"]
+    box = "x".join(map(str, out["data_window"][2:])) + " at " + ",".join(map(str, out["data_window"][:2]))
+    out["text"] = f"display {dw}x{dh}, data {box}" + (
+        f", overscan {over['left']} left {over['right']} right {over['top']} top {over['bottom']} bottom"
+        if any(over.values()) else "")
+    warn: list[str] = []
+    moved, n = out["data_differs"], out["checked"]
+    if not canvas and moved:
+        warn.append(f"EXR: {len(moved)} of {n} frames checked have another data window than {os.path.basename(picked[0])} "
+                    f"(first: {moved[0]}). exr_window = {mode} loads each window alone, so the picture "
+                    + ("jumps and frames of another size are stretched to the first size" if out["data_size_differs"]
+                       else "jumps") + ". Use display window.")
+    elif not canvas and (ux, uy, uw, uh) != (dx, dy, dw, dh):
+        warn.append(f"EXR: the picture is the data window ({box}), not the {dw}x{dh} frame. Use exr_window = display "
+                    "window to get the frame.")
+    if out["display_differs"]:
+        warn.append(f"EXR: {len(out['display_differs'])} of {n} frames checked have another display window than "
+                    f"{os.path.basename(picked[0])} (first: {out['display_differs'][0]}). The first frame's is used.")
+    if mode == EXR.WINDOW_DISPLAY and any(over.values()):
+        warn.append("EXR: pixels outside the frame are cut (" + ", ".join(f"{v} {k}" for k, v in over.items() if v)
+                    + "). Use exr_window = display + overscan to keep them.")
+    return out, warn
+
+
+_PROBE_HEADERS = 24     # a live probe reads this many headers at most; a run reads the header of every loaded frame
+
+
+def media_summary(raw: C2CVideo, loaded: C2CVideo, facts, timeline, *, data_layer: bool = False,
+                  exr_window: str | None = None, header_limit: int = 0) -> dict[str, Any]:
     """MEDIA_INFO (Rev 3 Part 3.11), inside the info output: what the source is and what the timeline did."""
     out = facts.to_dict()
     nums = MEDIA.source_numbers(raw)
@@ -1085,6 +1144,13 @@ def media_summary(raw: C2CVideo, loaded: C2CVideo, facts, timeline, *, data_laye
     if data_layer:
         out["warnings"] = list(out.get("warnings") or []) + [
             f"layer {facts.layer!r} is {facts.layer_kind} data: loaded as raw values, no colour management"]
+    exr = exr_report(loaded, exr_window=exr_window, limit=header_limit)
+    if exr is not None:
+        out["exr"] = exr[0]
+        out["warnings"] = list(out.get("warnings") or []) + exr[1]
+    elif exr_window not in (None, EXR.WINDOW_DATA):
+        out["warnings"] = list(out.get("warnings") or []) + [f"exr_window = {exr_window} does nothing here: the source "
+                                                            "is not an EXR"]
     px = int(loaded.width) * int(loaded.height)
     out["estimate"] = {"image_bytes": image_ram_bytes(len(loaded), int(loaded.width), int(loaded.height),
                                                       bool(loaded.has_alpha)),
@@ -1191,6 +1257,7 @@ def execute_images_load(
     prompt: dict | None = None,
     unique_id: str | None = None,
     exr_layer: str | None = None,
+    exr_window: str | None = None,
 ) -> tuple[Any | None, Any | None, int, C2CVideo]:
     raw = probe_sequence(strip_path(directory))
     n_before_skip = len(raw)
@@ -1200,6 +1267,7 @@ def execute_images_load(
         select_every_nth=select_every_nth,
         image_load_cap=image_load_cap,
         exr_layer=exr_layer,
+        exr_window=exr_window,
     )
     if len(loaded) == 0:
         _raise_if_empty_selection(
@@ -1214,7 +1282,8 @@ def execute_images_load(
     note_skipped(unique_id, tuple(s for s, needed in ((0, needs_image), (1, needs_mask)) if not needed))
     if not (needs_image or needs_mask):
         return None, None, count, loaded
-    check_image_budget(node_name, count, loaded.width, loaded.height, loaded.has_alpha)
+    check_image_budget(node_name, count, loaded.width, loaded.height, loaded.has_alpha,
+                       _overscan_hint(loaded, exr_window))
     image, mask = decode_to_image_and_mask(loaded)
     return image, mask, count, loaded
 
@@ -1240,7 +1309,8 @@ def _values_meaning(h: C2CVideo, layer_kind: str) -> str:
     return "display-encoded (sRGB-style) values, as stored"
 
 
-def images_report(directory: str, loaded: C2CVideo, passes: Any, exr_layer: str | None) -> dict[str, Any]:
+def images_report(directory: str, loaded: C2CVideo, passes: Any, exr_layer: str | None,
+                  exr_window: str | None = None) -> dict[str, Any]:
     """The sequence_report output (L9.171, spec 71.1 / 71.2): what the folder holds (patterns, frame ranges, numbering
     convention, missing frames, files ignored), which files load, and for an EXR its layers with their kind and what
     the IMAGE's values mean. One listing + one header: no pixel is read."""
@@ -1264,6 +1334,9 @@ def images_report(directory: str, loaded: C2CVideo, passes: Any, exr_layer: str 
         out["exr"] = {"layers": layers, "layer_asked": str(exr_layer or ""),
                       "layer_used": used or "first channels of part 0 (as before)", "layer_kind": kind or None,
                       "values": _values_meaning(loaded, kind)}
+        facts, warnings = exr_report(loaded, exr_window=exr_window)
+        out["exr"].update(facts)
+        out["exr"]["warnings"] = warnings
     else:
         out["exr"] = None
         out["values"] = _values_meaning(loaded, "")
@@ -1334,6 +1407,12 @@ VIDEO_INFO_VIDEO_TIP = ("Optional: the loader's video output. With it, timeline 
 EXR_LAYER_TIP = ("The EXR layer the IMAGE shows: auto (the beauty / rgba), or a layer name from info - diffuse, depth, "
                  "N, P, crypto00 ... Data layers (depth, normals, position, motion) load as raw values, never "
                  "colour-converted. exr_passes carries every layer.")
+
+
+EXR_WINDOW_TIP = ("Which part of an EXR loads. data window: only the box of pixels the file stores (Nuke's bounding box), so "
+                  "a cropped render loads small and a moving box jumps. display window: the full frame, each pixel at its "
+                  "place, black outside the box, pixels beyond the frame cut. display + overscan: the frame plus "
+                  "everything any frame of the clip stores outside it; the size is the same for all frames.")
 
 
 def _widget(tooltip: str, **extra: Any) -> dict[str, Any]:
@@ -1409,6 +1488,8 @@ class LoadVideoC2C:
                 "exr_layer": ("STRING", _widget(EXR_LAYER_TIP, default="auto")),
                 # L7.116: pixel aspect - appended last; "keep" = exactly as before
                 "par_mode": (list(PAR.MODES), _widget(PAR.MODE_TIP, default="keep")),
+                # L9.700 item 1: EXR round trip - appended last
+                "exr_window": (list(EXR.WINDOW_MODES), _widget(EXR_WINDOW_TIP, default=EXR.WINDOW_DATA)),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -1480,6 +1561,7 @@ class LoadVideoC2C:
         edge_policy="hold",
         exr_layer="auto",
         par_mode="keep",
+        exr_window=EXR.WINDOW_DATA,
         prompt=None,
         unique_id=None,
     ):
@@ -1523,6 +1605,7 @@ class LoadVideoC2C:
             missing_frames=missing_frames,
             edge_policy=edge_policy,
             par_mode=par_mode,
+            exr_window=exr_window,
         )
 
     @classmethod
@@ -1556,7 +1639,8 @@ class LoadVideoC2C:
 
 
 #: L7.116 inputs appended after the A28 signature pin (tests/test_a28_cnp_a_layout.py leaves these out of its hash).
-APPENDED_AFTER_A28 = ("par_mode",)
+APPENDED_AFTER_A28 = ("par_mode",
+                      "exr_window")                                # L9.700
 
 
 # Load Video Path (C2C) was merged into Load Video (C2C) as its server-path mode (owner 2026-10-31, D0.34 / L9.89);
@@ -1579,6 +1663,8 @@ class LoadImagesPathC2C:
                 "select_every_nth": ("INT", _widget("Keep every Nth image.", default=1, min=1, max=100_000)),
                 # L9.171 (A25 spec 71.2) - appended; empty = the first channels of the first part, as before
                 "exr_layer": ("STRING", _widget(IMAGES_EXR_LAYER_TIP, default="")),
+                # L9.700 item 1 - appended last
+                "exr_window": (list(EXR.WINDOW_MODES), _widget(EXR_WINDOW_TIP, default=EXR.WINDOW_DATA)),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -1608,10 +1694,12 @@ class LoadImagesPathC2C:
         prompt=None,
         unique_id=None,
         exr_layer="",
+        exr_window=EXR.WINDOW_DATA,
     ):
         """The first four outputs (IMAGE, MASK, frame_count, video) - kept for existing callers of this method."""
         return self.load_images_c2c(directory, image_load_cap, skip_first_images, select_every_nth,
-                                    exr_layer=exr_layer, prompt=prompt, unique_id=unique_id)[:4]
+                                    exr_layer=exr_layer, exr_window=exr_window, prompt=prompt,
+                                    unique_id=unique_id)[:4]
 
     def load_images_c2c(
         self,
@@ -1620,6 +1708,7 @@ class LoadImagesPathC2C:
         skip_first_images=0,
         select_every_nth=1,
         exr_layer="",
+        exr_window=EXR.WINDOW_DATA,
         prompt=None,
         unique_id=None,
     ):
@@ -1639,11 +1728,12 @@ class LoadImagesPathC2C:
                 prompt=prompt,
                 unique_id=unique_id,
                 exr_layer=exr_layer,
+                exr_window=exr_window,
             )
         except ValueError as exc:            # an unknown layer: the message names the layers there are
             raise ValueError(f"Load Images Path (C2C): {exc}") from exc
         passes = images_passes(loaded)
-        report = json.dumps(images_report(directory, loaded, passes, exr_layer), indent=2, default=str)
+        report = json.dumps(images_report(directory, loaded, passes, exr_layer, exr_window), indent=2, default=str)
         return image, mask, count, loaded, passes, report
 
     @classmethod
@@ -1807,5 +1897,6 @@ if declare_layout is not None:
          "working_space": {"c2c_show_if": {"colorspace_in": {"not": ["off (as before)"]}}},
          "sequence_fps": _lv_by_source(_LV_IMG),
          "missing_frames": _lv_by_source(_LV_IMG),
-         "exr_layer": _lv_by_source(_LV_EXR)},
+         "exr_layer": _lv_by_source(_LV_EXR),
+         "exr_window": _lv_by_source(_LV_EXR)},
     ))

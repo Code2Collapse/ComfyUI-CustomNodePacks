@@ -19,9 +19,11 @@ from .nodes_load import (
     audio_output_mode,
     build_images_handle,
     build_loaded_handle,
+    exr_report,
     is_sequence_path,
     load_plan,
     load_summary,
+    _PROBE_HEADERS,
     media_summary,
     resolve_probe,
     source_times_for_handle,
@@ -118,6 +120,7 @@ def parse_request_params(raw: Mapping[str, str]) -> dict[str, Any]:
         params["skip_first_images"] = _int_param(raw, "skip_first_images", 0)
         params["image_load_cap"] = _int_param(raw, "image_load_cap", 0)
         params["select_every_nth"] = _int_param(raw, "select_every_nth", 1)
+        params["exr_layer"] = raw.get("exr_layer") or None
     else:
         params["mode"] = "video"
         params["force_rate"] = _float_param(raw, "force_rate", 0.0)
@@ -157,6 +160,7 @@ def parse_request_params(raw: Mapping[str, str]) -> dict[str, Any]:
         params["exr_layer"] = raw.get("exr_layer") or "auto"
         par_mode = raw.get("par_mode") or "keep"                                     # L7.116
         params["par_mode"] = par_mode if par_mode in ("keep", "to_square") else "keep"
+    params["exr_window"] = raw.get("exr_window") or None                             # L9.700: both loaders
     params["max_frames"] = min(_MAX_FRAMES_CAP, max(1, _int_param(raw, "max_frames", _DEFAULT_MAX_FRAMES)))
     return params
 
@@ -237,6 +241,7 @@ def plan_from_params(params: dict[str, Any], *, full: bool = False):
             path,
             source_mode=str(params.get("source_mode") or "auto"),
             exr_layer=str(params.get("exr_layer") or "auto"),
+            exr_window=params.get("exr_window"),
             sequence_fps=float(params.get("sequence_fps", 24)),
             frame_range=str(params.get("frame_range") or ""),
             missing_frames=str(params.get("missing_frames") or "skip (as before)"),
@@ -270,13 +275,15 @@ def build_handle_from_params(params: dict[str, Any]) -> tuple[C2CVideo, C2CVideo
         directory = resolve_media_path(params)
         from .probe import probe_sequence
 
-        raw = probe_sequence(directory)
+        raw = probe_sequence(directory, layer=params.get("exr_layer"), window=params.get("exr_window"))
         n_before = len(raw)
         loaded = build_images_handle(
             directory,
             skip_first_images=int(params["skip_first_images"]),
             select_every_nth=int(params["select_every_nth"]),
             image_load_cap=int(params["image_load_cap"]),
+            exr_layer=params.get("exr_layer"),
+            exr_window=params.get("exr_window"),
         )
         if len(loaded) == 0:
             raise RouteError(
@@ -406,7 +413,8 @@ def _hdr_peak(raw: C2CVideo, loaded: C2CVideo) -> float | None:
     if not sel or sel[0] < 0:
         return None
     src = raw.source.path if raw.source.kind == "file" else raw.source.pattern
-    key = (str(src), int(sel[0]), int(raw.frame_count), int(loaded.width), int(loaded.height))
+    key = (str(src), int(sel[0]), int(raw.frame_count), int(loaded.width), int(loaded.height),
+           tuple(getattr(raw.source, "canvas", ()) or ()), str(getattr(raw.source, "layer", "") or ""))
     with _HDR_PEAK_LOCK:
         if key in _HDR_PEAK_CACHE:
             return _HDR_PEAK_CACHE[key]
@@ -431,7 +439,8 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
         try:
             plan = plan_from_params(params)
             media = media_summary(plan.raw, plan.loaded, plan.facts, plan.timeline,
-                                  data_layer=plan.facts.layer_kind not in ("", "colour", "alpha"))
+                                  data_layer=plan.facts.layer_kind not in ("", "colour", "alpha"),
+                                  exr_window=params.get("exr_window"), header_limit=_PROBE_HEADERS)
         except RouteError:
             raise
         except Exception as exc:  # noqa: BLE001 - the probe still answers; the media chips stay empty
@@ -448,10 +457,16 @@ def probe_payload(params: dict[str, Any]) -> dict[str, Any]:
         cm = _colour_plan(raw, params)
     except Exception as exc:  # noqa: BLE001 - shown in the node; the run reports the same
         cm = {"error": str(exc)}
+    try:                                              # L9.700: windows and alpha of an EXR, for both loaders
+        rep = exr_report(loaded, exr_window=params.get("exr_window"), limit=_PROBE_HEADERS)
+        exr = None if rep is None else dict(rep[0], warnings=rep[1])
+    except Exception as exc:  # noqa: BLE001 - the probe still answers
+        exr = {"error": str(exc)}
     return {
         "file": os.path.basename(raw.source.path) if raw.source.kind == "file" else raw.source.pattern,
         "media": media,                                   # L9.89: kind, pattern, numbers, missing, layers, warnings
         "load": load,
+        "exr": exr,
         "cm": cm,
         "kind": raw.source.kind,
         "width": int(raw.width),

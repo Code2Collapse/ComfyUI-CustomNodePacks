@@ -153,6 +153,33 @@ def frame_numbers(files: Any) -> list[int] | None:
     return nums
 
 
+def _exr_record(loaded: Any, sel: list[int]) -> dict[str, Any] | None:
+    """L9.700: where the loaded picture sits in the EXR plane, for Save Video's "from Load": {canvas, display} as
+    (x, y, width, height), canvas None with the reason when no single window describes it. None for other sources."""
+    src = loaded.source
+    files = tuple(getattr(src, "files", ()) or ())
+    picked = [files[i] for i in dict.fromkeys(sel) if 0 <= i < len(files)]
+    if not picked or os.path.splitext(picked[0])[1].lower() != ".exr":
+        return None
+    from .exr import read_windows
+    part = int(getattr(src, "part", 0) or 0)
+    first = read_windows(files[0], part)
+    out: dict[str, Any] = {"canvas": None, "display": list(first.display), "why": None}
+    canvas = tuple(getattr(src, "canvas", ()) or ())
+    if loaded.is_cropped or loaded.is_scaled:
+        out["why"] = "Load cropped or resized the picture"
+    elif canvas:
+        out["canvas"] = list(canvas)
+    else:
+        datas = {read_windows(f, part).data for f in picked}
+        if len(datas) == 1:
+            out["canvas"] = list(datas.pop())
+        else:
+            out["why"] = ("the frames have different data windows and Load read each one alone (set exr_window to "
+                          "display window or display + overscan)")
+    return out
+
+
 def record(raw: Any, loaded: Any) -> dict[str, Any]:
     """video_info["c2c_source"] for the first LOADED source frame (before any handle Load adds)."""
     sel = list(loaded.selected_indices())
@@ -183,6 +210,13 @@ def record(raw: Any, loaded: Any) -> dict[str, Any]:
     if meta["timecode"] and rec["exact"]:
         rec["timecode"] = tc_add(meta["timecode"], int(first_index), float(raw.fps))
         rec["source_timecode"] = meta["timecode"]
+    if raw.source.kind != "file":
+        try:
+            exr = _exr_record(loaded, sel)
+        except Exception as exc:  # noqa: BLE001 - as above: a bonus; Save then says it has no window
+            exr = {"canvas": None, "display": None, "why": f"the EXR headers could not be read ({exc})"}
+        if exr is not None:
+            rec["exr"] = exr
     return rec
 
 

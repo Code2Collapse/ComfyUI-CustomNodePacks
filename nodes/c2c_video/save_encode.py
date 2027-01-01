@@ -170,6 +170,24 @@ _SVT_STEP = {"ultrafast": "12", "superfast": "11", "veryfast": "10", "faster": "
              "slow": "4", "slower": "3", "veryslow": "2"}
 
 
+@dataclass(frozen=True)
+class ExrOut:
+    """L9.700: what Save Video writes into an EXR sequence beside the pixels. The defaults write what it always wrote."""
+    window: tuple[int, int, int, int] | None = None        # data window (x, y, w, h) of the picture; None = 0,0,w,h
+    display: tuple[int, int, int, int] | None = None       # with ``window``: the display window
+
+    def report(self) -> dict[str, Any]:
+        """What was written, for the node's report and the manifest."""
+        return {"data_window": list(self.window) if self.window else None,
+                "display_window": list(self.display) if self.display else None}
+
+
+def _apply_exr_window(ospec, exr_out: "ExrOut | None") -> None:
+    if exr_out is not None and exr_out.window is not None:
+        ospec.x, ospec.y = exr_out.window[:2]
+        ospec.full_x, ospec.full_y, ospec.full_width, ospec.full_height = exr_out.display
+
+
 def encoder_options(spec: FormatSpec, quality: int, extras: "Extras | None" = None) -> dict[str, str]:
     """Codec options for ``spec`` at ``quality`` (0-100): the same for the PyAV and the ffmpeg path."""
     opts = _quality_options(spec, quality)
@@ -818,7 +836,7 @@ _MATRIX_SEQ = frozenset({"oiio_png", "oiio_tiff", "oiio_dpx", "oiio_jpeg", "oiio
 
 def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has_alpha: bool, quality: int,
                         extras: "Extras | None" = None, interop_id: str | None = None,
-                        attrs: dict | None = None) -> None:
+                        attrs: dict | None = None, exr_out: "ExrOut | None" = None) -> None:
     """One frame of a matrix image sequence (L9.40). Integer formats are clipped to 0-1 and rounded like the PNG16
     path; DPX 10 / 12 / 16-bit are passed as full-range uint16 (0..65535) so OIIO's BitsPerSample packs them to
     exact 10 / 12 / 16-bit code values (L9.629); EXR stores premultiplied colour (Nuke's Read assumes it) and
@@ -859,6 +877,8 @@ def _write_matrix_frame(oiio, spec: FormatSpec, fpath: str, row: np.ndarray, has
     if spec.codec == "oiio_png" and extras is not None and int(extras.png_compression) >= 0:
         ospec.attribute("png:compressionLevel", max(0, min(9, int(extras.png_compression))))
     _source_attrs(oiio, ospec, spec, attrs)
+    if spec.codec == "oiio_exr":
+        _apply_exr_window(ospec, exr_out)
     out = oiio.ImageOutput.create(fpath)
     if out is None:
         raise SaveVideoError(f"OpenImageIO cannot write {fpath}: {oiio.geterror()}")
@@ -901,6 +921,7 @@ def _encode_sequence_oiio(
     cm=None,
     interop_id: str | None = None,
     carry: dict | None = None,
+    exr_out: "ExrOut | None" = None,
 ) -> list[str]:
     import OpenImageIO as oiio  # type: ignore[import-not-found]
     from .source_meta import pack_tc, tc_add
@@ -927,7 +948,7 @@ def _encode_sequence_oiio(
         fpath = os.path.join(out_dir, fname)
         h, w = row.shape[:2]
         if spec.codec in _MATRIX_SEQ:
-            _write_matrix_frame(oiio, spec, fpath, row, has_alpha, quality, extras, interop_id, attrs)
+            _write_matrix_frame(oiio, spec, fpath, row, has_alpha, quality, extras, interop_id, attrs, exr_out)
         elif spec.codec == "oiio_png16":
             names = ["R", "G", "B"]
             planes = [np.clip(row[..., k], 0, 1) for k in range(3)]
@@ -973,6 +994,7 @@ def _encode_sequence_oiio(
             if interop_id:
                 ospec.attribute("colorInteropID", str(interop_id))
             _source_attrs(oiio, ospec, spec, attrs)
+            _apply_exr_window(ospec, exr_out)
             out = oiio.ImageOutput.create(fpath)
             if out is None:
                 raise SaveVideoError(f"OpenImageIO cannot write {fpath}: {oiio.geterror()}")
@@ -1174,6 +1196,7 @@ def _encode_video(
     cm=None,
     interop_id: str | None = None,
     carry: dict | None = None,
+    exr_out: "ExrOut | None" = None,
 ) -> dict[str, Any]:
     if images.ndim == 3:
         images = images.unsqueeze(0)
@@ -1228,6 +1251,7 @@ def _encode_video(
                 cm=cm,
                 interop_id=interop_id,
                 carry=carry,
+                exr_out=exr_out,
             )
         elif spec.codec == "pil_gif":
             paths = _encode_gif(images, full_path, fps, quality, colorspace_in, out_cs, cm)

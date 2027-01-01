@@ -745,10 +745,11 @@ def _detect_gaps(files: tuple[str, ...]) -> tuple[tuple[int, int], ...]:
 
 
 def probe_sequence(pattern_or_dir: str, *, files: tuple[str, ...] | None = None, still: bool = False,
-                   layer: str | None = None) -> C2CVideo:
+                   layer: str | None = None, window: str | None = None) -> C2CVideo:
     """A lazy handle on an image sequence (or one still). ``layer`` None = the reader's old behaviour (the first three
     channels of the first part, plus alpha); a key or "auto" = that EXR layer by name (exr.pick_layer). The frame
-    numbers of the files are kept (``source.numbers``); the rate is 24 here - the loader sets it."""
+    numbers of the files are kept (``source.numbers``); the rate is 24 here - the loader sets it. ``window``: one of
+    exr.WINDOW_MODES (EXR files only; None = the data window of each file, as before)."""
     try:
         import OpenImageIO as oiio  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -794,11 +795,18 @@ def probe_sequence(pattern_or_dir: str, *, files: tuple[str, ...] | None = None,
             pix_fmt = "exr_float" if bit_depth == 32 else "exr_half"
         if lay.is_data:
             pix_fmt = "data_float" if bit_depth == 32 else "data_half"
+    canvas: tuple[int, ...] = ()
+    if window and os.path.splitext(files[0])[1].lower() == ".exr":
+        from .exr import canvas_for
+
+        canvas = canvas_for(files, part, window)
+        if canvas:
+            w, h = canvas[2], canvas[3]
 
     return C2CVideo(
         source=SequenceSource(pattern=pattern_or_dir, files=files, gaps=gaps, numbers=numbers_of(files),
                               still=bool(still), part=part, channels=tuple(channels), alpha_channel=alpha,
-                              layer=layer_key),
+                              layer=layer_key, canvas=canvas),
         stream_index=0,
         width=w,
         height=h,

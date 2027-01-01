@@ -223,6 +223,12 @@ class SaveVideoC2C:
                     "artist, frame range, size / fps, colour, and what the graph says made the clip (seeds, sampler, "
                     "steps, cfg, model and LoRA file names). 0 = no slate. Needs review_copy. Audio in the review "
                     "starts after the slate."}),
+                # L9.700 item 1: EXR round trip - appended last; the defaults write the same files
+                "exr_window_out": (list(EXR_WINDOW_OUT), {"default": EXR_WINDOW_OUT[0], "tooltip":
+                    "EXR only. picture = full frame: the file's frame is exactly the picture. from Load: the picture goes "
+                    "back to the place Load Video (C2C) read it from: the source's display window, and as data window the "
+                    "whole loaded picture (overscan stays overscan). If the picture was cropped or resized since Load, a "
+                    "full frame is written and the node says so."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO", "unique_id": "UNIQUE_ID"},
         }
@@ -243,7 +249,8 @@ class SaveVideoC2C:
                          and not (k in APPENDED_AFTER_A28 and (v is False      # L9.40 widgets; L9.171 off = as before
                                                                or (k == "review_slate_frames" and v == 0)))  # L9.580
                          and not _par_default(k, v, kw)                      # L7.116: defaults = as before
-                         and not _sanity_default(k, v)})                     # L9.579: warn = as before
+                         and not _sanity_default(k, v)                       # L9.579: warn = as before
+                         and not _exr_default(k, v)})                        # L9.700: defaults = as before
         for k, v in sorted(settings.items()):
             h.update(f"{k}={v}".encode())
         if torch.is_tensor(images):
@@ -320,6 +327,7 @@ class SaveVideoC2C:
         write_provenance=False,
         sanity_guard="warn",
         review_slate_frames=0,
+        exr_window_out="picture = full frame (as before)",
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
@@ -329,7 +337,7 @@ class SaveVideoC2C:
                     if k not in ("self", "images", "audio", "latent", "vae", "prompt", "extra_pnginfo", "unique_id",
                                  "write_token", "write_mode", "video_info", "range_in", "range_out")
                     and not (k in APPENDED_AFTER_A28 and not v) and not _par_default(k, v, _scope)
-                    and not _sanity_default(k, v)}
+                    and not _sanity_default(k, v) and not _exr_default(k, v)}
         # L9.171: off = the old fingerprint; L7.116: the PAR inputs at their defaults too; L9.579: warn too
         guard_mode = str(sanity_guard or "warn")
         if guard_mode not in CM.SANITY_MODES:
@@ -550,6 +558,9 @@ class SaveVideoC2C:
             base_dir=base_dir,
         )
 
+        exr_out, exr_warn = _exr_options(spec, video_info, int(w), int(h), window_out=str(exr_window_out))
+        pp_warn += exr_warn
+
         # L9.52 (owner 2026-10-25: "dont write workflow metadata into video"): the workflow goes into '<name>.png' next
         # to the file (its first written frame), never into the video container
         first = images[:1] if torch.is_tensor(images) else None
@@ -569,6 +580,7 @@ class SaveVideoC2C:
                 cm=cm_plan.cm if cm_plan is not None else None,
                 interop_id=exr_id,
                 carry=carry,
+                exr_out=exr_out,
             )
         except _SanityError:
             _remove_partial(path_info[0])        # L9.579: a stream refused mid-write leaves nothing behind
@@ -648,6 +660,7 @@ class SaveVideoC2C:
                                     "range": colour.range},
                            "plan": None if cm_plan is None else cm_plan.report(), "interop_id": exr_id},
                 "review": review, "workflow_png": workflow_png,
+                **({} if exr_out is None else {"exr": exr_out.report()}),        # L9.700
                 "warnings": pp_warn + list(result.get("warnings") or []),
                 "validation": validation,
             }
@@ -729,6 +742,8 @@ class SaveVideoC2C:
             ui_entry["validation"] = manifest["validation"]
         if provenance is not None:               # agy idea #9: only when write_provenance is on
             ui_entry["provenance"] = provenance
+        if exr_out is not None:                  # L9.700: only when one of its inputs is used
+            ui_entry["exr"] = exr_out.report()
         if guard is not None:                    # L9.579: UI only (files, manifest and provenance unchanged)
             ui_entry["warnings"] = ui_entry["warnings"] + guard.messages()
             ui_entry["sanity"] = guard.report()
@@ -736,6 +751,47 @@ class SaveVideoC2C:
             "ui": {"c2c_save_video": [ui_entry]},
             "result": (filenames, images),
         }
+
+
+EXR_WINDOW_OUT = ("picture = full frame (as before)", "from Load")
+_EXR_DEFAULTS = {"exr_window_out": (None, EXR_WINDOW_OUT[0])}
+
+
+def _exr_default(key: str, value: Any) -> bool:
+    """L9.700: the EXR inputs at their defaults leave IS_CHANGED and the preview fingerprint as before."""
+    return key in _EXR_DEFAULTS and value in _EXR_DEFAULTS[key]
+
+
+def _exr_options(spec, video_info: Any, w: int, h: int, *, window_out: str) -> tuple[Any, list[str]]:
+    """L9.700: (SE.ExrOut or None, warnings). Anything asked for that cannot be done is said, never dropped silently."""
+    if window_out not in EXR_WINDOW_OUT:
+        raise SaveVideoError(f"exr_window_out: unknown choice {window_out!r} (pick one of {', '.join(EXR_WINDOW_OUT)}).")
+    is_exr = str(spec.codec).startswith("oiio_exr")
+    warn: list[str] = []
+    window = display = None
+    if window_out == "from Load":
+        rec = video_info.get(SMETA.INFO_KEY) if isinstance(video_info, dict) else None
+        exr = rec.get("exr") if isinstance(rec, dict) else None
+        par = video_info.get(PAR.INFO_KEY) if isinstance(video_info, dict) else None
+        why = None
+        if not is_exr:
+            why = f"{spec.label} is not an EXR"
+        elif not isinstance(exr, dict):
+            why = "no Load Video (C2C) with an EXR source is known for these frames"
+        elif isinstance(par, dict) and par.get("applied"):
+            why = "Load resampled the picture to square pixels"
+        elif not exr.get("canvas"):
+            why = str(exr.get("why") or "Load recorded no window")
+        elif [w, h] != [int(v) for v in exr["canvas"][2:]]:
+            why = f"the picture is {w}x{h} now and was {exr['canvas'][2]}x{exr['canvas'][3]} at Load"
+        if why is None:
+            window, display = (tuple(int(v) for v in exr[k]) for k in ("canvas", "display"))
+        else:
+            warn.append(f"exr_window_out = from Load: {why}. "
+                        + (f"A full frame of {w}x{h} was written." if is_exr else "It does nothing here."))
+    if window is None:
+        return None, warn
+    return SE.ExrOut(window=window, display=display), warn
 
 
 PAR_AUTO = "auto (from Load)"
@@ -1004,7 +1060,8 @@ APPENDED_AFTER_A28 = ("pingpong", "write_manifest",
                       "pixel_aspect", "pixel_aspect_custom",       # L7.116: appended last; defaults = as before
                       "write_provenance",                          # agy idea #9: appended last; off = as before
                       "sanity_guard",                              # L9.579: appended last; warn = same files
-                      "review_slate_frames")                       # L9.580: appended last; 0 = as before
+                      "review_slate_frames",                       # L9.580: appended last; 0 = as before
+                      "exr_window_out")                            # L9.700: appended last; default = same files
 
 
 def _generation_summary(prompt: Any, unique_id: Any) -> dict:

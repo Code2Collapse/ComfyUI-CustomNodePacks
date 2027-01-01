@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import lru_cache
 
 import numpy as np
 
@@ -22,6 +23,13 @@ import numpy as np
 _SLOT = {"r": 0, "red": 0, "x": 0, "u": 0, "g": 1, "green": 1, "y": 1, "v": 1, "b": 2, "blue": 2, "z": 2, "w": 3}
 _ALPHA = {"a", "alpha"}
 _MAIN = {"r", "g", "b", "a", "y"}               # unprefixed channels of the main picture
+
+# Which part of the EXR plane the picture shows (L9.700). An EXR stores pixels for its DATA window only (Nuke's bounding
+# box); the DISPLAY window is the frame. Both are (x, y, width, height) in one pixel plane, and the data window may be
+# smaller than the frame, larger (overscan), or start at negative coordinates.
+WINDOW_DATA, WINDOW_DISPLAY, WINDOW_OVERSCAN = "data window (as before)", "display window", "display + overscan"
+WINDOW_MODES = (WINDOW_DATA, WINDOW_DISPLAY, WINDOW_OVERSCAN)
+Window = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,102 @@ def inspect_image(path: str) -> ImageInfo:
         inp.close()
 
 
+@dataclass(frozen=True)
+class Windows:
+    data: Window                               # the data window of the part asked for
+    display: Window
+    all_parts: Window                          # the smallest window that holds the data windows of every part
+
+
+def union(a: Window, b: Window) -> Window:
+    x, y = min(a[0], b[0]), min(a[1], b[1])
+    return x, y, max(a[0] + a[2], b[0] + b[2]) - x, max(a[1] + a[3], b[1] + b[3]) - y
+
+
+@lru_cache(maxsize=16384)
+def _windows(path: str, _size: int, _mtime: int, part: int) -> Windows:
+    import OpenImageIO as oiio  # type: ignore[import-not-found]
+
+    inp = oiio.ImageInput.open(path)
+    if inp is None:
+        raise RuntimeError(f"cannot open {os.path.basename(path)}: {oiio.geterror()}")
+    try:
+        specs = []
+        while inp.seek_subimage(len(specs), 0):
+            specs.append(inp.spec())
+    finally:
+        inp.close()
+    if part >= len(specs):
+        raise ValueError(f"{os.path.basename(path)} has no part {part} (the sequence's first frame had it)")
+    datas = [(int(s.x), int(s.y), int(s.width), int(s.height)) for s in specs]
+    whole = datas[0]
+    for d in datas[1:]:
+        whole = union(whole, d)
+    s = specs[part]
+    return Windows(data=datas[part], display=(int(s.full_x), int(s.full_y), int(s.full_width), int(s.full_height)),
+                   all_parts=whole)
+
+
+def read_windows(path: str, part: int = 0) -> Windows:
+    """Data and display window of one EXR: the header only, remembered until the file's size or time changes."""
+    st = os.stat(path)
+    return _windows(os.path.abspath(path), int(st.st_size), int(st.st_mtime_ns), int(part))
+
+
+def canvas_for(files, part: int, mode: str) -> Window | tuple[()]:
+    """The window every frame of the clip is placed on, or () for ``data window``: each file's own pixels, as before.
+
+    display: the first frame's display window. overscan: everything any frame or part holds, plus the display window, so
+    the size is the same for every frame and every pass and does not depend on which frames are selected."""
+    if mode not in WINDOW_MODES:
+        raise ValueError(f"exr_window: unknown choice {mode!r} (pick one of {', '.join(WINDOW_MODES)})")
+    if mode == WINDOW_DATA:
+        return ()
+    out = read_windows(files[0], part).display
+    if mode == WINDOW_OVERSCAN:
+        for f in files:
+            w = read_windows(f, part)
+            out = union(out, union(w.display, w.all_parts))
+    return out
+
+
+def place_on_canvas(arr: np.ndarray, x: int, y: int, canvas: Window) -> np.ndarray:
+    """``arr`` (its first pixel at x, y of the EXR plane) on the canvas; 0 where the file has no pixels."""
+    cx, cy, cw, ch = canvas
+    h, w = arr.shape[:2]
+    if (x, y, w, h) == tuple(canvas):
+        return arr
+    out = np.zeros((ch, cw) + arr.shape[2:], dtype=arr.dtype)
+    x0, y0, x1, y1 = max(x, cx), max(y, cy), min(x + w, cx + cw), min(y + h, cy + ch)
+    if x1 > x0 and y1 > y0:
+        out[y0 - cy:y1 - cy, x0 - cx:x1 - cx] = arr[y0 - y:y1 - y, x0 - x:x1 - x]
+    return out
+
+
+def describe_windows(files, part: int, limit: int = 0) -> dict:
+    """What the headers say, for the load report: the windows of the first file, how far data reaches past the frame,
+    and which files have another window. ``limit`` > 0 reads at most that many headers, evenly spread."""
+    files = list(files)
+    picked = files
+    if limit and len(files) > limit:
+        picked = [files[round(i * (len(files) - 1) / (limit - 1))] for i in range(limit)]
+    wins = [read_windows(f, part) for f in picked]
+    first = wins[0]
+    whole = first.data
+    for w in wins[1:]:
+        whole = union(whole, w.data)
+    dx, dy, dw, dh = first.display
+    return {
+        "display_window": list(first.display), "data_window": list(first.data), "data_union": list(whole),
+        "overscan": {"left": max(0, dx - whole[0]), "top": max(0, dy - whole[1]),
+                     "right": max(0, whole[0] + whole[2] - dx - dw), "bottom": max(0, whole[1] + whole[3] - dy - dh)},
+        "data_differs": [os.path.basename(f) for f, w in zip(picked, wins) if w.data != first.data],
+        "data_size_differs": any(w.data[2:] != first.data[2:] for w in wins),
+        "display_differs": [os.path.basename(f) for f, w in zip(picked, wins) if w.display != first.display],
+        "checked": len(picked), "of": len(files),
+    }
+
+
 def _inspect_cv2(path: str) -> ImageInfo:
     import cv2
 
@@ -271,9 +375,11 @@ def pick_layer(info: ImageInfo, wanted: str = "auto") -> Layer:
     return lay
 
 
-def read_layer(path: str, part: int, channels: tuple[str, ...], alpha: str, fmt: str, want_alpha: bool) -> np.ndarray:
+def read_layer(path: str, part: int, channels: tuple[str, ...], alpha: str, fmt: str, want_alpha: bool,
+               canvas: Window | tuple[()] = ()) -> np.ndarray:
     """[H, W, 3 or 4] of the named channels: 1 channel -> grey RGB, 2 -> (X, Y, 0), 3 -> RGB; plus the alpha channel
-    when ``want_alpha`` (an opaque one if the layer has none). Values exactly as stored (float stays float)."""
+    when ``want_alpha`` (an opaque one if the layer has none). Values exactly as stored (float stays float).
+    ``canvas``: place the pixels on that window (see canvas_for); () = the file's data window as it is."""
     import OpenImageIO as oiio  # type: ignore[import-not-found]
 
     read_fmt = {"uint8": "uint8", "uint16": "uint16", "float16": "half", "float32": "float"}[fmt]
@@ -297,6 +403,7 @@ def read_layer(path: str, part: int, channels: tuple[str, ...], alpha: str, fmt:
         if arr is None:
             raise RuntimeError(f"cannot read image {path!r}: {inp.geterror()}")
         arr = np.asarray(arr).reshape(spec.height, spec.width, hi - lo)
+        origin = int(spec.x), int(spec.y)
     finally:
         inp.close()
     pic = [arr[..., i - lo] for i in idx[:len(channels)]]
@@ -311,4 +418,5 @@ def read_layer(path: str, part: int, channels: tuple[str, ...], alpha: str, fmt:
         else:
             one = {np.uint8: 255, np.uint16: 65535}.get(np_out, 1.0)
             planes.append(np.full(planes[0].shape, one, dtype=planes[0].dtype))
-    return np.ascontiguousarray(np.stack(planes, axis=-1)).astype(np_out, copy=False)
+    out = np.ascontiguousarray(np.stack(planes, axis=-1)).astype(np_out, copy=False)
+    return place_on_canvas(out, *origin, canvas) if canvas else out

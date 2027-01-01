@@ -137,13 +137,16 @@ def _build_handles(node_type: str, widgets: dict[str, Any]) -> tuple[C2CVideo, C
         raw_dir = path
         from .probe import probe_sequence
 
-        raw = probe_sequence(raw_dir)
+        layer, window = (str(widgets.get(k) or "") or None for k in ("exr_layer", "exr_window"))
+        raw = probe_sequence(raw_dir, layer=layer, window=window)
         n_before = len(raw)
         loaded = build_images_handle(
             raw_dir,
             skip_first_images=_int_widget(widgets, "skip_first_images", 0),
             select_every_nth=max(1, _int_widget(widgets, "select_every_nth", 1)),
             image_load_cap=_int_widget(widgets, "image_load_cap", 0),
+            exr_layer=layer,
+            exr_window=window,
         )
         if len(loaded) == 0:
             raise PlanError(
@@ -163,6 +166,7 @@ def _build_handles(node_type: str, widgets: dict[str, Any]) -> tuple[C2CVideo, C
             path,
             source_mode=str(widgets.get("source_mode") or "auto") if unified else "auto",
             exr_layer=str(widgets.get("exr_layer") or "auto") if unified else "auto",
+            exr_window=(str(widgets.get("exr_window") or "") or None) if unified else None,
             sequence_fps=_float_widget(widgets, "sequence_fps", 24.0),
             frame_range=str(widgets.get("frame_range") or "") if unified else "",
             missing_frames=str(widgets.get("missing_frames") or "skip (as before)") if unified else "skip (as before)",
