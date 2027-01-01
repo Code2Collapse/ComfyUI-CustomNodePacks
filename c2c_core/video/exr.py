@@ -252,6 +252,7 @@ class Windows:
     data: Window                               # the data window of the part asked for
     display: Window
     all_parts: Window                          # the smallest window that holds the data windows of every part
+    alpha: bool = False                        # the part has a channel that is alpha (a fourth channel may be depth)
 
 
 def union(a: Window, b: Window) -> Window:
@@ -280,7 +281,7 @@ def _windows(path: str, _size: int, _mtime: int, part: int) -> Windows:
         whole = union(whole, d)
     s = specs[part]
     return Windows(data=datas[part], display=(int(s.full_x), int(s.full_y), int(s.full_width), int(s.full_height)),
-                   all_parts=whole)
+                   all_parts=whole, alpha=int(s.alpha_channel) >= 0)
 
 
 def read_windows(path: str, part: int = 0) -> Windows:

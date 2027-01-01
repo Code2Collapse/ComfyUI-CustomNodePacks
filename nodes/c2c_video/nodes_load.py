@@ -1108,7 +1108,12 @@ def exr_report(loaded: C2CVideo, *, exr_window: str | None = None, exr_alpha: st
     if not picked or os.path.splitext(picked[0])[1].lower() != ".exr":
         return None
     mode = exr_window or EXR.WINDOW_DATA
-    out = EXR.describe_windows(picked, int(getattr(src, "part", 0) or 0), limit)
+    part = int(getattr(src, "part", 0) or 0)
+    try:
+        out = EXR.describe_windows(picked, part, limit)
+        real_alpha = bool(getattr(src, "channels", ())) or EXR.read_windows(picked[0], part).alpha
+    except Exception as exc:  # noqa: BLE001 - a report never stops a load that needs no pixel of the unreadable frame
+        return {"window": mode, "error": str(exc)}, [f"EXR: windows and alpha were not checked: {exc}"]
     canvas = tuple(getattr(src, "canvas", ()) or ())
     out["window"] = mode
     out["picture_window"] = list(canvas) if canvas else None
@@ -1136,7 +1141,7 @@ def exr_report(loaded: C2CVideo, *, exr_window: str | None = None, exr_alpha: st
         warn.append("EXR: pixels outside the frame are cut (" + ", ".join(f"{v} {k}" for k, v in over.items() if v)
                     + "). Use exr_window = display + overscan to keep them.")
     asked, divided = exr_alpha == EXR.ALPHA_DIVIDE, bool(getattr(src, "unpremultiply", False))
-    matted = bool(loaded.has_alpha) and not str(loaded.pix_fmt).startswith("data")
+    matted = bool(loaded.has_alpha) and real_alpha and not str(loaded.pix_fmt).startswith("data")
     if divided:
         out["alpha"] = (f"colour divided by alpha where alpha is above {EXR.ALPHA_FLOOR:g}; elsewhere (fire, glow) the "
                         "colour is as stored")
@@ -1150,7 +1155,7 @@ def exr_report(loaded: C2CVideo, *, exr_window: str | None = None, exr_alpha: st
         out["alpha"] = "no alpha used"
     if asked and not divided:
         warn.append("EXR: exr_alpha = unpremultiply colour did nothing: "
-                    + ("the channels are not colour." if loaded.has_alpha else "the layer has no alpha."))
+                    + ("the channels are not colour." if loaded.has_alpha and real_alpha else "the layer has no alpha."))
     return out, warn
 
 

@@ -772,7 +772,9 @@ def probe_sequence(pattern_or_dir: str, *, files: tuple[str, ...] | None = None,
         fmt = str(spec.format).upper()
         nch = int(spec.nchannels)
         has_alpha = nch >= 4 or "A" in spec.channelnames
-        is_colour = [c.upper() for c in spec.channelnames[:3]] == ["R", "G", "B"]
+        # L9.700: has_alpha also counts any fourth channel (depth); only a real alpha may divide the colour
+        names = [c.upper() for c in spec.channelnames[:3]]
+        is_colour = int(spec.alpha_channel) >= 0 and names in (["R", "G", "B"], ["Y", "A"])
         if fmt in ("HALF", "FLOAT"):
             bit_depth = 16 if fmt == "HALF" else 32
             pix_fmt = "exr_half" if fmt == "HALF" else "exr_float"
