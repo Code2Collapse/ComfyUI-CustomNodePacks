@@ -72,7 +72,7 @@ const ACTIVE_ZONES = {
 const WATCHED_WIDGETS = [
     "part", "look", "opacity", "edge_softness", "grow", "teeth", "under_part",
     "creature", "creature_strength", "creature_draw", "creature_teeth",
-    "creature_adjust", "creature_keys", "mouth_delay",
+    "creature_adjust", "creature_keys", "mouth_delay", "mouth_delay_frames",
 ];
 
 const CSS = `
@@ -1628,7 +1628,8 @@ function attachPanel(node) {
         if (lostSet.size > 0) addPill(statsEl, `lost ${lostSet.size}`, "danger");
         if (sealSet.size > 0) addPill(statsEl, `seal ${sealSet.size}`, "warn");
         if (cutSet.size > 0) addPill(statsEl, `cuts ${cutSet.size}`);
-        if (Number(card.mouth_delay) > 0) addPill(statsEl, `delay +${Number(card.mouth_delay).toFixed(2)}f`);
+        if (card.mouth_delay_frames) addPill(statsEl, `delay ${card.mouth_delay_frames}`);
+        else if (Number(card.mouth_delay) > 0) addPill(statsEl, `delay +${Number(card.mouth_delay).toFixed(2)}f`);
         if (narrowSet.size > 0) addPill(statsEl, `narrow ${narrowSet.size}`, "warn");
         if (unsureSet.size > 0) addPill(statsEl, `unsure ${unsureSet.size}`, "warn");
         if (card.folds && Number(card.folds.lips_max) > 0) {
