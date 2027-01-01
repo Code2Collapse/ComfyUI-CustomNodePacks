@@ -1368,7 +1368,11 @@ function attachPanel(node) {
         const keysObj = parsed.obj;
         const fKey = String(curFrame);
         const curEntry = (keysObj[fKey] && typeof keysObj[fKey] === "object") ? keysObj[fKey] : {};
-        const keyCount = Object.keys(keysObj).length;
+        const keyCount = Object.keys(keysObj).filter((k) => /^\d+$/.test(k)).length;
+        const refW = Number.isFinite(Number(keysObj.width)) && Number(keysObj.width) > 0
+            ? Math.round(Number(keysObj.width))
+            : null;
+        const pxUnit = refW ? `px @ ${refW}w` : "px";
         const isNarrowOrKeyed = narrowSet.has(curFrame) || Boolean(keysObj[fKey]);
 
         const krow = document.createElement("div");
@@ -1435,9 +1439,9 @@ function attachPanel(node) {
             schedulePaint();
         };
 
-        inL = mkField("L px", curEntry.ends?.[0], "0.5", commitFrame);
-        inR = mkField("R px", curEntry.ends?.[1], "0.5", commitFrame);
-        inJaw = mkField("Jaw px", curEntry.jaw, "0.5", commitFrame);
+        inL = mkField(`L ${pxUnit}`, curEntry.ends?.[0], "0.5", commitFrame);
+        inR = mkField(`R ${pxUnit}`, curEntry.ends?.[1], "0.5", commitFrame);
+        inJaw = mkField(`Jaw ${pxUnit}`, curEntry.jaw, "0.5", commitFrame);
         inPucker = mkField("Pucker", curEntry.pucker, "0.05", commitFrame);
         keysBox.appendChild(grid);
 
