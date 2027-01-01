@@ -308,8 +308,12 @@ def save_image_float32(
     alpha_hw: Optional[np.ndarray] = None,
     metadata: Optional[Dict[str, Any]] = None,
     clamp_sdr: bool = False,
+    premultiply: bool = False,
 ) -> str:
-    """Save a single HWC float32 image in PNG 8/16, WebP, JPEG, JXL, TIFF 16, or EXR 16f/32f."""
+    """Save a single HWC float32 image in PNG 8/16, WebP, JPEG, JXL, TIFF 16, or EXR 16f/32f.
+
+    premultiply (EXR with alpha only): multiply the colour by alpha, which is what Nuke and the OpenEXR standard
+    expect of the file."""
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     rgb = np.asarray(img_hwc, dtype=np.float32)
     if rgb.ndim == 2:
@@ -337,10 +341,13 @@ def save_image_float32(
     if fmt.startswith("EXR"):
         is_half = "16" in fmt
         data = rgba if rgba is not None else rgb_out
+        premultiply = premultiply and rgba is not None
+        if premultiply:
+            data = np.concatenate([rgba[:, :, :3] * rgba[:, :, 3:], rgba[:, :, 3:]], axis=2)
         if oiio is not None:
             spec = oiio.ImageSpec(data.shape[1], data.shape[0], data.shape[2], oiio.HALF if is_half else oiio.FLOAT)
             spec.attribute("compression", "zips")
-            if data.shape[2] == 4:
+            if data.shape[2] == 4 and not premultiply:
                 spec.attribute("oiio:UnassociatedAlpha", 1)
             out = oiio.ImageOutput.create(out_path)
             if out is None:

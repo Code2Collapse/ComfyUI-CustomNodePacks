@@ -257,6 +257,11 @@ class LoadImageC2C:
         }
 
 
+#: L9.700: the first choice writes the file as before: colour not multiplied. OpenImageIO stores no mark in an
+#: EXR that says so, and a compositing program then shows the edges too bright.
+EXR_ALPHA_OUT = ("straight (as before)", "premultiplied")
+
+
 class SaveImageC2C:
     """Production image saver: PNG 8/16-bit, WebP lossless/lossy, JPEG, JXL, TIFF 16-bit,
     and EXR 16-bit half / 32-bit float with HDR headroom preservation and metadata control.
@@ -292,6 +297,10 @@ class SaveImageC2C:
                 "mask": ("MASK", {"tooltip": "Optional mask written as straight alpha (white = opaque)."}),
                 "clamp_sdr": ("BOOLEAN", {"default": False, "tooltip": "Clamp EXR output to [0, 1] (default False preserves HDR > 1.0).", "c2c_section": "Advanced"}),
                 "overwrite": ("BOOLEAN", {"default": False, "tooltip": "Overwrite existing file instead of auto-incrementing counter.", "c2c_section": "Advanced"}),
+                "exr_alpha_out": (list(EXR_ALPHA_OUT), {"default": EXR_ALPHA_OUT[0], "c2c_section": "Advanced",
+                    "tooltip": "EXR with alpha only. straight: the colour is written as it is; the file cannot say so, so "
+                               "Nuke shows edges too bright until a Premult is added. premultiplied: the colour is "
+                               "multiplied by alpha, as Nuke and the EXR standard expect. Choose straight when the picture is multiplied already."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
@@ -321,6 +330,7 @@ class SaveImageC2C:
         mask: Optional[torch.Tensor] = None,
         clamp_sdr: bool = False,
         overwrite: bool = False,
+        exr_alpha_out: str = EXR_ALPHA_OUT[0],
         prompt: Any = None,
         extra_pnginfo: Any = None,
     ):
@@ -340,6 +350,14 @@ class SaveImageC2C:
             if isinstance(extra_pnginfo, dict):
                 meta.update(extra_pnginfo)
 
+        premultiply = exr_alpha_out == EXR_ALPHA_OUT[1]
+        warnings = []
+        if premultiply and ext != ".exr":
+            warnings.append(f"exr_alpha_out does nothing here: {format} is not an EXR.")
+        elif premultiply and images.shape[-1] != 4 and (mask is None or not save_alpha):
+            warnings.append("exr_alpha_out: no alpha is written, so the colour was not multiplied.")
+            premultiply = False
+
         b = images.shape[0]
         saved_paths = []
         ui_images = []
@@ -356,7 +374,8 @@ class SaveImageC2C:
                 elif frame.shape[-1] == 4:
                     alpha_hw = frame[:, :, 3]
             out_path = self._next_path(out_dir, stem, ext, overwrite, i, b)
-            save_image_float32(frame, out_path, format, quality=quality, alpha_hw=alpha_hw, metadata=meta, clamp_sdr=clamp_sdr)
+            save_image_float32(frame, out_path, format, quality=quality, alpha_hw=alpha_hw, metadata=meta, clamp_sdr=clamp_sdr,
+                               premultiply=premultiply)
             saved_paths.append(out_path)
             if ext in (".png", ".webp", ".jpg"):
                 ui_images.append({
@@ -382,6 +401,8 @@ class SaveImageC2C:
                     "height": img_h,
                     "size_kb": size_kb,
                     "hdr_peak": hdr_peak,
+                    **({"alpha": EXR_ALPHA_OUT[1]} if premultiply and ext == ".exr" else {}),
+                    **({"warnings": warnings} if warnings else {}),
                 }],
             },
             "result": (joined_paths, images),
