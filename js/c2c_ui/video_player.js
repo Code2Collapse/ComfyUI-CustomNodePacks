@@ -1148,7 +1148,7 @@ export function attachPlayer(host, video, opts = {}) {
 
     // ── the video element ──
     const onPlay = () => { if (!(state.rate > 0)) { state.rate = state.speed; video.playbackRate = state.speed; schedule(); renderButtons(); } };
-    const onPause = () => { if (state.rate > 0) { cancelSchedule(); state.rate = 0; renderButtons(); } };
+    const onPause = () => { if (video.ended) return; if (state.rate > 0) { cancelSchedule(); state.rate = 0; renderButtons(); } };
     const onEnded = () => {
         if (!(state.rate > 0)) return;
         const r = loopStep({ frame: state.frames, dir: 1, mode: state.loop, inF: state.in, outF: state.out, frames: state.frames });
